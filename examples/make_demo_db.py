@@ -280,7 +280,7 @@ def generate() -> dict[str, list[dict[str, Any]]]:
 
 def build(path: Path = DEFAULT_PATH, config: Path = HERE / "demo.toml") -> None:
     """Write the demo database at `path`, starting the file afresh."""
-    settings = load_settings(config, "demo")
+    settings = load_settings(config)
     for suffix in ("", "-wal", "-shm"):
         Path(f"{path}{suffix}").unlink(missing_ok=True)
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")

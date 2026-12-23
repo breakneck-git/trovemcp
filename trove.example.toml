@@ -7,11 +7,16 @@
 # TROVE_CONFIG, else ~/.config/trove/trove.toml (never the working directory).
 
 # -- the sync ----------------------------------------------------------------------
-# Every key is optional; each is shown commented out with its default. Uncomment
-# only the ones you change (README has the ranges).
+# db_path is all a file needs. Every other key is optional and shown commented out
+# with its default: uncomment only the ones you change (README has the ranges).
 [sync]
-# Seconds after a full pass until the next; the incremental passes between them
-# run every incremental_interval_s of the host.
+# The database; a relative path starts at the folder of this file. TROVE_DB replaces it.
+db_path = "trove.db"
+# Seconds between the passes that read what was edited.
+# incremental_interval_s = 30
+# The name of the environment variable that holds the Notion token, never the token.
+# token_env = "TROVE_NOTION_TOKEN"
+# Seconds after a full pass until the next; the incremental passes run between them.
 # full_interval_s = 900
 # How far before its last success an incremental pass starts reading; at least 60.
 # overlap_s = 120
@@ -37,7 +42,8 @@
 # gone_check_max = 25
 # Requests one cut relation, people or text property may take to be read whole.
 # relation_page_limit = 25
-# Requests to Notion a second at most.
+# Requests to Notion a second at most; below 1 a large read or edit may take longer
+# than the 180 s its answer is waited for.
 # rps = 3.0
 # The Notion-Version header the sync sends.
 # notion_version = "2026-03-11"
@@ -45,18 +51,6 @@
 # exclude = []
 # The version the sync records of itself is TROVE_SYNC_VERSION in its
 # environment, else the git sha of its checkout.
-
-# -- hosts -------------------------------------------------------------------------
-# With several, TROVE_HOST picks one; TROVE_DB replaces its db_path. Every host runs
-# its own trove-sync and reads Notion itself.
-# integration (optional) is also written to the database as a label. The Notion token
-# comes from the environment.
-[hosts.laptop]
-db_path = "trove.db"                # relative paths start at the folder of this file
-incremental_interval_s = 30
-# integration = "example-integration"
-# The name of the environment variable that holds the Notion token, never the token.
-# token_env = "TROVE_NOTION_TOKEN"
 
 # -- writing -----------------------------------------------------------------------
 # By default Trove only reads. Writing takes a [write] table, a profiles file you

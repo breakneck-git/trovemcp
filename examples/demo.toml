@@ -4,15 +4,13 @@
 #     python3 examples/make_demo_db.py
 #     TROVE_CONFIG=examples/demo.toml uv run trove
 #
-# The file differs from trove.example.toml at the repository root only in the host, the
+# The file differs from trove.example.toml at the repository root only in db_path, the
 # sources and the properties they name. Nothing about the server changes between
 # them, which is the point. A relative path in a config is read from the folder of
 # the config file, so db_path below is examples/demo.db wherever the server starts.
 
-[hosts.demo]
+[sync]
 db_path = "demo.db"
-incremental_interval_s = 30
-integration = "demo"
 
 # Roles are addressed by property id, as in a real file; the ids here are the
 # ones make_demo_db.py gives the invented schemas.

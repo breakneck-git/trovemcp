@@ -24,6 +24,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import tomllib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1772,12 +1773,15 @@ def test_a_heartbeat_url_still_set_is_said_to_do_nothing_and_is_never_asked(
 
 
 def test_the_smallest_config_of_readme_syncs_and_serves(tmp_path: Path, fake) -> None:
-    """README's first trove.toml, its db_path alone changed and a source with no key
-    but its name and id: no TROVE_HOST for the sync nor for the server."""
+    """README's trove.toml of one key, its path alone changed and a source with no key
+    but its name and id. The quick start has the same file with a path beside it."""
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     block = readme.split("The smallest one that works:")[1].split("```")[1]
     text = textwrap.dedent(block.removeprefix("toml\n"))
-    assert text.count('"/absolute/path/to/trove.db"') == 1
+    assert text == '[sync]\ndb_path = "/absolute/path/to/trove.db"\n'
+    quick = readme.split("where Trove looks by itself:")[1].split("```")[1]
+    assert tomllib.loads(textwrap.dedent(quick.removeprefix("toml\n"))) == {
+        "sync": {"db_path": "trove.db"}}
     path = tmp_path / "t.db"
     text = text.replace('"/absolute/path/to/trove.db"', json.dumps(str(path)))
     text += f'\n[[sources]]\nname = "loans"\ndata_source_id = "{DS_A}"\n'

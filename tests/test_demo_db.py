@@ -51,7 +51,7 @@ def _generator():
 def demo(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Answer]:
     path = tmp_path_factory.mktemp("demo") / "demo.db"
     _generator().build(path)
-    settings = load_settings(DEMO, "demo")
+    settings = load_settings(DEMO)
     settings = dataclasses.replace(
         settings, host=dataclasses.replace(settings.host, db_path=path)
     )

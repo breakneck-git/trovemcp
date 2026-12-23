@@ -37,7 +37,7 @@ BOOKINGS = Source(
 
 
 def _bookings(tmp_path: Path) -> Tools:
-    settings = load_settings(EXAMPLE_TOML, "laptop")
+    settings = load_settings(EXAMPLE_TOML)
     settings = dataclasses.replace(settings, sources=(BOOKINGS,))
     source, status, arrival = BOOKINGS, STATUS, ARRIVES_ON
     path = tmp_path / "trove.db"

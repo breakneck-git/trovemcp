@@ -488,22 +488,23 @@ def test_a_db_path_from_the_environment_is_taken_as_given_with_the_tilde_expande
     )
 
 
-def test_example_toml_hosts_parse() -> None:
-    """The shipped example names one host, and only that one."""
-    laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
-    assert laptop.host.incremental_interval_s == 30
+def test_the_example_and_the_demo_load_without_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """The shipped files are of the form to write now: no [hosts], nothing to delete."""
+    example = settings.load_settings(EXAMPLE_TOML)
+    assert example.host.incremental_interval_s == 30
     # The example keeps the product's defaults: it lists no key it does not change.
-    assert laptop.sync == settings.SyncSettings()
-    with pytest.raises(ConfigInvalid, match="no host 'example-replica'"):
-        settings.load_settings(EXAMPLE_TOML, host="example-replica")
+    assert example.sync == settings.SyncSettings()
+    demo = settings.load_settings(EXAMPLE_TOML.parent / "examples" / "demo.toml")
+    assert (demo.host.name, demo.host.db_path.name) == ("", "demo.db")
+    assert caplog.records == []
 
 
 def test_example_toml_sources_parse() -> None:
     """The example's sources: synthetic ids and relations between them; every database
     whole."""
-    laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
-    assert laptop.host.db_path == EXAMPLE_TOML.parent / "trove.db"
-    sources = {s.name: s for s in laptop.sources}
+    example = settings.load_settings(EXAMPLE_TOML)
+    assert example.host.db_path == EXAMPLE_TOML.parent / "trove.db"
+    sources = {s.name: s for s in example.sources}
     assert set(sources) == {"example_db", "example_places", "example_log"}
     ids = [s.data_source_id for s in sources.values()]
     assert len(set(ids)) == 3 and all(i.startswith("00000000-") for i in ids)
@@ -516,7 +517,7 @@ def test_example_toml_window_works_once_uncommented(tmp_path: Path) -> None:
     for line in ('window_field = "exStart"', "window_days = 90"):
         assert text.count(f"\n# {line}") == 1
         text = text.replace(f"\n# {line}", f"\n{line}")
-    log = settings.load_settings(write(tmp_path, text), host="laptop").source("example_log")
+    log = settings.load_settings(write(tmp_path, text)).source("example_log")
     assert (log.coverage, log.window_days) == ("window", 90)
     assert log.window_field in log.date_fields
 

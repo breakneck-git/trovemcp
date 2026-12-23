@@ -366,7 +366,7 @@ def test_stale_is_warning_not_refusal(server_config: Path, sync_db: SyncDb) -> N
 def test_r3_archive_checkbox(tmp_path: Path) -> None:
     """Five synthetic places, two with a checkbox of their own ticked, read by the shipped
     trove.example.toml."""
-    source = load_settings(EXAMPLE_TOML, "laptop").source("example_places")
+    source = load_settings(EXAMPLE_TOML).source("example_places")
     archive = "exGone"
     path = tmp_path / "trove.db"
     conn = db.open_writer(path)
@@ -394,7 +394,7 @@ def test_r3_archive_checkbox(tmp_path: Path) -> None:
             ("query", {"collection": "example_places", "where": {"Closed": False}, "fields": ["Name"]}),
             ("query", {"collection": "example_places"}),
         ],
-        {"TROVE_DB": str(path), "TROVE_HOST": "laptop"},
+        {"TROVE_DB": str(path), "TROVE_HOST": ""},
     )
     active, every = map(_payload, results)
 

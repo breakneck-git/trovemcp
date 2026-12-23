@@ -86,23 +86,23 @@ def test_the_rows_offered_always_are_the_list_with_nothing_added(tmp_path: Path)
     assert always == _listed(tmp_path, everything=False)
 
 
-def _loaded(tmp_path: Path, assignments: list[str]) -> SyncSettings:
-    """[sync] as a config with these lines in it loads."""
-    config = tmp_path / "trove.toml"
-    config.write_text(settings_toml(tmp_path / "t.db") + "\n[sync]\n" + "\n".join(assignments))
-    return load_settings(config, "example-host").sync
-
-
 # The default of a key unset unless the file sets it: no TOML value says it.
 UNSET = "not set"
 
 
 def _assert_the_defaults(tmp_path: Path, assignments: list[str]) -> None:
+    """`assignments` name every key of [sync] but db_path, which has no default, and say
+    what a file of db_path alone means."""
     named = [line.split("=")[0].strip() for line in assignments]
-    assert sorted(named) == sorted(f.name for f in fields(SyncSettings))
+    assert sorted([*named, "db_path"]) == sorted(
+        [*settings.HOST_KEYS, *(f.name for f in fields(SyncSettings))])
     unset = [line for line in assignments if line.split("=", 1)[1].strip() == UNSET]
     assert all(getattr(SyncSettings(), line.split("=")[0].strip()) is None for line in unset)
-    assert _loaded(tmp_path, [a for a in assignments if a not in unset]) == SyncSettings()
+    config = tmp_path / "trove.toml"
+    config.write_text('[sync]\ndb_path = "t.db"\n')
+    bare = load_settings(config)
+    config.write_text(config.read_text() + "\n".join(a for a in assignments if a not in unset))
+    assert load_settings(config) == bare
 
 
 def test_a_table_is_read_up_to_the_next_heading_of_any_level() -> None:
@@ -113,15 +113,15 @@ def test_a_table_is_read_up_to_the_next_heading_of_any_level() -> None:
 
 
 def test_the_table_of_sync_keys_names_every_key_with_its_default(tmp_path: Path) -> None:
-    _assert_the_defaults(tmp_path, [
-        f"{key.strip('`')} = {default.strip('`')}"
-        for key, default, _ in _table("### The `[sync]` keys")
-    ])
+    rows = {key.strip("`"): default.strip("`")
+            for key, default, _ in _table("### The `[sync]` keys")}
+    assert rows.pop("db_path") == "none"
+    _assert_the_defaults(tmp_path, [f"{key} = {default}" for key, default in rows.items()])
 
 
 def test_the_example_config_shows_every_sync_key_with_its_default(tmp_path: Path) -> None:
     text = EXAMPLE.read_text(encoding="utf-8")
-    assert tomllib.loads(text)["sync"] == {}  # shown, none set
+    assert tomllib.loads(text)["sync"] == {"db_path": "trove.db"}  # the rest shown, not set
     section = text.split("\n[sync]\n")[1].split("\n# -- ")[0]
     shown = re.findall(r"^# ([a-z_]+ = .+)$", section, re.MULTILINE)
     # A key unset by default is shown with a value to try, and its comment says so.
@@ -149,7 +149,7 @@ def test_the_example_config_loads_with_every_comment_sign_taken_off_and_shows_ev
     config = tmp_path / "trove.toml"
     config.write_text(text, encoding="utf-8")
 
-    loaded = load_settings(config, "laptop")
+    loaded = load_settings(config)
 
     assert loaded.write is not None and loaded.write.accounts
     taken = (

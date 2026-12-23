@@ -83,11 +83,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes through. The exit codes and what is said with them stay.
   The schema of the database stays 13: 0.3.2 opens it as before, and an old
   `heartbeat.withheld_since` in `status` means nothing.
-- `role` of a `[hosts.<name>]` does nothing any more, and a config without it is right:
-  only the completion dates asked for it. Delete it at your ease, once you will not go
-  back to 0.3.2, which does not start without it. Till then `trove` and `trove-sync`
-  take it and say so in one line of the log at each start; 1.0 will refuse it. `status`
-  shows the `role` an older version wrote, and a new database has none.
+- `db_path`, `incremental_interval_s` (30 without it) and `token_env` are keys of `[sync]`,
+  and a `trove.toml` with `[sync] db_path` alone is a whole one. `[hosts.<name>]` is read as
+  before, `TROVE_HOST` with it, and may leave out what `[sync]` or a default says; a key
+  that stands in both is refused with both places. `trove` and `trove-sync` say in one line
+  of the log at each start what to write in place of `[hosts.<name>]`, and 1.0 will refuse
+  the table. **Do not change the file before you are sure that you will not go back to
+  0.3.2**, which does not start with the new form: README, *Upgrading*, shows both. A
+  `TROVE_HOST` left set where the file has no `[hosts.<name>]` is not read, and the log says
+  so.
+- `role` and `integration` of a `[hosts.<name>]` do nothing any more, and a config without
+  them is right: only the completion dates asked for the first, and the second was a label
+  nothing read. The log names them in one line at each start. 0.3.2 does not start without
+  `role`: delete it once you will not go back. `sync_meta` in `status` has neither once
+  the new `trove-sync` has started.
 - **Breaking:** the argument `state` of `query` and `aggregate` is removed, with the keys of
   `[[sources]]` that said what it meant: `status_field`, `closed_status`,
   `archived_fields` and `archived_rollup`. Which items are finished is a rule of the
@@ -215,8 +224,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page outside databases taken out of the trash through the daemon while the daily sweep
   read the pages (moved from under a page in the trash, or the page above it restored) is no
   longer marked gone until the next sweep.
-- A config with no `[hosts.<name>]` is refused with the word to add one. Before, with
-  no `TROVE_HOST` either, it said to set `TROVE_HOST` to one of an empty list.
+- A config that names no database is refused with the word to add `[sync] db_path`. Before,
+  one with no `[hosts.<name>]` said to set `TROVE_HOST` to one of an empty list.
 - A database `trove-sync` cannot open is told in one line, not in a traceback.
 - `trove-sync` refuses the database of another program, in one line, and leaves the file as
   it was. Before, a `db_path` that named one by mistake had the tables of Trove made in it.

@@ -64,9 +64,8 @@ To see it answer before you give it anything, take
    In `~/.config/trove/trove.toml`, where Trove looks by itself:
 
    ```toml
-   [hosts.laptop]
+   [sync]
    db_path = "trove.db"             # beside this file
-   incremental_interval_s = 30
    ```
 
    In `~/.config/trove/env`, the secret of the integration:
@@ -205,16 +204,15 @@ stale. Generate it again to have it fresh.
 3. **Write `trove.toml`.** The smallest one that works:
 
    ```toml
-   [hosts.laptop]
+   [sync]
    db_path = "/absolute/path/to/trove.db"
-   incremental_interval_s = 30      # seconds between incremental passes
    ```
 
    [`trove.example.toml`](https://github.com/breakneck-git/trovemcp/blob/main/trove.example.toml) shows every key with comments;
    copy it to `trove.toml` (git ignores that name) and replace its example
    `[[sources]]` entries with your own, or delete them.
 4. **Run the sync**, with the secret in the environment (the variable is
-   `TROVE_NOTION_TOKEN` unless the host's `token_env` names another):
+   `TROVE_NOTION_TOKEN` unless `[sync] token_env` names another):
 
    ```bash
    export TROVE_NOTION_TOKEN=your_token_here
@@ -229,9 +227,6 @@ stale. Generate it again to have it fresh.
 5. **Add the server** as in the demo, with your `TROVE_CONFIG` and without `TROVE_DB`.
    From PyPI the `command` is `uvx` and the `args` are `["trovemcp@0.3.2"]`. The server
    needs no token.
-
-A `trove.toml` with several `[hosts.<name>]` tables also needs `TROVE_HOST`, the
-name of this machine's, for the sync and for the server.
 
 ### Keeping the sync running
 
@@ -301,12 +296,15 @@ log. To keep it going while you are logged out, run `loginctl enable-linger` onc
 One TOML file describes the workspace, and **that file is the only thing that
 changes between workspaces**. It holds:
 
-- `[hosts.<name>]` — a machine that holds a copy of the database: its `db_path`,
-  `integration` (optional, a label kept in the database) and `token_env`, the
-  **name** of the environment variable that holds the integration token. The
-  token itself is never written in the file. Every host runs its own
-  `trove-sync` and reads Notion itself. A `role`, which 0.3 asked for, does
-  nothing: the log says so at the start, and 1.0 will refuse it.
+- `[sync] db_path` — the database, the one key a file must have, and `[sync]
+  token_env`, the **name** of the environment variable that holds the integration
+  token. The token itself is never written in the file. Every machine with a copy of
+  the database runs its own `trove-sync` and reads Notion itself: it has a file of
+  its own, or the same one and its own `TROVE_DB`.
+- `[hosts.<name>]` — what 0.3 had in place of these keys of `[sync]`. It is read as
+  before, the one `TROVE_HOST` names or the only one there is, and the log says at
+  each start what to write instead; 1.0 will refuse it. A key both in it and in
+  `[sync]` is refused, and one in neither has its default ([below](#the-sync-keys)).
 - nothing about which databases to read: the sync reads every data source
   shared with its integration, whole. Each one found is a collection named after
   its title (`Task list` → `task_list`), kept under that name if the database is
@@ -353,8 +351,7 @@ data_source_id = "<the data source's id>"
 
 The config is found via `TROVE_CONFIG`, else
 `~/.config/trove/trove.toml`; the working directory is never read. Relative
-paths in it start at its folder. `TROVE_HOST` picks the host where the
-file has several; `TROVE_DB` replaces its `db_path`.
+paths in it start at its folder. `TROVE_DB` replaces its `db_path`.
 
 ### The roles of fields
 
@@ -403,25 +400,28 @@ answer of `describe`, and in the `discovered data source` line of the sync's log
 
 ### The `[sync]` keys
 
-All are optional; list only the ones you change. A key the table lacks is
+All but `db_path` are optional; list only the ones you change. A key the table lacks is
 refused, and so is a value out of its range: a number is above 0 unless the row
 says otherwise.
 
 | key | default | what it sets |
 |---|---|---|
-| `full_interval_s` | `900` | seconds after a full pass until the next one; the passes between, every `incremental_interval_s` of the host, read what was edited |
+| `db_path` | none | the path of the database, relative to the folder of the file; `TROVE_DB` replaces it |
+| `incremental_interval_s` | `30` | seconds between the passes that read what was edited |
+| `token_env` | `"TROVE_NOTION_TOKEN"` | the name of the environment variable that holds the integration token, never the token |
+| `full_interval_s` | `900` | seconds after a full pass until the next one; the passes between read what was edited |
 | `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute |
 | `reverse_reread_max` | `25` | pages on the other side of changed relations that one pass reads again, the rest waiting for a full pass; a whole number, 0 reads none |
 | `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |
 | `backoff_cap_s` | `480` | ... and to this many at most; not below `backoff_floor_s` |
-| `backoff_recover_s` | `600` | seconds after the last 429 when the host's own interval is back |
+| `backoff_recover_s` | `600` | seconds after the last 429 when the interval is `incremental_interval_s` again |
 | `timezone` | `"+00:00"` | the zone days are counted in: an offset `±HH:MM` or a name such as `Europe/Athens` (above) |
 | `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
 | `runs_keep_days` | `7` | days the passes stay in `sync_runs`, the last full pass of each collection that passed for as long as it is the last; a whole number, at least 1 |
 | `writes_keep_days` | not set | days the journal of writes keeps what each write overwrote and wrote; not set, it keeps it for ever (below, "How long the journal keeps what was written"); a whole number, at least 1 |
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next, answered as live meanwhile and counted in `degraded` of the collection, as is a page Notion refuses to give; a whole number, 0 reads none |
 | `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |
-| `rps` | `3.0` | requests to Notion a second at most |
+| `rps` | `3.0` | requests to Notion a second at most; below 1 a large read or edit may take longer than the 180 s its answer is waited for |
 | `notion_version` | `"2026-03-11"` | the `Notion-Version` header the sync sends |
 | `exclude` | `[]` | ids of data sources the sync leaves out though the integration sees them; `"pages"` leaves out the pages outside databases |
 
@@ -589,7 +589,7 @@ and the refusal names that error.
 
 **How old the data of a healthy sync may get.** After a 429 the passes begin 120 s apart,
 twice that after each round of them that meets another, up to 480 s (`backoff_floor_s`,
-`backoff_cap_s`), and at the host's own interval again 600 s after the last 429. With
+`backoff_cap_s`), and `incremental_interval_s` apart again 600 s after the last 429. With
 `[bodies]` on, a 429 late in such a pause adds the wait Notion asked for, up to 300 s:
 about 780 s in all, and the next pass on top of it, with waits of its own if it meets a
 429. So keep `stale_after_minutes`, and any limit of your own, at 15 minutes at the least,
@@ -738,7 +738,7 @@ the account that runs `trove-sync`.
 A newer `trove-sync` moves the database to its schema when it starts, and
 nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
 (schema 10) to `v0.3.2` (schema 13); `/path/to/trove.db` is your
-database, the `db_path` of your host (`TROVE_DB`, if you set it). The copy takes
+database, your `db_path` (`TROVE_DB`, if you set it). The copy takes
 the `sqlite3` command line tool.
 
 1. **Read the [changelog](https://github.com/breakneck-git/trovemcp/blob/main/CHANGELOG.md) first**: every entry marked
@@ -847,8 +847,31 @@ the `sqlite3` command line tool.
      that asks;
    - the sync fills no completion dates: delete `[sources.writeback]` and `[sync]
      writeback_max_per_pass` before you start the new version, for it does not start with
-     them either. The changelog says what to do instead. The `role` of a host does nothing:
-     delete it once you will not go back to 0.3.2;
+     them either. The changelog says what to do instead;
+   - `db_path`, `incremental_interval_s` and `token_env` stand in `[sync]`, and
+     `[hosts.<name>]` goes in 1.0. **Until you are sure that you will not go back to
+     0.3.2, keep the file as it was**: 0.3.2 does not start with the new form, and the new
+     version reads the old one, with a warning in the log at each start. Then turn
+
+     ```toml
+     [hosts.laptop]
+     role = "primary"
+     db_path = "trove.db"
+     incremental_interval_s = 30
+     integration = "Example"
+     ```
+
+     into
+
+     ```toml
+     [sync]
+     db_path = "trove.db"
+     ```
+
+     and unset `TROVE_HOST`. If the file has a `[sync]` already, put the key there: TOML
+     takes a table once. `incremental_interval_s` moves with it only if yours is not 30,
+     and `token_env` if you have one. `role` and `integration` go: they do nothing. With several
+     hosts, give each machine a file of its own;
    - a value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused:
      neither `trove-sync` nor `trove` starts with it in `trove.toml`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
@@ -917,7 +940,9 @@ the `sqlite3` command line tool.
    every host (any label), and `TROVE_HOST` in the environment of the sync and of the
    server, with one host too; and in `[sync] timezone` write an offset such as `"+02:00"`
    in place of a zone name. Before 0.3.0, take `writes_keep_days` out of `[sync]`. For
-   0.3.2 or older, put `role = "primary"` into one host and `role = "replica"` into any
+   0.3.2 or older, put `db_path`, `incremental_interval_s` and `token_env`, if you have
+   it, out of `[sync]` into a `[hosts.<name>]`, the first two of which it must have, and
+   `role = "primary"` beside them; with several hosts, `role = "replica"` into every
    other.
 3. Put the copy back, as the account that runs `trove-sync`:
 
