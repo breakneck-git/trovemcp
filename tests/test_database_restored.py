@@ -170,11 +170,11 @@ def test_one_collection_that_is_not_read_does_not_hold_back_the_other(
     stand.call("restore_database", collection="example_db")
     stand.tick()
 
-    assert stand.query() == IN_TRASH
+    assert stand.query() == ["Item 1", "Item 2"]
     assert stand.query("other_db") == ["Other"]
 
 
-def test_a_restore_whose_schema_is_not_read_answers_the_same_and_waits_for_a_full_pass(
+def test_a_restore_whose_schema_is_not_read_answers_the_same_and_its_rows_are_read(
     stand: Stand, fake: FakeNotion
 ) -> None:
     stand.trash()
@@ -186,9 +186,49 @@ def test_a_restore_whose_schema_is_not_read_answers_the_same_and_waits_for_a_ful
     assert set(answer) == {"ok", "write_id", "database", "diff"}
     assert answer["diff"] == {"in_trash": [True, False]}
     stand.tick()
-    assert stand.query() == IN_TRASH
-    stand.full()
     assert stand.query() == ["Item 1", "Item 2"]
+
+
+@pytest.mark.parametrize("late", ["the rows", "the schema", "both"])
+def test_a_404_right_after_the_restore_does_not_put_off_the_rows_to_a_full_pass(
+    stand: Stand, fake: FakeNotion, late: str
+) -> None:
+    """Notion may be late to show that the database is back: the first pass it answers
+    has the rows."""
+    stand.trash()
+    if late != "the rows":
+        fake.fail(f"/v1/data_sources/{DS_MAIN}$", 404, 1, method="GET", after=1,
+                  code="object_not_found")
+    if late != "the schema":
+        fake.fail(f"/v1/data_sources/{DS_MAIN}/query$", 404, 1, code="object_not_found")
+
+    stand.call("restore_database", collection="example_db")
+    if late != "the schema":
+        stand.tick()
+        assert stand.query().startswith("the data source is gone: Notion answered 404")
+        assert stand.tools.status()["freshness"]["stale"] is True
+    stand.tick()
+
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert stand.tools.status()["freshness"]["stale"] is False
+
+
+def test_one_trashed_again_right_after_the_restore_is_confirmed_gone_anew(
+    stand: Stand, fake: FakeNotion
+) -> None:
+    stand.trash()
+    first = stand.tools.status()["sync_state"]["example_db"]["gone_at"]
+    stand.call("restore_database", collection="example_db")
+    fake.database(DB_MAIN)["in_trash"] = True
+
+    stand.tick()
+    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
+    assert stand.tools.status()["freshness"]["stale"] is True
+    stand.full()
+
+    assert stand.query() == IN_TRASH
+    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] > first
+    assert stand.tools.status()["freshness"]["stale"] is False
 
 
 def test_only_a_restore_reads_the_schema_again(stand: Stand) -> None:

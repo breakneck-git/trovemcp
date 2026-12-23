@@ -731,8 +731,9 @@ def forget_gone(conn: sqlite3.Connection, ds_id: str) -> None:
     """Take back that the data source `ds_id` was confirmed gone, if it was.
 
     What is recorded is read before the lock, which every pass that is answered would
-    take for nothing: the thread of the passes is the one writer of it, here and in
-    `confirm_gone`, so it does not change between the two."""
+    take for nothing. Two threads write it, that of the passes and that of the writes
+    (a database brought back): the read decides only whether to take the lock, under
+    which it is read anew and written, so neither loses what the other recorded."""
     if ds_id not in _confirmed(conn):
         return
     with transaction(conn):
