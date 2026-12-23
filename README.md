@@ -993,7 +993,8 @@ the `sqlite3` command line tool.
    well.
 3. **To 0.3.2, leave the database as it is and go on to step 4.** Its schema is 13 there
    too: 0.3.2 opens it, and the journal keeps every write, with its `revert`. A copy put
-   back would only lose the writes made after it.
+   back would only lose the writes made after it. The names `trove-sync` gave stay in it,
+   `日本` too, and the profile file may go on naming them.
 
    To a version older than 0.3.2, put the copy of the database back, as the account that
    runs `trove-sync`:
@@ -1008,6 +1009,11 @@ the `sqlite3` command line tool.
 
    Use `.restore`, not `cp`: `trove.db-wal` may still lie beside the database,
    and a file copied over it would be read together with it.
+
+   A database found since the copy is not in it, and the older version names it anew, in
+   `a-z`, `0-9` and `_` alone: `日本` becomes `untitled`. Take such a name out of the profile
+   file, from `create_options` too, or write the new one: while the file names what is no
+   collection, it is refused whole, and no profile of it can write.
 4. Install the version you came from (`git checkout v0.1.0`, `uv sync`; or its
    version or tag in every `uvx` command; PyPI has 0.2.2 and later) and start
    `trove-sync`. It reads from Notion what was edited since the copy, or since the
