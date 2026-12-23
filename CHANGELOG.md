@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README begins with a quick start, has examples of a service for launchd and systemd,
   says how to list the property ids `trove.toml` takes, and pins the version in every
   `uvx` command: without one a new release is taken at the next start.
+- README lists every code a refusal begins with, and what each means. Before, the list ended
+  in an ellipsis.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor
   has to be, that a refused completion date is not told to it, and what an export file
   looks like when its collection cannot be read.

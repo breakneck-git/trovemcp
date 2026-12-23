@@ -1151,10 +1151,39 @@ comments *Read comments* and *Insert comments*. The server holds no token: it pa
 to `trove-sync`, which checks the profile, the page's version and the value
 against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
-restart, and the server tells the client its tools changed. A refusal starts
-with its code: `forbidden`, `version_conflict`, `invalid_value`,
-`unknown_option`, `outside_window`, `sync_down`, `config_invalid`, `busy`,
-`partial_write`, ….
+restart, and the server tells the client its tools changed.
+
+### Refusal codes
+
+| Code | Means |
+|---|---|
+| `ambiguous_retry` | a repeat with an `idempotency_key` found a page or comment that may be someone else's; nothing was made |
+| `api_unsupported` | the Notion API cannot do this at any level |
+| `body_not_kept` | Trove has no body of this page to answer with |
+| `body_too_large` | the body takes more blocks, requests or time than one call has |
+| `busy` | the call's time went on waiting for another write, or on what is read before the write; nothing was written: call again |
+| `config_invalid` | the profile file cannot be used |
+| `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
+| `idempotency_mismatch` | the `idempotency_key` was already used for another request |
+| `internal_error` | Trove itself failed before anything was written |
+| `invalid_value` | an argument or a value cannot be taken as given |
+| `notion_error` | Notion refused the request or did not give a usable answer |
+| `outcome_unknown` | the write was sent and may have landed; look before you repeat it |
+| `outside_window` | the page is older than what its collection keeps |
+| `partial_write` | a part of the write landed |
+| `read_only_property` | Notion computes this property |
+| `sync_down` | `trove-sync` cannot be reached, is stopping, or did not answer a read |
+| `too_many_comments` | the comments of one page or block take more requests than one call has |
+| `unknown_collection` | Trove has no such collection, or the page is in none |
+| `unknown_option` | the property has no such option |
+| `unknown_property` | the collection has no such property |
+| `unsupported_type` | Trove does not write properties of this type, or the call needs a schema and `pages` has none |
+| `version_conflict` | it changed since you read it; read it again |
+
+A refusal with a code begins with it: `<code>: <what is wrong>`. Some refusals of
+`query`, `aggregate` and the other reading tools have no code, only text for people. New
+codes may come: take one you do not know for a refusal.
+
 `outside_window`: the page is older than the window of its collection
 (`window_days`), so Trove does not hold it, and nothing was written. The message names
 the collection, the days it keeps and the date of the page. To write the page through
@@ -1185,6 +1214,8 @@ meanwhile, so read it before writing it again.
 `sync_down` is a call that was never sent: the daemon cannot be reached, or is stopping. A
 read whose answer is lost, or that failed in the daemon, is `sync_down` too: nothing was
 read.
+
+### How writes behave
 
 Writes through Trove wait for each other in two lines, one write of each at a time, and
 reads wait for neither, but for `list_views`, which stands in the second:
