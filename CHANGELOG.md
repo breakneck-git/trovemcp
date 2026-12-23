@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-23
+
 ### Added
 
 - README says what to do with a damaged database, and how to save its journal of writes.
@@ -64,9 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same text: it has no signs of markdown any more, and the address of a link stands
   on a line of its own after the text of its block. A fragment that is not cut and holds
   one paragraph, heading, list item, to-do, quote, toggle, code block or callout with no
-  icon, and nothing of another block, is an `anchor` for `add_comment` and `comments`.
-  One of a callout with an emoji, of an image, a file or a bookmark with its address, or
-  of a row of a table is not: give the text of the callout, the caption or one cell
+  icon, and nothing of another block, is an `anchor` for `add_comment` and `comments`,
+  as long as no other block of the page holds the same text. One of a callout with an
+  emoji, of an image, a file or a bookmark with its address or its file's name, or of a
+  row of several cells is not: give the text of the callout, the caption or one cell
   alone. After the update the sync builds the index of bodies again by itself, between
   its passes and with no request to Notion: about 15 seconds for 5,000 pages of 4,000
   characters, while no body is read. Until it is done the index before answers, and
@@ -1828,7 +1831,8 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.2
 [0.3.1]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.1
 [0.3.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.0
 [0.2.5]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.2.5

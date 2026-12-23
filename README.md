@@ -69,14 +69,14 @@ Or clone the repository, at the latest release:
 ```bash
 git clone https://github.com/breakneck-git/trovemcp.git
 cd trovemcp
-git checkout v0.3.1
+git checkout v0.3.2
 uv sync
 ```
 
 or let a client start it straight from git, with nothing installed by hand:
 
 ```bash
-uvx --from git+https://github.com/breakneck-git/trovemcp@v0.3.1 trove
+uvx --from git+https://github.com/breakneck-git/trovemcp@v0.3.2 trove
 ```
 
 These commands come with it:
@@ -599,7 +599,7 @@ the account that runs `trove-sync`.
 
 A newer `trove-sync` moves the database to its schema when it starts, and
 nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
-(schema 10) to `v0.3.1` (schema 13); `/path/to/trove.db` is your
+(schema 10) to `v0.3.2` (schema 13); `/path/to/trove.db` is your
 database, the `db_path` of your host (`TROVE_DB`, if you set it). The copy takes
 the `sqlite3` command line tool.
 
@@ -670,12 +670,12 @@ the `sqlite3` command line tool.
 
    ```bash
    git fetch --tags
-   git checkout v0.3.1
+   git checkout v0.3.2
    uv sync
    ```
 
    Where a client or a service starts it with `uvx` straight from git, put the
-   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.3.1`.
+   tag in its command: `git+https://github.com/breakneck-git/trovemcp@v0.3.2`.
 4. **Start `trove-sync`**, and restart the clients so that they start the new
    server.
 
