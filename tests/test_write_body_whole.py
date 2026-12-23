@@ -7,6 +7,8 @@ invented.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
@@ -415,4 +417,81 @@ def test_the_revert_of_a_replace_that_erased_such_a_list_before_goes_through(
     back = daemon.revert(done["write_id"])
 
     assert back["ok"] is True, back
+    assert daemon.read_ok()["markdown"] == "1. five\n\n1. six\n"
+
+
+FROM_1 = "set the list to start at 1 in numbers, and revert again"
+
+
+def _says_the_way_by_hand(back: dict, write_id: int) -> None:
+    assert back["ok"] is False and back["code"] == "invalid_value", back
+    assert f"the body before is in 'before' of write {write_id} (tool writes): " in back["error"]
+    assert back["error"].count("(tool writes)") == 1, back
+    assert "replace_body would" not in back["error"], back
+
+
+def _broken_off_before(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+                       held: list[dict]) -> int:
+    """A replace of an earlier version, which called any body lossless, broken off at
+    the trash of the first of `held`: they stand, the paragraph before them is gone."""
+    _put(fake, P1, [block("paragraph", "top"), *held])
+    fake.fail(f"/v1/blocks/{held[0]['id']}$", 400, 1, method="DELETE")
+    with monkeypatch.context() as earlier:
+        earlier.setattr("trove.sync.body_write.carries_all", lambda *_a, **_k: None)
+        failed = _replace(daemon, "new")
+    assert failed["code"] == "partial_write", failed
+    daemon.mark = len(fake.requests)
+    return failed["write_id"]
+
+
+@pytest.mark.parametrize("first", COUNTED)
+def test_the_revert_of_a_replace_broken_off_at_such_a_list_says_what_lets_it_through(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, first: dict
+) -> None:
+    held = numbered(first)
+    write_id = _broken_off_before(daemon, fake, monkeypatch, held)
+
+    back = daemon.revert(write_id)
+
+    _says_the_way_by_hand(back, write_id)
+    assert f"block {held[0]['id']} begins" in back["error"] and FROM_1 in back["error"], back
+    assert daemon.sent() == []
+    fake._children[P1][0]["numbered_list_item"].update(list_start_index=1, list_format="numbers")
+    again = daemon.revert(write_id)
+    assert again["ok"] is True, again
+    assert daemon.read_ok()["markdown"] == "top\n\n1. five\n\n1. six\n"
+
+
+def test_the_revert_of_a_replace_broken_off_at_a_colour_says_nothing_of_a_list(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id = _broken_off_before(daemon, fake, monkeypatch,
+                                  [block("paragraph", "red", color="red")])
+
+    back = daemon.revert(write_id)
+
+    _says_the_way_by_hand(back, write_id)
+    assert "revert again" not in back["error"], back
+    assert daemon.sent() == []
+
+
+def test_the_revert_of_an_append_kept_without_its_blocks_says_what_lets_it_through(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    held = numbered({"list_start_index": 5})
+    _put(fake, P1, held)
+    done = _append(daemon, "tail")
+    with daemon.conn:  # a row written before the ids were kept
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps({"written": 1, "of": 1}), done["write_id"]))
+    daemon.mark = len(fake.requests)
+
+    back = daemon.revert(done["write_id"])
+
+    _says_the_way_by_hand(back, done["write_id"])
+    assert f"block {held[0]['id']} begins" in back["error"] and FROM_1 in back["error"], back
+    assert daemon.sent() == []
+    fake._children[P1][0]["numbered_list_item"]["list_start_index"] = 1
+    again = daemon.revert(done["write_id"])
+    assert again["ok"] is True, again
     assert daemon.read_ok()["markdown"] == "1. five\n\n1. six\n"

@@ -307,7 +307,7 @@ def test_an_append_whose_blocks_were_kept_is_not_said_to_be_journaled_without_th
     answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "invalid_value", answer
-    assert answer["error"].endswith("or edit it in Notion"), answer
+    _the_way_by_hand(answer["error"], done["write_id"])
     assert "journaled before" not in answer["error"], answer
     assert {method for method, _path in daemon.sent(writes_only=False)} == {"GET"}
 

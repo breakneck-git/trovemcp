@@ -2211,8 +2211,8 @@ class WriteService:
                     if done != "append_body" or made is not None or exc.code != "invalid_value":
                         raise
                     raise Refused(exc.code, f"{exc.message}; write {write_id} was journaled "
-                                  "before the ids of its blocks were kept: revert it by hand") \
-                        from None
+                                  "before the ids of its blocks were kept: its revert is by the "
+                                  "body before it") from None
                 except _Failed as exc:
                     unsure = self._reverts.put_back_unknown(write_id) \
                         if exc.code == "version_conflict" else None

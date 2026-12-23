@@ -837,19 +837,18 @@ def read_before(
     journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
     _at_version(before, expected)
     if erased_by is not None:
-        carries_all(before, erased_by)
+        op, instead = erased_by
+        carries_all(before, op, f"use {instead} or edit it in Notion")
     return live
 
 
-def carries_all(before: body.Body, erased_by: tuple[str, str]) -> None:
+def carries_all(before: body.Body, op: str, way: str) -> None:
     """Refused when the markdown of the body `before` is not all of it: it is the
-    journal's and the revert's. `erased_by`: the op that takes the body away, the
-    one that does not."""
+    journal's and the revert's. `op` takes the body away; `way`: what to do instead."""
     if not before.lossless:
-        op, instead = erased_by
         raise Refused("invalid_value", "the body holds what markdown does not carry "
                       f"({body.NOT_CARRIED}): {op} would take "
-                      f"it away; use {instead} or edit it in Notion")
+                      f"it away; {way}")
 
 
 _READ_AGAIN = "read it again with read_body and write against its body_version"
