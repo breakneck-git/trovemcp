@@ -248,6 +248,26 @@ def test_item_answer_without_results_marks_incomplete(fake, conn) -> None:
     assert [x["id"] for x in props["rel"]["relation"]] == [target_id(n) for n in range(25)]
 
 
+def test_a_cut_that_hid_nothing_is_taken_off_by_the_next_full_pass(fake, conn) -> None:
+    """The people were 25 and no more: read whole, the value is the one held, and only
+    the mark of the cut tells the rows apart."""
+    people = [user(n) for n in range(25)]
+    fake.put_page(DS, make_page(1, {"Team": {"id": "ppl", "type": "people", "people": people}}))
+    fake.put_property_items(
+        page_id(1), "ppl",
+        [{"object": "property_item", "id": "ppl", "type": "people", "people": one}
+         for one in people],
+    )
+    fake.fail(r"/properties/", 404, times=1, code="object_not_found")
+    run_full(fake, conn)
+    props, incomplete, version = stored(conn, 1)
+    assert incomplete == {"ppl": {"known": 25}}
+
+    passes.full_pass(conn, client_for(fake), SETTINGS, SOURCE, "2026-10-18T07:00:00.000Z")
+
+    assert stored(conn, 1) == (props, None, version)
+
+
 def test_rate_limited_field_leaves_the_rest_of_the_page_unread(fake, conn) -> None:
     # Notion asked to slow down: the page's other cut fields wait for the next pass.
     fake.put_page(DS, make_page(1, {

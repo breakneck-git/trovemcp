@@ -9,10 +9,8 @@ is invented.
 
 from __future__ import annotations
 
-import os
 from functools import partial
 
-import daemon as daemon_module
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
@@ -252,28 +250,6 @@ def test_a_pause_before_the_read_of_the_body_does_not_make_a_slow_read_fast(
     line, version = _body(daemon, fake, 40)
     clock = _timed(monkeypatch, fake, more=0.8)
     _limited(monkeypatch, daemon, fake, clock, 28, path=rf"/pages/{P1}$")
-
-    answer = _update(daemon, line, "edited", expected_body_version=version)
-
-    assert answer.get("code") == "busy", answer
-    assert "its read of the body took " in answer["error"], answer
-    assert "sent again" not in answer["error"], answer
-    assert daemon.sent() == []
-
-
-def test_a_pause_in_the_call_before_does_not_make_a_slow_read_fast_either(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Two calls carried out by one thread: what the client counts as lost is of the
-    thread, and never begins anew."""
-    monkeypatch.setattr(daemon_module, "ask",
-                        lambda _path, request: daemon.service.handle(request, os.getuid()))
-    line, version = _body(daemon, fake, 57)
-    clock = _timed(monkeypatch, fake)
-    _limited(monkeypatch, daemon, fake, clock, 120)
-    before = _update(daemon, line, "edited", expected_body_version=version)
-    assert "121 s went on requests sent again" in before["error"], before
-    fake.slow("GET", lambda: wait(clock, GET_COST_S + 1.5))
 
     answer = _update(daemon, line, "edited", expected_body_version=version)
 

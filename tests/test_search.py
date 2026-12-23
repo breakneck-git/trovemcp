@@ -109,6 +109,24 @@ def test_one_text_in_the_bodies_of_two_collections_is_two_hits_with_fragments(
     assert answer["freshness"]["stale"] is False
 
 
+@pytest.mark.parametrize("limit", [20, 60])
+def test_every_page_that_matches_is_counted_however_many_are_returned(
+    two: Bodies, sync_db, limit: int
+) -> None:
+    """More than the 50 a query gives when it is not told how many."""
+    many = [page_id(n) for n in range(100, 160)]
+    for n, page in zip(range(100, 160), many, strict=True):
+        sync_db.put("loans", n, Name=f"Tool {n}", Status="Open")
+        two.put(page, "a spare hinge")
+    two.read(two_kept(sync_db))
+
+    answer = tools_for(sync_db, two_kept(sync_db)).search("spare hinge", limit=limit)
+
+    assert (answer["count"], answer["returned"]) == (60, limit)
+    found = {hit["id"] for hit in answer["items"]}
+    assert len(found) == limit and found <= set(many)
+
+
 @pytest.mark.parametrize("words", ["snake_case", "a[0]", "R&D", r"C:\temp", "call Alice today",
                                    "see the manual now", "example.com/a_b"])
 def test_a_fragment_is_the_text_as_it_is_read(two: Bodies, sync_db, words: str) -> None:

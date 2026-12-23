@@ -33,6 +33,7 @@ from trove.errors import (
 )
 from trove.notion import STOPPED
 from trove.schema_map import SchemaMap
+from trove.settings import Source
 from trove.sync import write
 
 LATER = "2026-10-18T08:05:00.000Z"
@@ -346,6 +347,37 @@ def test_reload_is_one_snapshot(cat: Catalog, sync: SyncDb, db_path: Path) -> No
     assert page_id(15) not in ids
     assert answer.state("loans")["pages_live"] == len(loaded.items)
     assert page_id(15) in by_id(cat.answer().load("loans").items)
+    other.close()
+
+
+def test_an_answer_takes_its_collections_and_their_states_from_one_snapshot(
+    cat: Catalog, db_path: Path
+) -> None:
+    """A database the sync finds while an answer is between its statements is no part of
+    it, rather than one with no state; the next answer has it whole."""
+    cat.answer()
+    reader = cat._conn
+    assert reader is not None
+    other = SyncDb(db_path)
+    found = Source(name="found_since", data_source_id=page_id(990))
+    injected: list[str] = []
+
+    def inject(statement: str) -> None:
+        # The states name `data_sources` too, within the statement that reads them.
+        if (not injected and "FROM data_sources" in statement
+                and "FROM sync_state" not in statement):
+            injected.append(statement)
+            write.ensure_source(other.conn, found, None)
+
+    reader.set_trace_callback(inject)
+    during = cat.answer()
+    reader.set_trace_callback(None)
+
+    assert injected
+    assert "found_since" not in during.names
+    after = cat.answer()
+    assert "found_since" in after.names
+    assert after.state("found_since")["collection"] == "found_since"
     other.close()
 
 

@@ -138,8 +138,8 @@ def client(url: str, *, stop: threading.Event | None = None, request_s: float = 
                         stop_write_s=stop_write_s, sleep=lambda _s: None)
 
 
-def _until(true: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + 10
+def _until(true: Callable[[], bool], seconds: float = 10) -> None:
+    deadline = time.monotonic() + seconds
     while not true():
         assert time.monotonic() < deadline, "it never came"
         time.sleep(0.01)
@@ -516,9 +516,10 @@ def test_over_tls_a_request_is_answered_and_one_that_never_ends_is_broken_off(
 
 
 _LOOKED_UP_FOR_EVER = """
-import socket, time
+import os, pathlib, socket, time
 
 def getaddrinfo(*args, **kwargs):
+    pathlib.Path(os.environ["LOOKED_UP"]).touch()
     time.sleep(3600)
 
 socket.getaddrinfo = getaddrinfo
@@ -533,14 +534,15 @@ def test_the_sync_ends_on_sigterm_while_a_request_hangs(
 ) -> None:
     code = _LOOKED_UP_FOR_EVER if by == "lookup" else \
         "from trove.sync import runner\nrunner.main()"
-    env = process_env(tmp_path, dripping.url)
+    looked_up = tmp_path / "looked_up"
+    env = process_env(tmp_path, dripping.url, LOOKED_UP=str(looked_up))
     proc = subprocess.Popen([sys.executable, "-c", code], env=env,
                             stderr=subprocess.PIPE, text=True)
     try:
         if by == "drip":
             assert dripping.asked.wait(20)
         else:
-            time.sleep(3)
+            _until(looked_up.exists, 20)
         assert proc.poll() is None
         proc.send_signal(signal.SIGTERM)
         _out, err = proc.communicate(timeout=15)  # launchd waits 20 s
