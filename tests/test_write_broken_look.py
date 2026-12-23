@@ -30,7 +30,7 @@ from test_write_place_repeat import (
 
 from trove import body
 from trove.errors import TroveError
-from trove.sync.writes import WriteService
+from trove.sync.write_place import Places
 
 # The writes whose look reads the body.
 READS_THE_BODY = [
@@ -49,7 +49,7 @@ def _breaks(monkeypatch: pytest.MonkeyPatch):
     def breaks(where: str) -> None:
         """The look breaks from now on: where the page is, or what its body holds."""
         if where == "place":
-            monkeypatch.setattr(WriteService, "_at_place", broken)
+            monkeypatch.setattr(Places, "at_place", broken)
         else:
             monkeypatch.setattr(body, "render", broken)
 
@@ -97,7 +97,7 @@ def test_an_error_of_ours_no_look_is_to_raise_is_a_bug_too(
     def broken(*_args: object, **_kwargs: object) -> None:
         raise TroveError("not for the caller")
 
-    _wait_out(fake, "PATCH", lambda: monkeypatch.setattr(WriteService, "_at_place", broken))
+    _wait_out(fake, "PATCH", lambda: monkeypatch.setattr(Places, "at_place", broken))
 
     answer = case.call("trash_page")
 
@@ -169,7 +169,7 @@ def test_the_same_revert_goes_through_once_the_bug_is_gone(
     with monkeypatch.context() as patch:
         def breaks() -> None:
             if where == "place":
-                patch.setattr(WriteService, "_at_place", broken)
+                patch.setattr(Places, "at_place", broken)
             else:
                 patch.setattr(body, "render", broken)
 
@@ -219,7 +219,7 @@ def test_the_key_of_a_comment_not_sent_again_is_free(
         raise RuntimeError("a bug of ours")
 
     with monkeypatch.context() as patch:
-        _wait_out(fake, "POST", lambda: patch.setattr(WriteService, "_at_place", broken))
+        _wait_out(fake, "POST", lambda: patch.setattr(Places, "at_place", broken))
         failed = case.call("add_comment", text="note", idempotency_key="note-1")
 
     answer = case.call("add_comment", text="note", idempotency_key="note-1")

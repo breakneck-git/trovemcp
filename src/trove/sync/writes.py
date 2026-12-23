@@ -74,7 +74,7 @@ stopped, a stop while the PATCH waits to go once more included.
 After a 429, which says the write did not land, any write to a page Trove holds
 — of the page, its body, a template or a comment — looks at the place of the page
 before it is sent again, by the rules of the first look: it goes again only where
-the profile holds the page and Trove has it (`_at_place`); a PATCH that was asked a
+the profile holds the page and Trove has it (`Places.at_place`); a PATCH that was asked a
 version, only to a page still at it. A move goes again only while the page is under
 the parent it was found under, and the profile holds that place and the one it goes
 to; a new page, while the profile holds the page or the collection it is made in
@@ -124,7 +124,6 @@ from trove.flatten import (
     strip_volatile,
 )
 from trove.notion import (
-    STOPPED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -133,10 +132,8 @@ from trove.notion import (
     Stopped,
     WriteTurn,
     WriteUncertain,
-    next_cursor,
 )
 from trove.profiles import (
-    ALL,
     OP_LEVEL,
     REVERT_LEVELS,
     TRASH_LEVEL,
@@ -161,20 +158,16 @@ from trove.sync import (
     passes,
     relations,
     write,
-    write_area,
+    write_place,
     writes_admin,
 )
 from trove.sync.accounts import Accounts
 from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
 from trove.sync.pages import (
-    before_window,
     by_id,
-    database_now,
     flagged_gone,
-    is_database,
     props_as_read,
     same_parent,
-    under_held,
 )
 from trove.sync.write_journal import (
     LIST_DELAY,
@@ -210,7 +203,7 @@ from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import allow as _allow
 from trove.sync.write_journal import failure as _failure
 from trove.sync.write_journal import open_before as _open_before
-from trove.sync.write_journal import read as _read
+from trove.sync.write_place import Places
 from trove.sync.write_socket import refusal
 from trove.version import (
     CAPPED,
@@ -232,7 +225,6 @@ from trove.write_values import (
     hosted_names,
     landed,
     only,
-    page_id_of,
     restore,
 )
 
@@ -375,11 +367,11 @@ class Call:
         )
 
     def page(self) -> str:
-        """The page the operation is carried out on: refused as `_page_id` refuses
+        """The page the operation is carried out on: refused as `write_place.asked_page_id` refuses
         when the request names no page id."""
         if self.page_id is not None:
             return self.page_id
-        return _page_id(self.args.get("page_id"))
+        return write_place.asked_page_id(self.args.get("page_id"))
 
 
 @dataclass(frozen=True)
@@ -433,28 +425,6 @@ def _unknown(journal: _Journal, exc: _Unknown) -> dict:
         f"{exc}; write {write_id} may have landed: {journal.next_step()}",
         write_id,
     )
-
-
-def _template(value: Any) -> dict | None:
-    """The `template` of a POST: the data source's default, or a template
-    page by its id; None when none is asked."""
-    if value is None:
-        return None
-    if value == "default":
-        return {"type": "default"}
-    if is_id(value):
-        return {"type": "template_id", "template_id": hyphenated(value)}
-    raise Refused(
-        "invalid_value",
-        'template is "default" or the id of a template page of the collection',
-    )
-
-
-def _page_id(value: Any, field: str = "page_id") -> str:
-    """A page id asked for, read as the read tools read one (`page_id_of`); it
-    goes into the path of a request to Notion: nothing else may. One refusal for
-    every write."""
-    return page_id_of(value, f"{field} must be a page id")
 
 
 def _block_id(value: Any) -> str:
@@ -567,6 +537,7 @@ class WriteService:
         # Which account writes with which profile: decided on the uid of each
         # connection, never on what an earlier call's row says.
         self._accounts = accounts
+        self._places = Places(conn, client, settings)
         self._admin = writes_admin.AdminWrites(conn, client, settings)
         # The id of the token's bot, asked at the first look and kept: the
         # daemon starts while Notion cannot be reached too.
@@ -634,47 +605,14 @@ class WriteService:
             raise Refused("invalid_value", "collection must be the name of a collection")
         if after is not None and (not isinstance(after, str) or not after):
             raise Refused("invalid_value", "after must be the next a list_templates answer gave")
-        source = self._synced(name)
+        source = self._places.synced(name)
         if sources.is_pages(source):
             raise Refused("unsupported_type", sources.NO_SCHEMA)
-        listed, cursor = self._templates(source, after)
+        listed, cursor = self._places.templates(source, after)
         templates = [{"id": t.get("id"), "name": t.get("name"),
                       "is_default": t.get("is_default") is True} for t in listed]
         return {"ok": True, "collection": source.name, "templates": templates,
                 **({"next": cursor} if cursor is not None else {})}
-
-    def _templates(self, source: Source, after: str | None) -> tuple[list[dict], str | None]:
-        """One page of the templates of a collection, as Notion answers it, and the
-        cursor of the next one (None after the last)."""
-        try:
-            answer = self._client.list_templates(source.data_source_id, after)
-            cursor = next_cursor(answer)
-        except (NotionHTTPError, RateLimited, NotionUnavailable, NotionIncomplete,
-                Stopped) as exc:
-            raise _failure(exc) from None
-        listed = answer.get("templates")
-        if not isinstance(listed, list) or not all(isinstance(t, dict) for t in listed):
-            raise _Failed("notion_error", "the templates answer holds no list of templates")
-        return listed, cursor
-
-    def _of_collection(self, source: Source, template: dict | None) -> None:
-        """A template named by its id is one of the templates of `source`, as
-        list_templates lists them; another is refused before anything is written."""
-        if template is None or template.get("type") != "template_id":
-            return
-        wanted = template["template_id"]
-        cursor: str | None = None
-        while True:
-            listed, cursor = self._templates(source, cursor)
-            if any(isinstance(t.get("id"), str) and is_id(t["id"])
-                   and hyphenated(t["id"]) == wanted for t in listed):
-                return
-            if cursor is None:
-                raise Refused(
-                    "invalid_value",
-                    f"template {wanted} is not one of the templates of collection "
-                    f"{source.name!r}: list_templates gives them",
-                )
 
     def _call(self, call: Call) -> dict:
         """One write, in its turns: the profile is read once they are taken."""
@@ -794,21 +732,21 @@ class WriteService:
             if op == "create_database":
                 return self._admin.create_database(
                     journal, profile, request,
-                    lambda parent_id: self._database_parent(profile, parent_id),
+                    lambda parent_id: self._places.database_parent(profile, parent_id),
                 )
             if op in writes_admin.KEYS:
                 return self._admin.call(journal, profile, op, request)
             if op == "move_page":
                 return self._move_page(journal, profile, call)
             page_id = call.page()
-            source, stored = self._stored(
+            source, stored = self._places.stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
                                              "append_body", "replace_body",
                                              "update_block", "delete_blocks",
                                              "add_comment", "apply_template",
                                              "apply_template_destructive"))
             journal.note(collection=source.name)
-            with self._held(profile, LEVEL[op], source, page_id) as (live, admit):
+            with self._places.held(profile, LEVEL[op], source, page_id) as (live, admit):
                 if op in ("update_page", "update_page_destructive"):
                     return self._update_page(journal, profile, call, page_id, source, stored,
                                              live)
@@ -922,14 +860,14 @@ class WriteService:
         after the body, or, with `erase`, in place of the body read at
         `expected_body_version`. Notion applies it after it answers; nothing tells
         when, and nothing undoes an erase: the body before is kept in `before_json`."""
-        if self._outside_rows(source, page_id):
+        if self._places.outside_rows(source, page_id):
             raise Refused("invalid_value", "a template is one of a data source's, for its "
                           "rows: a page outside databases, or under a row of one, takes none")
-        template = _template(request.get("template"))
+        template = write_place.template(request.get("template"))
         if template is None:
             raise Refused("invalid_value", 'template is required: "default" or the id of a '
                           "template page of the collection")
-        self._of_collection(source, template)
+        self._places.of_collection(source, template)
         api: dict[str, Any] = {"template": template}
         expected: str | None = None
         if erase:
@@ -969,86 +907,6 @@ class WriteService:
         return body_write.then_queued(self._conn, journal, page_id, applied,
                                       after_s=TEMPLATE_FILL_S)
 
-    def _stored(self, page_id: str, *, gone_too: bool = False) -> tuple[Source, sqlite3.Row]:
-        """The page's collection and row as Trove holds them; when it holds none, refused
-        as `_not_stored` says. A page gone to the trash counts only with `gone_too`."""
-        row = self._conn.execute(
-            "SELECT p.*, d.collection, d.schema_json FROM pages p "
-            "JOIN data_sources d ON d.id = p.data_source_id "
-            "WHERE p.id = ?" + ("" if gone_too else " AND p.gone_at IS NULL"),
-            (page_id,),
-        ).fetchone()
-        if row is None:
-            raise self._not_stored(page_id)
-        return self._synced(row["collection"]), row
-
-    def _synced(self, name: str) -> Source:
-        """The collection of that name; refused when the sync has none, as where
-        `[sync] exclude` leaves it out, `pages` too."""
-        source = sources.named(self._conn, self._settings, name)
-        if source is None:
-            raise Refused("unknown_collection", f"collection {name!r} is not synced")
-        return source
-
-    def _not_stored(self, page_id: str, made: str | None = None) -> Refused:
-        """Why Trove holds no row of the page. A window leaves no trace of a page it cut:
-        where a collection has one, the page is read once to tell, `outside_window` for a
-        page older than the window of its collection; else `unknown_collection`. `made`:
-        what to say of a page a write made, unless the read shows why it is not held."""
-        unknown = Refused("unknown_collection",
-                          f"page {page_id} is not in Trove: no collection it syncs holds it")
-        # The id goes into the path of a request to Notion: nothing else may.
-        if not is_id(page_id) or not passes.windows_of(self._conn, self._settings, db.utc_now()):
-            return Refused("unknown_collection", made) if made is not None else unknown
-        try:
-            page = self._read_link("page", page_id)
-        except _Failed as exc:
-            return Refused("unknown_collection", f"page {page_id} is not in Trove, and it could "
-                           f"not be read to tell why ({exc.message})")
-        if page is None or is_database(page) or flagged_gone(page):
-            return unknown
-        pages = sources.named(self._conn, self._settings, db.PAGES)
-        if made is not None and pages is not None and passes.left_source(page, pages) is False:
-            return Refused("unknown_collection", made)  # the pass of `pages` brings it
-        ds_id = _parent_of(page).get("data_source_id")
-        source = sources.of_data_source(self._conn, self._settings, ds_id) if ds_id else None
-        if source is None:
-            return unknown
-        window = passes.window_of(self._settings, source, db.utc_now())
-        if window is None or not before_window(page, *window):
-            return Refused("unknown_collection", made or (
-                f"page {page_id} is in {source.name!r}, but Trove has not read it yet"
-                f"{self._why_not_read(source, page)}"))
-        name, prop = next((n, p) for n, p in page["properties"].items() if p["id"] == window[0])
-        return Refused(
-            "outside_window",
-            f"page {page_id} is in {source.name!r}, which Trove keeps for the last "
-            f"{source.window_days} days by {name!r} (window_days in trove.toml); its {name} is "
-            f"{prop['date']['start']}. To write it through Trove, raise window_days of this "
-            "source, or delete window_days and window_field to keep it whole, then restart "
-            "trove-sync and the server",
-        )
-
-    def _why_not_read(self, source: Source, page: dict) -> str:
-        """What keeps the passes of `source` from reading `page`, which is in it, and
-        what to do: the window field as the page itself has it, the stored schema
-        may be older; then the last pass, where it failed."""
-        field_id = source.window_field
-        unusable = passes.window_usable(page, field_id) if field_id is not None else None
-        if unusable is not None:
-            return (f": its {unusable}, so the sync reads only the pages edited since. Name a date "
-                    "field in window_field of this source in trove.toml, or delete window_days "
-                    "and window_field to keep it whole, then restart trove-sync and the server")
-        row = self._conn.execute(
-            "SELECT attempt_error, full_error FROM sync_state WHERE collection = ?",
-            (source.name,)).fetchone()
-        for which, error in (("pass", row and row["attempt_error"]),
-                             ("full pass", row and row["full_error"])):
-            if error and error != STOPPED:
-                return (f": its last {which} failed ({error}); "
-                        "retry after a pass that ends without an error")
-        return "; retry after the next sync pass"
-
     # -- create_page ------------------------------------------------------
 
     def _create(self, journal: _Journal, profile: Profile, request: dict,
@@ -1062,7 +920,7 @@ class WriteService:
         }).encode()).hexdigest()
         journal.note(request_hash=request_hash)
         if request.get("dry_run"):
-            self._of_collection(create.source, create.template)
+            self._places.of_collection(create.source, create.template)
             notion_request = {"method": "POST", "path": "/v1/pages", "body": create.api}
             return body_write.warned(
                 journal.dry_run(notion_request=notion_request,
@@ -1086,7 +944,7 @@ class WriteService:
         asked, for a retry with the key and another request looks for the page as
         asked. Its template is looked for in the collection first: a retry that
         answers a page made before looks at none."""
-        self._of_collection(create.source, create.template)
+        self._places.of_collection(create.source, create.template)
         fields: dict[str, Any] = {"idempotency_key": key}
         if key is not None:
             fields["after_json"] = canonical_json({"asked": create.asked,
@@ -1101,7 +959,7 @@ class WriteService:
         schema and the profile's level on it."""
         since = self._client.pauses()
         parent = request.get("parent")
-        template = _template(request.get("template"))
+        template = write_place.template(request.get("template"))
         if template is not None and not (isinstance(parent, dict) and "collection" in parent):
             raise Refused(
                 "invalid_value",
@@ -1115,9 +973,10 @@ class WriteService:
                 "template; write it after the template is applied, with append_body",
             )
         if isinstance(parent, dict) and set(parent) == {"page_id"}:
-            source, api_parent = self._under_page(journal, profile, request, parent["page_id"])
+            source, api_parent = self._places.under_page(journal, profile, request,
+                                                         parent["page_id"])
         else:
-            source = self._in_collection(journal, profile, parent)
+            source = self._places.in_collection(journal, profile, parent)
             parent = {"collection": source.name}  # one request_hash for each spelling
             api_parent = {"data_source_id": source.data_source_id}
         name = source.name
@@ -1169,31 +1028,6 @@ class WriteService:
             since=since,
         )
 
-    def _in_collection(self, journal: _Journal | None, profile: Profile, parent: Any,
-                       *, level: str = LEVEL["create_page"]) -> Source:
-        """The collection a page is made in or moved to, and the profile's level on it."""
-        if (
-            not isinstance(parent, dict)
-            or set(parent) != {"collection"}
-            or not isinstance(parent["collection"], str)
-        ):
-            raise Refused(
-                "invalid_value",
-                'parent must be {"collection": "<name>"} or {"page_id": "<id>"}',
-            )
-        source = self._synced(parent["collection"])
-        name = source.name
-        if sources.is_pages(source):
-            raise Refused(
-                "invalid_value",
-                f"a page outside databases is made under a page: parent "
-                f'{{"page_id": "<id>"}}, not the collection {name!r}',
-            )
-        if journal is not None:
-            journal.note(collection=name)
-        _allow(profile, level, name)
-        return source
-
     def _allow_parent(self, profile: Profile, create: _Create) -> None:
         """Refused `forbidden` unless the profile still holds the place the page is
         made in, by the check `_checked` made of it: the page it goes under, read up
@@ -1203,200 +1037,7 @@ class WriteService:
         if under is None:
             _allow(profile, level, create.source.name)
         else:
-            self._allow_page(profile, level, under)
-
-    def _under_page(
-        self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any],
-        parent_id: Any, *, level: str = LEVEL["create_page"],
-    ) -> tuple[Source, dict]:
-        """A page made under a page is a page outside databases (under a row
-        too): Trove must hold the parent, and the profile must
-        hold the parent's place. No idempotency key: the look after a lost answer
-        is through a collection."""
-        parent_id = _page_id(parent_id, "parent.page_id")
-        if request.get("idempotency_key") is not None:
-            raise Refused(
-                "invalid_value",
-                "idempotency_key is taken only with a collection parent: a page under a "
-                "page cannot be looked for after a lost answer",
-            )
-        self._stored(parent_id)
-        source = self._synced(db.PAGES)
-        if journal is not None:
-            journal.note(collection=source.name)
-        self._allow_page(profile, level, parent_id)
-        return source, {"page_id": parent_id}
-
-    def _database_parent(self, profile: Profile, parent_id: Any) -> str:
-        """The page a new database is made under: one Trove holds, within the
-        profile's admin over `*` or a page:<id> above it — `pages` is pages outside
-        databases, not a new collection."""
-        parent_id = _page_id(parent_id, "parent.page_id")
-        self._stored(parent_id)
-        self._allow_page(profile, LEVEL["create_database"], parent_id, every=ALL)
-        return parent_id
-
-    def _allow_page(
-        self, profile: Profile, level: str, page_id: str, *, every: str = db.PAGES,
-        page: dict | None = None,
-    ) -> None:
-        """Refused `forbidden` unless the profile's area holds the page outside
-        databases `page_id`: each link of its chain read once in the call, the
-        page itself not again when it was read (`page`).
-        `every` as in `write_area.refusal`."""
-        cache: dict[tuple[str, str], dict | None] = {}
-        if page is not None:
-            cache["page", page_id] = page
-
-        def read(kind: str, oid: str) -> dict | None:
-            if (kind, oid) not in cache:
-                seen = self._read_link(kind, oid)
-                if (kind, oid) == ("page", page_id) and seen is not None and is_database(seen):
-                    raise _a_database(page_id)  # the area is of pages: only the links above
-                cache[kind, oid] = seen
-            return cache[kind, oid]
-
-        why = write_area.refusal(profile, level, page_id, read, every=every)
-        if why is not None:
-            raise Refused("forbidden", why)
-
-    def _allow_held(self, profile: Profile, level: str, source: Source, page_id: str) -> dict:
-        """The page read once, and returned for the write to take: refused
-        `forbidden` unless the profile holds `level` where Notion has it now — its
-        collection, or outside databases its place, read up its chain — and
-        `version_conflict` when that is not where Trove holds it: a move the sync
-        has not seen yet. A profile with no way to hold the place Trove holds it in
-        is refused before the read: the page is written only there."""
-        if self._outside_rows(source, page_id):
-            why = write_area.nowhere(profile, level, page_id)
-            if why is not None:
-                raise Refused("forbidden", _no_row(profile, level, source, page_id, why))
-        else:
-            _allow(profile, level, source.name)
-        return self._at_place(profile, level, page_id, source)
-
-    def _parent_held(self, page_id: str) -> str | None:
-        """The parent Trove holds the page under (`pages.parent_json`)."""
-        row = self._conn.execute(
-            "SELECT parent_json FROM pages WHERE id = ?", (page_id,)).fetchone()
-        return None if row is None else row[0]
-
-    def _outside_rows(self, source: Source, page_id: str) -> bool:
-        """Whether the page, which Trove holds in `source`, is no row of a database: one
-        of `pages`, or a page under a row of a wiki database, which its collection holds
-        to be read. The right to a collection is one to its rows alone."""
-        return sources.is_pages(source) or _elsewhere(self._parent_held(page_id))
-
-    @contextmanager
-    def _held(self, profile: Profile, level: str, source: Source,
-              page_id: str) -> Iterator[tuple[dict, Callable[[str], None]]]:
-        """The page as `_allow_held` reads it, for a write sent inside: its place is
-        looked at again, the page read anew, before each time a request of the write
-        is sent again after a 429, and before any request once the client paused
-        since (`NotionClient.look_if_paused`). With it, `admit`: a write
-        that finds it needs another level too asks for it there, `forbidden` where the
-        profile does not hold it, and from then on the look holds the page to that level
-        as well."""
-        since = self._client.pauses()
-        live = self._allow_held(profile, level, source, page_id)
-        levels = [level]
-
-        def admit(needed: str) -> None:
-            if needed not in levels:
-                self._allow_live(profile, needed, page_id, live)
-                levels.append(needed)
-
-        def look() -> None:
-            # Every level is asked for before whether the page was moved.
-            page = self._get(page_id)
-            for held in levels[1:]:
-                self._allow_live(profile, held, page_id, page)
-            self._at_place(profile, level, page_id, source, page)
-
-        with before_repeat(self._client, look, since=since):
-            yield live, admit
-
-    def _at_place(self, profile: Profile, level: str, page_id: str, source: Source,
-                  seen: dict | None = None, *, under: dict | None = None) -> dict:
-        """The page, where the profile holds `level` (`forbidden`) and where Trove
-        holds it (`version_conflict`), in that order: the one check of its place,
-        before the first request and before each repeat. `seen`: the page as just
-        read, if it was. `under`: the Notion parent it must be under, in place of
-        where Trove holds it: a move names the parent the page leaves, and pages
-        outside databases are one collection to Trove."""
-        page = self._target(page_id) if seen is None else seen
-        try:
-            self._allow_live(profile, level, page_id, page)
-        except Refused as exc:
-            parent = _parent_of(page)
-            if exc.code != "forbidden" or sources.is_pages(source) \
-                    or parent.get("type") == "data_source_id":
-                raise
-            # The collection and the place are told only to a profile that holds the
-            # collection: a revert of a move takes no look at it first (`_move`).
-            try:
-                _allow(profile, level, source.name)
-            except Refused:
-                raise exc from None
-            if self._outside_rows(source, page_id):
-                raise Refused("forbidden", _no_row(profile, level, source, page_id,
-                                                   exc.message)) from None
-            raise Refused("forbidden", f"page {page_id} is held in collection "
-                          f"{source.name!r}, but Notion has it "
-                          f"{_place_text(self._place(parent))}, in no collection Trove "
-                          f"syncs, so it is taken for a page outside databases: "
-                          f"{exc.message}") from None
-        if under is None:
-            self._not_moved(page, source, page_id)
-        elif not same_parent(page_parent(_parent_of(page)), page_parent(under)):
-            raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
-                          f"{_place_text(self._place(_parent_of(page)))}; {page_values.READ_AGAIN}")
-        return page
-
-    def _not_moved(self, page: dict, source: Source, page_id: str) -> None:
-        """`version_conflict` unless Notion has the page where Trove holds it: in the
-        collection, or, of a page a collection holds that is no row of it
-        (`_outside_rows`), under the same parent."""
-        held = self._parent_held(page_id)
-        there = (under_held(page, held)
-                 if _elsewhere(held) and not sources.is_pages(source)
-                 else passes.left_source(page, source) is False)
-        if not there:
-            raise Refused("version_conflict", f"page {page_id} is not where Trove holds it: "
-                          f"it is now {_place_text(self._place(_parent_of(page)))}; "
-                          "wait for the sync")
-
-    def _read_link(self, kind: str, oid: str) -> dict | None:
-        """One link of a chain of parents; None when the integration cannot read it
-        (404, 403: not shared with it). A page as `_as_row` tells it; the block of one
-        that is a wiki database now, which has the database's parent."""
-        get = {"page": self._page_or_database, "block": self._client.get_block,
-               "data_source": self._client.get_data_source,
-               "database": self._client.get_database}[kind]
-        seen: dict | None = _read(get, oid, unreadable_none=True)
-        return self._as_row(seen) if kind == "page" and seen is not None else seen
-
-    def _page_or_database(self, page_id: str) -> dict:
-        """The page; the block of one that is a wiki database now (`database_now`). Where
-        the block does not say so, or cannot be read, the refusal of the page stands."""
-        try:
-            return self._client.get_page(page_id)
-        except NotionHTTPError as exc:
-            try:
-                block = database_now(self._client.get_block, page_id, exc)
-            except (NotionHTTPError, NotionUnavailable, RateLimited):
-                block = None
-            if block is None:
-                raise
-            return block
-
-    def _target(self, page_id: str) -> dict:
-        """The page a write is for, as `_get` reads it; refused where it is a wiki
-        database now."""
-        page: dict = _read(self._page_or_database, page_id)
-        if is_database(page):
-            raise _a_database(page_id)
-        return self._as_row(page)
+            self._places.allow_page(profile, level, under)
 
     def _create_again(
         self, journal: _Journal, profile: Profile, earlier: sqlite3.Row, create: _Create,
@@ -1468,7 +1109,7 @@ class WriteService:
         keeps no such hold (kept before rows did) tells no body: its version stays
         unknown."""
         try:
-            page = self._get(earlier["target_id"])
+            page = self._places.get(earlier["target_id"])
         except _Failed as exc:
             raise _Unknown(
                 f"write {earlier['id']} made page {earlier['target_id']}, which could "
@@ -1486,7 +1127,7 @@ class WriteService:
         page_id = earlier["target_id"]
         row = self._conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         if row is None:
-            page = self._get(page_id)
+            page = self._places.get(page_id)
             shown, version = page_values.shown(page_id, page, create.names, self._version(page))
         else:
             version = stored_version(json.loads(row["props_json"]), row["incomplete_json"],
@@ -1751,7 +1392,7 @@ class WriteService:
         reverts: tuple[int, dict] | None = None,
     ) -> dict:
         """PATCH `in_trash` and take the page from the PATCH's answer. `page`: the
-        page as `_allow_held` read it, of `profile` at `level`. `body_since`: a write
+        page as `Places.allow_held` read it, of `profile` at `level`. `body_since`: a write
         and the version of the body it left, which the body must still be at
         (`unknown` or none: whether it is cannot be told). `then`: the way out a
         version_conflict names. `reverts`: the write a revert undoes and the properties its row
@@ -1786,7 +1427,7 @@ class WriteService:
         if body_since is not None and not (moved or edited):
             # The page was read before its body: a move, or a field changed, while
             # the body was read is seen only by reading the page again.
-            page = self._at_place(profile, level, page_id, source)
+            page = self._places.at_place(profile, level, page_id, source)
             read = self._read_whole(page)
             version = page_values.version_of(read)
             moved = expected is not None and page_values.moved(page, read, expected)
@@ -1905,25 +1546,25 @@ class WriteService:
         was found under."""
         level = LEVEL["move_page"]
         since = self._client.pauses()
-        source, stored = self._stored(page_id)
+        source, stored = self._places.stored(page_id)
         journal.note(collection=source.name)
-        held = None if expected is not None else self._allow_held(profile, level, source,
+        held = None if expected is not None else self._places.allow_held(profile, level, source,
                                                                    page_id)
         target, to = self._move_target(profile, parent, missing, level)
         journal.note(collection=target.name)
         journal.open("pending")
-        page = held if held is not None else self._at_place(profile, level, page_id, source,
-                                                            under=expected)
-        was = _parent_of(page)
+        page = held if held is not None else self._places.at_place(profile, level, page_id, source,
+                                                                   under=expected)
+        was = write_place.parent_of(page)
         if same_parent(page_parent(was), page_parent(to)):
             raise Refused("invalid_value", f"page {page_id} is already "
-                          f"{_place_text(self._place(to))}")
+                          f"{write_place.place_text(self._places.named(to))}")
         body: dict[str, Any] = {"parent": to}
         if missing is not None:
             body["missing_properties"] = missing
         journal.update(before_json=canonical_json({"parent": was}),
                        version_before=self._version(page))
-        moved = {"from": self._place(was), "to": self._place(to)}
+        moved = {"from": self._places.named(was), "to": self._places.named(to)}
         if dry_run:
             planned = journal.dry_run(
                 moved=moved, notion_request={"method": "POST",
@@ -1935,7 +1576,7 @@ class WriteService:
             return planned
 
         def look() -> None:
-            self._at_place(profile, level, page_id, source, under=was)
+            self._places.at_place(profile, level, page_id, source, under=was)
             self._move_target(profile, parent, missing, level)
 
         try:
@@ -1964,21 +1605,6 @@ class WriteService:
             journal.end("done", after_json=canonical_json({"parent": to}), version_after=version_after)
             return answer
 
-    def _allow_live(self, profile: Profile, level: str, page_id: str, page: dict) -> None:
-        """Refused `forbidden` unless the profile holds `level` where Notion has the
-        page: its collection, or for a page outside databases its place. `page`: the
-        page as read now, not read again up the chain."""
-        parent = _parent_of(page)
-        if parent.get("type") != "data_source_id":
-            self._allow_page(profile, level, page_id, page=page)
-            return
-        source = sources.of_data_source(self._conn, self._settings,
-                                        str(parent.get("data_source_id")))
-        if source is None:
-            raise Refused("unknown_collection", f"page {page_id} is in data source "
-                          f"{parent.get('data_source_id')}, which Trove does not sync")
-        _allow(profile, level, source.name)
-
     def _move_target(
         self, profile: Profile, parent: Any, missing: str | None, level: str
     ) -> tuple[Source, dict]:
@@ -1988,13 +1614,13 @@ class WriteService:
             raise Refused("invalid_value",
                           'parent must be {"collection": "<name>"} or {"page_id": "<id>"}')
         if "collection" in parent:
-            source = self._in_collection(None, profile, parent, level=level)
+            source = self._places.in_collection(None, profile, parent, level=level)
             return source, {"type": "data_source_id",
                             "data_source_id": hyphenated(source.data_source_id)}
         if missing is not None:
             raise Refused("invalid_value", "missing_properties is for a move into a "
                           "collection: under a page a page keeps its title alone")
-        source, under = self._under_page(None, profile, {}, parent["page_id"], level=level)
+        source, under = self._places.under_page(None, profile, {}, parent["page_id"], level=level)
         return source, {"type": "page_id", "page_id": under["page_id"]}
 
     def _move_landed(self, page_id: str, was: dict, to: dict, lost: str) -> None:
@@ -2006,7 +1632,7 @@ class WriteService:
         try:
             with once_sent():
                 try:
-                    now = _parent_of(self._get(page_id))
+                    now = write_place.parent_of(self._places.get(page_id))
                 except _Failed as exc:
                     raise _Unknown(f"the answer to the move was lost ({lost}) and the page "
                                    f"could not be read to see where it is ({exc.message})"
@@ -2015,7 +1641,8 @@ class WriteService:
                 landed = whether_landed(same_parent(there, page_parent(to)),
                                         same_parent(there, page_parent(was)),
                                         f"the answer to the move was lost ({lost})",
-                                        f"the page, now {_place_text(self._place(now))},")
+                                        "the page, now "
+                                        f"{write_place.place_text(self._places.named(now))},")
         except _Failed as exc:
             raise look_failed(exc, lost) from None
         if landed:
@@ -2023,20 +1650,6 @@ class WriteService:
             return
         raise _Failed("notion_error", f"the answer to the move was lost ({lost}) and the "
                       "page is where it was: the move did not land when last read; call again")
-
-    def _place(self, parent: dict) -> dict:
-        """A Notion parent as the answers name it: a collection by its name."""
-        kind = parent.get("type")
-        if kind == "data_source_id":
-            source = sources.of_data_source(self._conn, self._settings,
-                                            str(parent.get("data_source_id")))
-            if source is not None:
-                return {"collection": source.name}
-        if kind in ("data_source_id", "page_id", "block_id"):
-            return {kind: parent.get(kind)}
-        if kind == "workspace":
-            return {"workspace": True}
-        return {"parent": parent}
 
     def _stopped(self, profile: Profile, row: sqlite3.Row) -> None:
         """A write of `_BEFORE_SENT` an earlier daemon stopped in (`close_stopped`):
@@ -2050,8 +1663,8 @@ class WriteService:
         next revert to look again."""
         write_id, page_id = row["id"], row["target_id"]
         done = self._done_op(row)
-        source, stored = self._stored(page_id, gone_too=True)
-        page = self._allow_held(profile, LEVEL[REVERSE[done]], source, page_id)
+        source, stored = self._places.stored(page_id, gone_too=True)
+        page = self._places.allow_held(profile, LEVEL[REVERSE[done]], source, page_id)
         try:
             as_before = row["version_before"] is None or (
                 not page_values.moved(page, self._read_whole(page), row["version_before"])
@@ -2102,15 +1715,15 @@ class WriteService:
 
     def _parent_asked(self, parent: dict, write_id: int) -> dict:
         """The parent a revert moves a page back to, as `move_page` takes it."""
-        place = self._place(parent)
+        place = self._places.named(parent)
         if "collection" in place or "page_id" in place:
             return place
         if "data_source_id" in place:
             raise Refused("unknown_collection", f"write {write_id} moved the page out of data "
                           f"source {place['data_source_id']}, which Trove does not sync")
         raise Refused("invalid_value", f"write {write_id} moved the page from "
-                      f"{_place_text(place)}: Notion moves a page only under a page or into "
-                      "a data source, so it has no revert; move it back by hand")
+                      f"{write_place.place_text(place)}: Notion moves a page only under a page "
+                      "or into a data source, so it has no revert; move it back by hand")
 
     # -- revert --------------------------------------------------------------
 
@@ -2228,7 +1841,7 @@ class WriteService:
             "SELECT 1 FROM pages WHERE id = ?", (page_id,)
         ).fetchone() is None:
             # Made, but its write-through failed (db_fresh: false), or a window cut it.
-            raise self._not_stored(
+            raise self._places.not_stored(
                 page_id,
                 f"write {write_id} made page {page_id}, but the page is not in Trove yet; "
                 "retry after the next sync pass",
@@ -2240,9 +1853,9 @@ class WriteService:
             return self._move(journal, profile, page_id, self._parent_asked(before, write_id),
                               missing=None, expected=after,
                               dry_run=bool(request.get("dry_run")))
-        source, stored = self._stored(page_id, gone_too=True)
+        source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        with self._held(profile, LEVEL[reverse], source, page_id) as (live, admit):
+        with self._places.held(profile, LEVEL[reverse], source, page_id) as (live, admit):
             journal.reverts = write_id
             dry_run = bool(request.get("dry_run"))
             progress = after_of(row)
@@ -2460,7 +2073,7 @@ class WriteService:
         change of properties; `planner(schema, live, icon_now)` makes the values
         from the page's properties and icon as read now. `icon` is
         the page's icon object to write (None clears it), or `page_values.KEEP`. `page`: the
-        page as `_allow_held` read it. `refuse_lost`: called at each look with what
+        page as `Places.allow_held` read it. `refuse_lost`: called at each look with what
         the icon written would lose (`page_values.icon_lost`), it refuses if that is anything;
         None lets it be lost."""
         schema = json.loads(stored["schema_json"] or "{}")
@@ -2647,32 +2260,6 @@ class WriteService:
 
     # -- Notion --------------------------------------------------------------
 
-    def _get(self, page_id: str) -> dict:
-        page: dict = _read(self._client.get_page, page_id)
-        return self._as_row(page)
-
-    def _as_row(self, page: dict) -> dict:
-        """The page as read, a row of a database named by the data source Trove
-        syncs of it. Notion names the parent of a row of a wiki database by the
-        database (`database_id`), of any other by its data source: such a page is
-        a row of that collection, not a page outside databases. Unchanged when the
-        database cannot be read, has more than one data source (the row may be in
-        one Trove does not sync), or Trove does not sync its one: its place is then
-        not told."""
-        parent = _parent_of(page)
-        db_id = parent.get("database_id")
-        if parent.get("type") != "database_id" or not isinstance(db_id, str) or not db_id:
-            return page
-        database = self._read_link("database", db_id) or {}
-        listed = database.get("data_sources") or []
-        if len(listed) != 1 or not isinstance(listed[0], dict):
-            return page
-        source = sources.of_data_source(self._conn, self._settings, str(listed[0].get("id")))
-        if source is None:
-            return page
-        return {**page, "parent": {"type": "data_source_id", "database_id": db_id,
-                                   "data_source_id": source.data_source_id}}
-
     def _still_at(
         self,
         profile: Profile,
@@ -2685,11 +2272,11 @@ class WriteService:
         beside: page_values.Beside | None = None,
     ) -> tuple[dict, page_values.Read]:
         """The page, where Trove holds it and at `expected` (None: at any version),
-        before its PATCH goes again: its place (`_at_place`), then the version, else
+        before its PATCH goes again: its place (`Places.at_place`), then the version, else
         `version_conflict`, in the words `conflict` has for the page as read now,
         its lists whole. `seen`: the page as just read, if it was. A look that cannot be taken
         fails as that (`notion_error`, `sync_down`), not as an edit."""
-        seen = self._at_place(profile, level, page_id, source, seen)
+        seen = self._places.at_place(profile, level, page_id, source, seen)
         read = self._read_whole(seen)
         if expected is not None:
             page_values.at_version(seen, read, expected, lambda: conflict(read), _Failed, beside)
@@ -2712,7 +2299,7 @@ class WriteService:
         asked); with neither the outcome is unknown (`whether_landed`).
         `holds` may read more of the page, and raise as `still` does.
         `still` is called before the PATCH goes again, after a 429 too (in place of
-        the look of `_held`), and before it goes the first time once the client paused
+        the look of `Places.held`), and before it goes the first time once the client paused
         since the page was read (`look_if_paused`), and raises to stop it; it is given
         the page where it was just read, and whether an answer was lost. What stops it
         is `failed`, not `refused`. A page not at `expected` after a lost answer
@@ -2734,7 +2321,7 @@ class WriteService:
             return True
 
         def late(_lost: str) -> dict[str, Any] | None:
-            page = self._get(page_id)
+            page = self._places.get(page_id)
             return page if there(page) else None
 
         @contextmanager
@@ -2758,7 +2345,7 @@ class WriteService:
             lost = reason
             since = self._client.pauses()
             with looking():
-                page = self._get(page_id)
+                page = self._places.get(page_id)
                 landed_there = there(page)
                 read = None if landed_there or expected is None else self._read_whole(page)
                 moved = read is not None and expected is not None and page_values.moved(
@@ -2934,42 +2521,6 @@ def _options_missing(prop: dict, there: dict) -> list[str]:
     chosen = value if isinstance(value, list) else [value]
     offered = {o.get("name") for o in ((there.get(kind) or {}).get("options") or [])}
     return [c["name"] for c in chosen if isinstance(c, dict) and c.get("name") not in offered]
-
-
-def _a_database(page_id: str) -> Refused:
-    return Refused("invalid_value", f"{page_id} is a database, not a page")
-
-
-def _elsewhere(parent_json: str | None) -> bool:
-    """Whether the parent Trove holds a page under (`pages.parent_json`) is never a data
-    source (`passes.ELSEWHERE`). A query of a wiki database gives the pages under its rows
-    as well: of a collection to read, and no rows of it. False where no parent is held."""
-    return (parent_json is not None
-            and json.loads(parent_json).get("type") in passes.ELSEWHERE)
-
-
-def _no_row(profile: Profile, level: str, source: Source, page_id: str, why: str) -> str:
-    """The refusal `why` of a page that is no row, with what the profile's right to the
-    collection that holds it gives; told only to a profile that has it."""
-    if sources.is_pages(source) or not profile.covers(level, source.name):
-        return why
-    return (f"page {page_id}, held in collection {source.name!r}, is no row of it but a page "
-            f"under a page, and the right to a collection is one to its rows alone: {why}")
-
-
-def _parent_of(page: dict) -> dict:
-    """The Notion parent of the page as read; {} when it names none."""
-    parent = page.get("parent")
-    return parent if isinstance(parent, dict) else {}
-
-
-def _place_text(place: dict) -> str:
-    if "collection" in place:
-        return f"in collection {place['collection']!r}"
-    if place.get("workspace") is True:
-        return "at the top of the workspace"
-    kind, value = next(iter(place.items()))
-    return f"under {kind} {value}"
 
 
 def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
