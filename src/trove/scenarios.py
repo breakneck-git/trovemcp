@@ -18,7 +18,7 @@ from trove.aggregate import BadAggregate
 from trove.catalog import Answer
 from trove.config import Collection, Scenarios
 from trove.describe import about, truncation
-from trove.domain import Calendar, select_state
+from trove.domain import Calendar, can_close, select_state
 from trove.errors import (
     AmbiguousProject,
     BadCondition,
@@ -231,7 +231,7 @@ def project_dossier(
             "fields": fields,
             **about(answer, name, pointing, condition_fields(where), every),
         }
-        if spec.status_field or spec.archived_rollup:
+        if (spec.status_field or spec.archived_rollup) and can_close(spec):
             listed = select_state(pointing, spec, "active")
             entry["active"] = len(listed)
             entry["closed"] = len(pointing) - len(listed)

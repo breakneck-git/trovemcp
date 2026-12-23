@@ -448,9 +448,11 @@ still read from it. Declare a role only for what the schema does not say:
   page ids, but its schema does not say of which database: undeclared, a `contains`
   with a name on it matches nothing.
 - `status_field` with `closed_status`, `archived_fields` and `archived_rollup`: what
-  makes a page closed. `archived_rollup` is a rollup that shows a checkbox of related
-  pages, an archived project's for instance: one of them ticked closes the page.
-  Without these keys `state = "active"` keeps every page.
+  makes a page closed: a status with one of the values in `closed_status`, or a ticked
+  archive. `archived_rollup` is a rollup that shows a checkbox of related pages, an
+  archived project's for instance: one of them ticked closes the page. Without any of
+  these keys, and with a `status_field` that has no `closed_status`, `state` `"active"`
+  and `"closed"` are refused, as they are for `pages`; `"any"`, the default, answers.
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
@@ -895,6 +897,10 @@ the `sqlite3` command line tool.
    - a range of dates on a field that is no date, such as a status, a number or a rollup,
      or a title or a text where no page holds a date, is refused: compare a date property,
      or look for a month in a text with `{"contains": "2026-10"}`;
+   - `state` `"active"` or `"closed"` is refused for a database whose `[[sources]]` entry
+     has none of `archived_fields`, `archived_rollup` and `status_field` with
+     `closed_status`, and for `pages`: declare what closes a page there, or leave `state`
+     out;
    - a value of `[sources.date_fields]` other than `"start"`, `"end"` and `""` is refused:
      neither `trove-sync` nor `trove` starts with it in `trove.toml`;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
@@ -906,7 +912,7 @@ the `sqlite3` command line tool.
      `[export.contract]` names keys of its items, and its lines begin with the name of
      the file, not of the collection.
 
-   Check the `where` of your `[briefing]` sections against these: one that does not fit
+   Check the `where` and the `state` of your `[briefing]` sections against these: one that does not fit
    answers `broken`.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.

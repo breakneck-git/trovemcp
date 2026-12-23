@@ -466,7 +466,9 @@ class Answer:
     def names(self) -> list[str]:
         return list(self._known)
 
-    def _source(self, name: str) -> Source:
+    def source(self, name: str) -> Source:
+        """What trove.toml says of the collection, or what stands for one it does not
+        name; `collection` is the same turned into names by the schema."""
         try:
             return self._known[name]
         except KeyError:
@@ -480,7 +482,7 @@ class Answer:
         taken off trove.toml stands until a full pass has read the whole collection
         (`window_start` of `sync_state`). Known without loading the collection, and
         for one the sync has not registered yet, by trove.toml alone."""
-        source = self._source(name)
+        source = self.source(name)
         state = self._states.get(name)
         if state is not None and state["window_start"] is not None:
             return "window"
@@ -508,7 +510,7 @@ class Answer:
     def _full_period(self, name: str) -> float:
         """How often a full pass of the collection is due, in seconds: the daily sweep
         of the pages outside databases, `full_interval_s` for a database."""
-        if is_pages(self._source(name)):
+        if is_pages(self.source(name)):
             return db.SWEEP_S
         return self._catalog._settings.sync.full_interval_s
 
@@ -618,7 +620,7 @@ class Answer:
     def configured_source_id(self, name: str) -> str:
         """The data source id of a known collection as the file or the sync's
         discovery spells it; no read of the collection, so a broken one has it."""
-        return self._source(name).data_source_id
+        return self.source(name).data_source_id
 
     def stored_properties(self, name: str) -> dict[str, Any]:
         """The collection's properties as the sync stored them, by name."""
@@ -643,7 +645,7 @@ class Answer:
         lines = list(cached.loaded.degraded)
         if not any(line.startswith(WINDOW_LINE) for line in lines):
             error = self._state(name)["full_error"] or ""
-            pid = self._source(name).window_field
+            pid = self.source(name).window_field
             if pid is not None and error.startswith(WINDOW_FIELD):
                 lines.append(window_line(cached.schema, pid, gone=error == WINDOW_FIELD_GONE))
         state = self._state(name)
@@ -737,7 +739,7 @@ class Answer:
         """
         cached = self._current(name)
         schema = cached.schema
-        source = self._source(name)
+        source = self.source(name)
         window = source.window_field
         # (name, is a condition, may be a path, what refuses it)
         asked = [(field_name, True, True, BadCondition) for field_name in condition_fields(where)]
@@ -827,7 +829,7 @@ class Answer:
 
     def keeps_bodies(self, name: str) -> bool:
         """Whether this host keeps the bodies of the collection's pages."""
-        return self._catalog._settings.keeps_bodies(self._source(name))
+        return self._catalog._settings.keeps_bodies(self.source(name))
 
     def body_matches(
         self, name: str, texts: Iterable[str]
@@ -904,7 +906,7 @@ class Answer:
         )
 
     def _state(self, name: str) -> dict[str, Any]:
-        self._source(name)
+        self.source(name)
         row = self._states.get(name)
         if row is None:
             raise CollectionUnavailable(name, "no sync_state row: the sync has not registered it")
@@ -921,7 +923,7 @@ class Answer:
         with self._catalog._lock:
             cache = self._catalog._cache
             cached = cache.get(name)
-            wanted = self._source(name)
+            wanted = self.source(name)
             if cached is None or cached.data_rev != state["data_rev"] or cached.source != wanted:
                 cached = self._catalog._reload(name, wanted, self._targets)
                 cache[name] = cached

@@ -1910,12 +1910,16 @@ def test_the_smallest_config_of_readme_syncs_and_serves(tmp_path: Path, fake) ->
     assert "full" in seen, err.decode()
     assert proc.returncode == 0, err.decode()
 
-    names, results = _calls(tmp_path / "trove.toml", [
-        ("query", {"collection": "loans", "state": state}) for state in ("active", "closed")
+    names, (every, *told) = _calls(tmp_path / "trove.toml", [
+        ("query", {"collection": "loans", **state})
+        for state in ({}, {"state": "active"}, {"state": "closed"})
     ], {"TROVE_HOST": ""})
 
     assert set(names) == TOOLS - {"briefing", "project_dossier"}
-    assert [_payload(result)["count"] for result in results] == [1, 0]
+    assert _payload(every)["count"] == 1
+    # Nothing in it says what closes a page.
+    for refused in told:
+        assert refused.is_error and "closed_status" in refused.content[0].text
 
 
 def test_the_process_scrubs_signed_links_from_old_rows_of_the_journal(

@@ -235,17 +235,18 @@ def test_aggregate_groups_by_a_relation_under_its_name(server_config: Path) -> N
 def test_a_source_without_archived_fields_has_no_archive(
     sync_db: SyncDb, tmp_path: Path
 ) -> None:
-    """Its checkbox closes nothing; a status still does."""
+    """Its checkbox closes nothing, so a state of it is refused; a status still does."""
     sync_db.put("branches", 8, Name="Attic", Disused=True)
     text = settings_toml(sync_db.path)
     config = tmp_path / "server.toml"
     asked = [("query", {"collection": c, "state": state, "fields": ["Name"]})
              for c in ("branches", "loans") for state in ("active", "closed")]
 
-    def answered(toml: str) -> tuple[list[set[str]], Any]:
+    def answered(toml: str) -> tuple[list[set[str] | str], Any]:
         config.write_text(toml)
         _, (*found, described) = _calls(config, [*asked, ("describe", {})])
-        return ([{i["Name"] for i in _payload(r)["items"]} for r in found],
+        return ([r.content[0].text if r.is_error
+                 else {i["Name"] for i in _payload(r)["items"]} for r in found],
                 _payload(described)["collections"])
 
     with_key, _ = answered(text)
@@ -253,8 +254,7 @@ def test_a_source_without_archived_fields_has_no_archive(
     empty, as_empty = answered(re.sub(r"archived_fields = .*\n", "archived_fields = []\n", text))
 
     assert "Attic" in with_key[1]
-    assert "Attic" in without[0]
-    assert without[1] == set()
+    assert all("archived_fields" in refused for refused in without[:2])
     assert without[2:] == with_key[2:]
     assert without[3]  # closed by its status
     # No key is the empty list, in what is found as in what is described: `describe`

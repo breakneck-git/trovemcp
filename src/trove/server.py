@@ -926,7 +926,10 @@ def build_server(tools: Tools) -> MCPServer:
             "condition, not even by its title, and is counted in 'degraded' "
             "(body_unread); contains on the title field finds it by title. Where bodies are "
             "not kept, or their index not built yet, the condition is refused. "
-            "'state' is active, closed or any; 'order' is asc or desc, and a "
+            "'state' is active, closed or any (the default); active and closed are refused "
+            "for a collection where trove.toml declares nothing that closes a page (an "
+            "archive, or a status with its closed values), and for pages outside databases. "
+            "'order' is asc or desc, and a "
             "date field sorts by its date rather than by the object around it. "
             f"'limit' is 0 to {answers.LIMIT_MAX}; page on with 'offset'. "
             "The answer reports how many items "
@@ -1043,7 +1046,8 @@ def build_server(tools: Tools) -> MCPServer:
             "weekday (1..7, Monday is 1) or hour (0..23), read in the sync "
             "timezone as 'where' dates are, and listed in calendar order. A "
             "date with no time has no hour. An item with no date is counted in "
-            "'without_value'. 'bucket' on a field that is not a date is refused."
+            "'without_value'. 'bucket' on a field that is not a date is refused. "
+            "'where' and 'state' select the items as in query, and are refused alike."
         ),
         annotations=READ_ONLY,
     )

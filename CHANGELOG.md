@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `state` `"active"` or `"closed"` is refused, by `query`, `aggregate` and a
+  section of `briefing`, for a database where `trove.toml` declares nothing that closes a
+  page: no `archived_fields`, no `archived_rollup` and no `status_field` with
+  `closed_status`. The refusal names these keys and `state` `"any"`. It is refused for
+  `pages` too, which have no status and no archive. Before, `"active"` gave every page and
+  `"closed"` none, with no word of why. `"any"`, the default, answers as before, and so
+  does a database whose declared field is gone from Notion, with its line in `degraded`.
+- `project_dossier` lists every item (`listed: "all"`) of a database that has a
+  `status_field` and nothing that closes a page. Before, it said `listed: "active"` and
+  `closed: 0`.
 - A write of properties, a comment or a new row no longer waits for an edit of a body.
   Before, an edit of one block of a large page kept every other write waiting for a
   minute or more, and some were refused `busy`. Writes of bodies still go one at a time,

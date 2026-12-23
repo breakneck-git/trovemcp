@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
-from typing import Any
+from typing import Any, Protocol
 
 from trove.config import Collection
 from trove.errors import BadCondition
@@ -86,6 +86,27 @@ def outside_entry(ids: list[str]) -> dict[str, Any]:
     return {
         "count": len(ids), "ids": ids[:OUTSIDE_SAMPLE], "truncated": len(ids) > OUTSIDE_SAMPLE
     }
+
+
+class Closing(Protocol):
+    """What closes a page, as trove.toml declares it (`Source`, by property ids) or as the
+    schema holds it (`Collection`, by names)."""
+
+    @property
+    def archived_fields(self) -> tuple[str, ...]: ...
+    @property
+    def archived_rollup(self) -> str | None: ...
+    @property
+    def status_field(self) -> str | None: ...
+    @property
+    def closed_status(self) -> tuple[str, ...]: ...
+
+
+def can_close(roles: Closing) -> bool:
+    """Whether any page could be closed by these roles (`is_closed`): a status needs the
+    values that close. Without it every page is active, whatever it holds."""
+    return bool(roles.archived_fields or roles.archived_rollup
+                or (roles.status_field and roles.closed_status))
 
 
 def is_closed(item: dict[str, Any], collection: Collection) -> bool:
