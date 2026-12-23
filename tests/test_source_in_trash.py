@@ -30,7 +30,7 @@ from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable
 from trove.server import Tools
 from trove.settings import BodySettings, Source, SyncSettings
-from trove.sync import bodies
+from trove.sync import bodies, write
 from trove.sync.runner import Runner
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
@@ -92,8 +92,8 @@ class Stand:
         self.clock.advance(FULL_S)
         assert self.runner.tick() == "full"
 
-    def trash(self, in_trash: bool = True) -> None:
-        self.fake.database(database_of(DS_A))["in_trash"] = in_trash
+    def trash(self, in_trash: bool = True, ds_id: str = DS_A) -> None:
+        self.fake.database(database_of(ds_id))["in_trash"] = in_trash
 
     def unshare(self) -> None:
         """Notion answers 404 for the data source, and search does not have it."""
@@ -214,6 +214,38 @@ def test_the_first_time_it_was_confirmed_stands(stand: Stand) -> None:
     stand.full()
 
     assert first is not None and stand.confirmed() == first
+
+
+def test_of_two_that_are_gone_one_comes_back_and_the_other_stays(stand: Stand) -> None:
+    stand.trash()
+    stand.full()
+    first = stand.confirmed()
+    stand.trash(ds_id=DS_B)
+    stand.full()
+    second = stand.recorded()[DS_B]
+    assert first is not None and first < second
+    assert stand.recorded() == {DS_A: first, DS_B: second}
+
+    stand.trash(False, ds_id=DS_B)
+    stand.full()
+
+    assert [row["Name"] for row in stand.tools.query("notices")["items"]] == ["Row 2"]
+    assert stand.query() == IN_TRASH
+    assert stand.confirmed() == first
+    assert stand.recorded() == {DS_A: first}
+    mark = stand.mark
+    stand.tick()
+    assert stand.asked(mark) == [] and stand.asked(mark, DS_B) == ["POST /query"]
+
+
+def test_one_not_recorded_is_forgotten_without_the_lock_of_a_write(stand: Stand) -> None:
+    """Every pass that is answered forgets its data source, gone or not."""
+    statements: list[str] = []
+    stand.conn.set_trace_callback(statements.append)
+    write.forget_gone(stand.conn, DS_A)
+    stand.conn.set_trace_callback(None)
+
+    assert [s.split()[0] for s in statements] == ["SELECT"]
 
 
 def test_the_answers_do_not_flicker_while_it_is_checked(stand: Stand) -> None:

@@ -294,8 +294,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the trash and twice that for the other, their `freshness` is that of the rest. A `query`
   of it is refused as before, and for the trash says so: `the data source is gone: it is in
   the trash in Notion`. `problems` in `status` names it, and `sync_state` has `gone_at`,
-  when that was confirmed. One restored or shared again is read again within
-  `full_interval_s`, or at the next start of `trove-sync`. A database named in
+  when that was confirmed. One restored in Notion or shared again is read again within
+  `full_interval_s`, or at the next start of `trove-sync`; one that Trove brings back
+  (`restore_database`, or `revert` of its `trash_database`), by the next pass. A database named in
   `[[sources]]` is told of as before. The schema of the database stays at 13, and 0.3.2
   opens it as before. (#148)
 - **Breaking:** of a person Trove keeps and answers `object`, `id`, `name` and `type` alone.
