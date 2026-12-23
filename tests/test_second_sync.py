@@ -387,8 +387,9 @@ def test_a_live_socket_this_account_may_not_connect_to_is_left_in_its_place(
         live.listen()
         path.chmod(0)
 
-        with pytest.raises(SocketNotTaken, match="Permission denied"):
-            WriteServer(path, object())
+        for _ in range(2):  # the lock taken for the first is given back
+            with pytest.raises(SocketNotTaken, match="Permission denied"):
+                WriteServer(path, object())
 
         assert path.is_socket()
 
