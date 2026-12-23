@@ -428,7 +428,7 @@ says otherwise.
 | `backoff_recover_s` | `600` | seconds after the last 429 when the interval is `incremental_interval_s` again |
 | `timezone` | `"+00:00"` | the zone days are counted in: an offset `±HH:MM` or a name such as `Europe/Athens` (above) |
 | `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
-| `runs_keep_days` | `7` | days the passes stay in `sync_runs`, the last full pass of each collection that passed for as long as it is the last; a whole number, at least 1 |
+| `runs_keep_days` | `7` | days the passes stay in `sync_runs`, the last full pass of each collection that passed, and the last search for databases, for as long as it is the last; a whole number, at least 1 |
 | `writes_keep_days` | not set | days the journal of writes keeps what each write overwrote and wrote; not set, it keeps it for ever (below, "How long the journal keeps what was written"); a whole number, at least 1 |
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next, answered as live meanwhile and counted in `degraded` of the collection, as is a page Notion refuses to give; a whole number, 0 reads none |
 | `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |

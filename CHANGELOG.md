@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edited while a round of them is read may wait for the next round, up to
   `incremental_interval_s`; one whose body was written through Trove is still read next.
 
+### Fixed
+
+- `status` keeps the failure of the last search for databases in `problems` until a search
+  goes through. Before, it was lost once `runs_keep_days` had passed, where full passes
+  come further apart than that.
+
 ## [0.4.0] - 2026-12-24
 
 ### Added

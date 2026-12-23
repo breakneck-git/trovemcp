@@ -30,7 +30,7 @@ from trove.notion import NotionClient
 from trove.profiles import ProfileStore
 from trove.server import RUNS_IN_STATUS, Tools
 from trove.settings import Settings, Source, SyncSettings
-from trove.sync import discover, write
+from trove.sync import discover, passes, write
 from trove.sync.runner import Runner
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
@@ -521,6 +521,7 @@ def search_problems(settings: Settings) -> list[str]:
         return [line for line in tools.status()["problems"] if "search for databases" in line]
 
 
+SEARCHES = "SELECT count(*) FROM sync_runs WHERE kind = 'discover'"
 FAILED = (f"the search for databases failed at {NOW}: NotionHTTPError: Notion answered 400 "
           "(validation_error); a new database is not synced until a search goes through, "
           "those known already are")
@@ -585,6 +586,33 @@ def test_a_search_cut_short_by_a_stop_is_no_failure_and_hides_none(
     assert conn.execute("SELECT ok FROM sync_runs ORDER BY id DESC").fetchone()["ok"] == 0
 
     assert search_problems(settings) == ([FAILED] if failed_before else [])
+
+
+def test_a_search_that_failed_is_told_of_past_the_days_the_journal_is_kept(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A search cut short by a stop after it is no news of it, and goes with its day. Once
+    another goes through, the failure is dropped like any other run."""
+    settings = settings_for(db_path=path)
+    client = client_for(fake)
+    runner = runner_for(conn, fake, settings)
+    runner.start()
+    source = next(s for s in sources.known(conn, settings) if not sources.is_pages(s))
+    fake.fail(r"/search$", 400, times=1, code="validation_error")
+    discover.discover(conn, client, settings, NOW)
+    stop = threading.Event()
+    stop.set()
+    discover.discover(conn, NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
+                                         stop=stop), settings, NOW)
+
+    passes.full_pass(conn, client, settings, source, "2026-10-30T07:00:00.000Z")
+
+    assert search_problems(settings) == [FAILED]
+    assert conn.execute(SEARCHES).fetchone()[0] == 1
+    discover.discover(conn, client, settings, "2026-10-30T07:01:00.000Z")
+    passes.full_pass(conn, client, settings, source, "2026-10-30T07:02:00.000Z")
+    assert search_problems(settings) == []
+    assert conn.execute(SEARCHES).fetchone()[0] == 1
 
 
 def test_a_database_with_no_search_in_its_journal_has_no_such_problem(

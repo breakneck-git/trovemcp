@@ -311,6 +311,13 @@ PUSHES_FULL = (f"({BEHIND_SCHEMA} AND NOT "
                f"COALESCE(sync_state.full_error_at >= {SCHEMA_AT}, 0))")
 
 
+# A run of a search for databases that ended, over a row of `sync_runs`: one cut short by a
+# stop says nothing of how the search goes. Its parameter is the error of a stop
+# (`notion.STOPPED`). The last of them is the last written, whatever its time: the clock
+# may go back.
+SEARCH_ENDED = "kind = 'discover' AND (ok OR instr(error, ?) = 0)"
+
+
 def pushes_full(conn: sqlite3.Connection) -> set[str]:
     """The collections behind their schema that ask for a full pass (`PUSHES_FULL`)."""
     return {row[0] for row in conn.execute(

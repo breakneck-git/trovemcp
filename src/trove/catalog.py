@@ -159,10 +159,9 @@ _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema, {db.GONE_AT} AS gone_at, "
            f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
 _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
-# The last search for databases that ended; one cut short by a stop says nothing of
-# how the search goes. The last written, whatever its time: the clock may go back.
-_SEARCH = ("SELECT ok, error, started_at FROM sync_runs WHERE kind = 'discover' "
-           "AND (ok OR instr(error, ?) = 0) ORDER BY id DESC LIMIT 1")
+# The last search for databases that ended; `write.prune_runs` keeps it in the journal.
+_SEARCH = (f"SELECT ok, error, started_at FROM sync_runs WHERE {db.SEARCH_ENDED} "
+           "ORDER BY id DESC LIMIT 1")
 # A queue row of these says the page was edited or written since its body was
 # read; `first`, `sweep` and `render` only check a body that may
 # well be current. A body made by another version of `body.render` is not

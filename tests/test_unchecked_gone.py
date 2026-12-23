@@ -146,7 +146,8 @@ def test_a_full_pass_that_fails_leaves_the_count_of_the_last_that_passed(
 def test_the_count_outlives_the_days_the_journal_of_passes_is_kept(
     conn: sqlite3.Connection, fake: FakeNotion, clock: FakeClock, runner: Runner, tools: Tools
 ) -> None:
-    """The last full pass that passed stays in the journal, of each collection; the rest go."""
+    """The last full pass that passed stays in the journal, of each collection, and the
+    last search for databases; the rest go."""
     first = db.stamp(clock.now)  # the pages outside databases: swept once a day
     delete(fake)
     at = full_tick(runner, clock)
@@ -156,7 +157,8 @@ def test_the_count_outlives_the_days_the_journal_of_passes_is_kept(
     assert tools.query("loans")["degraded"] == [line(5, at)]
     left = conn.execute("SELECT kind, collection, started_at FROM sync_runs").fetchall()
     assert sorted(map(tuple, left)) == [
-        ("full", "loans", at), ("full", "notices", at), ("full", "pages", first)]
+        ("discover", None, at), ("full", "loans", at), ("full", "notices", at),
+        ("full", "pages", first)]
 
 
 def test_the_pages_outside_databases_say_it_by_their_daily_sweep(
