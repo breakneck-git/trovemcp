@@ -47,7 +47,6 @@ SETTINGS = host_settings(
     ENTRIES,
     OTHER,
     sync=SyncSettings(overlap_s=120, timezone="+02:00"),
-    role="primary",
 )
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}

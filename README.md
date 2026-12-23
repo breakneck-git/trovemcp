@@ -63,7 +63,6 @@ To see it answer before you give it anything, take
 
    ```toml
    [hosts.laptop]
-   role = "primary"
    db_path = "trove.db"             # beside this file
    incremental_interval_s = 30
    ```
@@ -206,7 +205,6 @@ stale. Generate it again to have it fresh.
 
    ```toml
    [hosts.laptop]
-   role = "primary"                 # one per workspace; any other machine is a "replica"
    db_path = "/absolute/path/to/trove.db"
    incremental_interval_s = 30      # seconds between incremental passes
    ```
@@ -303,11 +301,12 @@ log. To keep it going while you are logged out, run `loginctl enable-linger` onc
 One TOML file describes the workspace, and **that file is the only thing that
 changes between workspaces**. It holds:
 
-- `[hosts.<name>]` — a machine that holds a copy of the database: its `role`
-  (`primary` or `replica`), its `db_path`, `integration` (optional, a label kept
-  in the database) and `token_env`, the **name** of the environment variable
-  that holds the integration token. The token itself is never written in the
-  file. Every host runs its own `trove-sync` and reads Notion itself.
+- `[hosts.<name>]` — a machine that holds a copy of the database: its `db_path`,
+  `integration` (optional, a label kept in the database) and `token_env`, the
+  **name** of the environment variable that holds the integration token. The
+  token itself is never written in the file. Every host runs its own
+  `trove-sync` and reads Notion itself. A `role`, which 0.3 asked for, does
+  nothing: the log says so at the start, and 1.0 will refuse it.
 - nothing about which databases to read: the sync reads every data source
   shared with its integration, whole. Each one found is a collection named after
   its title (`Task list` → `task_list`), kept under that name if the database is

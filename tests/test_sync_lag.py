@@ -26,7 +26,7 @@ T2 = "2026-10-17T07:01:15.000Z"
 OLD_EDIT = "2026-10-16T10:00:00.000Z"
 
 LOANS = Source(name="loans", data_source_id=DS)
-SETTINGS = host_settings(LOANS, sync=SyncSettings(overlap_s=120), role="primary")
+SETTINGS = host_settings(LOANS, sync=SyncSettings(overlap_s=120))
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}
 SCHEMA = {"Name": TITLE, "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {}}}

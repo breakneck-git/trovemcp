@@ -62,7 +62,6 @@ def settings_for(*sources: Source, enabled: bool = True, rpm: float = 600) -> Se
     return host_settings(
         *chosen,
         sync=SyncSettings(exclude=left_out),
-        role="primary",
         interval=15,
         bodies=BodySettings(enabled=enabled, rpm=rpm),
     )

@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to Notion only what a call asks for and a profile allows. The schema of the database
   stays 13: 0.3.2 opens it as before, and an old `writeback.last_page` in `status` means
   nothing.
+- `role` of a `[hosts.<name>]` does nothing any more, and a config without it is right:
+  only the completion dates asked for it. Delete it at your ease, once you will not go
+  back to 0.3.2, which does not start without it. Till then `trove` and `trove-sync`
+  take it and say so in one line of the log at each start; 1.0 will refuse it. `status`
+  shows the `role` an older version wrote, and a new database has none.
 - **Breaking:** `state` `"active"` or `"closed"` is refused, by `query` and
   `aggregate`, for a database where `trove.toml` declares nothing that closes a
   page: no `archived_fields`, no `archived_rollup` and no `status_field` with

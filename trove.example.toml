@@ -52,12 +52,11 @@
 # -- hosts -------------------------------------------------------------------------
 # With several, TROVE_HOST picks one; TROVE_DB replaces its db_path. Every host runs
 # its own trove-sync and reads Notion itself.
-# role and integration (optional) are also written to the database as labels. The
-# Notion token comes from the environment.
+# integration (optional) is also written to the database as a label. The Notion token
+# comes from the environment.
 # export_dir, if set, is where every whole full pass writes one JSON file per
 # collection; no key, no export.
 [hosts.laptop]
-role = "primary"
 db_path = "trove.db"                # relative paths start at the folder of this file
 # export_dir = "export"
 incremental_interval_s = 30

@@ -159,7 +159,7 @@ ENTRIES = Source(name="checkins", data_source_id=DS, window_field=START, window_
 
 
 def window_settings(zone: str) -> Settings:
-    return host_settings(ENTRIES, sync=SyncSettings(timezone=zone), role="primary")
+    return host_settings(ENTRIES, sync=SyncSettings(timezone=zone))
 
 
 @pytest.mark.parametrize(("zone", "now", "start"), [

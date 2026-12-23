@@ -7,6 +7,7 @@ source — a traceback would tell the person who mistyped nothing.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import re
@@ -23,6 +24,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from trove.db import PAGES
 from trove.errors import ConfigInvalid, UnknownCollection
 from trove.profiles import ALL
+
+log = logging.getLogger("trove.settings")
 
 # Notion gives `last_edited_time` to the minute: an edit is dated up to this
 # long before it was made.
@@ -116,7 +119,6 @@ class Source:
 @dataclass(frozen=True)
 class Host:
     name: str
-    role: Literal["primary", "replica"]
     db_path: Path
     incremental_interval_s: float
     # A label kept in the database (`sync_meta`); "" for none.
@@ -246,7 +248,7 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
                 f"source {source.name!r} is in [sync] exclude too: "
                 "an excluded data source is not synced",
             )
-    return Settings(
+    loaded = Settings(
         sync=sync,
         host=_host(raw.get("hosts", {}), host, where, path),
         sources=sources,
@@ -254,6 +256,11 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
         export_contract=_export(raw.get("export", {}), where),
         bodies=_bodies(raw.get("bodies", {}), where),
     )
+    # Once the file is known to be good: a refusal is one line.
+    unused = _held(raw, _UNUSED)
+    if unused:
+        log.warning("%s: delete what does nothing any more: %s", where, "; ".join(unused))
+    return loaded
 
 
 def load_export_contract(path: Path) -> Mapping[str, Shape]:
@@ -341,6 +348,11 @@ _REMOVED = {
     ("sources", "writeback"): "the sync fills no dates: let a script of yours call "
                               "update_page under a profile, or an automation of the "
                               "database in Notion do it",
+}
+# What is still taken and does nothing, as `_REMOVED` has its keys: the log says so once
+# a start. For a key every trove.toml has: a refusal would stop them all.
+_UNUSED = {
+    ("hosts", "role"): "every host works alike; 1.0 will refuse the key",
 }
 # sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
 _SOCKET_PATH_MAX = 103
@@ -642,19 +654,17 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
             where, f"no host {name!r} in [hosts]; available: {', '.join(sorted(table))}"
         )
     label = f"[hosts.{name}]"
-    entry = as_table(table[name], label, where)
+    entry = {key: value for key, value in as_table(table[name], label, where).items()
+             if ("hosts", key) not in _UNUSED}
     reject_unknown(
         entry,
-        {"role", "db_path", "incremental_interval_s", "integration", "token_env", "export_dir"},
+        {"db_path", "incremental_interval_s", "integration", "token_env", "export_dir"},
         label,
         where,
     )
-    for key in ("role", "db_path", "incremental_interval_s"):
+    for key in ("db_path", "incremental_interval_s"):
         if key not in entry:
             raise ConfigInvalid(where, f"{label} has no {key}")
-    role = text_value(entry, "role", label, where)
-    if role not in ("primary", "replica"):
-        raise ConfigInvalid(where, f"{label} role must be 'primary' or 'replica'")
     db_path = text_value(entry, "db_path", label, where)
     token_env = text_value({"token_env": entry.get("token_env", "TROVE_NOTION_TOKEN")}, "token_env", label, where)
     if not _TOKEN_ENV.fullmatch(token_env):
@@ -669,7 +679,6 @@ def _host(hosts: Any, wanted: str | None, where: str, config: Path) -> Host:
     export_dir = text_value(entry, "export_dir", label, where, optional=True)
     return Host(
         name=name,
-        role=role,
         db_path=(
             expanded(env_db, "TROVE_DB") if (env_db := os.environ.get("TROVE_DB"))
             else _file_path(db_path, config)
@@ -705,26 +714,31 @@ def _is_count(value: Any) -> TypeGuard[int]:
 
 
 def _refuse_removed(raw: dict[str, Any], where: str) -> None:
-    """Refuse the keys of `_REMOVED`, all the file has at once, each with every place it
-    stands in and what to do instead: the file is edited one time. So every host is
-    looked at, not the chosen one alone.
+    """Refuse the keys of `_REMOVED`, all the file has at once: it is edited one time.
 
     Read from the raw tables, before any is checked."""
+    held = _held(raw, _REMOVED)
+    if held:
+        raise ConfigInvalid(where, f"delete what this version no longer takes: {'; '.join(held)}")
+
+
+def _held(raw: dict[str, Any], keys: Mapping[tuple[str, str], str]) -> list[str]:
+    """Those of `keys` (as `_REMOVED` has them) the file has, each with every place it
+    stands in and what is said of it. Every host is looked at, not the chosen one alone."""
     held = []
-    for (table, key), instead in _REMOVED.items():
+    for (table, key), said in keys.items():
         places = [
             _place(table, label, key, entry[key])
             for label, entry in _entries(raw, table) if key in entry
         ]
         if places:
-            held.append(f"{', '.join(places)} ({instead})")
-    if held:
-        raise ConfigInvalid(where, f"delete what this version no longer takes: {'; '.join(held)}")
+            held.append(f"{', '.join(places)} ({said})")
+    return held
 
 
 def _entries(raw: dict[str, Any], table: str) -> list[tuple[str, dict[str, Any]]]:
-    """The tables `table` of `_REMOVED` stands for, each with its label. One of another
-    shape is passed over: the check of its own table refuses it."""
+    """The tables that `table` of a key of `_REMOVED` stands for, each with its label.
+    One of another shape is passed over: the check of its own table refuses it."""
     if not table:
         return [("", raw)]
     value = raw.get(table)

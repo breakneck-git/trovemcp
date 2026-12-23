@@ -67,7 +67,7 @@ def make_page(n: int, title: str = "Loan", edited: str = "2026-10-16T10:00:00.00
 
 
 SOURCE = Source(name="loans", data_source_id=DS)
-SETTINGS = host_settings(SOURCE, role="primary")
+SETTINGS = host_settings(SOURCE)
 
 
 @pytest.fixture

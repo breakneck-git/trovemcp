@@ -13,7 +13,7 @@ import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from trove import db
 from trove.settings import Host, Settings, Source, SyncSettings
@@ -97,16 +97,14 @@ def sources() -> tuple[Source, ...]:
 
 
 def host_settings(
-    *sources: Source, sync: SyncSettings | None = None, role: Literal["primary", "replica"] = "replica",
-    path: Path = Path("unused.db"), interval: float = 30, integration: str = "Trove test",
-    **rest: Any,
+    *sources: Source, sync: SyncSettings | None = None, path: Path = Path("unused.db"),
+    interval: float = 30, integration: str = "Trove test", **rest: Any,
 ) -> Settings:
     """Settings of host `example-host` over `sources`; `rest` is `Settings`' other fields."""
     return Settings(
         sync=sync or SyncSettings(),
         host=Host(
             name="example-host",
-            role=role,
             db_path=path,
             incremental_interval_s=interval,
             integration=integration,
@@ -131,7 +129,6 @@ def settings_toml(path: Path, srcs: Iterable[Source] | None = None) -> str:
     q = json.dumps
     lines = [
         "[hosts.example-host]",
-        'role = "replica"',
         f"db_path = {q(str(path))}",
         "incremental_interval_s = 30",
         'integration = "test-sync"',

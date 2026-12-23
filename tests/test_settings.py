@@ -20,13 +20,11 @@ EXAMPLE_TOML = Path(__file__).resolve().parent.parent / "trove.example.toml"
 
 HOSTS = """
 [hosts.example-replica]
-role = "replica"
 db_path = "/tmp/trove-test-example-replica.db"
 incremental_interval_s = 30
 integration = "test-sync-example-replica"
 
 [hosts.example-host]
-role = "primary"
 db_path = "/tmp/trove-test-example-host.db"
 incremental_interval_s = 120
 integration = "test-sync"
@@ -93,7 +91,6 @@ def test_host_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TROVE_HOST", "example-host")
     loaded = settings.load_settings(path)
     assert loaded.host.name == "example-host"
-    assert loaded.host.role == "primary"
     assert loaded.host.incremental_interval_s == 120
     assert loaded.host.integration == "test-sync"
     assert loaded.host.token_env == "TEST_NOTION_TOKEN"
@@ -104,7 +101,6 @@ def test_host_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_host_argument_wins_and_token_env_defaults(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
     loaded = settings.load_settings(path, host="example-replica")
-    assert loaded.host.role == "replica"
     assert loaded.host.token_env == "TROVE_NOTION_TOKEN"
 
 
@@ -473,7 +469,6 @@ def test_token_missing_names_variable_not_value(
 
 REL_HOST = """
 [hosts.example-host]
-role = "primary"
 db_path = "data/trove.db"
 export_dir = "out"
 incremental_interval_s = 30
@@ -531,7 +526,7 @@ def test_a_db_path_from_the_environment_is_taken_as_given_with_the_tilde_expande
 def test_example_toml_hosts_parse() -> None:
     """The shipped example names one host, and only that one."""
     laptop = settings.load_settings(EXAMPLE_TOML, host="laptop")
-    assert (laptop.host.role, laptop.host.incremental_interval_s) == ("primary", 30)
+    assert laptop.host.incremental_interval_s == 30
     assert laptop.host.integration == ""
     # The example keeps the product's defaults: it lists no key it does not change.
     assert laptop.sync == settings.SyncSettings()
@@ -671,9 +666,40 @@ def test_duplicate_source_name_is_rejected(tmp_path: Path) -> None:
     assert "loans" in message
 
 
-def test_unknown_role_is_rejected(tmp_path: Path) -> None:
-    message = load_error(write(tmp_path, HOSTS.replace('"replica"', '"leader"'), SOURCES))
-    assert "role" in message and "example-replica" in message
+@pytest.mark.parametrize("value", ['"primary"', '"leader"', "3"])
+def test_a_role_is_taken_and_changes_nothing_but_one_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    """Every trove.toml of 0.3 has the key: a refusal would stop them all."""
+    path = write(tmp_path, HOSTS, SOURCES)
+    without = settings.load_settings(path, "example-host")
+    assert caplog.records == []
+
+    path = write(tmp_path, HOSTS.replace("db_path", f"role = {value}\ndb_path"), SOURCES)
+    assert settings.load_settings(path, "example-host") == without
+
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    said = record.getMessage()
+    assert "[hosts.example-replica] role, [hosts.example-host] role" in said
+    assert str(path) in said and "1.0" in said
+
+
+def test_a_config_refused_says_nothing_of_a_role(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    text = HOSTS.replace("db_path", 'role = "primary"\ndb_path')
+
+    assert "rps" in load_error(write(tmp_path, "[sync]\nrps = 0", text))
+    assert caplog.records == []
+
+
+def test_an_unknown_key_of_a_host_is_not_answered_with_a_key_that_does_nothing(
+    tmp_path: Path
+) -> None:
+    message = load_error(write(tmp_path, HOSTS.replace("token_env", "tokenenv"), SOURCES),
+                         "example-host")
+    assert "tokenenv" in message and "role" not in message
 
 
 def test_sync_value_of_the_wrong_type_is_rejected(tmp_path: Path) -> None:
@@ -683,7 +709,7 @@ def test_sync_value_of_the_wrong_type_is_rejected(tmp_path: Path) -> None:
     assert "timezone" in load_error(path)
 
 
-@pytest.mark.parametrize("key", ["role", "db_path", "incremental_interval_s"])
+@pytest.mark.parametrize("key", ["db_path", "incremental_interval_s"])
 def test_host_keys_are_required(tmp_path: Path, key: str) -> None:
     lines = [ln for ln in HOSTS.splitlines() if not ln.startswith(key)]
     message = load_error(write(tmp_path, "\n".join(lines), SOURCES))
@@ -1121,8 +1147,7 @@ def test_removed_keys_of_every_level_are_refused_at_once_each_with_its_place(
     path = write(
         tmp_path,
         "[gauge]\nlimit = 1\n[sync]\nold_pace = 5\nrps = 1.0",
-        HOSTS.replace('role = "replica"', 'role = "replica"\nold_label = "a"')
-             .replace('role = "primary"', 'role = "primary"\nold_label = "b"'),
+        HOSTS.replace("db_path", 'old_label = "a"\ndb_path'),
         SOURCES.replace('name = "loans"', 'name = "loans"\nold_flag = true'),
         '[sources.old_table]\nfield = "p_x"',
         '[[sources]]\nname = "pages"\nold_flag = false',

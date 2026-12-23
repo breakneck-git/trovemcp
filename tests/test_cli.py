@@ -102,7 +102,6 @@ def test_a_config_folder_closed_to_the_account_ends_the_command_with_2(
 
 
 HOST = """[hosts.here]
-role = "primary"
 db_path = "t.db"
 incremental_interval_s = 60
 """

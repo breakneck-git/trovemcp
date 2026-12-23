@@ -1652,7 +1652,6 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         "db_read_schema": str(db.reader_needs(db.SCHEMA_VERSION)),
         "sync_version": "abc1234",
         "host": "example-host",
-        "role": "replica",
         "process_started_at": db.stamp(T0),
         "people.kept_by": db.stamp(T0),
         "process_stopped_at": "",
@@ -1664,11 +1663,11 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         assert TOKEN not in value
 
 
-def test_what_0_3_2_left_of_the_removed_dates_is_in_no_ones_way(
+def test_what_0_3_2_left_of_the_removed_dates_and_role_is_in_no_ones_way(
     conn, fake, tmp_path: Path
 ) -> None:
     """The marks stay as they were, for a way back to 0.3.2, and `status` shows them."""
-    left = {"writeback.last_page": f"{DS_A} a page"}
+    left = {"role": "primary", "writeback.last_page": f"{DS_A} a page"}
     for key, value in left.items():
         conn.execute("INSERT INTO sync_meta(key, value, updated_at) VALUES (?, ?, ?)",
                      (key, value, db.stamp(T0)))
@@ -1780,7 +1779,6 @@ CONFIG = f"""
 [sync]
 
 [hosts.example-host]
-role = "replica"
 db_path = "unused.db"
 incremental_interval_s = 1
 integration = "Trove test"

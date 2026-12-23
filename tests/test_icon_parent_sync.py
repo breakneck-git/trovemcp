@@ -152,7 +152,7 @@ def test_a_pass_fills_a_row_read_before_the_columns_and_then_leaves_it(
     listed: FakeNotion, conn: sqlite3.Connection
 ) -> None:
     source = Source(name="loans", data_source_id=DS)
-    on = host_settings(source, role="primary")
+    on = host_settings(source)
     listed.put_page(DS, listed_page(1, HOSTED))
     client = client_for(listed)
     passes.full_pass(conn, client, on, source, T0)
@@ -171,7 +171,7 @@ def test_a_new_signed_link_of_the_same_icon_writes_nothing(
     listed: FakeNotion, conn: sqlite3.Connection
 ) -> None:
     source = Source(name="loans", data_source_id=DS)
-    on = host_settings(source, role="primary")
+    on = host_settings(source)
     listed.put_page(DS, listed_page(1, HOSTED))
     client = client_for(listed)
     passes.full_pass(conn, client, on, source, T0)

@@ -41,7 +41,6 @@ SETTINGS = host_settings(
     ENTRIES,
     LOANS,
     sync=SyncSettings(timezone="+02:00"),
-    role="primary",
 )
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}
@@ -369,7 +368,6 @@ def test_window_cuts_with_either_spelling_of_its_field(tmp_path: Path, spelling:
 timezone = "+02:00"
 
 [hosts.test]
-role = "primary"
 db_path = "{tmp_path / 'unused.db'}"
 incremental_interval_s = 30
 integration = "Trove test"

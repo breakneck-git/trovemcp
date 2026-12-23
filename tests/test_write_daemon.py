@@ -852,7 +852,6 @@ def _config(root: Path) -> str:
 [sync]
 
 [hosts.example-host]
-role = "replica"
 db_path = "unused.db"
 incremental_interval_s = 1
 integration = "Trove test"

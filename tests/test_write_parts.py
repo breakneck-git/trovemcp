@@ -41,7 +41,6 @@ TOKEN = "synthetic-token-0000"
 
 BASE = f"""
 [hosts.example-host]
-role = "replica"
 db_path = "unused.db"
 incremental_interval_s = 30
 integration = "Trove test"
@@ -301,10 +300,10 @@ def test_a_statement_of_another_thread_waits_for_the_open_transaction(tmp_path: 
     first = threading.Thread(target=rolled_back)
     first.start()
     assert inside.wait(10)
-    db.set_meta(conn, "role", "second", db.utc_now())  # autocommit, from this thread
+    db.set_meta(conn, "timezone", "second", db.utc_now())  # autocommit, from this thread
     first.join()
     keys = {row[0] for row in conn.execute("SELECT key FROM sync_meta")}
-    assert "role" in keys and "host" not in keys
+    assert "timezone" in keys and "host" not in keys
     conn.close()
 
 

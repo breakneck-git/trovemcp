@@ -272,7 +272,6 @@ class Runner:
             "db_schema": str(db.SCHEMA_VERSION),
             "sync_version": sync_version(),
             "host": host.name,
-            "role": host.role,
             "integration": host.integration,
             "timezone": self._settings.sync.timezone,
         }

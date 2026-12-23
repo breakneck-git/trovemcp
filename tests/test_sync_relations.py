@@ -88,7 +88,7 @@ def make_page(n: int, extra: dict) -> dict:
 
 
 SOURCE = Source(name="loans", data_source_id=DS)
-SETTINGS = host_settings(SOURCE, role="primary")
+SETTINGS = host_settings(SOURCE)
 
 
 @pytest.fixture

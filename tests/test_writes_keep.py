@@ -41,7 +41,6 @@ def settings_for(path: Path, keep: int | None) -> Settings:
     return host_settings(
         SOURCE,
         sync=SyncSettings(writes_keep_days=keep),
-        role="primary",
         path=path,
     )
 

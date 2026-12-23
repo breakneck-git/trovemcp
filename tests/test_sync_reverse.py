@@ -51,7 +51,6 @@ SETTINGS = host_settings(
     LOANS,
     OTHER,
     sync=SyncSettings(overlap_s=120),
-    role="primary",
 )
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}

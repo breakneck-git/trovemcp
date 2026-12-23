@@ -156,7 +156,7 @@ def test_the_runs_of_a_collection_that_had_the_name_pages_go_with_it(
 def _pages_override(tmp_path: Path, lines: str) -> Path:
     file = tmp_path / "trove.toml"
     file.write_text(
-        '[hosts.example-host]\nrole = "replica"\ndb_path = "/tmp/x.db"\n'
+        '[hosts.example-host]\ndb_path = "/tmp/x.db"\n'
         'incremental_interval_s = 30\nintegration = "test"\n\n'
         f'[[sources]]\nname = "pages"\n{lines}'
     )

@@ -385,7 +385,6 @@ def test_reads_through_the_socket_are_not_checked(
 
 HOST = """
 [hosts.example-host]
-role = "primary"
 db_path = "t.db"
 incremental_interval_s = 30
 integration = "test-sync"

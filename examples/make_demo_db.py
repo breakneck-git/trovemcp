@@ -308,8 +308,7 @@ def build(path: Path = DEFAULT_PATH, config: Path = HERE / "demo.toml") -> None:
             write.record_source_http(conn, source.name, None)
             write.record_success(conn, source.name, now)
             write.record_full(conn, source.name, now, None)
-        for key, value in (("host", "demo"), ("role", "replica"), ("integration", "demo"),
-                           ("timezone", "+01:00")):
+        for key, value in (("host", "demo"), ("integration", "demo"), ("timezone", "+01:00")):
             db.set_meta(conn, key, value, now)
     finally:
         conn.close()

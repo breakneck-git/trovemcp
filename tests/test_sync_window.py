@@ -32,7 +32,7 @@ WINDOW_UTC = "2026-10-09T22:00:00.000Z"
 EARLIER = "2026-10-10T07:00:00.000Z"
 
 ENTRIES = Source(name="checkins", data_source_id=DS, window_field=START, window_days=7)
-SETTINGS = host_settings(ENTRIES, sync=SyncSettings(timezone="+02:00"), role="primary")
+SETTINGS = host_settings(ENTRIES, sync=SyncSettings(timezone="+02:00"))
 
 
 def page_id(n: int) -> str:

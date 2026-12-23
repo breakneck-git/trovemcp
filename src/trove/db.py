@@ -49,7 +49,6 @@ META_KEYS = frozenset(
         "db_read_schema",
         "sync_version",
         "host",
-        "role",
         "process_started_at",
         # When the process last stopped on being asked to; "" while it runs, and
         # left as it was when it ended any other way.

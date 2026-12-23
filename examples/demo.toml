@@ -15,7 +15,6 @@
 # heartbeat_interval_s = 60
 
 [hosts.demo]
-role = "replica"
 db_path = "demo.db"
 incremental_interval_s = 30
 integration = "demo"
