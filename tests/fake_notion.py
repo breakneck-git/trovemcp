@@ -1342,7 +1342,8 @@ class FakeNotion:
         if database is None:
             raise _Rejected(404, "object_not_found", "no such database")
         if body is None:
-            return database
+            return {**database, **{key: _as_database_read(database[key])
+                                   for key in ("title", "description")}}
         if not isinstance(body, dict):
             raise _invalid("body should be an object")
         known = {"title", "description", "icon", "cover", "is_inline", "is_locked", "in_trash",
@@ -1690,6 +1691,7 @@ _DEFAULT_ANNOTATIONS = {
 # is the bot's, a page put by a test is a person's unless it says otherwise.
 BOT_ID = "00000000-0000-4000-8000-0000000000b0"
 PERSON_ID = "00000000-0000-4000-8000-0000000000b1"
+PERSON_NAME = "Example Person"
 
 
 def database_of(ds_id: str) -> str:
@@ -1895,11 +1897,26 @@ def _only_named(item: Any, where: str) -> None:
 
 def _title_text(value: Any, name: str) -> list[dict]:
     """The title or the description of a database or a data source as sent in a write,
-    as a read gives it back."""
+    as the answer to that write gives it back: a person mentioned by name."""
+    out = []
     for n, part in enumerate(value):
         _only_named(part, f"{name}[{n}]")
-    return [{**part, "plain_text": (part.get("text") or {}).get("content", "")}
-            for part in value]
+        part = {**part, "plain_text": (part.get("text") or {}).get("content", "")}
+        if user := (part.get("mention") or {}).get("user"):
+            part["mention"] = {"type": "user", "user": {
+                **user, "name": PERSON_NAME, "type": "person"}}
+            part["plain_text"] = f"@{PERSON_NAME}"
+        out.append(part)
+    return out
+
+
+def _as_database_read(rich: list[dict]) -> list[dict]:
+    """The title or the description of a database as a GET of it gives it: a person
+    mentioned has no name there, unlike in the answer to a PATCH (seen live)."""
+    return [{**part, "mention": {"type": "user", "user": {
+                "object": "user", "id": part["mention"]["user"]["id"]}},
+             "plain_text": "@Anonymous"}
+            if (part.get("mention") or {}).get("user") else part for part in rich]
 
 
 def _rich_text(value: Any, name: str) -> list[dict]:

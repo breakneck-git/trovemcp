@@ -981,12 +981,24 @@ def _unchanged(what: str, expect: Mapping[str, Any] | None,
 def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,
                     held: Mapping[str, Any]) -> None:
     """`_unchanged` of a database or a data source read as `held`: its fields
-    compare as an answer shows them, an icon by what tells it from another."""
+    compare as an answer shows them, an icon by what tells it from another, a text by
+    its words and what it mentions: the answer to a write names a person, a read of a
+    database may not."""
     def same(key: str, value: Any) -> bool:
+        if key in ("title", "description"):
+            return same_text(_unmarked(value), _unmarked(held.get(key)))
         now, left = _database_flat(key, held.get(key)), _database_flat(key, value)
         return now == left or (key == "icon" and _icon_told(now) == _icon_told(left))
 
     _unchanged(what, expect, same)
+
+
+def _unmarked(rich: Any) -> list[dict[str, Any]]:
+    """A rich text without its marks and links."""
+    return [{**{k: v for k, v in part.items() if k != "annotations"},
+             **({"text": {"content": (part.get("text") or {}).get("content") or ""}}
+                if part.get("type", "text") == "text" else {})}
+            for part in rich or []]
 
 
 def _icon_told(icon: Any) -> Any:

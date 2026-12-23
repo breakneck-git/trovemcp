@@ -234,8 +234,7 @@ def _mentioning(value: Any) -> list[dict]:
 def test_a_revert_of_a_title_and_a_description_names_a_person_by_id_alone(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    (daemon.root / "profiles.toml").write_text(
-        '[profiles.owner]\nwrite = ["*"]\ndelete = ["*"]\nadmin = ["*"]\n')
+    _owned(daemon)
     fake.database(database_of(DS_MAIN)).update(
         title=[*text("Example "), mention()], description=[mention()])
     for request, keys in (
@@ -259,6 +258,56 @@ def test_a_revert_of_a_title_and_a_description_names_a_person_by_id_alone(
         assert shown["notion_request"]["body"] == body
 
 
+@pytest.mark.parametrize("key", ["title", "description"])
+def test_a_revert_of_a_revert_takes_a_person_named_otherwise_for_the_same(
+    daemon: Daemon, fake: FakeNotion, key: str
+) -> None:
+    """Notion names a person in the answer to a write of a database, and calls them
+    "@Anonymous" in a read of it: no edit made since. A text edited since is one, and
+    so is another person in the same place."""
+    _owned(daemon)
+    held = fake.database(database_of(DS_MAIN))
+    held[key] = [*text("Ask "), mention()]
+    done = daemon.call(op="update_database", profile="owner", collection="example_db",
+                       **{key: "Plain"})
+    for _ in range(3):
+        assert done["ok"] is True, done
+        done = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert done["ok"] is True, done
+    assert [i["mention"]["user"]["id"] for i in _mentioning(held[key])] == [PERSON_ID]
+
+    now = held[key]
+    for edited in ([*text("Tell "), now[1]], [now[0], mention({**PERSON, "id": BOT_ID})]):
+        held[key] = edited
+        back = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+        assert back["code"] == "version_conflict" and key in back["error"], back
+        assert held[key] == edited
+
+
+def test_a_revert_of_a_revert_of_the_title_of_a_data_source_goes_by_the_person(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _owned(daemon)
+    done = daemon.call(op="update_schema", profile="owner", collection="example_db",
+                       expected_schema_hash=_schema_hash(daemon),
+                       changes=[{"op": "set_title", "title": "Renamed"}])
+    assert done["ok"] is True, done
+    back = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert back["ok"] is True, back
+    held = fake.source(DS_MAIN)
+    (item,) = _mentioning(held["title"])
+    item["mention"]["user"], item["plain_text"] = SENT, "@Anonymous"
+
+    again = daemon.call(op="revert", profile="owner", write_id=back["write_id"])
+
+    assert again["ok"] is True, again
+
+
+def _owned(d: Daemon) -> None:
+    (d.root / "profiles.toml").write_text(
+        '[profiles.owner]\nwrite = ["*"]\ndelete = ["*"]\nadmin = ["*"]\n')
+
+
 def test_a_lost_answer_is_told_apart_by_the_text_without_the_address(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -274,8 +323,7 @@ def test_a_lost_answer_is_told_apart_by_the_text_without_the_address(
 def test_writes_of_a_database_and_of_a_view_keep_no_address(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    (daemon.root / "profiles.toml").write_text(
-        '[profiles.owner]\nwrite = ["*"]\ndelete = ["*"]\nadmin = ["*"]\n')
+    _owned(daemon)
     fake.database(database_of(DS_MAIN)).update(
         title=[*text("Example "), mention()], description=[mention()], created_by=PERSON)
     made = daemon.call(op="create_view", profile="owner", collection="example_db",
@@ -296,7 +344,8 @@ def test_writes_of_a_database_and_of_a_view_keep_no_address(
         assert answers[-1]["ok"] is True, answers[-1]
 
     rows = daemon.writes()
-    assert json.loads(rows[1]["before_json"])["description"] == [mention(KEPT)]
+    assert json.loads(rows[1]["before_json"])["description"] == [
+        {**mention(SENT), "plain_text": "@Anonymous"}]
     assert json.loads(rows[-1]["before_json"])["created_by"] == KEPT
     holds_no_mail(answers)
     holds_no_mail(dump(daemon.conn))

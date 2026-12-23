@@ -232,6 +232,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had given of them, such as the name and the avatar, and Notion, which takes neither,
   refused the write as `validation_error`; its words, in the answer, could quote the email
   address.
+- The `revert` of a `revert` of `update_database` goes through where the title or the
+  description it put back mentions a person. Before, it was refused `version_conflict`
+  with no edit made since: Notion names the person in the answer to a write and calls them
+  `@Anonymous` in a read of the database. A mention is compared by whom or what it names.
 - A `trove-sync` refused its `[write] socket`, as beside an older one still at work, has
   changed nothing in the database by then. And what an older one writes while the new one
   cleans the rows of the versions before is kept: before, a row written at that moment
