@@ -91,6 +91,7 @@ from trove.sync.body_write import (
     pruned,
     read_before,
     sized,
+    warned,
     within_one_call,
 )
 from trove.sync.write_journal import (
@@ -318,14 +319,15 @@ def _unreplace_open(
                            [b["id"] for b in live[found:]], expected, writer, admit=admit,
                            dry_run=dry_run, arrived=arrived, waited=waited, written=0)
     with kept_before(began):
-        blocks, _position, expected = asked_of(request, replace=True, parse=body.parse)
+        made, _position, expected = asked_of(request, replace=True, parse=body.parsed)
+    blocks = made.blocks
     with or_else(by_hand(began)):
         writer.of = sized(blocks, "a revert", "the body before")
     # The markdown of this body is what a revert of this one writes back.
     carries_all(body.render(live), ("replace_body", "append_body"))
-    return _copy_then_trash(conn, client, journal, page_id, live, blocks, expected, writer,
-                            admit=admit, dry_run=dry_run, arrived=arrived, waited=waited,
-                            began=began)
+    return warned(_copy_then_trash(
+        conn, client, journal, page_id, live, blocks, expected, writer, admit=admit,
+        dry_run=dry_run, arrived=arrived, waited=waited, began=began), made.changed)
 
 
 def _row_out(live: list[dict[str, Any]], markdown: str, version: str,

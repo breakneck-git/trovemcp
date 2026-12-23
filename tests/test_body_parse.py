@@ -15,7 +15,16 @@ from typing import Any
 import pytest
 from test_body import block, other, text
 
-from trove.body import DEPTH_MAX, READER_DEPTH, next_request, parse, render, size
+from trove.body import (
+    DEPTH_MAX,
+    LANGUAGES,
+    READER_DEPTH,
+    next_request,
+    parse,
+    parsed,
+    render,
+    size,
+)
 from trove.write_base import (
     Refused,
 )
@@ -180,9 +189,42 @@ def test_a_space_at_the_edge_of_a_mark_s_stretch_leaves_it(runs: tuple) -> None:
         [], ["a"])
 
 
-def test_a_language_notion_lacks_is_plain_text() -> None:
-    (code,) = parse("```brainfudge\n+\n```\n")
+def test_a_language_notion_lacks_is_plain_text_and_said() -> None:
+    made = parsed("ok\n\n- a\n\n  ```Brainfudge x\n  +\n  ```\n")
+    code = made.blocks[1]["children"][0]
     assert code["code"]["language"] == "plain text"
+    assert made.languages == (
+        "body line 5: code in 'Brainfudge' is written as plain text: Notion has no such language",)
+
+
+def test_every_language_of_notion_comes_back_with_no_word() -> None:
+    assert len(LANGUAGES) == 90
+    for language in sorted(LANGUAGES):
+        blocks = [block("code", "x = 1", caption=[], language=language)]
+        assert _back(blocks) == (True, True), language
+        made = parsed(render(blocks).markdown)
+        assert made.blocks[0]["code"]["language"] == language
+        assert made.languages == (), language
+
+
+def test_code_in_a_language_notion_does_not_take_is_not_lossless() -> None:
+    assert _back([block("code", "x", caption=[], language="brainfudge")]) == (False, False)
+
+
+@pytest.mark.parametrize(("markdown", "starts"), [
+    ("1. a\n2. b\n", ()),
+    ("- a\n", ()),
+    ("3. a\n4. b\n", ((1, 3),)),
+    ("ok\n\n0) a\n\n- b\n\n  7. c\n", ((3, 0), (7, 7))),
+])
+def test_a_list_that_starts_elsewhere_is_written_from_1_and_said(
+    markdown: str, starts: tuple[tuple[int, int], ...]
+) -> None:
+    made = parsed(markdown)
+    assert made.starts == tuple(
+        f"body line {line}: the list starts at 1, not at {n}: Notion's API takes no start "
+        "of a list" for line, n in starts)
+    assert "list_start_index" not in str(made.blocks) and "list_format" not in str(made.blocks)
 
 
 def test_long_text_is_cut_into_objects_of_two_thousand() -> None:
@@ -200,7 +242,8 @@ def test_random_text_rendered_lossless_always_comes_back() -> None:
     lossless = 0
     for _ in range(3000):
         runs = [
-            text("".join(rng.choice(alphabet) for _ in range(rng.randint(1, 5))),
+            text("".join(rng.choice(alphabet) for _ in range(rng.randint(1, 5)))
+                 + rng.choice([*[""] * 5, "]:", "]:b", "]: b"]),
                  href=rng.choice([*[None] * 8, "https://example.com/p",
                                   "https://example.com/a b(c)", "/" + PAGE_HEX, "/abc", "relative/p", "file:///a",
                                   "JavaScript:a(1)", "data:text/html,x"]),
@@ -234,7 +277,8 @@ def test_random_trees_rendered_lossless_always_come_back() -> None:
             elif kind == "code":
                 content = "".join(rng.choice(code_signs) for _ in range(rng.randint(0, 8)))
                 out.append(block("code", content, caption=[],
-                                 language=rng.choice(["python", "plain text", "visual basic"])))
+                                 language=rng.choice(["python", "plain text", "visual basic",
+                                                      "ascii art", "brainfudge"])))
             else:
                 fields: dict[str, Any] = (
                     {"is_toggleable": False} if kind.startswith("heading")
@@ -419,6 +463,11 @@ def test_the_language_of_code_is_its_info_or_the_first_word(info: str, language:
 @pytest.mark.parametrize(("markdown", "line", "label"), [
     ("[1]: https://example.com\n\ntext\n", 1, "1"),
     ('text\n\n[ref]: /url "t"\n', 3, "ref"),
+    ("- a\n\n  > [in]: /url\n", 3, "in"),
+    ("[`a]: /url\n", 1, "`a"),
+    ("a\u2028b\r\n\r\n[a]: /url\r\n", 3, "a"),
+    ("[a]: /url\n===\n", 1, "a"),
+    ("[a]:\n[b](https://example.com)\n", 1, "a"),
 ])
 def test_a_link_reference_definition_is_refused_not_lost(
     markdown: str, line: int, label: str
@@ -427,6 +476,15 @@ def test_a_link_reference_definition_is_refused_not_lost(
         parse(markdown)
     assert refused.value.code == "invalid_value"
     assert f"body line {line}: a link reference definition [{label}]:" in refused.value.message
+
+
+@pytest.mark.parametrize("before", ["", "- ", "> ", "above\n\n"])
+def test_a_link_a_definition_could_be_read_in_is_a_link(before: str) -> None:
+    """The colon and the bracket stand in a code span of the link's text."""
+    (*_, last) = parse(before + "[`a]:b`](https://example.com/p)\n")
+    (run,) = last[last["type"]]["rich_text"]
+    assert run["text"] == {"content": "a]:b", "link": {"url": "https://example.com/p"}}
+    assert run["annotations"]["code"] is True
 
 
 @pytest.mark.parametrize(("markdown", "says"), [

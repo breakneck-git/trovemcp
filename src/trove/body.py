@@ -18,7 +18,8 @@ children attached under its own key `children`, and answers three things:
   `<!-- notion:<type> <id> -->`;
 - `lossless` — false when the markdown does not carry all the body: a block
   rendered only to be read, a placeholder, a colour, underline, a mention or
-  an equation, a caption of code, marks inside code, a heading of more than
+  an equation, a caption of code, code in a language not in `LANGUAGES`, marks
+  inside code, a heading of more than
   one line, an emphasis delimiter that does not flank where it stands, even with
   the letter beside it written as a character reference (`a**(b)**` does not,
   `&#x61;**(b)**` does; a close against an open of the same sign does not), a
@@ -457,6 +458,8 @@ class _Out:
         longest = max((len(m) for m in _BACKTICKS.findall(content)), default=0)
         fence = "`" * max(3, longest + 1)
         language = payload.get("language") or PLAIN_CODE
+        if language not in LANGUAGES:
+            self.lossless = False  # `parsed` writes it as plain text
         info = "" if language == PLAIN_CODE else language
         return [fence + info, *content.split("\n"), fence]
 
@@ -804,22 +807,25 @@ def _url(href: str) -> str:
 
 # -- markdown read back: the blocks to write (append_body, create_page) ----------
 
-# The languages Notion takes for code (the block reference); another is
-# written as plain text.
+# The languages Notion takes for code in a request (`languageRequest` of its API
+# reference); another is written as plain text, and said (`Parsed.languages`).
 LANGUAGES = frozenset({
-    "abap", "arduino", "bash", "basic", "c", "clojure", "coffeescript", "c++", "c#", "css",
-    "dart", "diff", "docker", "elixir", "elm", "erlang", "flow", "fortran", "f#", "gherkin",
-    "glsl", "go", "graphql", "groovy", "haskell", "html", "java", "javascript", "json",
-    "julia", "kotlin", "latex", "less", "lisp", "livescript", "lua", "makefile", "markdown",
-    "markup", "matlab", "mermaid", "nix", "objective-c", "ocaml", "pascal", "perl", "php",
-    "plain text", "powershell", "prolog", "protobuf", "python", "r", "reason", "ruby", "rust",
-    "sass", "scala", "scheme", "scss", "shell", "sql", "swift", "typescript", "vb.net",
-    "verilog", "vhdl", "visual basic", "webassembly", "xml", "yaml", "java/c/c++/c#",
+    "abap", "abc", "agda", "arduino", "ascii art", "assembly", "bash", "basic", "bnf", "c",
+    "clojure", "coffeescript", "coq", "c++", "c#", "css", "dart", "dhall", "diff", "docker",
+    "ebnf", "elixir", "elm", "erlang", "flow", "fortran", "f#", "gherkin", "glsl", "go",
+    "graphql", "groovy", "haskell", "hcl", "html", "idris", "java", "javascript", "json",
+    "julia", "kotlin", "latex", "less", "lisp", "livescript", "llvm ir", "lua", "makefile",
+    "markdown", "markup", "mathematica", "matlab", "mermaid", "nix", "notion formula",
+    "objective-c", "ocaml", "pascal", "perl", "php", "plain text", "powershell", "prolog",
+    "protobuf", "purescript", "python", "r", "racket", "reason", "ruby", "rust", "sass",
+    "scala", "scheme", "scss", "shell", "smalltalk", "solidity", "sql", "swift", "toml",
+    "typescript", "vb.net", "verilog", "vhdl", "visual basic", "webassembly", "xml", "yaml",
+    "java/c/c++/c#",
 })
 # What CommonMark reads beside the subset and the converter cannot write.
 _TASK = re.compile(r"^\[([ xX])\](?:[ \t]+|$)")
 _INLINE_MARKS = {"strong": "bold", "em": "italic", "s": "strikethrough"}
-_DEFINITION = re.compile(r"^ {0,3}\[((?:[^\]\\]|\\.)+)\]:")
+_DEFINITION = re.compile(r"\[((?:[^\]\\]|\\.)+)\]:")
 # A link Notion takes: a whole URL, its scheme first, or a page of Notion's own
 # from its root, `/<32 hex>`, and a block of it, `/<32 hex>#<32 hex>`, kept as
 # they are. Notion answers 400 to a uuid with hyphens, a query, any other
@@ -832,14 +838,37 @@ _LINK = re.compile(
     r"(?:[A-Za-z][A-Za-z0-9+.-]*:|/[0-9a-f]{32}(?:#[0-9a-f]{32})?\Z)")
 
 
-def parse(markdown: str) -> list[dict[str, Any]]:
+class Parsed(NamedTuple):
+    """The blocks a markdown body makes, and what of it they hold otherwise than it
+    says, each a text naming its line: code in a language Notion does not have,
+    written as plain text; a list that starts elsewhere than 1, written from 1
+    (Notion answers 400 to `list_start_index` and `list_format`, and the whole
+    request with them is lost: neither is ever sent)."""
+
+    blocks: list[dict[str, Any]]
+    languages: tuple[str, ...] = ()
+    starts: tuple[str, ...] = ()
+
+    @property
+    def changed(self) -> tuple[str, ...]:
+        return self.languages + self.starts
+
+
+def parsed(markdown: str) -> Parsed:
     """The blocks a markdown body makes, in the subset `render` writes:
     each a block of the API with its children under its key `children`; text
     cut into objects of 2000 characters. Anything else is `invalid_value`
     naming its line and what it is: a block or a mark out of the subset, a
     placeholder of a block markdown does not carry."""
     tokens = _tokens(markdown, _BODY)
-    return _Parser(tokens, _BODY).blocks(0, len(tokens))[0]
+    parser = _Parser(tokens, _BODY)
+    blocks = parser.blocks(0, len(tokens))[0]
+    return Parsed(blocks, tuple(parser.languages), tuple(parser.starts))
+
+
+def parse(markdown: str) -> list[dict[str, Any]]:
+    """The blocks of `parsed` alone."""
+    return parsed(markdown).blocks
 
 
 def inline(text: str) -> list[dict[str, Any]]:
@@ -923,6 +952,14 @@ def _cells(line: str) -> list[str]:
 
 def _reader() -> Any:
     from markdown_it import MarkdownIt
+    from markdown_it.rules_block import reference
+
+    def definition(state: Any, start: int, end: int, silent: bool) -> bool:
+        # Noted, not taken: its text goes on to be read as a paragraph, and
+        # `_tokens` tells a definition from a link that only looks like one.
+        if reference(state, start, end, True):
+            state.env.setdefault(_DEFINED, []).append(start)
+        return False
 
     # The table rule too, though no table is written: one read_body gives is
     # refused by its line, not taken for a paragraph of its pipes.
@@ -935,14 +972,26 @@ def _reader() -> Any:
     # Past this the reader drops what stands deeper, with no word; a list and its
     # item are two of its levels. `_Parser.block` refuses well before.
     reader.options["maxNesting"] = 2 * READER_DEPTH + 1
+    reader.block.ruler.at("reference", definition)
     return reader
 
 
+# The lines `_reader` saw a link reference definition begin at, in its env.
+_DEFINED = "defined_at"
+
+
 def _tokens(markdown: str, where: _Where) -> list[Any]:
+    """The tokens of the markdown; Refused where it holds a link reference
+    definition. Text that reads as one and, as a paragraph, begins with a link is
+    that link: ``[`a]:b`](url)``, the bracket and the colon in a code span."""
     env: dict[str, Any] = {}
     tokens = _reader().parse(markdown, env)
-    if env.get("references"):
-        raise _definition(markdown, env["references"], where)
+    if defined := env.get(_DEFINED):
+        linked = {tok.map[0] for tok in tokens if tok.type == "inline" and tok.map
+                  and tok.children and tok.children[0].type == "link_open"}
+        for line in defined:
+            if line not in linked:
+                raise _definition(markdown, line, where)
     return tokens
 
 
@@ -950,19 +999,14 @@ def _kind(tok: Any) -> str:
     return "heading" if tok.type == "heading_open" else tok.type.removesuffix("_open")
 
 
-def _definition(markdown: str, references: Mapping[str, Any], where: _Where) -> Refused:
-    """A link reference definition: CommonMark reads it into no token, so it
-    would be lost without a word (`[label]: url`)."""
-    from markdown_it.common.utils import normalizeReference
-
-    for n, line in enumerate(markdown.split("\n"), 1):
-        found = _DEFINITION.match(line)
-        if found and normalizeReference(found[1]) in references:
-            return Refused("invalid_value", f"{where.name} line {n}: a link reference definition "
-                           f"[{found[1]}]: is not in the subset; write the link inline, "
-                           "[text](url)")
-    return Refused("invalid_value", f"{where.name}: a link reference definition is not in the "
-                   "subset; write the link inline, [text](url)")
+def _definition(markdown: str, line: int, where: _Where) -> Refused:
+    """A link reference definition (`[label]: url`) at `line`, from 0: Notion has
+    none, and what it names would be lost."""
+    # Its label may go on over the next line: then it is not named.
+    found = _DEFINITION.search(re.split(r"\r\n?|\n", markdown)[line])
+    label = f" [{found[1]}]:" if found else ""
+    return Refused("invalid_value", f"{where.name} line {line + 1}: a link reference definition"
+                   f"{label} is not in the subset; write the link inline, [text](url)")
 
 
 class _Parser:
@@ -971,10 +1015,15 @@ class _Parser:
         self.where = where
         # The level of the blocks being read, the top one being 1.
         self.depth = 0
+        # What is written otherwise than the markdown says (`Parsed`).
+        self.languages: list[str] = []
+        self.starts: list[str] = []
+
+    def line(self, tok: Any) -> str:
+        return f"{self.where.name} line {tok.map[0] + 1}: " if tok.map else f"{self.where.name}: "
 
     def refused(self, tok: Any, what: str) -> Refused:
-        line = f"{self.where.name} line {tok.map[0] + 1}: " if tok.map else f"{self.where.name}: "
-        return Refused("invalid_value", f"{line}{what}; {self.where.subset}")
+        return Refused("invalid_value", f"{self.line(tok)}{what}; {self.where.subset}")
 
     def blocks(self, i: int, stop: int) -> tuple[list[dict[str, Any]], int]:
         out: list[dict[str, Any]] = []
@@ -998,7 +1047,7 @@ class _Parser:
         tok = self.t[i]
         kind = tok.type
         if self.depth > DEPTH_MAX:
-            raise Refused("invalid_value", f"{self.where.name} line {tok.map[0] + 1}: blocks "
+            raise Refused("invalid_value", f"{self.line(tok)}blocks "
                           f"nested deeper than {DEPTH_MAX} levels, more than Notion holds; raise "
                           "what stands there, or put it on a page of its own")
         if kind == "paragraph_open":
@@ -1012,7 +1061,7 @@ class _Parser:
         if kind == "hr":
             return [{"object": "block", "type": "divider", "divider": {}}], i + 1
         if kind in ("fence", "code_block"):
-            return [_code(tok)], i + 1
+            return [self.code(tok)], i + 1
         if kind == "html_block":
             if tok.content.strip() == EMPTY_PARAGRAPH:
                 return [_block("paragraph", [])], i + 1
@@ -1024,6 +1073,10 @@ class _Parser:
             return [self.holder("quote", i + 1, end - 1)], end
         if kind in ("bullet_list_open", "ordered_list_open"):
             end = self.close(i)
+            start = tok.attrGet("start")  # None: the list is not numbered, or starts at 1
+            if start is not None:
+                self.starts.append(f"{self.line(tok)}the list starts at 1, not at {start}: "
+                                   "Notion's API takes no start of a list")
             items: list[dict[str, Any]] = []
             j = i + 1
             while j < end - 1:
@@ -1053,6 +1106,21 @@ class _Parser:
         if children:
             block["children"] = children
         return block
+
+    def code(self, tok: Any) -> dict[str, Any]:
+        # The info string whole when Notion knows it ("visual basic"), else its
+        # first word, as CommonMark reads the language ("python extra").
+        info = tok.info.strip() if tok.type == "fence" else ""
+        named = info if info.lower() in LANGUAGES else (info.split() or [""])[0]
+        language = named.lower() or PLAIN_CODE
+        if language not in LANGUAGES:
+            self.languages.append(f"{self.line(tok)}code in {named[:40]!r} is written as "
+                                  f"{PLAIN_CODE}: Notion has no such language")
+            language = PLAIN_CODE
+        content = tok.content.removesuffix("\n")
+        return {"object": "block", "type": "code", "code": {
+            "rich_text": rich_text("code", content), "caption": [], "language": language,
+        }}
 
     def inline(self, tok: Any) -> list[Span]:
         spans: list[Span] = []
@@ -1113,18 +1181,6 @@ def _without_task(tok: Any) -> Any:
 def _block(kind: str, spans: Sequence[Span], **fields: Any) -> dict[str, Any]:
     return {"object": "block", "type": kind,
             kind: {"rich_text": rich_text(kind, spans), **fields}}
-
-
-def _code(tok: Any) -> dict[str, Any]:
-    # The info string whole when Notion knows it ("visual basic"), else its
-    # first word, as CommonMark reads the language ("python extra").
-    info = tok.info.strip().lower() if tok.type == "fence" else ""
-    language = info if info in LANGUAGES else (info.split() or [""])[0]
-    content = tok.content.removesuffix("\n")
-    return {"object": "block", "type": "code", "code": {
-        "rich_text": rich_text("code", content), "caption": [],
-        "language": language if language in LANGUAGES else PLAIN_CODE,
-    }}
 
 
 # -- the text as read (a search) -------------------------------------------------

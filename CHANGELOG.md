@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - README says what to do with a damaged database, and how to save its journal of writes.
+- Code in 18 more languages keeps its language when a body is written: `abc`, `agda`,
+  `ascii art`, `assembly`, `bnf`, `coq`, `dhall`, `ebnf`, `hcl`, `idris`, `llvm ir`,
+  `mathematica`, `notion formula`, `purescript`, `racket`, `smalltalk`, `solidity` and
+  `toml`. Before, it was written as plain text.
+- A write of a body says in a `warning`, by the line, what it wrote otherwise than the
+  markdown says: code in a language Notion does not have, written as plain text, and a
+  numbered list that starts elsewhere than 1, written from 1. Before, both went with no
+  word. `append_body`, `replace_body`, `create_page`, a `revert` that writes a body back
+  and their `dry_run` are concerned; `update_block` names the language alone.
 
 ### Changed
 
@@ -85,6 +94,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     are read again.
   - The `revert` of a write whose text before holds such a link is refused, and says
     where the text is: `before` of the write.
+  - A body with code in a language Notion's API does not take reads as
+    `lossless: false`: written back, the code would lose its language. A copy the sync
+    keeps says so once the page is read again.
+- A paragraph that begins with a link whose text is code such as `a]:b` is written as that
+  link. Before, it was refused as a link reference definition, though `read_body` had
+  said `lossless`. A definition inside a list or a quote is now refused by its line.
 - `search` and a condition on `body` find a text with a sign that markdown escapes
   (`snake_case`, `a[0]`, `R&D`), and a phrase with a bold word, a link or code inside
   it, and `search` shows it in its `fragment`. Before, the index held the markdown,

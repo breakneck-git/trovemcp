@@ -1,0 +1,144 @@
+"""What a write of a body changes in the markdown it is given, and writes all the
+same, is said in the `warning` of its answer, by line: code in a language Notion
+does not have goes as plain text, a list that starts elsewhere than 1 starts at 1.
+Notion is the fake on 127.0.0.1; every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import pytest
+from daemon import P1, Daemon
+from fake_notion import FakeNotion
+from test_append_body import _append
+from test_body import block
+from test_body_after_write import WARNING, _before_the_read_after
+from test_read_body import _put
+from test_replace_body import _replace
+from test_update_block import _update
+from test_write_create import create
+
+MARKDOWN = "ok\n\n```brainfudge\n+\n```\n\n5. five\n6. six\n"
+LANGUAGE = ("body line 3: code in 'brainfudge' is written as plain text: Notion has no such "
+            "language")
+START = ("body line 7: the list starts at 1, not at 5: Notion's API takes no start of a list")
+SAID = f"{LANGUAGE}; {START}"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("op", ["append_body", "replace_body", "create_page"])
+def test_a_write_says_what_of_the_markdown_it_changed(
+    daemon: Daemon, fake: FakeNotion, op: str, dry_run: bool
+) -> None:
+    def write(markdown: str) -> dict:
+        if op == "create_page":
+            return create(daemon, properties={"Name": "New"}, body=markdown, dry_run=dry_run)
+        return (_append if op == "append_body" else _replace)(daemon, markdown, dry_run=dry_run)
+
+    answer = write(MARKDOWN)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == SAID
+    assert "list_start_index" not in str(answer) and "list_format" not in str(answer)
+    if not dry_run:
+        kinds = [b["type"] for b in fake._children[answer.get("id", P1)]][-4:]
+        assert kinds == ["paragraph", "code", "numbered_list_item", "numbered_list_item"]
+    assert "warning" not in write("```python\nx\n```\n\n1. one\n")
+
+
+def test_the_warning_of_an_edit_met_after_the_write_is_kept_beside_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", "p0")])
+    version = daemon.read_ok()["body_version"]
+    _before_the_read_after(
+        fake, lambda: fake._children[P1].append(block("paragraph", "theirs")))
+
+    answer = _append(daemon, MARKDOWN, expected_body_version=version)
+
+    assert answer["ok"] is True and answer["body_version"] is None, answer
+    assert answer["warning"] == f"{WARNING} {SAID}"
+
+
+def test_a_create_repeated_with_its_key_says_it_again(daemon: Daemon) -> None:
+    asked: dict = {"properties": {"Name": "Keyed"}, "body": MARKDOWN, "idempotency_key": "k:1"}
+    first = create(daemon, **asked)
+    again = create(daemon, **asked)
+
+    assert (first["created"], again["created"]) == (True, False), again
+    assert first["warning"] == again["warning"] == SAID
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_revert_that_writes_the_body_before_says_it_too(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
+) -> None:
+    """A row an earlier version kept, when it called such code lossless."""
+    _put(fake, P1, [block("code", "+", caption=[], language="python")])
+    done = _replace(daemon, "new")
+    assert done["ok"] is True, done
+    _kept_as(daemon, done["write_id"], "python", "brainfudge")
+
+    back = daemon.revert(done["write_id"], dry_run=dry_run)
+
+    assert back["ok"] is True, back
+    assert back["warning"] == LANGUAGE.replace("line 3", "line 1")
+
+
+def test_update_block_says_the_language_and_not_the_number(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    code = block("code", "x", caption=[], language="python")
+    item = block("numbered_list_item", "one")
+    _put(fake, P1, [code, item])
+
+    dry = _update(daemon, code["id"], "```brainfudge\n+\n```", dry_run=True)
+    done = _update(daemon, code["id"], "```brainfudge\n+\n```")
+    numbered = _update(daemon, item["id"], "7. seven")
+
+    assert dry["ok"] is True and done["ok"] is True, done
+    assert dry["warning"] == done["warning"] == LANGUAGE.replace("line 3", "line 1")
+    assert numbered["ok"] is True and "warning" not in numbered, numbered
+
+
+def test_the_revert_of_an_update_of_code_says_the_language(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    code = block("code", "x", caption=[], language="python")
+    _put(fake, P1, [code])
+    done = _update(daemon, code["id"], "```rust\ny\n```")
+    _kept_as(daemon, done["write_id"], "python", "brainfudge")
+
+    back = daemon.revert(done["write_id"])
+
+    assert back["ok"] is True, back
+    assert back["warning"] == LANGUAGE.replace("line 3", "line 1")
+
+
+def test_code_in_a_language_notion_does_not_take_is_not_erased(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    code = block("code", "x", caption=[], language="brainfudge")
+    _put(fake, P1, [code])
+    read = daemon.read_ok()
+    assert (read["markdown"], read["lossless"]) == ("```brainfudge\nx\n```\n", False)
+
+    for answer in (_replace(daemon, "new"), _update(daemon, code["id"], "```python\nx\n```")):
+        assert answer["code"] == "invalid_value", answer
+        assert "code in a language" in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_a_long_run_of_changes_is_said_in_short(daemon: Daemon) -> None:
+    answer = _append(daemon, "```brainfudge\n+\n```\n\n" * 30, dry_run=True)
+
+    assert answer["warning"].count("body line") == 10, answer
+    assert answer["warning"].endswith("; and 20 more such changes")
+
+
+def _kept_as(daemon: Daemon, write_id: int, old: str, new: str) -> None:
+    with daemon.conn:
+        (before,) = daemon.conn.execute("SELECT before_json FROM writes WHERE id = ?",
+                                        (write_id,)).fetchone()
+        assert old in before
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (before.replace(old, new), write_id))

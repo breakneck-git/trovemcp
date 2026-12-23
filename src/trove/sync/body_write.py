@@ -2,7 +2,7 @@
 
 The body is read live first and its `body_version` checked against the one
 the caller read: a body changed since is `version_conflict`. Then the
-markdown, parsed to blocks (`trove.body.parse`), goes into the page by
+markdown, parsed to blocks (`trove.body.parsed`), goes into the page by
 `PATCH /v1/blocks/{id}/children`: as many blocks as one request carries
 (`trove.body.next_request`: ≤ 100 side by side, two levels of nesting under
 the top one, ≤ 1000 in all), the next request anchored after the last block
@@ -100,7 +100,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from functools import partial
@@ -153,7 +153,7 @@ T = TypeVar("T")
 
 def append_body(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    request: dict, *, arrived: float, parse: Callable[[str], list[dict[str, Any]]],
+    request: dict, *, arrived: float, parse: Callable[[str], body.Parsed],
 ) -> dict:
     """The markdown added to the body at `position`. `arrived`: when the client's
     wait began (`time.monotonic`); `parse`: the markdown's (`parsed_ahead`)."""
@@ -164,7 +164,7 @@ def append_body(
 def replace_body(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, *, admit: Callable[[str], None], arrived: float,
-    parse: Callable[[str], list[dict[str, Any]]],
+    parse: Callable[[str], body.Parsed],
 ) -> dict:
     """The body made the markdown: appended at the end, then the blocks of the
     top level before it to the trash, at the level `admit` gives
@@ -200,14 +200,14 @@ def _update_open(
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
     target, parent = _target(live, page_id, block_id)
-    sent = _update_of(target, parent, markdown)
+    sent, changed = _update_of(target, parent, markdown)
     # The block's markdown before is what its revert writes back: lossless (`_update_of`).
     journal.update(before_json=canonical_json(body.own(target)[0]),
                    after_json=canonical_json({"block_id": target["id"]}))
     within_one_call(live, live, 1, 0, "update_block", waited)
     if dry_run:
-        return journal.dry_run(notion_request={
-            "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent})
+        return warned(journal.dry_run(notion_request={
+            "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent}), changed)
     try:
         with body_kept(conn, client, page_id, expected, writer, live):
             writer.update(target, sent)
@@ -217,7 +217,7 @@ def _update_open(
                       told=isinstance(exc, Unknown), left=live)
     after = finished(conn, client, journal, page_id, {"block_id": target["id"]},
                       left=_updated(live, target["id"], sent))
-    return {"ok": True, "write_id": journal.id, **after}
+    return warned({"ok": True, "write_id": journal.id, **after}, changed)
 
 
 def delete_blocks(
@@ -474,8 +474,10 @@ _UPDATED = body.SUBSET - {"divider"}
 
 
 def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
-               markdown: str) -> dict[str, Any]:
-    """The body of the PATCH that makes `target` the markdown, or Refused: a
+               markdown: str) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The body of the PATCH that makes `target` the markdown, and what of it that
+    changes (`warned`), but the number of an item: its place in the list is what
+    gives it one, not the markdown. Or Refused: a
     block markdown does not carry all of (a revert could not put it back), a
     type update_block does not write, markdown that is not one block of the
     block's type without children."""
@@ -489,14 +491,16 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
                       "quote, code, and a row of a table by its cells")
     if not body.own(target)[1]:
         raise Refused("invalid_value", f"block {block_id} holds what markdown does not carry "
-                      "(a colour, underline, a mention, an equation, a caption of code, a "
-                      "link of file:, javascript:, vbscript: or data:): "
+                      "(a colour, underline, a mention, an equation, a caption of code, "
+                      "code in a language Notion's API does not take, a link of file:, "
+                      "javascript:, vbscript: or data:): "
                       "update_block would take it away; edit it in Notion")
     if kind == "table_row":
         width = ((parent or {}).get("table") or {}).get("table_width") \
             or len((target.get("table_row") or {}).get("cells") or [])
-        return {"table_row": {"cells": body.row(markdown, width)}}
-    blocks = body.parse(markdown)
+        return {"table_row": {"cells": body.row(markdown, width)}}, ()
+    made = body.parsed(markdown)
+    blocks = made.blocks
     if len(blocks) != 1:
         raise Refused("invalid_value", f"markdown must be one block, the new content of block "
                       f"{block_id}; it makes {len(blocks)}")
@@ -508,25 +512,42 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
         raise Refused("invalid_value", f"block {block_id} is a {kind} and the markdown a "
                       f"{new['type']}: update_block does not change the type of a block; "
                       "delete_blocks it and append_body the new one after_block")
-    return {kind: new[kind]}
+    return {kind: new[kind]}, made.languages
+
+
+# The changes to a markdown one answer names, each by its line; more are counted.
+_CHANGES_NAMED = 10
+
+
+def warned(answer: dict, changed: Sequence[str]) -> dict:
+    """The answer of a write done, or of its dry run, that says in its `warning`
+    what the write `changed` in the markdown given (`body.Parsed`), after what the
+    warning says already. A refusal stays as it is."""
+    if not changed or not answer.get("ok"):
+        return answer
+    said = "; ".join(changed[:_CHANGES_NAMED])
+    if len(changed) > _CHANGES_NAMED:
+        said += f"; and {len(changed) - _CHANGES_NAMED} more such changes"
+    return {**answer, "warning": " ".join(filter(None, (answer.get("warning"), said)))}
 
 
 def _write(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, *, replace: bool, admit: Callable[[str], None] | None = None,
-    arrived: float, parse: Callable[[str], list[dict[str, Any]]],
+    arrived: float, parse: Callable[[str], body.Parsed],
 ) -> dict:
     """The call, its row opened here and closed by any way out."""
-    blocks, position, expected = asked_of(request, replace=replace, parse=parse)
+    made, position, expected = asked_of(request, replace=replace, parse=parse)
+    blocks = made.blocks
     with nullcontext() if replace else or_else(partial(_fewer, blocks)):
         of = sized(blocks, "replace_body" if replace else "append_body")
     journal.open("pending")
     writer = Writer(client, of)
     if not replace:
         writer.made = []
-    return guarded(conn, journal, page_id, writer, partial(
+    return warned(guarded(conn, journal, page_id, writer, partial(
         _after_open, conn, client, journal, page_id, request, blocks, position, expected,
-        writer, replace=replace, admit=admit, arrived=arrived))
+        writer, replace=replace, admit=admit, arrived=arrived)), made.changed)
 
 
 def sized(blocks: list[dict[str, Any]], op: str, what: str = "the markdown") -> int:
@@ -821,7 +842,8 @@ def carries_all(before: body.Body, erased_by: tuple[str, str]) -> None:
         op, instead = erased_by
         raise Refused("invalid_value", "the body holds what markdown does not carry (a "
                       "placeholder, a sub-page, a database, a colour, underline, a "
-                      "mention, a link of file:, javascript:, vbscript: or data:, blocks "
+                      "mention, code in a language Notion's API does not take, a link of "
+                      "file:, javascript:, vbscript: or data:, blocks "
                       f"nested deeper than {body.DEPTH_MAX} levels): {op} would take "
                       f"it away; use {instead} or edit it in Notion")
 
@@ -1054,7 +1076,7 @@ def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0)
 _PARSED_AHEAD = {"append_body": "markdown", "replace_body": "markdown", "create_page": "body"}
 
 
-def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], list[dict[str, Any]]]:
+def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], body.Parsed]:
     """The markdown of an append_body or a replace_body, and the body of a
     create_page, parsed now, before the daemon's one turn of writes is taken: a
     large body takes seconds to parse, and no other write waits for it. What it
@@ -1064,16 +1086,16 @@ def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], list[di
     its markdown takes is of the kind of the block, read in the turn."""
     markdown = request.get(_PARSED_AHEAD[op]) if op in _PARSED_AHEAD else None
     if not isinstance(markdown, str):
-        return body.parse
+        return body.parsed
     # Not swallowed: raised where the call reads the markdown, as it was before.
     try:
-        made: list[dict[str, Any]] | Exception = body.parse(markdown)
+        made: body.Parsed | Exception = body.parsed(markdown)
     except Exception as exc:  # noqa: BLE001 - deferred, raised again below
         made = exc
 
-    def parse(text: str) -> list[dict[str, Any]]:
+    def parse(text: str) -> body.Parsed:
         if text is not markdown:
-            return body.parse(text)
+            return body.parsed(text)
         if isinstance(made, Exception):
             raise made
         return made
@@ -1082,7 +1104,7 @@ def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], list[di
 
 
 def asked_of(request: dict, *, replace: bool,
-           parse: Callable[[str], list[dict[str, Any]]]) -> tuple[list[dict[str, Any]], Any, str]:
+           parse: Callable[[str], body.Parsed]) -> tuple[body.Parsed, Any, str]:
     markdown = request.get("markdown")
     if not isinstance(markdown, str) or not (markdown.strip() or replace):
         raise Refused("invalid_value", "markdown must be the text to append, not empty"

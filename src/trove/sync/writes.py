@@ -384,6 +384,8 @@ class _Create:
     body: str | None
     # The blocks the body makes, parsed once.
     tree: list[dict]
+    # What of the body they hold otherwise than it says (`body_write.warned`).
+    changed: tuple[str, ...]
     # The template Notion applies after it answers, as the POST names it.
     template: dict | None
     # The request as asked, but its body: what its request_hash and a retry
@@ -647,7 +649,7 @@ class WriteService:
 
     def _journaled(self, call: Call, *, held: bool,
                    arrived: float, holder: str | None = None,
-                   parse: Callable[[str], list[dict[str, Any]]]) -> dict:
+                   parse: Callable[[str], body_blocks.Parsed]) -> dict:
         """One call, from the profile to its row's last state; `busy` without its turn,
         saying who kept it (`WriteTurn.holder`). `parse`: the markdown of a body,
         parsed before the turn (`body_write.parsed_ahead`)."""
@@ -953,7 +955,7 @@ class WriteService:
     # -- create_page ------------------------------------------------------
 
     def _create(self, journal: _Journal, profile: Profile, request: dict,
-                parse: Callable[[str], list[dict[str, Any]]]) -> dict:
+                parse: Callable[[str], body_blocks.Parsed]) -> dict:
         """A new page in a collection, by one POST with its body (`parse`: its
         markdown's, `body_write.parsed_ahead`); its idempotency key looked up first."""
         key = key_checked(request.get("idempotency_key"))
@@ -965,17 +967,21 @@ class WriteService:
         if request.get("dry_run"):
             self._of_collection(create.source, create.template)
             notion_request = {"method": "POST", "path": "/v1/pages", "body": create.api}
-            return journal.dry_run(notion_request=notion_request,
-                                   diff={p.name: [None, p.flat] for p in create.planned},
-                                   **_made_key(_to_make(create.planned)))
+            return body_write.warned(
+                journal.dry_run(notion_request=notion_request,
+                                diff={p.name: [None, p.flat] for p in create.planned},
+                                **_made_key(_to_make(create.planned))), create.changed)
         if key is not None:
             earlier = self._conn.execute(
                 "SELECT * FROM writes WHERE idempotency_key = ?", (key,)
             ).fetchone()
             if earlier is not None:
-                return self._create_again(journal, profile, earlier, create, request_hash)
+                answer = self._create_again(journal, profile, earlier, create, request_hash)
+                # The page of another request does not hold this one's body.
+                return answer if answer.get("input_differed") \
+                    else body_write.warned(answer, create.changed)
         self._open_create(journal, create, key)
-        return self._post(journal, profile, create)
+        return body_write.warned(self._post(journal, profile, create), create.changed)
 
     def _open_create(self, journal: _Journal, create: _Create, key: str | None) -> None:
         """The pending row of a create that makes a page; with a key it keeps what was
@@ -991,7 +997,7 @@ class WriteService:
 
     def _checked(
         self, journal: _Journal | None, profile: Profile, request: Mapping[str, Any], *,
-        parse: Callable[[str], list[dict[str, Any]]],
+        parse: Callable[[str], body_blocks.Parsed],
     ) -> _Create:
         """The page a create request asks for, checked against the collection's
         schema and the profile's level on it."""
@@ -1039,7 +1045,8 @@ class WriteService:
             api["icon"] = icon_object
         if template is not None:
             api["template"] = template
-        tree = parse(body) if body else []
+        made = parse(body) if body else body_blocks.Parsed([])
+        tree = made.blocks
         children = body_blocks.one_request(tree)
         body_read.readable(tree, "create")
         if children:
@@ -1055,6 +1062,7 @@ class WriteService:
             source=source, schema=schema,
             names={p["id"]: n for n, p in (schema.get("properties") or {}).items()},
             api=api, planned=planned, icon=icon_object, body=body, tree=tree,
+            changed=made.changed,
             template=template,
             asked={"parent": parent, "properties": properties, "icon": icon,
                    **({"template": template.get("template_id", "default")}
@@ -1285,7 +1293,7 @@ class WriteService:
             raise mismatch
         other_listed(journal, earlier, "page")
         try:
-            before = self._checked(None, profile, asked, parse=body_blocks.parse)
+            before = self._checked(None, profile, asked, parse=body_blocks.parsed)
         except Refused as exc:
             raise Refused(
                 exc.code,

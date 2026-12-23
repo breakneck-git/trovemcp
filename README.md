@@ -1141,6 +1141,14 @@ A level takes requests of its own: 39 fit one call to an empty page, and may not
 the body has many blocks with children (20, say): that is `body_too_large`, nothing
 written, by a `revert` too.
 
+Two things are written otherwise than the markdown says, and the answer's `warning` names
+each by its line, that of a `dry_run` too. Code in a language Notion does not have is
+written as plain text. A numbered list that starts elsewhere than 1 starts at 1, for
+Notion's API takes no start of a list; `update_block`, which writes one item where it
+stands, says nothing of its number. Of more than ten such changes the first ten are named
+and the rest counted. A body with code in a language the API does not take reads as
+`lossless: false`, and `replace_body` does not take it.
+
 The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
 not hold it. That of an append sends its blocks to the trash; the `revert` of that
 revert puts back only those blocks, where they stood, by one append, the blocks around

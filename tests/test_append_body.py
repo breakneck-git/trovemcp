@@ -1733,14 +1733,14 @@ def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
     other write is refused busy for it. The turn is free while it is parsed."""
     turn = daemon.client.write_turn
     free: list[bool] = []
-    parse = body.parse
+    parsed = body.parsed
 
-    def watched(markdown: str) -> list[dict]:
+    def watched(markdown: str) -> body.Parsed:
         took = turn.acquire(timeout=0)
         if took:
             turn.release()
         free.append(took)
-        return parse(markdown)
+        return parsed(markdown)
 
     if op == "create_page":
         request: dict = {"parent": {"collection": "example_db"},
@@ -1748,7 +1748,7 @@ def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
     else:
         request = {"page_id": P1, "markdown": "New text",
                    "expected_body_version": daemon.read_ok()["body_version"]}
-    monkeypatch.setattr(body, "parse", watched)
+    monkeypatch.setattr(body, "parsed", watched)
     answer = daemon.call(op=op, profile="editor", **request)
 
     assert answer["ok"] is True, answer
