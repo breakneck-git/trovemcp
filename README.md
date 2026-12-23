@@ -1068,11 +1068,12 @@ says who they are:
 
 `query`, `aggregate` and a file of the export have it, with the people of the items or
 the groups they answer and no others; an answer that holds no person has no such key.
-`type` is `person`, `bot` or `group`. The names are those Notion gave with the pages, so
-guests and groups have theirs too; where pages differ, the one read last stands, and a
-person renamed in Notion has the new name after the next full pass. `name` is `null`
-where Notion gave none: the integration needs *Read user information without email
-addresses*.
+`type` is `person`, `bot` or `group`, and `null` where Notion gave the id alone. The
+names are those Notion gave with the pages, so guests and groups have theirs too; where
+pages differ, the one read last stands, and a person renamed in Notion has the new name
+after the next full pass. `name` is `null` where Notion gave none: the integration needs
+*Read user information without email addresses*. `people` comes on top of the 100,000
+characters the items of `query` stop at.
 
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a

@@ -16,12 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, settings_toml
+from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for, settings_toml
 
 from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
 from trove.server import Tools
-from trove.sync import contract
+from trove.sync import contract, write
 from trove.sync.export import Exporter
 
 ADA, BEN, ROBOT, GUEST, EDITORS, NAMELESS = (page_id(n) for n in range(901, 907))
@@ -191,6 +191,33 @@ def test_of_two_names_the_one_read_later_stands(people_db: SyncDb) -> None:
     # The page with the old name is read again: the server that holds the pages sees it.
     put(people_db, 12, at="2026-10-18T07:50:00.000Z", owner=[person(ADA, "Ada Moor")])
     assert names()[ADA] == "Ada Moor"
+
+
+def test_a_row_with_no_time_of_reading_is_named_and_gives_way_to_one_that_has_it(
+    people_db: SyncDb,
+) -> None:
+    """A row written before the database kept when a page was read has none."""
+    put(people_db, 11, owner=[person(ADA, "Ada Lind"), BEN_H])
+    put(people_db, 12, owner=[ADA_C])
+    put(people_db, 13, owner=[person(ADA, "Ada Moor")])
+    people_db.conn.execute(
+        "UPDATE pages SET fetched_at = NULL WHERE id IN (?, ?)", (page_id(11), page_id(13)))
+
+    assert tools_for(people_db).query("loans")["people"] == {
+        ADA: {"name": "Ada Corran", "type": "person"},
+        BEN: {"name": "Ben Hale", "type": "person"}}
+
+
+def test_a_person_in_a_field_that_changed_its_type_is_named(people_db: SyncDb) -> None:
+    """The page read before the change holds the person still, and the answer the id."""
+    put(people_db, 11, owner=[ADA_C])
+    changed = schema("loans", {**EXTRA["loans"], "Owner": ("p201", "rich_text")})
+    assert write.store_schema(people_db.conn, people_db.sources["loans"], changed, LATE)
+
+    answer = tools_for(people_db).query("loans", fields=["Owner"])
+
+    assert answer["items"][0]["Owner"] == [ADA]
+    assert answer["people"] == {ADA: {"name": "Ada Corran", "type": "person"}}
 
 
 def test_a_property_named_people_is_a_field_like_any_other(people_db: SyncDb) -> None:
