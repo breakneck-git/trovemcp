@@ -175,11 +175,12 @@ def replace_body(
 
 def update_block(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    block_id: str, request: dict, *, arrived: float,
+    block_id: str, request: dict, *, arrived: float, back_of: int | None = None,
 ) -> dict:
     """One block of the body, at any depth, made the markdown by
     `PATCH /v1/blocks/{id}`: its own content, of the same type, its children
-    left alone. `block_id` is an id, as the API spells it."""
+    left alone. `block_id` is an id, as the API spells it. `back_of`: the write whose
+    text before the markdown is, of a revert (`kept_before`)."""
     markdown = request.get("markdown")
     if not isinstance(markdown, str):
         raise Refused("invalid_value", "markdown must be the new content of the block, a text")
@@ -189,19 +190,21 @@ def update_block(
     writer.updated = block_id
     return guarded(conn, journal, page_id, writer, partial(
         _update_open, conn, client, journal, page_id, block_id, markdown, expected, writer,
-        dry_run=bool(request.get("dry_run")), arrived=arrived))
+        dry_run=bool(request.get("dry_run")), arrived=arrived, back_of=back_of))
 
 
 def _update_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     block_id: str, markdown: str, expected: str, writer: Writer, *, dry_run: bool,
-    arrived: float,
+    arrived: float, back_of: int | None,
 ) -> dict:
     waited = time.monotonic() - arrived
     live = read_before(conn, client, journal, page_id, expected)
     target, parent = _target(live, page_id, block_id)
-    sent, changed = _update_of(target, parent, markdown)
-    # The block's markdown before is what its revert writes back: lossless (`_update_of`).
+    _updatable(target)
+    with nullcontext() if back_of is None else kept_before(back_of):
+        sent, changed = _update_of(target, parent, markdown)
+    # The block's markdown before is what its revert writes back: lossless (`_updatable`).
     journal.update(before_json=canonical_json(body.own(target)[0]),
                    after_json=canonical_json({"block_id": target["id"]}))
     within_one_call(live, live, 1, 0, "update_block", waited)
@@ -473,14 +476,10 @@ def _target(live: list[dict[str, Any]], page_id: str,
 _UPDATED = body.SUBSET - {"divider"}
 
 
-def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
-               markdown: str) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """The body of the PATCH that makes `target` the markdown, and what of it that
-    changes (`warned`), but the number of an item: its place in the list is what
-    gives it one, not the markdown. Or Refused: a
-    block markdown does not carry all of (a revert could not put it back), a
-    type update_block does not write, markdown that is not one block of the
-    block's type without children."""
+def _updatable(target: dict[str, Any]) -> None:
+    """Refused for a block no markdown is written to: of a type update_block does
+    not write, or one markdown does not carry all of (a revert could not put it
+    back)."""
     kind = target.get("type", "")
     block_id = target["id"]
     toggle = kind in body.HEADINGS and (target.get(kind) or {}).get("is_toggleable")
@@ -495,6 +494,15 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
                       "code in a language Notion's API does not take, a link of file:, "
                       "javascript:, vbscript: or data:): "
                       "update_block would take it away; edit it in Notion")
+
+
+def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
+               markdown: str) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The body of the PATCH that makes `target` the markdown, and what of it that
+    changes (`warned`), but the number of an item: its place in the list is what
+    gives it one, not the markdown. Or Refused: markdown that is not one block of the
+    block's type without children."""
+    kind, block_id = target["type"], target["id"]
     if kind == "table_row":
         width = ((parent or {}).get("table") or {}).get("table_width") \
             or len((target.get("table_row") or {}).get("cells") or [])
@@ -644,13 +652,12 @@ def or_else(way: str | Callable[[], str]) -> Iterator[None]:
 
 @contextmanager
 def kept_before(write_id: int) -> Iterator[None]:
-    """An `invalid_value` raised inside, a revert that does not write the text
-    before back, says after its reason where that text is: in the row of `write_id`."""
+    """A refusal raised inside, of the text before that a revert was to write back,
+    says after its reason where that text is: in the row of `write_id`. Only what
+    reads that text goes inside: any other refusal is not of it."""
     try:
         yield
     except Refused as exc:
-        if exc.code != "invalid_value":
-            raise
         raise type(exc)(exc.code, f"{exc.message}; the text before is in 'before' of write "
                         f"{write_id} (tool writes): put it back by hand, with that "
                         "changed, or in Notion") from None
