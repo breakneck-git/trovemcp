@@ -1141,14 +1141,15 @@ A level takes requests of its own: 39 fit one call to an empty page, and may not
 the body has many blocks with children (20, say): that is `body_too_large`, nothing
 written, by a `revert` too.
 
-Two things are written otherwise than the markdown says, and the answer's `warning` names
-each by its line, that of a `dry_run` too. Code in a language Notion does not have is
-written as plain text: `append_body`, `replace_body`, `create_page`, `update_block` and a
-`revert` that writes markdown back say so. A numbered list that starts elsewhere than 1
-starts at 1, for Notion's API takes no start of a list: the same tools say so, but for
-`update_block`, which writes one item where it stands and leaves its number alone. Of more than ten such changes the first ten are named
-and the rest counted. A body with code in a language the API does not take reads as
-`lossless: false`, and `replace_body` does not take it.
+Two things are written otherwise than the markdown says, and the answer's `warning`
+names each by its line, that of a `dry_run` too. Code in a language Notion does not have
+is written as plain text: `append_body`, `replace_body`, `create_page`, `update_block`
+and a `revert` that writes markdown back say so. A numbered list that starts elsewhere
+than 1 starts at 1, for Notion's API takes no start of a list: the same tools say so,
+but for `update_block`, which writes one item where it stands and leaves its number
+alone. Of more than ten such changes the first ten are named and the rest counted. A
+body with code in a language the API does not take reads as `lossless: false`, and
+`replace_body` does not take it.
 
 So it is with a body that holds a numbered list set in Notion to start elsewhere than 1,
 or to count in letters or roman numerals: `read_body` gives each of its items as `1.`, and

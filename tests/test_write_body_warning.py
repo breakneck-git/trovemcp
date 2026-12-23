@@ -15,7 +15,7 @@ from test_body_after_write import WARNING, _before_the_read_after
 from test_read_body import _put
 from test_replace_body import _replace
 from test_update_block import _update
-from test_write_create import create
+from test_write_create import _lands_with_its_answer_lost, create
 
 MARKDOWN = "ok\n\n```brainfudge\n+\n```\n\n5. five\n6. six\n"
 LANGUAGE = ("body line 3: code in 'brainfudge' is written as plain text: Notion has no such "
@@ -66,6 +66,30 @@ def test_a_create_repeated_with_its_key_says_it_again(daemon: Daemon) -> None:
 
     assert (first["created"], again["created"]) == (True, False), again
     assert first["warning"] == again["warning"] == SAID
+
+
+def test_a_key_repeated_with_another_body_says_nothing_of_a_body_not_written(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _landed, made = _lands_with_its_answer_lost(daemon, fake, "k-other")
+
+    again = create(daemon, properties={"Name": "Today"}, body=MARKDOWN,
+                   idempotency_key="k-other")
+
+    assert again["ok"] is True and again["id"] == made, again
+    assert again["input_differed"] is True and "warning" not in again, again
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_write_that_failed_says_nothing_of_what_it_would_have_changed(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    _put(fake, P1, [block("paragraph", "p0")])
+    fake.fail(f"^/v1/blocks/{P1}/children$", 400, 1, method="PATCH")
+
+    answer = (_append if op == "append_body" else _replace)(daemon, MARKDOWN)
+
+    assert answer["ok"] is False and "warning" not in answer, answer
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
