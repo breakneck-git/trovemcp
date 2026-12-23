@@ -484,7 +484,7 @@ def _refuse_foreign(conn: sqlite3.Connection) -> None:
     if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
         return
     named = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info('sync_meta')")}
-    if not {"key", "value"} <= named or _current_version(conn) == 0:
+    if not {"key", "value"} <= named or _current_version(conn) < 1:
         raise DatabaseUnfit("it is the database of another program: it holds tables, and "
                             "none of a Trove database; name another file, or a new one")
 
@@ -514,23 +514,21 @@ def open_writer(path: Path) -> WriterConnection:
     (the umask may take more), and an existing one loses the bits of others.
     SQLite gives the WAL and shared-memory files the mode of the database.
 
-    The database of another program is refused (DatabaseUnfit), its file as it was.
+    The database of another program is refused (DatabaseUnfit), its file as it was; a
+    file that cannot be told for ours (locked, no database) keeps its mode too.
     """
-    if str(path) != ":memory:":  # no file: nothing to close
+    if str(path) == ":memory:":  # no file: nothing to close
+        conn = _connect_writer(path)
+    else:
         mode = _close_to_others(path)
         try:
             _refuse_foreign_unopened(path)
-        except DatabaseUnfit:
+            conn = _connect_writer(path)
+        except BaseException:
             if mode is not None:
                 os.chmod(path, mode)
             raise
-    conn = sqlite3.connect(
-        path, isolation_level=None, check_same_thread=False, factory=WriterConnection
-    )
     try:
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=5000")
-        _refuse_foreign(conn)
         _enable_wal(conn)
         conn.execute("PRAGMA foreign_keys=ON")
         migrate(conn)
@@ -538,6 +536,21 @@ def open_writer(path: Path) -> WriterConnection:
         # mode, and is refused at the first page written: let that be here. The number
         # is not used, and 0 is what it is.
         conn.execute("PRAGMA user_version = 0")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _connect_writer(path: Path) -> WriterConnection:
+    """The writer's connection to a file that is ours, or has nothing in it."""
+    conn = sqlite3.connect(
+        path, isolation_level=None, check_same_thread=False, factory=WriterConnection
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        _refuse_foreign(conn)
     except BaseException:
         conn.close()
         raise
@@ -669,13 +682,18 @@ def open_reader(path: Path) -> sqlite3.Connection:
 
 
 def _current_version(conn: sqlite3.Connection) -> int:
+    """`db_schema` of the file, 0 for one that has none, or one that is no number: of
+    another program, which `_refuse_foreign` tells."""
     has_meta = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
     ).fetchone()
     if not has_meta:
         return 0
     row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
-    return int(row[0]) if row else 0
+    try:
+        return int(row[0]) if row else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def migrate(conn: sqlite3.Connection) -> int:

@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from db_fixtures import NOW as SYNCED_AT
@@ -901,6 +902,83 @@ def test_the_database_of_another_program_is_refused_and_not_touched(
 
     assert (db_path.read_bytes(), wal.read_bytes() if wal.exists() else b"") == before
     assert db_path.stat().st_mode & 0o777 == 0o644
+
+
+def _with_a_schema_of_its_own(path: Path, version: str = "'spring'") -> None:
+    _of_another(path, script="CREATE TABLE sync_meta (key TEXT, value);"
+                f"INSERT INTO sync_meta VALUES ('db_schema', {version});").close()
+
+
+@pytest.mark.parametrize("version", ["'spring'", "NULL", "x'00ff'", "0", "-1", "9e999"])
+def test_a_sync_meta_whose_schema_is_no_version_of_ours_is_of_another_program(
+    db_path: Path, version: str
+) -> None:
+    _with_a_schema_of_its_own(db_path, version)
+    before = db_path.read_bytes()
+
+    with pytest.raises(DatabaseUnfit, match="another program"):
+        db.open_writer(db_path)
+
+    assert db_path.read_bytes() == before
+
+
+def _a_text(path: Path) -> None:
+    path.write_text("a list of invented contacts\n" * 100)
+
+
+def _with_a_hot_journal(path: Path) -> None:
+    """Its program was killed in a transaction that had begun to write the file."""
+    made = path.with_name("made.db")
+    conn = _of_another(made)
+    conn.execute("PRAGMA cache_size = 1")
+    conn.execute("PRAGMA cache_spill = 1")
+    conn.execute("BEGIN IMMEDIATE")
+    conn.executemany("INSERT INTO contacts VALUES (?)", [("x" * 3000,)] * 50)
+    for end in ("", "-journal"):
+        path.with_name(path.name + end).write_bytes(
+            made.with_name(made.name + end).read_bytes())
+    conn.execute("ROLLBACK")
+    conn.close()
+    made.unlink()
+
+
+@pytest.mark.parametrize(("made", "error"), [
+    (_a_text, sqlite3.DatabaseError), (_with_a_hot_journal, DatabaseUnfit)])
+def test_a_file_the_writer_itself_refuses_keeps_its_mode(
+    db_path: Path, made: Callable[[Path], None], error: type[Exception]
+) -> None:
+    """The read-only look cannot read these, so it is the writer's that refuses."""
+    made(db_path)
+    db_path.chmod(0o644)
+
+    with pytest.raises(error):
+        db.open_writer(db_path)
+
+    assert db_path.stat().st_mode & 0o777 == 0o644
+
+
+def test_a_database_another_program_keeps_locked_keeps_its_mode(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect = sqlite3.connect
+
+    class Hasty(db.WriterConnection):
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            return super().execute(sql.replace("busy_timeout=5000", "busy_timeout=0"), parameters)
+
+    def hasty(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        return connect(*args, **{**kwargs, "factory": Hasty})
+
+    held = _of_another(db_path)
+    held.execute("BEGIN EXCLUSIVE")
+    db_path.chmod(0o644)
+    monkeypatch.setattr(sqlite3, "connect", hasty)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            db.open_writer(db_path)
+        assert db_path.stat().st_mode & 0o777 == 0o644
+    finally:
+        held.close()
 
 
 def _nothing(path: Path) -> None:
