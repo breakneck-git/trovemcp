@@ -92,33 +92,6 @@ class ConfigNotFound(TroveError):
         self.looked_in = looked_in
 
 
-class UnknownProject(TroveError):
-    def __init__(self, wanted: str) -> None:
-        super().__init__(f"no project matches {wanted!r} by id or by name")
-        self.wanted = wanted
-
-
-class DossierNotConfigured(TroveError):
-    """No collection is named as the one that holds projects: there is no default."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "project_dossier needs the collection that holds projects: "
-            'set [dossier] projects_collection = "<collection name>" in trove.toml'
-        )
-
-
-class AmbiguousProject(TroveError):
-    """More than one project answers to the same name."""
-
-    def __init__(self, wanted: str, ids: list[str]) -> None:
-        super().__init__(
-            f"{len(ids)} projects are named {wanted!r}; ask by id: {', '.join(ids)}"
-        )
-        self.wanted = wanted
-        self.ids = ids
-
-
 class ConfigInvalid(TroveError):
     """The config was found but cannot be read as trove.toml."""
 

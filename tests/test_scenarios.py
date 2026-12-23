@@ -1,23 +1,21 @@
-"""briefing and project_dossier over the sync database.
+"""briefing over the sync database.
 
 Every id and value here is invented.
 """
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import SCENARIOS
-from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
+from db_fixtures import SyncDb, schema
 
 from trove import answers
 from trove.catalog import Catalog
 from trove.config import Scenarios
-from trove.errors import AmbiguousProject, UnknownProject
-from trove.scenarios import briefing, load_scenarios, project_dossier
+from trove.scenarios import briefing, load_scenarios
 from trove.selection import aggregated
 from trove.sync import write
 
@@ -79,123 +77,6 @@ def test_a_section_that_cannot_be_answered_says_why_and_the_rest_answer(
     assert grouped["groups"] == [{"key": "Greta", "value": 1}]
 
 
-def test_a_dossier_is_built_from_what_points_at_the_project(
-    cat: Catalog, scenarios: Scenarios
-) -> None:
-    dossier = project_dossier(cat.answer(), scenarios, "Greta")
-
-    assert dossier["project"]["Name"] == "Greta"
-    assert dossier["related"]["loans"]["active"] == 1
-    assert dossier["related"]["loans"]["closed"] == 1
-    assert dossier["related"]["notices"]["count"] == 1
-    assert dossier["built_from"] == "reverse index"
-
-
-def test_a_dossier_counts_what_points_back_not_the_projects_own_field(
-    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
-) -> None:
-    sync_db.put("loans", 13, Name="Water", Status="Done", Member=[page_id(1)])
-
-    dossier = project_dossier(cat.answer(), scenarios, "Greta")
-
-    # The member's own Loans still names two; three point back at it.
-    assert len(dossier["project"]["Loans"]) == 2
-    assert dossier["related"]["loans"]["count"] == 3
-
-
-def test_a_project_can_be_named_by_id(cat: Catalog, scenarios: Scenarios) -> None:
-    assert project_dossier(cat.answer(), scenarios, page_id(1))["project"]["Name"] == "Greta"
-
-
-def test_a_project_is_found_by_the_title_of_its_schema(
-    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
-) -> None:
-    renamed = schema("members")
-    renamed["properties"]["Label"] = {**renamed["properties"].pop("Name"), "name": "Label"}
-    write.store_schema(sync_db.conn, sync_db.sources["members"], renamed, LATER)
-
-    dossier = project_dossier(cat.answer(), scenarios, "Greta")
-
-    assert dossier["project"]["Label"] == "Greta"
-
-
-def test_an_unknown_project_is_named_as_such(cat: Catalog, scenarios: Scenarios) -> None:
-    with pytest.raises(UnknownProject) as raised:
-        project_dossier(cat.answer(), scenarios, "Orchard")
-
-    assert "Orchard" in str(raised.value)
-
-
-def test_two_projects_of_the_same_name_are_a_refusal_not_a_coin_toss(
-    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
-) -> None:
-    sync_db.put("members", 3, Name="Greta", Status="Active")
-
-    with pytest.raises(AmbiguousProject) as raised:
-        project_dossier(cat.answer(), scenarios, "Greta")
-
-    assert page_id(1) in str(raised.value)
-    assert page_id(3) in str(raised.value)
-
-
-def test_a_dossier_flags_the_truncated_fields_of_the_record_it_hands_back(
-    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
-) -> None:
-    sync_db.put("members", 1, Name="Greta", Status="Active",
-                Loans=[page_id(11), page_id(12)], incomplete={"p009": {"known": 2}})
-
-    dossier = project_dossier(cat.answer(), scenarios, "Greta")
-
-    assert dossier["truncated"] == {"fields": ["Loans"], "limit": 25}
-
-
-def test_a_dossier_returns_the_items_and_not_only_how_many(
-    cat: Catalog, scenarios: Scenarios
-) -> None:
-    loans = project_dossier(cat.answer(), scenarios, "Greta")["related"]["loans"]
-
-    assert [item["Name"] for item in loans["items"]] == ["Drill"]
-    assert loans["items"][0]["version"]
-    assert loans["returned"] == 1
-
-
-def test_a_dossier_lists_the_live_work_and_counts_the_rest(
-    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
-) -> None:
-    for n in (13, 14):
-        sync_db.put("loans", n, Name=f"Clear {n}", Status="Done", Member=[page_id(2)])
-
-    loans = project_dossier(cat.answer(), scenarios, "Amos")["related"]["loans"]
-
-    assert loans["listed"] == "active"
-    assert loans["items"] == []
-    assert (loans["active"], loans["closed"], loans["count"]) == (0, 2, 2)
-
-
-def test_how_much_a_dossier_lists_is_declared_in_the_config(
-    cat: Catalog, sync_db: SyncDb, tmp_path: Path
-) -> None:
-    sync_db.put("loans", 13, Name="Weed", Status="Open", Member=[page_id(1)])
-    path = tmp_path / "narrow.toml"
-    path.write_text('[dossier]\nlimit = 1\nprojects_collection = "members"\n')
-
-    loans = project_dossier(cat.answer(), load_scenarios(path), "Greta")["related"]["loans"]
-
-    assert (loans["active"], loans["returned"]) == (2, 1)
-
-
-def test_each_collection_in_a_dossier_says_whether_it_arrived_truncated(
-    cat: Catalog, scenarios: Scenarios, sync_db: SyncDb
-) -> None:
-    sync_db.put("loans", 13, Name="Weed", Status="Open", Member=[page_id(1)],
-                incomplete={"p003": {"known": 1}})
-
-    related = project_dossier(cat.answer(), scenarios, "Greta")["related"]
-
-    assert related["loans"]["truncated"] == {"fields": ["Member"], "limit": 25}
-    assert related["notices"]["truncated"] is None
-
-
 @pytest.mark.parametrize(
     ("asked", "said"),
     [
@@ -242,112 +123,6 @@ def test_a_section_showing_a_retyped_window_field_is_degraded_not_broken(
     assert "broken" not in shown
     assert "window: type changed" in shown["degraded"]
     assert "Start" in since["broken"] and "window" in since["broken"]
-
-
-def _with_relations(sync: SyncDb, added: dict[str, dict[str, tuple[str, str]]]) -> Catalog:
-    """A catalog over `sync` where each collection of `added` has more relations
-    into `members` (the projects), property name -> (property id, target)."""
-    settings = settings_for(sync.path)
-    srcs = []
-    for source in settings.sources:
-        extra = added.get(source.name, {})
-        srcs.append(
-            dataclasses.replace(
-                source, relations={**source.relations, **{p: t for p, t in extra.values()}}
-            )
-        )
-        if extra:
-            props = {name: (pid, "relation") for name, (pid, _) in extra.items()}
-            write.store_schema(sync.conn, sync.sources[source.name], schema(source.name, props), LATER)
-    return Catalog(dataclasses.replace(settings, sources=tuple(srcs)), now=lambda: NOW_DT)
-
-
-def _pointing(p: str, *members: int) -> dict[str, Any]:
-    return {
-        p: {
-            "id": p, "type": "relation", "relation": [{"id": page_id(n)} for n in members],
-            "has_more": False,
-        }
-    }
-
-
-def test_a_dossier_with_one_relation_into_the_projects_names_it_in_fields(
-    cat: Catalog, scenarios: Scenarios
-) -> None:
-    notices = project_dossier(cat.answer(), scenarios, "Greta")["related"]["notices"]
-
-    assert (notices["field"], notices["fields"]) == ("Member", ["Member"])
-
-
-def test_a_dossier_counts_a_page_that_points_through_any_of_the_relations_once(
-    sync_db: SyncDb, scenarios: Scenarios
-) -> None:
-    cosigned = _with_relations(sync_db, {"notices": {"Cosigner": ("p020", "members")}})
-    sync_db.put("notices", 22, Title="Both", Member=[page_id(1)], raw=_pointing("p020", 1))
-    sync_db.put("notices", 23, Title="Second only", raw=_pointing("p020", 1))
-    sync_db.put("notices", 24, Title="Other member", raw=_pointing("p020", 2))
-
-    notices = project_dossier(cosigned.answer(), scenarios, "Greta")["related"]["notices"]
-
-    assert notices["fields"] == ["Member", "Cosigner"]
-    assert notices["count"] == 3
-    assert sorted(i["Title"] for i in notices["items"]) == ["Both", "Schedule", "Second only"]
-
-
-def test_a_dossier_names_the_cut_field_of_any_relation_into_the_projects(
-    sync_db: SyncDb, scenarios: Scenarios
-) -> None:
-    cosigned = _with_relations(sync_db, {"notices": {"Cosigner": ("p020", "members")}})
-    sync_db.put("notices", 22, Title="Cut", incomplete={"p020": {"known": 1}})
-
-    notices = project_dossier(cosigned.answer(), scenarios, "Greta")["related"]["notices"]
-
-    assert notices["truncated"] == {"fields": ["Cosigner"], "limit": 25}
-
-
-def test_a_dossier_lists_what_points_at_a_project_from_the_projects_own_collection(
-    sync_db: SyncDb, scenarios: Scenarios
-) -> None:
-    parents = _with_relations(sync_db, {"members": {"Parent": ("p021", "members")}})
-    sync_db.put("members", 1, Name="Greta", Status="Active", Loans=[page_id(11), page_id(12)])
-    sync_db.put("members", 3, Name="Sub", Status="Active", raw=_pointing("p021", 1))
-
-    members = project_dossier(parents.answer(), scenarios, "Greta")["related"]["members"]
-
-    assert members["fields"] == ["Parent"]
-    assert [i["Name"] for i in members["items"]] == ["Sub"]
-
-
-def test_a_dossier_has_no_entry_for_the_projects_collection_without_a_relation_to_itself(
-    cat: Catalog, scenarios: Scenarios
-) -> None:
-    assert "members" not in project_dossier(cat.answer(), scenarios, "Greta")["related"]
-
-
-def test_a_project_that_points_at_itself_is_not_among_what_points_at_it(
-    sync_db: SyncDb, scenarios: Scenarios
-) -> None:
-    parents = _with_relations(sync_db, {"members": {"Parent": ("p021", "members")}})
-    sync_db.put("members", 1, Name="Greta", Status="Active", Loans=[page_id(11), page_id(12)],
-                raw=_pointing("p021", 1))
-    sync_db.put("members", 3, Name="Sub", Status="Active", raw=_pointing("p021", 1))
-
-    members = project_dossier(parents.answer(), scenarios, "Greta")["related"]["members"]
-
-    assert [i["Name"] for i in members["items"]] == ["Sub"]
-    assert members["count"] == 1
-
-
-def test_a_cut_relation_of_the_project_itself_is_not_a_hint_that_something_is_missing(
-    sync_db: SyncDb, scenarios: Scenarios
-) -> None:
-    parents = _with_relations(sync_db, {"members": {"Parent": ("p021", "members")}})
-    sync_db.put("members", 1, Name="Greta", Status="Active", Loans=[page_id(11), page_id(12)],
-                raw=_pointing("p021", 1), incomplete={"p021": {"known": 1}})
-
-    members = project_dossier(parents.answer(), scenarios, "Greta")["related"]["members"]
-
-    assert members["truncated"] is None
 
 
 def _sections(cat: Catalog, tmp_path: Path, *bodies: str) -> list[dict[str, Any]]:

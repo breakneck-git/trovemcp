@@ -213,9 +213,9 @@ stale. Generate it again to have it fresh.
 
    [`trove.example.toml`](https://github.com/breakneck-git/trovemcp/blob/main/trove.example.toml) shows every key with comments;
    copy it to `trove.toml` (git ignores that name) and replace its example
-   `[[sources]]` entries with your own, or delete them. Its `[dossier]`,
-   `[briefing]` and `[export.contract]` are commented out: each of the first two adds
-   a tool once you fill it in.
+   `[[sources]]` entries with your own, or delete them. Its
+   `[briefing]` and `[export.contract]` are commented out: the first adds a tool once
+   you fill it in.
 4. **Run the sync**, with the secret in the environment (the variable is
    `TROVE_NOTION_TOKEN` unless the host's `token_env` names another):
 
@@ -402,10 +402,8 @@ changes between workspaces**. It holds:
   year. Names come from the system's time zone database. Where there is none
   (some minimal container images) a name is refused at start until the
   Python package `tzdata` is installed beside Trove; an offset needs neither.
-- `[briefing]` and `[dossier]` — what the standing briefing is made of and how
-  long a dossier's lists get. Both are optional: the tool `briefing` is offered
-  only with a `[[briefing.sections]]`, and `project_dossier` only with `[dossier]
-  projects_collection`, the collection that holds projects (there is no default).
+- `[briefing]` — optional: what the standing briefing is made of. The tool
+  `briefing` is offered only with a `[[briefing.sections]]`.
   A section is a `query`, or with `group_by` an `aggregate`: it takes a `title`
   and their arguments. In its `where`, `"$today"` stands for today's date;
   `[briefing] today_token` sets another text for it.
@@ -891,7 +889,7 @@ the `sqlite3` command line tool.
      before the clients. It then reads every page body again, at the pace of
      `[bodies]`;
    - a `data_source_id` or an `exclude` entry that is no Notion id, a key
-     `[briefing]`, `[dossier]` or a `[[briefing.sections]]` entry does not take,
+     `[briefing]` or a `[[briefing.sections]]` entry does not take,
      and such an entry without a `title` or a `collection` are refused: neither
      `trove-sync` nor `trove` starts with the first, `trove` not with the other two;
    - `[sync] writes_keep_days` is a new key. Put it in only once the new version
@@ -909,6 +907,9 @@ the `sqlite3` command line tool.
      same questions: check yours.
 
    In the next version:
+   - the tool `project_dossier` is gone: delete `[dossier]` from `trove.toml` before you
+     start the new version, for with it neither `trove-sync`, nor `trove`, nor
+     `trove-export-check` starts. [What to ask instead](#what-points-at-a-page);
    - null among the values of `in` and `not_in` finds or leaves out the items with no
      value: a condition that has it may select other items than before. On `id` it is
      refused, as before: every page has one;
@@ -1044,7 +1045,6 @@ tools; the rest appear only when you allow them.
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
 | `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |
-| `project_dossier` | everything pointing at one project | with `[dossier] projects_collection` |
 | `status` | how far behind the database is and what the last sync passes did | always |
 | `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); an empty body read live under a page or a database in the trash is refused `body_not_kept`, naming that page or database, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
@@ -1106,6 +1106,20 @@ on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
 `writes(id=...)` answers that row with both whole. The export's files are not
 cut.
+
+### What points at a page
+
+Everything that points at one page, the requests and the log of a place for example, is
+one `query` a collection, by the id of the page:
+
+1. `describe` names in `properties` the relations of each collection, and in `target` the
+   collection each points at: `Place` of `example_db` has `example_places` there.
+2. For each such relation ask its collection: `query` of `example_db` with `where`
+   `{"Place": {"contains": "<page id>"}}`, `state` `"active"` and `limit` 25. Where nothing
+   closes a page of it leave `state` out; where two of its relations lead there, put a
+   condition for each into `any_of`.
+
+`count` is of all that matched, and `limit` 0 gives it alone.
 
 ## Writing, by profile
 
@@ -1628,8 +1642,8 @@ signed link of an image Notion hosts. A `dry_run` shows neither key.
 page response, and an author with 90 manuscripts can arrive with 25 of them.
 The sync reads such a property whole; what it could not read whole is marked,
 and TroveMCP flags those fields in every answer that reads them, not only in
-`describe`. Dossiers are built from the reverse direction — the items that point
-back, which carry their pointer whole.
+`describe`. To count what points at a page, ask the items that point at it
+([how](#what-points-at-a-page)): each carries its pointer whole.
 
 **A window is not a corpus.** Where you keep only the recent part of a database
 (`window_days`), answers say so and carry the date it begins at, instead of passing

@@ -191,7 +191,7 @@ def test_limits_and_outages_leave_the_mark(sync, fake, cat, status, raised, befo
 def refusal(cat: Catalog) -> str:
     """What `query` on the removed data source is refused with."""
     with pytest.raises(CollectionUnavailable) as caught:
-        Tools(cat, Scenarios(projects_collection="members")).query("members")
+        Tools(cat, Scenarios()).query("members")
     return caught.value.reason
 
 
@@ -251,7 +251,7 @@ def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> No
 
 
 def _served(cat: Catalog) -> dict:
-    return Tools(cat, Scenarios(projects_collection="members")).query("members")
+    return Tools(cat, Scenarios()).query("members")
 
 
 def test_a_403_serves_the_rows_stale_with_a_warning(sync, fake, cat) -> None:

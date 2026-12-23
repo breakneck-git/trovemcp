@@ -462,12 +462,11 @@ RELATION_QUESTIONS: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
     ("aggregate", ("loans", "Member"), {}),
     ("aggregate", ("loans", ["Member", "Due"]), {"bucket": "month"}),
     ("aggregate", ("checkins", "Loan.Member"), {}),
-    ("project_dossier", ("Greta",), {}),
     ("briefing", ("2026-10-18",), {}),
     ("describe", (), {}),
     ("status", (), {}),
 ]
-SCENARIOS = Scenarios(projects_collection="members", briefing_sections=(
+SCENARIOS = Scenarios(briefing_sections=(
     {"title": "late", "collection": "loans", "where": {"Due": {"before": "$today"}},
      "sort": "Due"},
     {"title": "by member", "collection": "loans", "group_by": "Member"},
@@ -508,9 +507,7 @@ def test_the_shortest_config_reads_dates_and_relations(lent: SyncDb, tmp_path: P
     late, grouped = tools.briefing("2026-10-18")["sections"]
     assert names(late) == ["Overdue"]
     assert grouped["groups"] == [{"key": "Greta", "value": 4}]
-    related = tools.project_dossier("Greta")["related"]
-    assert {name: entry["count"] for name, entry in related.items()} == {
-        "loans": 4, "notices": 1}
+    assert tools.query("notices", {"Member": {"contains": page_id(1)}})["count"] == 1
 
 
 def test_a_relation_into_a_window_says_what_is_outside_it(dated: SyncDb) -> None:
@@ -521,20 +518,6 @@ def test_a_relation_into_a_window_says_what_is_outside_it(dated: SyncDb) -> None
 
     assert answer["outside_window"] == {
         "Checkins": {"count": 1, "ids": [old], "truncated": False}}
-
-
-def test_a_dossier_names_the_declared_relation_first(sync_db: SyncDb) -> None:
-    write.store_schema(sync_db.conn, sync_db.sources["notices"], schema("notices"), NOW)
-    raw = schema("notices")
-    # Before Member in the schema, and not in trove.toml.
-    raw["properties"] = {"Author": {**raw["properties"]["Member"], "id": "p202", "name": "Author"},
-                         **raw["properties"]}
-    write.store_schema(sync_db.conn, sync_db.sources["notices"], raw, NOW)
-
-    entry = tools_of(settings_for(sync_db.path), SCENARIOS).project_dossier("Greta")[
-        "related"]["notices"]
-
-    assert (entry["field"], entry["fields"]) == ("Member", ["Member", "Author"])
 
 
 def test_a_declared_target_stands_over_the_one_of_the_schema() -> None:

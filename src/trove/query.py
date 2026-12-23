@@ -35,7 +35,7 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "ANY_OF", "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "names_no_id",
+    "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "names_no_id",
     "range_on", "refuse_mistyped", "run_query", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
 ]
 

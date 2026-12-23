@@ -91,7 +91,7 @@ def test_write_table_and_top_level_mistakes_are_config_invalid(
 
 def test_the_known_top_level_tables_pass(tmp_path: Path) -> None:
     settings = load(
-        tmp_path, '\n[sync]\n\n[dossier]\nlimit = 3\n\n[[briefing.sections]]\nname = "a"\n')
+        tmp_path, '\n[sync]\n\n[[briefing.sections]]\nname = "a"\n')
 
     assert [s.name for s in settings.sources] == ["example_db"]
     assert settings.write is None

@@ -167,7 +167,6 @@ def test_the_demo_has_a_schema_of_its_own(demo: Answer) -> None:
     stages = next(s for s in settings.sources if s.name == "manuscripts")
     assert stages.closed_status == ("Printed", "Withdrawn")
     scenarios = load_scenarios(DEMO)
-    assert scenarios.projects() == "authors"
     titles = [s["title"] for s in scenarios.briefing_sections]
     assert titles == ["in copyedit", "reviews by week", "in the works by editor"]
 

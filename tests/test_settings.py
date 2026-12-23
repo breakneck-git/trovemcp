@@ -413,7 +413,7 @@ def test_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
 
 def test_scenarios_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
     path = tmp_path / "trove.toml"
-    path.write_bytes('[dossier]\nprojects_collection = "Caf\xe9"\n'.encode("latin-1"))
+    path.write_bytes('[briefing]\ntoday_token = "Caf\xe9"\n'.encode("latin-1"))
     with pytest.raises(ConfigInvalid, match="UTF-8"):
         load_scenarios(path)
 

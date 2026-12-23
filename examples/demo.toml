@@ -67,13 +67,6 @@ archived_fields = []
 [sources.date_fields]
 "rRecv" = "start"  # Received
 
-# How many items a dossier lists before reporting the rest as a count, and which
-# collection a dossier is about (required: there is no default). Here a dossier
-# is an author's: the manuscripts written under that pen name.
-[dossier]
-limit = 10
-projects_collection = "authors"
-
 # What a standing briefing is made of. Sections are declared rather than built
 # in, so a different workspace gets a different briefing without new code.
 [[briefing.sections]]

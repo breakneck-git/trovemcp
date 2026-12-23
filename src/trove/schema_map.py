@@ -227,7 +227,7 @@ def resolve(
         n: target for p, target in source.relations.items()
         if (n := named(p, "relations", _RELATIONS, "the relation is not followed")) is not None
     }
-    # After the declared ones: where one field stands for all, it is the first declared.
+    # A declared target stands over the one of the schema.
     for pid, name in sm.names().items():
         target = targets.get(bare(sm.target_of(pid) or ""))
         if target is not None and name not in PAGE_KEYS:

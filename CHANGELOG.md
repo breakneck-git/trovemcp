@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** the tool `project_dossier` and its table `[dossier]` are removed. Delete
+  `[dossier]` from `trove.toml` before you upgrade: with it `trove`, `trove-sync` and
+  `trove-export-check` end with 2 and a line that says so. Instead, find in `describe` the
+  relations whose `target` is the collection of the page, then `query` each collection that
+  has one: `query("example_db", where={"Place": {"contains": "<page id>"}},
+  state="active", limit=25)`. README, *What points at a page*, has it in full.
 - **Breaking:** `state` `"active"` or `"closed"` is refused, by `query`, `aggregate` and a
   section of `briefing`, for a database where `trove.toml` declares nothing that closes a
   page: no `archived_fields`, no `archived_rollup` and no `status_field` with
@@ -42,9 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pages` too, which have no status and no archive. Before, `"active"` gave every page and
   `"closed"` none, with no word of why. `"any"`, the default, answers as before, and so
   does a database whose declared field is gone from Notion, with its line in `degraded`.
-- `project_dossier` lists every item (`listed: "all"`) of a database that has a
-  `status_field` and nothing that closes a page. Before, it said `listed: "active"` and
-  `closed: 0`.
 - A write of properties, a comment or a new row no longer waits for an edit of a body.
   Before, an edit of one block of a large page kept every other write waiting for a
   minute or more, and some were refused `busy`. Writes of bodies still go one at a time,

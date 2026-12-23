@@ -178,15 +178,6 @@ last_edited_time = ""
 name = "pages"
 export = false
 
-# -- dossier -----------------------------------------------------------------------
-# project_dossier: how many items it lists before reporting the rest as a count,
-# and which source a dossier is about. The tool is offered only with
-# projects_collection. Here a dossier is a place's: the requests and the log
-# records that point at it.
-# [dossier]
-# limit = 10
-# projects_collection = "example_places"
-
 # -- briefing ----------------------------------------------------------------------
 # A standing briefing is declared here, section by section, so another workspace
 # gets another briefing without new code. "$today" is today's date. The tool

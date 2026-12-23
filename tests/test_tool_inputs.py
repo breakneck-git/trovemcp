@@ -5,17 +5,14 @@ Every id and value here is invented.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import SCENARIOS
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, spellings
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import BadCondition, NothingRegistered
-from trove.scenarios import load_scenarios
 from trove.server import WRITES_MAX, Tools
 from trove.write_base import (
     Refused,
@@ -100,17 +97,6 @@ def test_query_and_writes_word_a_limit_alike(sync_db: SyncDb) -> None:
 
 
 # -- one reading of an id -----------------------------------------------------------
-
-
-@pytest.mark.parametrize("spelled", spellings(page_id(1)))
-def test_a_project_is_found_by_its_id_however_spelled(
-    sync_db: SyncDb, tmp_path: Path, spelled: str
-) -> None:
-    path = tmp_path / "scenarios.toml"
-    path.write_text(SCENARIOS)
-    tools = tools_for(sync_db, scenarios=load_scenarios(path))
-
-    assert tools.project_dossier(spelled)["project"]["id"] == page_id(1)
 
 
 @pytest.mark.parametrize("spelled", spellings(page_id(1)))

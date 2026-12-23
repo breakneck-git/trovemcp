@@ -45,9 +45,6 @@ from trove.catalog import Catalog
 # What the server answers with beyond [[sources]]: field names are those of
 # `db_fixtures.SCHEMAS`.
 SCENARIOS = """
-[dossier]
-projects_collection = "members"
-
 [briefing]
 today_token = "$today"
 

@@ -93,7 +93,7 @@ def kept(sync_db: SyncDb, fake: FakeNotion) -> Bodies:
 
 def tools_for(sync_db: SyncDb, settings: Settings | None = None) -> Tools:
     cat = Catalog(settings or kept_settings(sync_db), now=lambda: NOW_DT)
-    return Tools(cat, Scenarios(projects_collection="members"))
+    return Tools(cat, Scenarios())
 
 
 def ids(answer: dict[str, Any]) -> set[str]:

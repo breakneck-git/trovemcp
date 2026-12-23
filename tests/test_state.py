@@ -9,7 +9,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, NOW_DT, SyncDb, page_id, schema, settings_for
+from db_fixtures import NOW, NOW_DT, SyncDb, schema, settings_for
 
 from trove.catalog import Catalog
 from trove.config import Scenarios
@@ -164,26 +164,3 @@ def test_a_section_with_a_state_nothing_tells_is_broken_and_the_others_answer(
     listed, grouped, every = tools.briefing()["sections"]
     assert "closed_status" in listed["broken"] and "closed_status" in grouped["broken"]
     assert every["count"] == 2
-
-
-@pytest.mark.parametrize(("roles", "listed", "names"), [
-    ({"status_field": "p002"}, "all", ["Drill", "Bench saw"]),
-    ({}, "all", ["Drill", "Bench saw"]),
-    ({"archived_fields": ("p201",)}, "all", ["Drill", "Bench saw"]),
-    ({"status_field": "p002", "archived_fields": ("p201",)}, "active", ["Drill"]),
-    ({"status_field": "p002", "closed_status": ("Done",)}, "active", ["Drill"]),
-], ids=["status_field alone", "none", "archive alone", "status_field with an archive", "status"])
-def test_a_dossier_lists_the_active_only_where_a_page_can_be_closed(
-    sync_db: SyncDb, roles: dict[str, Any], listed: str, names: list[str]
-) -> None:
-    write.store_schema(sync_db.conn, sync_db.sources["loans"],
-                       schema("loans", {"Shelved": ("p201", "checkbox")}), NOW)
-    sync_db.put("loans", 12, Name="Bench saw", Status="Done", Member=[page_id(1)],
-                raw={"p201": {"id": "p201", "type": "checkbox", "checkbox": True}})
-    tools = tools_of(declaring(sync_db.path, **roles), Scenarios(projects_collection="members"))
-
-    loans = tools.project_dossier("Greta")["related"]["loans"]
-
-    assert loans["listed"] == listed
-    assert [item["Name"] for item in loans["items"]] == names
-    assert ("closed" in loans) is ("active" in loans) is (listed == "active")

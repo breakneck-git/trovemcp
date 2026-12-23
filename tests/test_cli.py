@@ -128,3 +128,20 @@ def test_a_path_under_no_home_ends_the_command_with_2(
     assert done.returncode == 2, done.stderr
     assert len(done.stderr.splitlines()) == 1, done.stderr
     assert f"no home folder for '{NO_HOME}/" in done.stderr
+
+
+@pytest.mark.parametrize("command", [*COMMANDS, "trove-export-check"])
+def test_a_config_with_the_table_of_the_removed_tool_is_refused_in_a_line_that_says_so(
+    command: str, tmp_path: Path
+) -> None:
+    config = tmp_path / ".config" / "trove" / "trove.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[sync]\n\n[dossier]\nlimit = 10\n")
+
+    done = _run(command, *([str(tmp_path)] if command == "trove-export-check" else []),
+                home=tmp_path)
+
+    assert done.returncode == 2, done.stderr
+    (line,) = (done.stdout + done.stderr).splitlines()
+    assert str(config) in line
+    assert "project_dossier is removed" in line and "delete [dossier]" in line

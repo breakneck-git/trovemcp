@@ -59,7 +59,6 @@ from trove.errors import (
 from trove.query import BODY_TEXT_MAX, body_texts
 from trove.scenarios import briefing as build_briefing
 from trove.scenarios import load_scenarios
-from trove.scenarios import project_dossier as build_dossier
 from trove.schema_map import BODY
 from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
@@ -120,12 +119,6 @@ class Tools:
     def offers_briefing(self) -> bool:
         """Whether briefing is here: the config declares a section of it."""
         return bool(self._scenarios.briefing_sections)
-
-    @property
-    def offers_dossier(self) -> bool:
-        """Whether project_dossier is here: the config names the collection that
-        holds projects."""
-        return self._scenarios.projects_collection is not None
 
     def describe(self) -> dict[str, Any]:
         answer = self._catalog.answer()
@@ -245,12 +238,6 @@ class Tools:
         payload = build_briefing(answer, self._scenarios, today)
         touched = answers.touched(answer, payload["sections"])
         return answers.wrap(answer, touched or answers.registered(answer), payload)
-
-    def project_dossier(self, project: str) -> dict[str, Any]:
-        answer = self._catalog.answer()
-        payload = build_dossier(answer, self._scenarios, project)
-        touched = [self._scenarios.projects()]
-        return answers.wrap(answer, touched + answers.touched(answer, payload["related"].values()), payload)
 
     def writes(
         self,
@@ -1095,21 +1082,6 @@ def build_server(tools: Tools) -> MCPServer:
         )
         def briefing(today: str | None = None) -> str:
             return answers.as_json(tools.briefing(today))
-
-    if tools.offers_dossier:
-        @tool(
-            name="project_dossier",
-            description=(
-                "Everything pointing at one project, named by id or by title. Built "
-                "from the items that point back to it; a field the sync could not "
-                "read whole is named in 'truncated'. Each collection lists the fields "
-                "that point at the project in 'fields' (one count over all of them; "
-                "'field' is the first of them, kept for compatibility)."
-            ),
-            annotations=READ_ONLY,
-        )
-        def project_dossier(project: str) -> str:
-            return answers.as_json(tools.project_dossier(project))
 
     @tool(
         name="status",

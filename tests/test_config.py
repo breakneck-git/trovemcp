@@ -70,19 +70,17 @@ def test_a_missing_config_says_where_it_was_looked_for(
     assert "trove.toml" in str(raised.value)
 
 
-def test_scenarios_are_read_from_the_briefing_and_dossier_tables(tmp_path: Path) -> None:
+def test_scenarios_are_read_from_the_briefing_table(tmp_path: Path) -> None:
     path = tmp_path / "trove.toml"
     path.write_text(
         '[briefing]\ntoday_token = "@today"\n\n'
-        '[[briefing.sections]]\ntitle = "live"\ncollection = "loans"\n\n'
-        '[dossier]\nlimit = 7\nprojects_collection = "areas"\n'
+        '[[briefing.sections]]\ntitle = "live"\ncollection = "loans"\n'
     )
 
     scenarios = load_scenarios(path)
 
     assert [s["title"] for s in scenarios.briefing_sections] == ["live"]
     assert scenarios.today_token == "@today"
-    assert (scenarios.dossier_limit, scenarios.projects_collection) == (7, "areas")
 
 
 def test_scenarios_default_when_the_file_declares_none(tmp_path: Path) -> None:
@@ -92,22 +90,7 @@ def test_scenarios_default_when_the_file_declares_none(tmp_path: Path) -> None:
     scenarios = load_scenarios(path)
 
     assert scenarios.briefing_sections == ()
-    assert (scenarios.today_token, scenarios.dossier_limit) == ("$today", 25)
-    assert scenarios.projects_collection is None
-
-
-@pytest.mark.parametrize(
-    "dossier",
-    ['limit = "ten"', "limit = -1", "projects_collection = 3", 'projects_collection = ""'],
-)
-def test_a_bad_dossier_key_names_the_key(tmp_path: Path, dossier: str) -> None:
-    path = tmp_path / "trove.toml"
-    path.write_text(f"[dossier]\n{dossier}\n")
-
-    with pytest.raises(TroveError) as raised:
-        load_scenarios(path)
-
-    assert "[dossier]" in str(raised.value)
+    assert scenarios.today_token == "$today"
 
 
 @pytest.mark.parametrize(
@@ -137,7 +120,6 @@ def test_a_briefing_section_with_bad_fields_or_sort_is_refused_on_load(
 @pytest.mark.parametrize(
     "text, label, key",
     [
-        ("[dossier]\nprojects_colection = \"areas\"\n", "[dossier]", "projects_colection"),
         ("[briefing]\ntoday_tokn = \"@today\"\n", "[briefing]", "today_tokn"),
         (('[[briefing.sections]]\ntitle = "a"\ncollection = "loans"\n\n'
          '[[briefing.sections]]\ntitle = "b"\ncollection = "loans"\nsrot = "Name"\n'),
@@ -147,7 +129,7 @@ def test_a_briefing_section_with_bad_fields_or_sort_is_refused_on_load(
 def test_a_key_no_scenario_reads_is_refused_with_its_table_and_name(
     tmp_path: Path, text: str, label: str, key: str
 ) -> None:
-    """A typo once turned the dossier or a part of a section off in silence."""
+    """A typo once turned a part of a section off in silence."""
     path = tmp_path / "trove.toml"
     path.write_text(text)
 
@@ -192,8 +174,7 @@ def test_every_key_a_scenario_reads_loads(tmp_path: Path) -> None:
         'where = { Status = "Open" }\nfields = ["Name"]\nsort = "Name"\nlimit = 5\n'
         'state = "open"\n\n'
         '[[briefing.sections]]\ntitle = "by week"\ncollection = "loans"\n'
-        'group_by = "Due"\nbucket = "week"\n\n'
-        '[dossier]\nlimit = 7\nprojects_collection = "areas"\n'
+        'group_by = "Due"\nbucket = "week"\n'
     )
 
     scenarios = load_scenarios(path)
@@ -203,7 +184,7 @@ def test_every_key_a_scenario_reads_loads(tmp_path: Path) -> None:
 
 def test_a_config_that_does_not_parse_says_where_and_why(tmp_path: Path) -> None:
     broken = tmp_path / "trove.toml"
-    broken.write_text('[dossier]\nlimit "no equals sign"\n')
+    broken.write_text('[briefing]\nlimit "no equals sign"\n')
 
     with pytest.raises(TroveError) as raised:
         load_scenarios(broken)
@@ -225,7 +206,7 @@ def test_briefing_sections_that_are_not_tables_are_refused_with_a_sentence(
     assert "briefing" in str(raised.value)
 
 
-def test_the_example_config_shows_a_briefing_and_a_dossier_commented_out(
+def test_the_example_config_shows_a_briefing_commented_out(
     tmp_path: Path,
 ) -> None:
     """trove.example.toml is the config a new user copies: it makes no tool over
@@ -233,17 +214,15 @@ def test_the_example_config_shows_a_briefing_and_a_dossier_commented_out(
     example = Path(__file__).resolve().parents[1] / "trove.example.toml"
     assert load_scenarios(example) == Scenarios()
 
-    before, rest = example.read_text(encoding="utf-8").split("\n# -- dossier ")
+    before, rest = example.read_text(encoding="utf-8").split("\n# -- briefing ")
     shown, after = rest.split("\n# -- export contract ")
     shown = re.sub(r"^# (?=\[|[a-z_]+ = )", "", shown, flags=re.MULTILINE)
     copy = tmp_path / "trove.toml"
-    copy.write_text(f"{before}\n# -- dossier {shown}\n# -- export contract {after}")
+    copy.write_text(f"{before}\n# -- briefing {shown}\n# -- export contract {after}")
     scenarios = load_scenarios(copy)
-    assert scenarios.projects_collection == "example_places"
     assert [s["title"] for s in scenarios.briefing_sections] == [
         "overdue", "open items by place", "log by week", "cost by place"
     ]
-    assert scenarios.dossier_limit == 10
 
 
 @pytest.mark.parametrize("line, key", [

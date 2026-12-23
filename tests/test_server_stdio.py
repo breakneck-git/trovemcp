@@ -41,8 +41,7 @@ from trove.version import page_version
 
 EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
 LATER = "2026-10-18T08:05:00.000Z"
-TOOLS = {"describe", "query", "search", "aggregate", "briefing", "project_dossier", "status",
-         "writes"}
+TOOLS = {"describe", "query", "search", "aggregate", "briefing", "status", "writes"}
 # The least that makes `briefing` a tool of the server.
 SECTION = '\n[[briefing.sections]]\ntitle = "loans"\ncollection = "loans"\n'
 
@@ -305,39 +304,6 @@ def test_briefing_answers_over_stdio(server_config: Path) -> None:
     assert [i["Name"] for i in payload["sections"][0]["items"]] == ["Drill"]
 
 
-def test_a_dossier_answers_over_stdio(server_config: Path) -> None:
-    _, result = _call(server_config, "project_dossier", {"project": "Greta"})
-
-    payload = _payload(result)
-    assert payload["project"]["Name"] == "Greta"
-    assert payload["related"]["loans"]["active"] == 1
-    assert payload["related"]["loans"]["closed"] == 1
-    assert payload["built_from"] == "reverse index"
-
-
-def test_the_dossier_is_offered_only_where_the_config_names_its_collection(
-    db_file: Path, tmp_path: Path
-) -> None:
-    """No product default for where projects live: the config must say."""
-    config = tmp_path / "server.toml"
-    config.write_text(settings_toml(db_file))
-    names, (dossier, query) = _calls(
-        config,
-        [("project_dossier", {"project": "Greta"}), ("query", {"collection": "loans"})],
-    )
-
-    assert "project_dossier" not in names
-    assert dossier.is_error
-    assert not query.is_error
-
-    # The table alone names none.
-    config.write_text(settings_toml(db_file) + "\n[dossier]\nlimit = 3\n")
-    assert "project_dossier" not in _names(config)
-
-    config.write_text(settings_toml(db_file) + '\n[dossier]\nprojects_collection = "members"\n')
-    assert "project_dossier" in _names(config)
-
-
 def test_an_answer_says_when_the_field_it_read_may_be_truncated(
     server_config: Path, sync_db: SyncDb
 ) -> None:
@@ -366,7 +332,7 @@ def test_a_windowed_answer_carries_the_boundary_not_just_the_word(
 
 
 def test_envelope_keys(server_config: Path) -> None:
-    """Every one of the six tools: the oldest stamps on top, and each collection
+    """The tools that read the collections: the oldest stamps on top, and each collection
     block with its `degraded`; entries with its `window_start`."""
     names, results = _calls(
         server_config,
@@ -376,18 +342,16 @@ def test_envelope_keys(server_config: Path) -> None:
             ("query", {"collection": "checkins"}),
             ("aggregate", {"collection": "loans", "group_by": "Member"}),
             ("briefing", {"today": "2026-11-01"}),
-            ("project_dossier", {"project": "Greta"}),
             ("status", {}),
         ],
     )
     assert set(names) == TOOLS
-    describe, loans, entries, grouped, briefing, dossier, status = map(_payload, results)
-    for payload in (describe, loans, entries, grouped, briefing, dossier, status):
+    describe, loans, entries, grouped, briefing, status = map(_payload, results)
+    for payload in (describe, loans, entries, grouped, briefing, status):
         assert payload["freshness"]["success_at"] == NOW
         assert payload["freshness"]["full_success_at"] == NOW
 
-    for block in (*describe["collections"].values(), *briefing["sections"],
-                  *dossier["related"].values()):
+    for block in (*describe["collections"].values(), *briefing["sections"]):
         assert block["degraded"] == []
         assert block["freshness"]["success_at"] == NOW
     # query and aggregate carry their block at the top: its own stamps beside the oldest.
@@ -399,7 +363,6 @@ def test_envelope_keys(server_config: Path) -> None:
     assert "window_start" in status["sync_state"]["checkins"]
     # A page carries its version, a projection too.
     assert all(item["version"] for item in loans["items"] + entries["items"])
-    assert all(item["version"] for item in dossier["related"]["loans"]["items"])
 
 
 def test_condition_on_old_name_hints_rename(server_config: Path, sync_db: SyncDb) -> None:
@@ -804,7 +767,7 @@ def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(tmp_pat
     def refused(exclude: list[str]) -> None:
         config.write_text(text + f"[sync]\nexclude = {json.dumps(exclude)}\n")
         names, results = _calls(config, calls)
-        assert set(names) == TOOLS - {"briefing", "project_dossier"}
+        assert set(names) == TOOLS - {"briefing"}
         for (tool, _args), result in zip(calls, results, strict=True):
             assert result.is_error, tool
             assert result.content[0].text.endswith(

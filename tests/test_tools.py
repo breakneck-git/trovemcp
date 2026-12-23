@@ -41,14 +41,14 @@ ELSEWHERE = page_id(99)
 @pytest.fixture
 def tools(sync_db: SyncDb) -> Iterator[Tools]:
     cat = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios(projects_collection="members"))
+    yield Tools(cat, Scenarios())
     cat.close()
 
 
 @pytest.fixture
 def logged(sync_db: SyncDb) -> Iterator[Tools]:
     cat = Catalog(with_loan_checkins(sync_db, page_id(49)), now=lambda: NOW_DT)
-    yield Tools(cat, Scenarios(projects_collection="members"))
+    yield Tools(cat, Scenarios())
     cat.close()
 
 
@@ -96,14 +96,26 @@ def test_an_aggregate_on_a_cut_field_says_so_when_nothing_matched(
     assert answer["truncated"] == CUT_LOANS
 
 
-def test_a_dossier_says_the_pointer_back_is_cut_on_a_page_not_counted(
+def test_what_points_at_a_page_is_found_as_readme_says(tools: Tools) -> None:
+    """By the targets `describe` gives and a query of each collection."""
+    pointing = {name: field for name, held in tools.describe()["collections"].items()
+                for field, prop in held["properties"].items() if prop.get("target") == "members"}
+
+    assert pointing == {"loans": "Member", "notices": "Member"}
+    where = {"Member": {"contains": page_id(1)}}
+    active = tools.query("loans", where, state="active", limit=25)
+    assert [item["Name"] for item in active["items"]] == ["Drill"]
+    assert [tools.query(name, where, limit=0)["count"] for name in pointing] == [2, 1]
+
+
+def test_a_query_of_what_points_at_a_page_says_the_pointer_is_cut_on_a_page_not_counted(
     tools: Tools, sync_db: SyncDb
 ) -> None:
     """Loan 13's Member was cut: it may point at Greta, the count cannot say."""
     sync_db.put("loans", 13, Name="Unknown", Status="Open", Member=[],
                 incomplete={"p003": {"known": 0}})
 
-    loans = tools.project_dossier("Greta")["related"]["loans"]
+    loans = tools.query("loans", {"Member": {"contains": page_id(1)}})
 
     assert loans["count"] == 2
     assert loans["truncated"] == {"fields": ["Member"], "limit": 25}
@@ -252,13 +264,15 @@ def test_a_briefing_section_passes_a_value_of_another_type_by(sync_db: SyncDb) -
     assert grouped["item_count"] == 0
 
 
-def test_a_dossier_passes_a_pointer_of_another_type_by(tools: Tools, sync_db: SyncDb) -> None:
+def test_a_query_of_what_points_at_a_page_passes_a_pointer_of_another_type_by(
+    tools: Tools, sync_db: SyncDb
+) -> None:
     """Member became a rollup: the role stays, the pages still hold a relation."""
-    assert tools.project_dossier("Greta")["related"]["loans"]["count"] == 2
+    assert tools.query("loans", {"Member": {"contains": page_id(1)}})["count"] == 2
 
     _retype(sync_db, "loans", "Member", "rollup")
 
-    loans = tools.project_dossier("Greta")["related"]["loans"]
+    loans = tools.query("loans", {"Member": {"contains": page_id(1)}})
     assert loans["count"] == 0
     assert any(line.startswith("values of another type") for line in loans["degraded"])
 

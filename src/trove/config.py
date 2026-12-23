@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from trove.errors import ConfigNotFound, DossierNotConfigured
+from trove.errors import ConfigNotFound
 from trove.settings import expanded
 
 
@@ -42,22 +42,10 @@ class Collection:
 @dataclass(frozen=True)
 class Scenarios:
     """What the server composes beyond single queries: the briefing's sections
-    ([briefing]) and how a dossier is made ([dossier])."""
+    ([briefing])."""
 
     briefing_sections: tuple[Mapping[str, Any], ...] = ()
     today_token: str = "$today"
-    # How many items a dossier lists before it stops and reports the rest as a
-    # number.
-    dossier_limit: int = 25
-    # Which collection holds the projects. No default: a workspace names its own,
-    # and without it the server offers no project_dossier.
-    projects_collection: str | None = None
-
-    def projects(self) -> str:
-        """The collection that holds projects, or a refusal naming the key to set."""
-        if self.projects_collection is None:
-            raise DossierNotConfigured()
-        return self.projects_collection
 
 
 def find_config() -> Path:
