@@ -450,8 +450,14 @@ class Places:
         return {"parent": parent}
 
     def get(self, page_id: str) -> dict:
+        return self.get_at(page_id)[0]
+
+    def get_at(self, page_id: str) -> tuple[dict, str | None]:
+        """The page, and when its answer came (`NotionClient.received_at`): its database
+        may be read after it (`_as_row`)."""
         page: dict = read(self._client.get_page, page_id)
-        return self._as_row(page)
+        at = self._client.received_at()
+        return self._as_row(page), at
 
     def _as_row(self, page: dict) -> dict:
         """The page as read, a row of a database named by the data source Trove

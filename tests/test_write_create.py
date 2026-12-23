@@ -854,6 +854,24 @@ def test_a_daemon_that_died_after_learning_the_id_takes_that_page(
     assert daemon.writes()[0]["state"] == "done"
 
 
+def test_a_pass_that_read_the_page_known_by_its_id_since_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A row of a wiki is read, then the database its parent names. An edit and a pass
+    between the two are later than the page as read."""
+    asked = {"Name": "Known", "Amount": 1}
+    first = create(daemon, properties=asked, idempotency_key="k-wiki")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'pending', finished_at = NULL")
+    fake.make_wiki(DS_MAIN)
+    passed = edited_and_passed_before(daemon, "^/v1/databases/", first["id"])
+
+    again = create(daemon, properties=asked, idempotency_key="k-wiki")
+
+    assert again["ok"] is True and again["created"] is False, again
+    left_as_passed(daemon, first["id"], passed)
+
+
 def test_more_than_one_candidate_is_ambiguous_and_nothing_is_made(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

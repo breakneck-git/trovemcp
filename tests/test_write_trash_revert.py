@@ -25,6 +25,8 @@ from daemon import (
     T11,
     T12,
     Daemon,
+    edited_and_passed_before,
+    left_as_passed,
     main_page,
     may_have_landed,
     page_id,
@@ -191,6 +193,24 @@ def test_a_lost_answer_to_a_trash_that_landed_is_done(daemon: Daemon, fake: Fake
     assert len(fake.patches()) == 1
     assert gone_at(daemon, P1) is not None
     assert daemon.writes()[0]["state"] == "done"
+
+
+def test_a_pass_that_read_the_page_since_a_lost_restore_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The answer to the restore of a row of a wiki is lost: the page is read to see
+    whether it landed, then the database its parent names. An edit and a pass between the
+    two are later than the page as read."""
+    fake.make_wiki(DS_MAIN)
+    assert daemon.call(op="trash_page", profile="cleaner", page_id=P1)["ok"] is True
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    # The first read of the database is of the look before the PATCH.
+    passed = edited_and_passed_before(daemon, "^/v1/databases/", P1, after=1)
+
+    answer = daemon.call(op="restore_page", profile="cleaner", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    left_as_passed(daemon, P1, passed)
 
 
 def test_a_lost_answer_to_a_trash_that_did_not_land_goes_once_more(

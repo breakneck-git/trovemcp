@@ -317,7 +317,7 @@ class PageCreates:
         keeps no such hold (kept before rows did) tells no body: its version stays
         unknown."""
         try:
-            page = self._places.get(earlier["target_id"])
+            page, fetched_at = self._places.get_at(earlier["target_id"])
         except Failed as exc:
             raise Unknown(
                 f"write {earlier['id']} made page {earlier['target_id']}, which could "
@@ -325,8 +325,8 @@ class PageCreates:
             ) from None
         held = after_of(earlier).get("held")
         if not isinstance(held, dict):
-            return _Found(page, self._client.received_at(), (), body_told=False)
-        return _Found(page, self._client.received_at(),
+            return _Found(page, fetched_at, (), body_told=False)
+        return _Found(page, fetched_at,
                       tuple(held.get("not_as_asked") or ()), held.get("body_told") is True)
 
     def _made_before(self, earlier: sqlite3.Row, create: _Create) -> dict:

@@ -171,7 +171,7 @@ class PageWrites:
                 icon_before = now
                 journal.update(before_json=canonical_json(page_values.record(before, now)))
 
-        patched = self._send(page_id, body, holds, expected, still=still, conflict=conflict)
+        patched, _at = self._send(page_id, body, holds, expected, still=still, conflict=conflict)
         with journal.failed_once_sent():
             return self._after_patch(
                 journal, page_id, source, schema, stored, names, planned, diff, patched,
@@ -366,10 +366,8 @@ class PageWrites:
             self._still_at(profile, level, page_id, source, expected, seen,
                            lambda now: conflict(now, True, False))
 
-        patched = self._send(page_id, body, holds, expected, still=still,
-                             conflict=lambda now: conflict(now, True, False))
-        # The time of the answer the page is taken from, before any other request.
-        fetched_at = self._client.received_at()
+        patched, fetched_at = self._send(page_id, body, holds, expected, still=still,
+                                         conflict=lambda now: conflict(now, True, False))
         with journal.failed_once_sent():
             fresh, version_after = self._take_flipped(source, schema, patched, stored, trash,
                                                       fetched_at, version)
@@ -444,8 +442,9 @@ class PageWrites:
         *,
         still: Callable[[dict | None, bool], None],
         conflict: Callable[[page_values.Read], str],
-    ) -> dict:
-        """PATCH, and after an answer that leaves it open, look before going again:
+    ) -> tuple[dict, str | None]:
+        """PATCH, and after an answer that leaves it open, look before going again; the
+        page, as the PATCH or the look gave it, and when that answer came.
         `holds` says whether a page read since has all that was sent, and whether it
         has all that was there before. With the first the write is done; with the second
         the PATCH goes once more, to a page still at `expected` (or with no version
@@ -473,9 +472,9 @@ class PageWrites:
             log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)
             return True
 
-        def late(_lost: str) -> dict[str, Any] | None:
-            page = self._places.get(page_id)
-            return page if there(page) else None
+        def late(_lost: str) -> tuple[dict, str | None] | None:
+            page, at = self._places.get_at(page_id)
+            return (page, at) if there(page) else None
 
         @contextmanager
         def looking() -> Iterator[None]:
@@ -489,22 +488,22 @@ class PageWrites:
             with looking():
                 still(seen, lost is not None)
 
-        def send() -> dict[str, Any]:
+        def send() -> tuple[dict, str | None]:
             with before_repeat(self._client, look_again, since=since):
-                return self._client.patch_page(page_id, body)
+                return self._client.patch_page(page_id, body), self._client.received_at()
 
-        def landed(reason: str) -> dict[str, Any] | None:
+        def landed(reason: str) -> tuple[dict, str | None] | None:
             nonlocal lost, since, last_read
             lost = reason
             since = self._client.pauses()
             with looking():
-                page = self._places.get(page_id)
+                page, at = self._places.get_at(page_id)
                 landed_there = there(page)
                 read = None if landed_there or expected is None else self.read_whole(page)
                 moved = read is not None and expected is not None and page_values.moved(
                     page, read, expected)
             if landed_there:
-                return page
+                return page, at
             if moved and read is not None:
                 raise Failed("version_conflict",
                              f"the answer to the write was lost ({lost}) and {conflict(read)}")
