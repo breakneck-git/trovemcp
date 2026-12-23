@@ -1,6 +1,7 @@
 """Text given to a write of a body is written whole or refused with its cause, never
 dropped with an ok: lists and quotes at any depth, links of any scheme, by every
-tool that takes markdown. Notion is the fake on 127.0.0.1; every id and text is
+tool that takes markdown; and what markdown does not carry of a list, its start and
+its format, is not erased. Notion is the fake on 127.0.0.1; every id and text is
 invented.
 """
 
@@ -16,6 +17,7 @@ from test_replace_body import _replace
 from test_update_block import _update
 from test_write_create import create
 
+from trove import body
 from trove.body import RENDER_REV
 
 UNSAFE = ("file:///srv/plan", "javascript:alert(1)", "data:text/html,x", "VBScript:x")
@@ -262,3 +264,115 @@ def test_a_comment_with_a_link_not_written_is_refused(
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert f"a link to {url!r}" in answer["error"], answer
     assert daemon.sent() == []
+
+
+# -- the start and the format of a numbered list -------------------------------
+
+# As Notion gives them, on the first item of a list alone; it takes neither in a write.
+COUNTED = [pytest.param({"list_start_index": 5}, id="from-5"),
+           pytest.param({"list_start_index": 0}, id="from-0"),
+           pytest.param({"list_format": "letters"}, id="letters"),
+           pytest.param({"list_format": "roman"}, id="roman")]
+
+
+def numbered(first: dict, *, nested: bool = False) -> list[dict]:
+    made = [block("numbered_list_item", "five", **first), block("numbered_list_item", "six")]
+    return [block("bulleted_list_item", "top", children=made)] if nested else made
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top", "nested"])
+@pytest.mark.parametrize("first", COUNTED)
+def test_a_list_counted_otherwise_is_not_lossless_and_not_erased(
+    daemon: Daemon, fake: FakeNotion, first: dict, nested: bool
+) -> None:
+    _put(fake, P1, numbered(first, nested=nested))
+    read = daemon.read_ok()
+    assert read["lossless"] is False, read
+    asked = {"expected_body_version": read["body_version"]}
+
+    answers = [_replace(daemon, read["markdown"], **asked),
+               _replace(daemon, "new", dry_run=True, **asked),
+               daemon.call(op="apply_template_destructive", profile="editor", page_id=P1,
+                           template="default", **asked)]
+
+    for answer in answers:
+        assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+        assert "a numbered list that starts elsewhere than 1" in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_a_list_from_1_in_numbers_is_lossless_and_replaced(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [
+        block("numbered_list_item", "a", list_start_index=1, list_format="numbers"),
+        block("numbered_list_item", "b", list_start_index=None, list_format=None)])
+    read = daemon.read_ok()
+
+    assert read["lossless"] is True, read
+    assert _replace(daemon, read["markdown"])["ok"] is True
+
+
+@pytest.mark.parametrize("first", COUNTED)
+def test_writes_that_leave_the_list_go_on_a_page_that_holds_one(
+    daemon: Daemon, fake: FakeNotion, first: dict
+) -> None:
+    items_ = numbered(first)
+    _put(fake, P1, [*items_, block("paragraph", "last")])
+
+    updated = _update(daemon, items_[0]["id"], "1. edited")
+    assert updated["ok"] is True, updated
+    assert daemon.revert(updated["write_id"])["ok"] is True
+    added = _append(daemon, "tail")
+    assert added["ok"] is True, added
+    assert daemon.revert(added["write_id"])["ok"] is True
+    gone = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                       block_ids=[fake._children[P1][2]["id"]],
+                       expected_body_version=daemon.read_ok()["body_version"])
+    assert gone["ok"] is True, gone
+
+    held = fake._children[P1][0]["numbered_list_item"]
+    assert first.items() <= held.items(), held
+    assert daemon.read_ok()["markdown"] == "1. five\n\n1. six\n"
+    asked = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                        block_ids=[items_[0]["id"]],
+                        expected_body_version=daemon.read_ok()["body_version"])
+    assert asked["ok"] is True, asked  # named by its id: it is what was asked
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("nested", [False, True], ids=["top", "nested"])
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_revert_does_not_erase_a_start_given_in_notion_since(
+    daemon: Daemon, fake: FakeNotion, op: str, nested: bool, dry_run: bool
+) -> None:
+    """The version of the body does not hold the start: it is looked at apart."""
+    _put(fake, P1, [block("paragraph", "old")])
+    written = "- top\n\n  1. x\n" if nested else "1. x\n"
+    done = (_append if op == "append_body" else _replace)(daemon, written)
+    last = fake._children[P1][-1]
+    item = fake._children[last["id"]][0] if nested else last
+    item["numbered_list_item"]["list_start_index"] = 5
+    daemon.mark = len(fake.requests)
+
+    back = daemon.revert(done["write_id"], dry_run=dry_run)
+
+    assert back["ok"] is False and back["code"] == "invalid_value", back
+    assert "a numbered list that starts elsewhere than 1" in back["error"], back
+    assert daemon.sent() == []
+
+
+def test_the_revert_of_a_replace_that_erased_such_a_list_before_goes_through(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier version erased it: the journal holds its items as `1.` alone."""
+    _put(fake, P1, numbered({"list_start_index": 5}))
+    with monkeypatch.context() as earlier:
+        earlier.setattr(body, "_counted", lambda _block: False)
+        done = _replace(daemon, "new")
+    assert done["ok"] is True, done
+
+    back = daemon.revert(done["write_id"])
+
+    assert back["ok"] is True, back
+    assert daemon.read_ok()["markdown"] == "1. five\n\n1. six\n"

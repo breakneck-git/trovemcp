@@ -101,6 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A body with code in a language Notion's API does not take reads as
     `lossless: false`: written back, the code would lose its language. A copy the sync
     keeps says so once the page is read again.
+  - A body with a numbered list that starts elsewhere than 1, or is counted in letters or
+    roman numerals, reads as `lossless: false`: Notion's API takes neither in a write.
+    `replace_body` and `apply_template_destructive` refuse it, and a `revert` that would
+    erase such a list is refused. Before, a replace by the text `read_body` had just given
+    made the list start at 1. A copy the sync keeps says so once the page is read again.
 - A paragraph that begins with a link whose text is code such as `a]:b` is written as that
   link. Before, it was refused as a link reference definition, though `read_body` had
   said `lossless`. A definition inside a list or a quote is now refused by its line.

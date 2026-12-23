@@ -481,7 +481,15 @@ def _trash_some(
     call again. `written`: what a dry run says the call writes (`blocks`), for
     a revert that may write (`unreplace`); None: it says nothing of it."""
     there = {bare(b["id"]): b for b in live}
-    above = admit_trash([there[bare(block_id)] for block_id in ours], admit)
+    targets = [there[bare(block_id)] for block_id in ours]
+    # The version of the body holds neither: a write of Trove makes no such list.
+    if (counted := body.counted_in(targets)) is not None:
+        raise Refused("invalid_value", f"block {counted} begins a numbered list that starts "
+                      "elsewhere than 1 or is counted in letters or roman numerals, as set in "
+                      "Notion: the revert would take it to the trash, and no write puts it "
+                      "back; nothing was written: set the list to start at 1 in numbers, and "
+                      "revert again, or delete_blocks the blocks that may go")
+    above = admit_trash(targets, admit)
     # Not one fits: the read of the body alone takes the call.
     with or_else(FROM_HISTORY):
         taken = _trashes_in_one_call(live, ours, waited, above)

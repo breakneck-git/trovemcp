@@ -23,7 +23,9 @@ children attached under its own key `children`, and answers three things:
   one line, an emphasis delimiter that does not flank where it stands, even with
   the letter beside it written as a character reference (`a**(b)**` does not,
   `&#x61;**(b)**` does; a close against an open of the same sign does not), a
-  link `parse` does not write (`_LINK`), a block deeper than `DEPTH_MAX`.
+  link `parse` does not write (`_LINK`), a block deeper than `DEPTH_MAX`, an item of
+  a numbered list that says the list starts elsewhere than 1 or is counted otherwise
+  than in numbers (`_counted`: each item reads `1.`).
   `replace_body` refuses such a body: its markdown cannot put it back;
 - `version` — `body_version`: sha256 of the normalized tree. It moves with any
   edit of the content of any block. It holds the type, the text by runs of the
@@ -82,6 +84,12 @@ DEPTH_MAX = 39
 # are too deep: more than `DEPTH_MAX`, or the reader would drop what stands
 # deeper with no word, and few enough for Python, which goes down by calls.
 READER_DEPTH = 100
+# What a body `lossless` is false of may hold, as the tools and the refusals name it.
+NOT_CARRIED = (
+    "a placeholder, a sub-page, a database, a colour, underline, a mention, code in a "
+    "language Notion's API does not take, a numbered list that starts elsewhere than 1 or "
+    "is counted in letters or roman numerals, a link of file:, javascript:, vbscript: or "
+    f"data:, blocks nested deeper than {DEPTH_MAX} levels")
 
 _SPACE = " \t"
 # Signs CommonMark reads anywhere in text; a backslash makes each a sign (all
@@ -318,6 +326,10 @@ class _Out:
         if blocks and self.depth > DEPTH_MAX:
             self.lossless = False
         for block in blocks:
+            # Not in `block`: `own`, the block alone, carries all of it, for
+            # update_block leaves the start and the format as they are.
+            if _counted(block):
+                self.lossless = False
             part = self.block(block)
             if self.with_ids:
                 part = [_anchor(block), *part]
@@ -518,6 +530,24 @@ class _Out:
                 out.append(f"]({self.piped(_url(run.href))})")
         close(0)
         return out
+
+
+def _counted(block: Mapping[str, Any]) -> bool:
+    """Whether the block is an item that says its numbered list starts elsewhere than
+    1 (0 too) or is counted otherwise than in numbers. Notion says so on the first item
+    of the list alone, and takes neither field in a write: once gone it is not put back."""
+    item = block.get("numbered_list_item") or {}
+    return item.get("list_start_index") not in (None, 1) \
+        or item.get("list_format") not in (None, "", "numbers")
+
+
+def counted_in(blocks: Sequence[Mapping[str, Any]]) -> str | None:
+    """The id of the first block of the tree that is `_counted`; None where none is."""
+    for block in blocks:
+        found = block.get("id") if _counted(block) else counted_in(block.get("children") or [])
+        if found is not None:
+            return str(found)
+    return None
 
 
 def _anchor(block: Mapping[str, Any]) -> str:

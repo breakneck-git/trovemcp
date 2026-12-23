@@ -840,11 +840,8 @@ def carries_all(before: body.Body, erased_by: tuple[str, str]) -> None:
     one that does not."""
     if not before.lossless:
         op, instead = erased_by
-        raise Refused("invalid_value", "the body holds what markdown does not carry (a "
-                      "placeholder, a sub-page, a database, a colour, underline, a "
-                      "mention, code in a language Notion's API does not take, a link of "
-                      "file:, javascript:, vbscript: or data:, blocks "
-                      f"nested deeper than {body.DEPTH_MAX} levels): {op} would take "
+        raise Refused("invalid_value", "the body holds what markdown does not carry "
+                      f"({body.NOT_CARRIED}): {op} would take "
                       f"it away; use {instead} or edit it in Notion")
 
 

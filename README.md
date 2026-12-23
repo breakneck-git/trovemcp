@@ -1150,6 +1150,13 @@ starts at 1, for Notion's API takes no start of a list: the same tools say so, b
 and the rest counted. A body with code in a language the API does not take reads as
 `lossless: false`, and `replace_body` does not take it.
 
+So it is with a body that holds a numbered list set in Notion to start elsewhere than 1,
+or to count in letters or roman numerals: `read_body` gives each of its items as `1.`, and
+no write puts the start or the format back. `replace_body` and `apply_template_destructive`
+refuse such a body, and a `revert` refuses to erase such a list, before any request that
+writes. `append_body`, `update_block` and `delete_blocks` go on beside it; `delete_blocks`
+of an item takes it away, as asked.
+
 The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
 not hold it. That of an append sends its blocks to the trash; the `revert` of that
 revert puts back only those blocks, where they stood, by one append, the blocks around

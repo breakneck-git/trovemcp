@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from trove import answers
-from trove.body import DEPTH_MAX
+from trove.body import DEPTH_MAX, NOT_CARRIED
 from trove.profiles import TRASH_LEVEL
 from trove.tool_marks import LIVE_READ, WRITES
 from trove.write_protocol import (
@@ -278,9 +278,7 @@ def register(tool: Register, tools: Tools) -> None:
             "children with it — restorable there, not deleted. "
             "'expected_body_version' is the body_version read_body gave: a body "
             "changed since is not written (version_conflict). A body read_body "
-            "gives with 'lossless': false (a placeholder, a sub-page, a database, "
-            "a colour, underline, a mention, code in a language Notion's API does not "
-            "take) is refused: replacing it would trash "
+            f"gives with 'lossless': false ({NOT_CARRIED}) is refused: replacing it would trash "
             "what markdown cannot write back; use append_body. "
             + _looked_at("an old block", "goes to the trash with the old block")
             + "A body read_body "
@@ -439,8 +437,7 @@ def register(tool: Register, tools: Tools) -> None:
             "There is no revert: Notion cannot bring an erased body back through its API; "
             "the journal keeps the body as it was as markdown ('before' in writes). "
             "The erase takes everything in the body, sub-pages and databases in it "
-            "too, so a body holding what markdown does not carry (a placeholder, a "
-            "sub-page, a database, a colour, underline, a mention) is refused "
+            f"too, so a body holding what markdown does not carry ({NOT_CARRIED}) is refused "
             "(invalid_value), as by replace_body. 'expected_body_version' is the "
             "body_version read_body gave: a body changed since is not erased "
             "(version_conflict). " + _template_applied
