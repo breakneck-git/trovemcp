@@ -193,7 +193,7 @@ stale. Generate it again to have it fresh.
    manage integrations → New integration*, internal. To only read, it needs
    *Read content*, and *Read user information without email addresses*:
    without it Notion gives a mention of a person as `@Anonymous`, and the
-   bodies Trove keeps say so. With the right to the addresses too it works the
+   bodies Trove keeps say so, and the people of an answer have no names. With the right to the addresses too it works the
    same: of a person Trove keeps the id, the name and whether it is a person or a
    bot, never the email address or the avatar (see *What is kept of a person*).
    Copy its secret. Give each installation an
@@ -368,6 +368,8 @@ changes between workspaces**. It holds:
   the set is published, and `export.last_error` names it. And the keys of an item are
   the names of the properties in Notion: rename one there, and the next export has the
   new key and not the old one, with no error unless `[export.contract]` names it.
+  A file has the names of the people its items hold, in `people` ([below](#tools)): give
+  the folder to those who may see them.
 - `[sources.writeback]` — optional, off without it, and the one write that
   goes past the profiles of `[write]`: switch it on only if you want it.
   `completed_field`, the
@@ -1049,9 +1051,9 @@ tools; the rest appear only when you allow them.
 | tool | answers | offered |
 |---|---|---|
 | `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, a relation's `target`) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
-| `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them | always |
+| `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them; the names of the people in them, in `people` | always |
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing; refused where bodies are not kept (`[bodies]`) | always |
-| `aggregate` | the whole collection grouped and measured — counts, sums, extremes | always |
+| `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
 | `briefing` | the standing sections your config declares | with `[[briefing.sections]]` |
 | `project_dossier` | everything pointing at one project | with `[dossier] projects_collection` |
 | `status` | how far behind the database is and what the last sync passes did | always |
@@ -1077,6 +1079,25 @@ Every answer carries an envelope: when the sync last succeeded, how old that
 makes the data, and a warning once it has fallen behind. The block of each collection
 has `degraded`, a list of what in it cannot be relied on: what a change of its schema took,
 and how many pages missing from Notion the sync could not confirm as deleted.
+
+A person in an item or a group is an id: in a people property, in who created or last
+edited a page, and in a rollup of these. Beside the block of the collection `people`
+says who they are:
+
+```json
+"people": {
+  "<user id>": {"name": "Ada Corran", "type": "person"},
+  "<group id>": {"name": "Editors", "type": "group"}
+}
+```
+
+`query`, `aggregate`, a section of `briefing` and a file of the export have it, with the
+people of the items or the groups they answer and no others; an answer that holds no
+person has no such key. `type` is `person`, `bot` or `group`. The names are those Notion
+gave with the pages, so guests and groups have theirs too; where pages differ, the one
+read last stands, and a person renamed in Notion has the new name after the next full
+pass. `name` is `null` where Notion gave none: the integration needs *Read user
+information without email addresses*.
 
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a

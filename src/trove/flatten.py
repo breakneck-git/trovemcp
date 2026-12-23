@@ -165,6 +165,23 @@ def _text(prop: Mapping[str, Any], key: str) -> str:
     return "".join(x.get("plain_text", "") for x in (prop.get(key) or []))
 
 
+def persons(prop: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The objects of the people, bots and groups whose ids `flatten_value` gives for
+    `prop`: a people property, who made or last edited a page, a rollup of these."""
+    kind = prop.get("type")
+    if kind == "people":
+        found = prop.get("people") or []
+    elif kind in ("created_by", "last_edited_by"):
+        found = [prop.get(kind) or {}]
+    elif kind == "rollup":
+        r = prop.get("rollup") or {}
+        elements = (r.get("array") or []) if r.get("type") == "array" else []
+        return [person for element in elements for person in persons(element)]
+    else:
+        return []
+    return [person for person in found if person.get("id")]
+
+
 # relation, multi_select and people are unordered sets in Notion; they are sorted
 # so the same members in another order flatten to the same value.
 _EXTRACTORS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
@@ -182,7 +199,7 @@ _EXTRACTORS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "email": lambda p: p.get("email"),
     "phone_number": lambda p: p.get("phone_number"),
     "relation": lambda p: sorted(x.get("id") for x in (p.get("relation") or []) if x.get("id")),
-    "people": lambda p: sorted(x.get("id") for x in (p.get("people") or []) if x.get("id")),
+    "people": lambda p: sorted(x["id"] for x in persons(p)),
     "files": lambda p: [
         {"name": f.get("name"), "url": file_url(f)} for f in (p.get("files") or [])
     ],
@@ -193,7 +210,8 @@ _EXTRACTORS: dict[str, Callable[[Mapping[str, Any]], Any]] = {
     "formula": _formula,
     "rollup": _rollup,
     "unique_id": lambda p: p.get("unique_id"),
-    "verification": lambda p: p.get("verification"),
+    # A row an older version wrote may still hold the address of who verified the page.
+    "verification": lambda p: strip_people(p.get("verification")),
     "place": lambda p: p.get("place"),
     "button": lambda _p: None,
 }

@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract names were read from Notion longer ago (`freshness.success_at`), or the file
   does not say when: an export no longer written passed the check for ever. Without it a
   set of any age passes, as before.
+- `query`, `aggregate` and the sections of `briefing` say who the people in them are:
+  `people` gives by id the `name` and the `type` (`person`, `bot` or `group`) of each
+  person the answer holds, in a people property, in who created or last edited a page, or
+  in a rollup of these. The fields hold ids as before, and an answer with no person in it
+  is what it was. Before, "whose tasks are these" had ids for an answer.
+- **The files of the export have the names of people now**, in the same key `people`: who
+  reads the folder reads them. `export_format` is still `1`, and `trove-export-check` takes
+  the files as before.
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README says how long a healthy sync may send no heartbeat, and so how patient a monitor
@@ -219,7 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, what else Notion put in the same object was kept too: the avatar and, for an
   integration with the right to read email addresses, the address. `verified_by` of a
   verification, in the answers and the export, and `before` and `after` of `writes` no
-  longer have `avatar_url`, `person` and `bot`. Properties of the type email and the
+  longer have `avatar_url`, `person` and `bot`, over rows not cleaned yet too. Properties of the type email and the
   versions of pages are as before. `trove-sync` takes the rest out of the rows already
   written when it first starts, which may take a minute on a large database (41 s
   measured for 100,000 pages and 20,000 writes, a person in each). It stays in

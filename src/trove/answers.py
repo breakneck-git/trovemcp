@@ -13,8 +13,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from trove.catalog import Answer, Catalog
+from trove.catalog import Answer, Catalog, Loaded
 from trove.db import PAGES
+from trove.describe import people_in
 from trove.errors import CollectionUnavailable, NothingRegistered
 from trove.selection import queried
 from trove.write_base import Refused
@@ -46,7 +47,8 @@ def query(
     found = query_one(answer, collection, where or {}, fields, sort, order, limit,
                       offset, state)
     return wrap(answer, found.touched,
-                {**found.payload, **listed(found.payload["items"], offset, answer_chars)})
+                {**found.payload,
+                 **listed(found.payload["items"], offset, answer_chars, found.loaded)})
 
 
 def query_one(
@@ -69,7 +71,7 @@ def query_one(
         "returned": found.result.returned,
         "items": found.result.items,
         **({"fields_not_returned": found.left_out} if found.left_out else {}),
-    }, found.body_unread)
+    }, found.body_unread, found.loaded)
 
 
 def registered(answer: Answer) -> list[str]:
@@ -111,12 +113,13 @@ def touched(answer: Answer, blocks: Iterable[dict[str, Any]]) -> list[str]:
 @dataclass(frozen=True)
 class Queried:
     """`query` of one collection: the collections it read, its answer before
-    the envelope, and how many pages a condition on the body could not look
-    into (None: no such condition)."""
+    the envelope, how many pages a condition on the body could not look
+    into (None: no such condition), and the collection as it was read."""
 
     touched: list[str]
     payload: dict[str, Any]
     body_unread: int | None
+    loaded: Loaded
 
 
 def own_freshness(block: dict[str, Any]) -> dict[str, Any]:
@@ -158,12 +161,14 @@ def within(items: list[dict[str, Any]], chars: int | None) -> int:
     return len(items)
 
 
-def listed(items: list[dict[str, Any]], offset: int, chars: int | None) -> dict[str, Any]:
-    """`items`, which begin at `offset` of all that matched, as an answer gives them: as
-    many as fit in `chars` (`within`) and, where some do not, `cut` and the offset to
-    page on with."""
+def listed(
+    items: list[dict[str, Any]], offset: int, chars: int | None, loaded: Loaded
+) -> dict[str, Any]:
+    """`items` of the collection `loaded`, which begin at `offset` of all that matched, as
+    an answer gives them: as many as fit in `chars` (`within`), the people in those
+    (`people_in`) and, where some items do not fit, `cut` and the offset to page on with."""
     kept = within(items, chars)
-    return {"returned": kept, "items": items[:kept],
+    return {"returned": kept, "items": items[:kept], **people_in(loaded, items[:kept]),
             **({"cut": "chars", "next_offset": offset + kept} if kept < len(items) else {})}
 
 

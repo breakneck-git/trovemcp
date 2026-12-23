@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from trove.api_limits import LIMITS
-from trove.catalog import Answer
+from trove.catalog import Answer, Loaded, Person
 from trove.db import PAGES
 from trove.domain import outside_entry
 from trove.errors import CollectionUnavailable
@@ -180,6 +180,30 @@ def outside_window(
         ids = list(found)
         marked[field] = outside_entry(ids)
     return marked
+
+
+def people_of(held: Iterable[tuple[Loaded, str, Iterable[Any]]]) -> dict[str, Any]:
+    """The key `people` of an answer: the name and the type of each person whose id is
+    among the values the answer gives, by id; no key when there is none. The values stay
+    ids. `held` is those values: a collection, a field of it, what the answer has of it."""
+    found: dict[str, Person] = {}
+    for loaded, field, values in held:
+        if field not in loaded.people_fields:
+            continue
+        for value in values:
+            for leaf in _leaves(value):
+                if isinstance(leaf, str) and (person := loaded.people.get(leaf)) is not None:
+                    found[leaf] = person.over(found.get(leaf))
+    if not found:
+        return {}
+    return {"people": {who: {"name": person.name, "type": person.type}
+                       for who, person in found.items()}}
+
+
+def people_in(loaded: Loaded, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """`people_of` the items of one collection, as the answer lists them."""
+    return people_of((loaded, field, (item.get(field) for item in items))
+                     for field in sorted(loaded.people_fields))
 
 
 def _leaves(value: Any) -> list[Any]:

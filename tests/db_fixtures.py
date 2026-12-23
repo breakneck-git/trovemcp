@@ -241,7 +241,8 @@ def _api_value(kind: str, value: Any) -> Any:
 
 _EMPTY: dict[str, Any] = {"title": "", "status": None, "relation": [], "date": None, "number": None,
           "checkbox": False, "rich_text": "", "select": None, "multi_select": [],
-          "url": None, "rollup": []}
+          "url": None, "rollup": [], "people": [], "created_by": None, "last_edited_by": None,
+          "verification": None}
 
 
 class SyncDb:

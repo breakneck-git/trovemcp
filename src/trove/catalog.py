@@ -46,7 +46,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from trove import body, body_held, body_search, db
 from trove.config import Collection
@@ -74,6 +74,8 @@ from trove.flatten import (
     flatten_page,
     flatten_value,
     page_url,
+    persons,
+    strip_record,
 )
 from trove.join import Path as JoinPath
 from trove.join import parse_path
@@ -206,6 +208,25 @@ class KeptBody:
     held: str | None = None
 
 
+class Person(NamedTuple):
+    """A person, a bot or a group as a page names it."""
+
+    # None where Notion gave none: the integration may not read users.
+    name: str | None
+    # `person`, `bot` or `group`; None where Notion gave the id alone.
+    type: str | None
+    # When the page was read (`pages.fetched_at`), "" where that is not known.
+    read_at: str
+
+    def over(self, other: Person | None) -> Person:
+        """The one of the two that stands for the same id: the name read later, for a
+        person may be renamed; one with no name says nothing of the name."""
+        if other is None:
+            return self
+        mine, others = (self.name is not None, self.read_at), (other.name is not None, other.read_at)
+        return self if mine > others else other
+
+
 @dataclass(frozen=True)
 class Loaded:
     items: list[dict[str, Any]]
@@ -224,6 +245,9 @@ class Loaded:
     # Fields of a type the flattener has no rule for -> those types. They are in the
     # schema and in no item, so a condition on one cannot be answered.
     unsupported: dict[str, set[str]] = field(default_factory=dict)
+    # The people whose ids the items hold, by id, and the fields that hold them.
+    people: dict[str, Person] = field(default_factory=dict)
+    people_fields: frozenset[str] = frozenset()
 
     def comparable(
         self, where: dict[str, Any], fields: Iterable[str] | None = None
@@ -419,7 +443,7 @@ class Catalog:
             if source:
                 pages = conn.execute(
                     "SELECT id, props_json, version, last_edited_time, created_time, "
-                    "incomplete_json, icon_json, parent_json FROM pages "
+                    "incomplete_json, icon_json, parent_json, fetched_at FROM pages "
                     "WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
                     (source[0]["id"],),
                 ).fetchall()
@@ -529,7 +553,8 @@ class Answer:
         value_chars: int | None = None,
     ) -> list[dict[str, Any]]:
         """Rows of the journal of writes, newest first; `before` and `after` are the
-        raw property objects the row holds as JSON. `row_id` is that row alone,
+        raw property objects the row holds as JSON, by `strip_record`: a row an older
+        version wrote may not be cleaned yet. `row_id` is that row alone,
         `before_id` the rows older than that one. A `before` or `after` of more than
         `value_chars` characters is None, with `<key>_cut` and `<key>_chars`."""
         clauses: list[str] = []
@@ -564,7 +589,7 @@ class Answer:
                 if raw is not None and value_chars is not None and len(raw) > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
                 else:
-                    item[key] = None if raw is None else json.loads(raw)
+                    item[key] = None if raw is None else strip_record(json.loads(raw))
             out.append(item)
         return out
 
@@ -1041,6 +1066,8 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
     mismatched: dict[str, set[str]] = {}
     unsupported: dict[str, set[str]] = {}
     shown: dict[str, dict[str, Any]] = {}
+    people: dict[str, Person] = {}
+    people_fields: set[str] = set()
     for page in pages:
         props: dict[str, Any] = json.loads(page["props_json"])
         read = {key: json.loads(page[f"{key}_json"]) for key in SHOWN_KEYS
@@ -1065,13 +1092,15 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
         # only a condition on the field passes it by (`Loaded.comparable`).
         for pid, prop in props.items():
             field_name = names.get(pid)
-            if (
-                field_name in item
-                and field_name not in PAGE_KEYS
-                and isinstance(prop, dict)
-                and prop.get("type") != schema.type_of(pid)
-            ):
+            if field_name not in item or field_name in PAGE_KEYS or not isinstance(prop, dict):
+                continue
+            if prop.get("type") != schema.type_of(pid):
                 mismatched.setdefault(page["id"], set()).add(field_name)
+            for each in persons(prop):
+                kind = "group" if each.get("object") == "group" else each.get("type")
+                named = Person(each.get("name"), kind, page["fetched_at"] or "")
+                people[each["id"]] = named.over(people.get(each["id"]))
+                people_fields.add(field_name)
         items.append(item)
         if page["incomplete_json"]:
             fields = {
@@ -1100,6 +1129,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
     return Loaded(
         items=items, incomplete=incomplete, degraded=lines, type_mismatch=count,
         mismatched=mismatched, unsupported=unsupported, shown=shown,
+        people=people, people_fields=frozenset(people_fields),
     )
 
 

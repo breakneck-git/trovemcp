@@ -141,7 +141,7 @@ def _answered(
         _note_joins(section, found.read)
         section["count"] = found.result.count
         section.update(answers.listed(found.result.items, declared.get("offset", 0),
-                                      answers.ANSWER_CHARS_MAX))
+                                      answers.ANSWER_CHARS_MAX, found.loaded))
         if found.left_out:
             section["fields_not_returned"] = found.left_out
         return section

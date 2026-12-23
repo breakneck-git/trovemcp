@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.aggregate import AggregateResult, aggregate, group_fields
-from trove.catalog import BODY_REBUILT, Answer
-from trove.describe import about
+from trove.catalog import BODY_REBUILT, Answer, Loaded
+from trove.describe import about, people_of
 from trove.domain import Calendar, can_close, select_state
 from trove.errors import BadCondition
 from trove.join import annotate, cut_fields, group_view, narrow
@@ -35,18 +35,21 @@ class Queried:
     """The items of a query, the collection's block, the collections read
     beyond it, the fields asked that are of a type nobody reads, and how many
     pages a condition on the body could not look into (None: no such
-    condition)."""
+    condition). `loaded` is the collection the items are of: it names their people
+    once it is known which of them the answer lists (`answers.listed`)."""
 
     result: QueryResult
     block: dict[str, Any]
     read: list[str]
     left_out: dict[str, str | None]
     body_unread: int | None
+    loaded: Loaded
 
 
 @dataclass(frozen=True)
 class Aggregated:
-    """The groups of an aggregate, the collection's block, the collections read
+    """The groups of an aggregate, the collection's block, with the people the groups
+    are keyed by (`people_of`), the collections read
     beyond it by the condition and the grouping, and those whose titles name
     the groups of a relation."""
 
@@ -133,7 +136,7 @@ def queried(
             block["degraded"] = [*block["degraded"], (
                 f"body_unread: {unread} pages with no body text kept (not read yet, or "
                 "past read_body's limits) match no body condition")]
-    return Queried(result, block, narrowed.read, left_out, unread)
+    return Queried(result, block, narrowed.read, left_out, unread, loaded)
 
 
 def aggregated(
@@ -175,6 +178,14 @@ def aggregated(
     )
     block = about(answer, collection, items, conditioned, candidates)
     annotate(block, narrowed.notes, grouped.notes)
+    held = []
+    for field in fields:
+        keys = [group["key"] if isinstance(group_by, str) else group["key"][field]
+                for group in result.groups]
+        path = answer.path(collection, field)
+        held.append((loaded, field, keys) if path is None
+                    else (answer.load(path.collection), path.last, keys))
+    block.update(people_of(held))
     return Aggregated(result, block, narrowed.read + grouped.read, list(targets.values()))
 
 
