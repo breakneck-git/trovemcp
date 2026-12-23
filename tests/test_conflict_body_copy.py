@@ -42,10 +42,14 @@ from trove.sync import bodies, body_queue
 
 
 def _worker(daemon: Daemon) -> bodies.Worker:
+    """The sync's reader of bodies, its clock ahead of the Date of Notion's answers by
+    more than `MAX_SKEW_S`, however slow the answers: its own clock then says when a body
+    was read, past the minute of the edit."""
+    ahead = timedelta(seconds=bodies.MAX_SKEW_S + 60)
     worker = aged(bodies.Worker(
         daemon.conn, daemon.client,
         replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=600)),
-        lambda: datetime.now(UTC) + timedelta(minutes=5)))
+        lambda: datetime.now(UTC) + ahead))
     worker.start()
     return worker
 
