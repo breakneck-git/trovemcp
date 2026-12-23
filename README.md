@@ -87,7 +87,8 @@ To see it answer before you give it anything, take
    task_list: full pass done in 0.7 s, 2 requests
    ```
 
-   With no `discovered` line and no warning, nothing is shared with the integration yet.
+   The warning that the database is new is as it should be. With no `discovered` line and
+   no other warning, nothing is shared with the integration yet.
 4. **Add the server** to your client, here Claude Code, in another terminal:
 
    ```bash

@@ -368,6 +368,30 @@ def test_the_check_wants_the_items_whose_keys_the_contract_names(
     assert capsys.readouterr().out == f"log.json: {said}\n"  # once, the wrapper's or not
 
 
+@pytest.mark.parametrize("shape, content, said", [
+    # The keys of the wrapper alone: the items are not asked for.
+    ('[export.contract.log.wrapper]\ncount = ["number"]\n', {"count": 0}, []),
+    # The type the wrapper gives `items` stands, whatever the keys of the items.
+    (('[export.contract.log.wrapper]\nitems = ["list", "null"]\n'
+     '[export.contract.log.item]\nid = ["str"]\n'), {"items": None}, []),
+    ('[export.contract.log.item]\nid = ["str"]\n', {"items": [{"id": 1}]},
+     ["log.json: item `id` is number, not str in 1 of 1 (first 1)"]),
+])
+def test_the_check_wants_no_more_than_the_contract_names_and_names_the_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], shape: str, content: dict[str, Any],
+    said: list[str],
+) -> None:
+    config = tmp_path / "contract.toml"
+    config.write_text(shape, "utf-8")
+    (tmp_path / "log.json").write_text(
+        json.dumps({"export_generated_at": LATER, **content}), "utf-8")
+
+    rc = contract.main(["--config", str(config), str(tmp_path)])
+
+    assert capsys.readouterr().out.splitlines() == said
+    assert rc == int(bool(said))
+
+
 def test_the_check_takes_the_empty_list_of_an_empty_collection(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
