@@ -7,6 +7,9 @@ collection synced (`sources.known`, discovered ones too) that no override marks
 answer is made by `answers.query` over a `Catalog` of its own (a `mode=ro`
 reader of the same database): the code is the MCP's, so the contract is one.
 
+The set is of one state of the database: every file is read in one read transaction
+(`Catalog.one_state`), whatever is written meanwhile.
+
 The set is published whole or not at all, up to its renames. Every file is written
 to a hidden tmp beside it first. A collection that cannot be read (gone: a 404; no schema) gets
 the file `{"export_generated_at", "broken": <reason>}`, as MCP answers for it, and the
@@ -122,38 +125,41 @@ class Exporter:
         try:
             before = self._published_before()
             catalog = self._open()
-            for source in sources.known(self._conn, self._settings):
-                if not source.export:
-                    continue
-                final = self._dir / f"{source.name}.json"
-                if not _ours(final, before):
-                    # A file of that name the export did not publish is someone
-                    # else's: it is left as it is, and so is the collection.
-                    reason = f"{final.name} in the export folder is not the export's"
-                    foreign[source.name] = reason
-                    refused.append(f"{source.name}: {reason}")
-                    log.warning("export: %s not published: %s", source.name, reason)
-                    continue
-                try:
-                    answer = answers.query(catalog, source.name, limit=None, state="any",
-                                           answer_chars=None)
-                except CollectionUnavailable as exc:
-                    # One collection that cannot be read does not hold up the rest: its
-                    # file says so in the block MCP gives an unreadable collection.
-                    answer = {"broken": exc.reason}
-                    refused.append(f"{source.name}: {exc.reason}")
-                    log.warning("export: %s is broken: %s", source.name, exc.reason)
-                except TroveError as exc:
-                    error = f"{stamp} {source.name}: {exc}"
-                    log.warning("export not published: %s: %s", source.name, exc)
-                    break
-                body = {"export_generated_at": stamp, **answer}
-                if "broken" not in answer:  # a broken file goes out, and says why
-                    breaches += contract.check(self._settings.export_contract, source.name, body)
-                tmp = self._dir / f".{source.name}.json.tmp"
-                # Listed once made: a tmp name someone else holds is never removed.
-                _write(tmp, _pieces(body), _HEAD)
-                pending.append((tmp, final))
+            # The daemon writes in a thread of its own meanwhile: a page it moves from
+            # one collection to another is in one file of the set, not in none or two.
+            with catalog.one_state():
+                for source in sources.known(self._conn, self._settings):
+                    if not source.export:
+                        continue
+                    final = self._dir / f"{source.name}.json"
+                    if not _ours(final, before):
+                        # A file of that name the export did not publish is someone
+                        # else's: it is left as it is, and so is the collection.
+                        reason = f"{final.name} in the export folder is not the export's"
+                        foreign[source.name] = reason
+                        refused.append(f"{source.name}: {reason}")
+                        log.warning("export: %s not published: %s", source.name, reason)
+                        continue
+                    try:
+                        answer = answers.query(catalog, source.name, limit=None, state="any",
+                                               answer_chars=None)
+                    except CollectionUnavailable as exc:
+                        # One collection that cannot be read does not hold up the rest: its
+                        # file says so in the block MCP gives an unreadable collection.
+                        answer = {"broken": exc.reason}
+                        refused.append(f"{source.name}: {exc.reason}")
+                        log.warning("export: %s is broken: %s", source.name, exc.reason)
+                    except TroveError as exc:
+                        error = f"{stamp} {source.name}: {exc}"
+                        log.warning("export not published: %s: %s", source.name, exc)
+                        break
+                    body = {"export_generated_at": stamp, **answer}
+                    if "broken" not in answer:  # a broken file goes out, and says why
+                        breaches += contract.check(self._settings.export_contract, source.name, body)
+                    tmp = self._dir / f".{source.name}.json.tmp"
+                    # Listed once made: a tmp name someone else holds is never removed.
+                    _write(tmp, _pieces(body), _HEAD)
+                    pending.append((tmp, final))
             if error is None:
                 # A contract collection the set lacks (export = false, renamed) would
                 # vanish for its readers: the file left from before goes as a stray.

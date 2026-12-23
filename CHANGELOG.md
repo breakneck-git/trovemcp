@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.
+- The files of one export are of one state of the database. Before, a page the daemon
+  moved to another database while the export ran could be in no file of it, or in two.
 - **Breaking:** `trove-export-check` ends with 1 on a file with no `items`, or with
   `items` that is no list, where `[export.contract]` names keys of its items: a check that
   passed before may fail now. Before, it passed unless `wrapper` named `items` too. An

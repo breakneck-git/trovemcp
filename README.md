@@ -334,7 +334,8 @@ changes between workspaces**. It holds:
   `pages` too, and that includes the ones found later: a database shared with
   the integration tomorrow is in the folder after the next full pass, whoever
   reads the folder. Each file is the answer of `query(<collection>,
-  state="any")` with no limit, plus `export_generated_at`. Its `freshness`
+  state="any")` with no limit, plus `export_generated_at`, and all the files of
+  one export are of one moment of the database. Its `freshness`
   (`stale`, `age_minutes`, `warning`) is as it stood at that moment and does not
   age in the file: the export is written after a whole full pass, so a file
   read later is older than it says, and one left behind while the sync is down

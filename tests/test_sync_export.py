@@ -31,7 +31,7 @@ from db_fixtures import (
 )
 from support import FakeClock
 
-from trove import answers, db
+from trove import answers, db, sources
 from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
 from trove.config import Scenarios
@@ -389,6 +389,45 @@ def test_a_database_refusal_publishes_nothing(
     recorded = meta(sync_db)
     assert recorded["export.last_error"].startswith(f"{LATER} notices: ")
     assert recorded["export.last_at"] == FIRST
+
+
+@pytest.mark.parametrize(("read_first", "read_last"), [("loans", "notices"), ("notices", "loans")])
+def test_a_page_moved_between_the_reads_of_two_collections_is_in_one_file(
+    ex: Exporter, sync_db: SyncDb, settings: Settings, out: Path,
+    monkeypatch: pytest.MonkeyPatch, read_first: str, read_last: str,
+) -> None:
+    """The daemon's thread moves a page between the two while the export runs: the
+    whole set is of one moment, so the page is in one file, not in none or in two."""
+    conn = sync_db.conn
+    ordered = [s.name for s in sources.known(conn, settings)]
+    between = min(read_first, read_last, key=ordered.index)
+    ids = {name: ds for ds, name in conn.execute("SELECT id, collection FROM data_sources")}
+    moved = conn.execute(
+        "SELECT id FROM pages WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
+        (ids[read_last],)).fetchone()[0]
+    real = answers.query
+
+    def query(catalog: Catalog, collection: str, **kwargs: Any) -> dict[str, Any]:
+        got = real(catalog, collection, **kwargs)
+        if collection == between:
+            with write.transaction(conn):
+                conn.execute("UPDATE pages SET data_source_id = ? WHERE id = ?",
+                             (ids[read_first], moved))
+                conn.execute("UPDATE sync_state SET data_rev = data_rev + 1")
+        return got
+
+    monkeypatch.setattr(answers, "query", query)
+
+    assert ex.export() is True
+
+    def holding() -> list[str]:
+        return [name.removesuffix(".json") for name, data in files(out).items()
+                if any(item["id"] == moved for item in json.loads(data).get("items", []))]
+
+    assert holding() == [read_last]
+    monkeypatch.setattr(answers, "query", real)
+    assert ex.export() is True
+    assert holding() == [read_first]  # the next export has it where it went
 
 
 def test_a_failing_collection_with_data_is_exported_with_its_error(
