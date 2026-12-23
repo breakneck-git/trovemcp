@@ -154,23 +154,30 @@ def _properties(text: str) -> list[_Property]:
     return out
 
 
-def rollup_targets(
-    sm: SchemaMap, schemas: Mapping[str, SchemaMap], targets: Mapping[str, str]
-) -> dict[str, str]:
-    """The collection each rollup of `sm` that shows a relation leads into, by property id.
+def rollup_sources(sm: SchemaMap, schemas: Mapping[str, SchemaMap]) -> dict[str, str]:
+    """The data source each rollup of `sm` that shows a relation leads into, bare, by
+    property id, whether Trove syncs it or not.
 
     It is one step: the rollup's relation gives a database, whose schema gives the relation
     shown and with it the data source that one points at. `schemas` are by bare data source
-    id, `targets` as in `resolve`; a rollup that leads out of either is left out, and so is
-    one that shows another rollup.
+    id; a rollup that leads out of them is left out, and so is one that shows another rollup.
     """
     led: dict[str, str] = {}
     for pid, (through, shown) in sm.rollups().items():
         between = schemas.get(bare(sm.target_said(through) or ""))
-        target = targets.get(bare(between.target_said(shown) or "")) if between else None
-        if target is not None:
-            led[pid] = target
+        end = between.target_said(shown) if between else None
+        if end:
+            led[pid] = bare(end)
     return led
+
+
+def rollup_targets(
+    sm: SchemaMap, schemas: Mapping[str, SchemaMap], targets: Mapping[str, str]
+) -> dict[str, str]:
+    """The collection each rollup leads into (`rollup_sources`), by property id; `targets`
+    as in `resolve`, and one that leads out of them is left out."""
+    return {pid: targets[end] for pid, end in rollup_sources(sm, schemas).items()
+            if end in targets}
 
 
 # The key of a condition on the text of the page's body (`query.body_texts`): no

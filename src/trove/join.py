@@ -110,8 +110,8 @@ _DECLARE = "name its collection in [sources.relations]"
 
 def _nowhere(answer: Answer, name: str, field_name: str) -> str:
     """Why the pages an unfollowed field holds have no names (`Answer.unfollowed`). The
-    database of a rollup may be one Trove syncs, only its schema does not lead there."""
-    known = "know" if answer.shows_pages(name, field_name) else "sync"
+    database of a rollup may be one Trove syncs, only the schemas do not lead there."""
+    known = "know" if answer.declarable(name, field_name) else "sync"
     return f"points at a database Trove does not {known}"
 
 
@@ -154,7 +154,7 @@ def parse_path(answer: Answer, name: str, text: str) -> Path | None:
             raise BadCondition(text, f"{part} in {here}: {problem}")
         target = answer.collection(here).relations.get(part)
         if target is None and answer.unfollowed(here, part):
-            declare = f"; {_DECLARE}" if answer.shows_pages(here, part) else ""
+            declare = f"; {_DECLARE}" if answer.declarable(here, part) else ""
             raise BadCondition(text, f"{part} in {here} {_nowhere(answer, here, part)}, so the "
                                      f"path cannot go on through it{declare}")
         if target is None:
@@ -226,7 +226,7 @@ def narrow(
         path = paths.get(each)
         holder, last = (path.collection, path.last) if path else (name, each)
         if answer.unfollowed(holder, last) and names_no_id(where, each):
-            declare = f", or {_DECLARE}" if answer.shows_pages(holder, last) else ""
+            declare = f", or {_DECLARE}" if answer.declarable(holder, last) else ""
             raise BadCondition(each, f"{last} {_nowhere(answer, holder, last)}: compare it by "
                                      f"page id{declare}")
         if each != "id" and answer.holds_page_ids(holder, last):

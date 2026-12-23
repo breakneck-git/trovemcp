@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A relation changed on one page is seen at once on the page at its other side when that
   one is a row of a wiki database, or a page under such a row. Before, it waited for the
   next full pass of the wiki, as Notion does not name the data source of these pages.
+- A rollup of relations none of which holds a page has no value to `null`, `{"in": [null]}`,
+  `{"not": null}` and `{"not_in": [null]}`, as it had to `{"exists": false}`: they give the
+  same pages.
+- The refusal of a condition by name on a rollup tells to name its collection in
+  `[sources.relations]` only where that can be done. Where the schemas say which database
+  the rollup leads into, and Trove does not sync it, the refusal says that.
 
 ## [0.4.0] - 2026-12-24
 

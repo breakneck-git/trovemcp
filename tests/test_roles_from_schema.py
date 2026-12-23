@@ -862,34 +862,69 @@ def _lost(how: Callable[..., Settings], name: str) -> Callable[..., Settings]:
     return lambda sync, settings: how(sync, settings, name)
 
 
-@pytest.fixture(params=[
-    *(pytest.param(_lost(how, name), id=f"{name} {how.__name__.strip('_')}")
-      for name in ("loans", "members") for how in LOST),
+# The schemas name the database of the pages, `members`, and Trove does not sync it.
+NAMED = [pytest.param(_lost(how, "members"), id=f"members {how.__name__.strip('_')}")
+         for how in LOST if how is not _unnamed]
+# The schemas do not say which database it is: it may be one Trove syncs.
+NOT_NAMED = [
+    *(pytest.param(_lost(how, "loans"), id=f"loans {how.__name__.strip('_')}") for how in LOST),
+    pytest.param(_lost(_unnamed, "members"), id="members unnamed"),
     *(pytest.param(how, id=how.__name__.strip("_"))
       for how in (_shows_unique, _shown_deleted, _says_no_ids)),
     *(pytest.param(_lost(_own_property_gone, which), id=f"{which} gone, its id a key of another")
       for which in ("relation_property_id", "rollup_property_id")),
-])
+]
+
+
+def _tools_with(how: Callable[..., Settings], sync: SyncDb) -> Tools:
+    return tools_of(how(sync, undeclared(with_borrowers(sync))))
+
+
+@pytest.fixture(params=[*NAMED, *NOT_NAMED])
 def unled(request: pytest.FixtureRequest, sync_db: SyncDb) -> Tools:
     """The tools where `Borrower` holds pages and its schema leads to no collection."""
-    return tools_of(request.param(sync_db, undeclared(with_borrowers(sync_db))))
+    return _tools_with(request.param, sync_db)
+
+
+@pytest.fixture(params=NOT_NAMED)
+def unknown(request: pytest.FixtureRequest, sync_db: SyncDb) -> Tools:
+    return _tools_with(request.param, sync_db)
+
+
+@pytest.fixture(params=NAMED)
+def unsynced(request: pytest.FixtureRequest, sync_db: SyncDb) -> Tools:
+    return _tools_with(request.param, sync_db)
 
 
 NO_TARGET = (r"Borrower.* points at a database Trove does not know.*"
              r"\[sources\.relations\]")
 
 
+def test_a_rollup_into_a_database_not_synced_is_not_told_to_name_its_collection(
+    unsynced: Tools,
+) -> None:
+    """There is none to name: `[sources.relations]` takes a collection Trove syncs."""
+    said = "Borrower points at a database Trove does not sync: compare it by page id"
+    with pytest.raises(BadCondition, match=said) as by_name:
+        unsynced.query("checkins", {"Borrower": "Greta"})
+    with pytest.raises(BadCondition, match="Borrower in checkins points at a database Trove does "
+                                           "not sync, so the path cannot go on") as by_path:
+        unsynced.query("checkins", {"Borrower.Name": "Greta"})
+    for refused in (by_name, by_path):
+        assert "sources.relations" not in str(refused.value)
+
+
 @pytest.mark.parametrize("test", [
     "Greta", {"in": [page_id(1), "Greta"]}, {"not": "Greta"}, {"not_in": ["Greta"]},
     {"contains": "Gre"}, ["Greta"], "", 5,
 ], ids=str)
-def test_a_rollup_of_unknown_pages_compared_by_name_is_refused(unled: Tools, test: Any) -> None:
+def test_a_rollup_of_unknown_pages_compared_by_name_is_refused(unknown: Tools, test: Any) -> None:
     for where in ({"Borrower": test}, {"any_of": [{"Visit": "Drill back"}, {"Borrower": test}]}):
         with pytest.raises(BadCondition, match=NO_TARGET) as refused:
-            unled.query("checkins", where)
+            unknown.query("checkins", where)
         assert "compare it by page id, or name its collection" in str(refused.value)
         with pytest.raises(BadCondition, match=NO_TARGET):
-            unled.aggregate("checkins", "Visit", where=where)
+            unknown.aggregate("checkins", "Visit", where=where)
 
 
 def test_a_rollup_of_unknown_pages_is_compared_and_grouped_by_id(unled: Tools) -> None:
@@ -912,9 +947,9 @@ def test_describe_gives_no_target_to_a_rollup_of_unknown_pages(unled: Tools) -> 
     assert _borrower(unled) == {"type": "rollup"}
 
 
-def test_a_path_does_not_go_on_through_a_rollup_of_unknown_pages(unled: Tools) -> None:
+def test_a_path_does_not_go_on_through_a_rollup_of_unknown_pages(unknown: Tools) -> None:
     with pytest.raises(BadCondition, match="Borrower in checkins" + NO_TARGET[len("Borrower.*"):]):
-        unled.query("checkins", {"Borrower.Name": "Greta"})
+        unknown.query("checkins", {"Borrower.Name": "Greta"})
 
 
 def test_a_path_that_ends_in_a_rollup_of_unknown_pages_is_read_by_id(sync_db: SyncDb) -> None:
@@ -952,6 +987,27 @@ def test_a_rollup_of_relations_with_no_page_in_them_is_one_of_pages(sync_db: Syn
     with pytest.raises(BadCondition, match="Shown points at a database Trove does not know"):
         tools.query("loans", {"Shown": {"contains": "Greta"}})
     assert tools.query("loans", {"Shown": {"contains": page_id(1)}})["count"] == 0
+
+
+@pytest.mark.parametrize("led", [True, False], ids=["led", "not led"])
+@pytest.mark.parametrize("pages", [[[]], [[], []]], ids=str)
+def test_every_way_to_ask_for_no_value_finds_a_rollup_of_empty_relations(
+    sync_db: SyncDb, pages: list[list[str]], led: bool
+) -> None:
+    """A rollup over pages none of which has a link is `[[]]` as stored: no page at all."""
+    settings = undeclared(with_borrowers(sync_db, "show_original" if led else "show_unique"))
+    sync_db.put("checkins", 49, Visit="None borrowed", raw={BORROWER[0]: shown_pages(*pages)})
+    tools = tools_of(settings)
+    every = set(names(tools.query("checkins"), "Visit"))
+
+    empty = set(names(tools.query("checkins", {"Borrower": {"exists": False}}), "Visit"))
+    assert "None borrowed" in empty
+    asked: list[tuple[Any, set[str]]] = [
+        (None, empty), ({"eq": None}, empty), ({"in": [None]}, empty),
+        ({"not": None}, every - empty), ({"not_in": [None]}, every - empty),
+        ({"exists": True}, every - empty)]
+    for test, found in asked:
+        assert set(names(tools.query("checkins", {"Borrower": test}), "Visit")) == found, test
 
 
 @pytest.mark.parametrize(("value", "found"), [

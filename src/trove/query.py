@@ -609,10 +609,12 @@ def _same(value: Any, operand: Any, named: bool) -> bool:
 def _whole(value: Any, operand: Any) -> bool:
     """The value compared whole, in order: as the database holds it, or, a list at the
     end of a path through relations, also by the titles there (`Reading.untitled`)."""
-    stored = _stored(value)
     if operand is None:
-        # Null is no value, on text as on any field: an empty title is "", not null.
-        return _is_empty(stored)
+        # Null is no value, on text as on any field: an empty title is "", not null. Of a
+        # `Reading` it is asked flat, as `exists` is: a rollup of relations that hold no page
+        # is stored as a list for each, `[[]]`.
+        return _is_empty(value)
+    stored = _stored(value)
     untitled = getattr(value, "untitled", None)
     if untitled is None or not isinstance(operand, list):
         return stored == operand

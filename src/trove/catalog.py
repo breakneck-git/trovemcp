@@ -91,6 +91,7 @@ from trove.schema_map import (
     WINDOW_LINE,
     SchemaMap,
     resolve,
+    rollup_sources,
     rollup_targets,
     window_line,
 )
@@ -308,6 +309,8 @@ class _Leads:
     targets: dict[str, str]
     # Its rollups that show a relation (`rollup_targets`).
     rollups: dict[str, str]
+    # Those whose data source the schemas name, synced or not (`rollup_sources`).
+    named: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -373,8 +376,9 @@ class Catalog:
                 read = {bare(r[0]): r[0] for r in stored if r[2]}
                 targets = _targets(known, states, read)
                 schemas = self._schemas_of(conn, targets, states, read)
-        leads = {name: _Leads(targets, rollup_targets(schemas[key], schemas, targets)
-                              if key in schemas else {})
+        leads = {name: _Leads(targets, rollup_targets(schemas[key], schemas, targets),
+                              frozenset(rollup_sources(schemas[key], schemas)))
+                 if key in schemas else _Leads(targets, {})
                  for name, key in ((s.name, bare(s.data_source_id)) for s in known)}
         return Answer(self, states, {s.name: s for s in known}, leads)
 
@@ -759,6 +763,14 @@ class Answer:
         holds (`_targets`, `rollup_targets`)."""
         return (field_name not in PAGE_KEYS and self.holds_page_ids(name, field_name)
                 and field_name not in self.collection(name).relations)
+
+    def declarable(self, name: str, field_name: str) -> bool:
+        """Of an `unfollowed` field: whether [sources.relations] may still name a collection
+        for it. The schemas do not say where such a rollup leads, so it may be into one Trove
+        syncs. Where they do say, and for a relation, it is into none: nothing to name."""
+        cached = self._current(name)
+        return (self.shows_pages(name, field_name)
+                and cached.schema.id_of(field_name) not in cached.leads.named)
 
     def field_problem(self, name: str, field_name: str) -> str | None:
         """Why the collection cannot answer for this field, or None when it can: a
