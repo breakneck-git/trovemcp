@@ -362,11 +362,9 @@ def _upsert_row(
             body_queue.first(conn, [source.data_source_id], now, page_id=page["id"])
         else:
             body_queue.forget(conn, [page["id"]])
-    if (old is not None and old["props_json"] != props_json
-            and body_search.title(old["props_json"]) != body_search.title(props_json)):
-        # The title is in the index with the body: kept in step with it. No other
-        # property is, and to index a body again costs far more than to write its page.
-        body_search.retitle(conn, page["id"])
+    if old is not None and old["props_json"] != props_json:
+        # The title is in the index with the body: kept in step with it.
+        body_search.retitle(conn, page["id"], old["props_json"], props_json)
     if changed:
         # Live, it may be back from the trash: the bodies held for it are read.
         body_queue.release(conn, page["id"])

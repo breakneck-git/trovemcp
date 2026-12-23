@@ -364,6 +364,79 @@ def test_a_title_under_another_property_is_still_the_title(kept: Bodies, sync_db
     assert _found(sync_db, "mitre") == set()
 
 
+@pytest.mark.parametrize("body", ["not read", "no text", "never on"])
+def test_a_page_with_no_text_kept_is_written_with_no_title_read(
+    kept: Bodies, sync_db, monkeypatch, body: str
+) -> None:
+    """To read the two titles is to parse the properties of the page twice: with bodies
+    off, or none kept of the page, there is no row of the index to keep in step."""
+    if body != "never on":
+        kept.put(DRILL, "chuck")
+        kept.read()
+        if body == "not read":
+            sync_db.conn.execute("DELETE FROM bodies WHERE page_id = ?", (SAW,))
+        else:
+            sync_db.conn.execute(
+                "UPDATE bodies SET markdown = NULL WHERE page_id = ?", (SAW,))
+    assert body_search.exists(sync_db.conn) == (body != "never on")
+    read: list[str] = []
+    title = body_search.title
+
+    def told(props_json: str) -> str:
+        read.append(props_json)
+        return title(props_json)
+
+    monkeypatch.setattr(body_search, "title", told)
+
+    assert _index_writes(sync_db, lambda: sync_db.put(
+        "loans", 12, Name="Mitre saw", Fee=2)) == []
+
+    assert read == []
+    stored = tools_for(sync_db).query("loans", where={"Name": "Mitre saw"}, fields=["Fee"])
+    assert [(item["id"], item["Fee"]) for item in stored["items"]] == [(SAW, 2)]
+
+
+@pytest.mark.parametrize("keep_body", [True, False], ids=["bodies on", "bodies off since"])
+def test_a_new_title_is_found_and_the_old_one_is_not_with_bodies_on_or_off_since(
+    kept: Bodies, sync_db, keep_body: bool
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    pid = SCHEMAS["loans"]["Name"][0]
+
+    for text in ("Mitre saw", "Band saw"):
+        write.upsert_page(sync_db.conn, sync_db.sources["loans"], {
+            "id": SAW, "created_time": "2026-10-01T09:00:00.000Z",
+            "last_edited_time": "2026-10-17T10:00:00.000Z"},
+            {pid: {"id": pid, "type": "title", "title": [{"plain_text": text}]}},
+            text, None, NOW, keep_body=keep_body)
+
+    assert _found(sync_db, "band") == _found(sync_db, "blade") == {SAW}
+    assert _found(sync_db, "mitre") == set()
+    assert _index_rows(sync_db, "blade") == 1
+
+
+def test_a_body_read_after_its_page_was_renamed_is_found_by_the_new_title(
+    kept: Bodies, sync_db
+) -> None:
+    # Renamed before its first read.
+    sync_db.put("loans", 12, Name="Mitre saw")
+    kept.put(SAW, "blade")
+    kept.read()
+    assert _found(sync_db, "mitre") == _found(sync_db, "blade") == {SAW}
+    assert _found(sync_db, "bench") == set()
+
+    # Renamed again, and its new body read after.
+    sync_db.put("loans", 12, Name="Band saw", edited="2026-10-18T07:00:00.000Z")
+    kept.put(SAW, "teeth")
+    with db.transaction(sync_db.conn):  # as the sync's upsert queues it
+        body_queue.edited(sync_db.conn, SAW, "2026-10-18T07:30:00.000Z")
+    kept.read()
+
+    assert _found(sync_db, "band") == _found(sync_db, "teeth") == {SAW}
+    assert _found(sync_db, "mitre") == _found(sync_db, "blade") == set()
+
+
 @pytest.mark.parametrize("title", ["Mitre saw", "Band saw"], ids=["same title", "new title"])
 def test_a_page_moved_to_another_collection_is_found_there_by_its_title_and_body(
     kept: Bodies, sync_db, title: str

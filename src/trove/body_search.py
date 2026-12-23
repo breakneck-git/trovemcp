@@ -162,14 +162,20 @@ def put(conn: sqlite3.Connection, page_id: str, markdown: str | None) -> None:
         _insert(conn, tables, row[0], row[1], markdown)
 
 
-def retitle(conn: sqlite3.Connection, page_id: str) -> None:
-    """The page's index row anew for its title (`title`) as now written, its kept
-    body as it is; inside the caller's transaction that writes the page. A
-    title changed is found by its new words at once, not once the body is
-    read again, which may fail for long or wait out the minute of the edit."""
-    row = conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (page_id,)).fetchone()
-    if row is not None and row[0] is not None:
-        put(conn, page_id, row[0])
+def retitle(conn: sqlite3.Connection, page_id: str, before: str, now: str) -> None:
+    """The page's index row anew where its title (`title`) is another in its properties
+    `now`, as written, than in those `before`, its kept body as it is; inside the
+    caller's transaction that writes the page. A title changed is found by its new
+    words at once, not once the body is read again, which may fail for long or wait
+    out the minute of the edit. No other property is in the index, and to index a body
+    again costs far more than to write its page. With no text kept of the page there is
+    no row to change, and the properties are not parsed: every page written comes here,
+    with bodies off too."""
+    kept = "FROM bodies WHERE page_id = ? AND markdown IS NOT NULL"
+    if conn.execute(f"SELECT 1 {kept}", (page_id,)).fetchone() is None:
+        return
+    if title(before) != title(now):
+        put(conn, page_id, conn.execute(f"SELECT markdown {kept}", (page_id,)).fetchone()[0])
 
 
 def drop(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:
