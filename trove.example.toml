@@ -91,7 +91,8 @@ db_path = "trove.db"
 # integration sees, named here or not. Roles are addressed by property id,
 # percent-encoded as the API sends it (README, "The roles of fields", says how to
 # list them); the name beside each is a comment, since a rename keeps the id. name
-# and data_source_id are required, the rest is optional.
+# and data_source_id are required, the rest is optional. A name is made of lower-case
+# letters and digits, of any script, and _.
 # Dates and relations are read from the Notion schema, and a role declared here wins:
 # [sources.date_fields] is needed for a date read by its "end", and [sources.relations]
 # for a rollup that shows another page's relation. The ones below say what the schema

@@ -22,7 +22,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import replace
 
 from trove.db import PAGES
-from trove.naming import is_letter, lettered
+from trove.naming import is_letter, lettered, spelled
 from trove.settings import Settings, Source, bare
 
 # No data source is named as the pseudo-collection of pages outside databases.
@@ -119,6 +119,9 @@ def names(conn: sqlite3.Connection, settings: Settings) -> list[str]:
 
 
 def named(conn: sqlite3.Connection, settings: Settings, name: str) -> Source | None:
+    """The collection of that name, as a caller spells it. What is said or decided of it
+    goes by the `name` of the answer, which is the one spelling of it."""
+    name = spelled(name)
     return next((s for s in known(conn, settings) if s.name == name), None)
 
 

@@ -12,6 +12,17 @@ _UNSEEN = frozenset(map(chr, (
     *range(0xFE00, 0xFE10), 0xFFA0, *range(0xE0100, 0xE01F0),
 )))
 
+
+def spelled(name: str) -> str:
+    """A name as it is compared and stored: `é` typed as one character or as two is one
+    name. Every name that comes from outside goes through here before it is looked for."""
+    return unicodedata.normalize("NFC", name)
+
+
+def is_name(text: str) -> bool:
+    """Whether `text`, as `spelled` gives it, holds the characters of a name alone."""
+    return bool(text) and text == lettered(text)
+
 # A letter to Unicode, an apostrophe to who types it: a title has one name with it and
 # with the typographic one, U+2019. Not every modifier letter is so: the mark of a long
 # vowel in Japanese is one, and stays.

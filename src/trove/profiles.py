@@ -46,6 +46,7 @@ from types import MappingProxyType
 from typing import Any
 
 from trove.errors import ConfigInvalid
+from trove.naming import spelled
 
 log = logging.getLogger("trove.profiles")
 
@@ -161,44 +162,50 @@ def _scopes(
 ) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ConfigInvalid(where, f"{label} {level} must be a list of strings")
+    scopes: list[str] = []
     for scope in value:
         if scope == ALL:
+            scopes.append(scope)
             continue
         if scope.startswith(PAGE_PREFIX):
             if not scope[len(PAGE_PREFIX):].strip():
                 raise ConfigInvalid(where, f"{label} {level} {scope!r} names no page")
+            scopes.append(scope)
             continue
-        if scope not in known:
+        if spelled(scope) not in known:
             raise ConfigInvalid(
                 where,
                 f"{label} {level} names {scope!r}, which is no collection; "
                 f"known: {', '.join(sorted(known))}",
             )
-    return tuple(value)
+        scopes.append(spelled(scope))
+    return tuple(scopes)
 
 
 def _option_fields(
     value: Any, label: str, known: Collection[str], where: str
 ) -> tuple[tuple[str, str], ...]:
     """`create_options` as (collection, field) pairs. A collection's name may hold
-    a dot: the longest known name before one is the collection."""
+    a dot: the longest known name before one is the collection. The field is left as
+    written: it is a name of Notion's, compared as Notion spells it."""
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ConfigInvalid(where, f"{label} {CREATE_OPTIONS} must be a list of strings")
     pairs: list[tuple[str, str]] = []
     for entry in value:
-        collections = [c for c in known if entry.startswith(f"{c}.")]
+        parts = [(spelled(entry[:at]), entry[at + 1:])
+                 for at, char in enumerate(entry) if char == "."]
+        named = [part for part in parts if part[0] in known]
         if "." not in entry or entry.startswith(".") or entry.endswith("."):
             raise ConfigInvalid(
                 where, f"{label} {CREATE_OPTIONS} {entry!r} is not <collection>.<field>"
             )
-        if not collections:
+        if not named:
             raise ConfigInvalid(
                 where,
                 f"{label} {CREATE_OPTIONS} {entry!r} names no collection; "
                 f"known: {', '.join(sorted(known))}",
             )
-        collection = max(collections, key=len)
-        pairs.append((collection, entry[len(collection) + 1:]))
+        pairs.append(named[-1])
     return tuple(pairs)
 
 

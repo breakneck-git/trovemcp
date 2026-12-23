@@ -21,7 +21,7 @@ from fake_notion import FakeNotion
 from test_server_write import CALLER, _config, _session
 
 from trove.errors import ConfigInvalid
-from trove.profiles import parse
+from trove.profiles import LEVELS, parse
 from trove.sync import passes
 from trove.write_base import (
     Refused,
@@ -255,6 +255,17 @@ def test_the_profile_file_reads_create_options() -> None:
     )
     assert profiles["a"].option_fields("example_db") == frozenset({"Sub.Field"})
     assert profiles["a"].option_fields("other_db") == frozenset()
+
+
+def test_the_profile_file_names_a_collection_in_either_spelling() -> None:
+    """`é` as two characters is `é` as one; the name of the field is left as it is."""
+    apart, name = "me\u0301lange", "m\u00e9lange"
+    lines = "\n".join(f'{level} = ["{apart}"]' for level in LEVELS)
+    a = parse(f'[profiles.a]\n{lines}\ncreate_options = ["{apart}.E\u0301tat.X"]\n',
+              {name, "example_db"}, "p.toml")["a"]
+    assert [level for level in LEVELS if not a.covers(level, name)] == []
+    assert [level for level in LEVELS if a.covers(level, "example_db")] == []
+    assert a.option_fields(name) == frozenset({"E\u0301tat.X"})
 
 
 @pytest.mark.parametrize("value, said", [

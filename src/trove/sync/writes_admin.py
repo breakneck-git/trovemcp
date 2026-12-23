@@ -861,9 +861,9 @@ class AdminWrites:
             raise Refused("unknown_collection", f"collection {name!r} is not synced")
         if sources.is_pages(source):
             raise Refused("unsupported_type", sources.NO_SCHEMA)
-        journal.note(collection=name, target_kind="data_source",
+        journal.note(collection=source.name, target_kind="data_source",
                      target_id=source.data_source_id)
-        allow(profile, OP_LEVEL[op], name)
+        allow(profile, OP_LEVEL[op], source.name)
         return source
 
     def _other_sides(self, profile: Profile, op: str, props: Mapping[str, Any],

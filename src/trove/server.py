@@ -56,6 +56,7 @@ from trove.errors import (
     CollectionUnavailable,
     TroveError,
 )
+from trove.naming import spelled
 from trove.query import BODY_TEXT_MAX, body_texts
 from trove.schema_map import BODY
 from trove.selection import aggregated
@@ -625,6 +626,20 @@ def _with_call_roots(fn: Callable[..., str], access: Access) -> Callable[..., st
     return rooted
 
 
+def _names_spelled(arguments: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of a call with each name of a collection in its one spelling
+    (`naming.spelled`): the one place for every tool. What is no name is left to the
+    tool to refuse."""
+    out = dict(arguments)
+    if isinstance(name := out.get("collection"), str):
+        out["collection"] = spelled(name)
+    if isinstance(names := out.get("collections"), list):
+        out["collections"] = [spelled(n) if isinstance(n, str) else n for n in names]
+    if isinstance(parent := out.get("parent"), dict):
+        out["parent"] = _names_spelled(parent)
+    return out
+
+
 class _Server(MCPServer):
     """The server whose list of tools follows the profile file.
 
@@ -715,6 +730,7 @@ class _Server(MCPServer):
             if name in WRITE_TOOLS:
                 await self._check_decides(name)
             await self._check_arguments(name, arguments)
+            arguments = _names_spelled(arguments)
             return await super().call_tool(name, arguments, context)
         except Refused as exc:
             raise _Coded(_echo_cut(str(exc), [name, arguments])) from None

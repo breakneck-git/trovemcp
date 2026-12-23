@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in an ellipsis.
 - README, *Watching the sync*, says where to see that the sync fails or does not run, and
   how old the data of a healthy one may get.
+- A database whose title is in any script gets a collection name in its own letters: `日本`
+  is `日本`, where it was `untitled`. Names already given stay, and so do those a title
+  gives whose letters are `a` to `z`, with accents or without, Russian or Ukrainian. `name` in
+  `[[sources]]` takes such letters too, and a collection is found however its accents are
+  typed.
 
 ### Changed
 

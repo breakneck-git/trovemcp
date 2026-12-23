@@ -308,21 +308,23 @@ changes between workspaces**. It holds:
 - nothing about which databases to read: the sync reads every data source
   shared with its integration, whole. Each one found is a collection named after
   its title (`Task list` → `task_list`), kept under that name if the database is
-  renamed later. The name is made of the Latin letters and digits of the title,
-  Cyrillic transliterated; a title with none of them, one in Japanese or Greek for
-  instance, gives `untitled`, and the next such database `untitled_` and the last
-  eight digits of its id. Give such a database a `name` of your own in
-  `[[sources]]`. `[sync] exclude = ["<data source id>", …]` leaves some out, and
-  `"pages"` in that list the pages outside databases (below): Trove then makes no
-  page under a page and moves none there (`unknown_collection`), and the profile
-  file must not name `pages`, or no profile of it can be used.
+  renamed later. The letters `a` to `z` lose their accents in a name (`Café` → `cafe`),
+  and Russian and Ukrainian ones are transliterated. A title with any other letter keeps
+  all its letters as they are, in lower case: `日本` is `日本`, `Σχέδια 2026` is
+  `σχέδια_2026`, `Straße` is `straße`. A title with no letter or digit gives `untitled`. A
+  name already taken gets `_` and the last eight digits of the database's id. For another
+  name give the database a `name` of your own in `[[sources]]`; one that an older version
+  called `untitled` stays so until you do. `[sync] exclude = ["<data source id>", …]`
+  leaves some out, and `"pages"` in that list the pages outside databases (below): Trove
+  then makes no page under a page and moves none there (`unknown_collection`), and the
+  profile file must not name `pages`, or no profile of it can be used.
   Pages outside databases (under another page, or in the workspace) are the
   collection `pages`, with the title alone: each tick reads the ones edited
   since the last, and once a day a sweep notices the ones that went. They are
   read only; a `[[sources]]` entry named `pages` takes `bodies` alone.
 - `[[sources]]` — optional overrides of the data sources they name:
-  `data_source_id`, the collection's `name` (`a-z`, `0-9` and `_` only), how far
-  back to keep it (`window_field` and `window_days`,
+  `data_source_id`, the collection's `name` (lower-case letters and digits, of any script,
+  and `_`), how far back to keep it (`window_field` and `window_days`,
   [below](#keeping-only-the-recent-part-of-a-database)), and the roles of
   their fields, addressed by property id so that a rename in Notion changes
   nothing here ([below](#the-roles-of-fields)).
@@ -943,7 +945,8 @@ the `sqlite3` command line tool.
    0.3.2 or older, put `db_path`, `incremental_interval_s` and `token_env`, if you have
    it, out of `[sync]` into a `[hosts.<name>]`, the first two of which it must have, and
    `role = "primary"` beside them; with several hosts, `role = "replica"` into every
-   other.
+   other. Give every `[[sources]]` entry a `name` of `a-z`, `0-9` and `_` alone too, in
+   the relations that point at it and in the profile file as well.
 3. Put the copy back, as the account that runs `trove-sync`:
 
    ```bash

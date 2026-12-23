@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trove.db import PAGES
 from trove.errors import ConfigInvalid, UnknownCollection
+from trove.naming import is_name, lettered, spelled
 from trove.profiles import ALL
 
 log = logging.getLogger("trove.settings")
@@ -853,7 +854,10 @@ def _window_days(entry: dict[str, Any], window_field: str | None, label: str, wh
     return days
 
 
-_SOURCE_NAME = re.compile(r"[a-z0-9_]+")
+def _name_like(name: str) -> str:
+    """The name nearest to one refused, to put in its place."""
+    near = lettered(name).strip("_")
+    return f", such as {near!r}" if near else ""
 
 
 def _sources(raw: Any, where: str) -> tuple[Source, ...]:
@@ -871,10 +875,12 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
         name = entry.get("name")
         if not isinstance(name, str) or not name:
             raise ConfigInvalid(where, f"[[sources]] #{index} has no name")
-        if not _SOURCE_NAME.fullmatch(name):
+        name = spelled(name)
+        if not is_name(name):
             # The name is a key of the database.
             raise ConfigInvalid(
-                where, f"[[sources]] #{index} name {name!r} must be made of [a-z0-9_] only"
+                where, f"[[sources]] #{index} name {name!r} must be made of lower-case "
+                f"letters and digits, of any script, and _ only{_name_like(name)}"
             )
         label = f"source {name!r}"
         bodies = entry.get("bodies", True)
@@ -908,7 +914,9 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                     "date_fields", label, where,
                 ),
                 relations=_by_prop_id(
-                    _strings_map(entry, "relations", label, where), "relations", label, where
+                    {pid: spelled(target) for pid, target
+                     in _strings_map(entry, "relations", label, where).items()},
+                    "relations", label, where,
                 ),
                 bodies=bodies,
             )

@@ -1064,17 +1064,38 @@ def test_two_spellings_of_one_data_source_id_are_one_id(tmp_path: Path, second: 
 # -- a source's name is a slug --------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["../x", "a/b", "Loans", "my loans", "грядки", ".hidden"])
+@pytest.mark.parametrize("name", ["../x", "a/b", "Loans", "my loans", "Грядки", ".hidden", "🎉",
+                                  "日本.x", "ｌｏａｎｓ", "日\u200b本"])
 def test_a_source_name_that_is_not_a_slug_is_refused(tmp_path: Path, name: str) -> None:
-    named = SOURCES.replace('name = "loans"', f"name = {json.dumps(name)}", 1)
+    named = SOURCES.replace('name = "loans"', f"name = {json.dumps(name, ensure_ascii=False)}", 1)
     message = load_error(write(tmp_path, HOSTS, named))
-    assert "[a-z0-9_]" in message and repr(name) in message
+    assert "lower-case letters and digits, of any script, and _ only" in message
+    assert repr(name) in message
+
+
+def test_the_refusal_of_a_source_name_says_one_that_would_do(tmp_path: Path) -> None:
+    named = SOURCES.replace('name = "loans"', 'name = "Τα Δάνεια"', 1)
+    assert load_error(write(tmp_path, HOSTS, named)).endswith("such as 'τα_δάνεια'")
 
 
 def test_a_slug_source_name_loads(tmp_path: Path) -> None:
-    named = SOURCES.replace('name = "loans"', 'name = "loans_2"', 1)
-    loaded = settings.load_settings(write(tmp_path, HOSTS, named), host="example-replica")
-    assert "loans_2" in {s.name for s in loaded.sources}
+    for name in ("loans_2", "_", "__loans__", "2026", "грядки", "日本", "हिन्दी_सूची", "straße"):
+        named = SOURCES.replace('name = "loans"', f'name = "{name}"', 1)
+        loaded = settings.load_settings(write(tmp_path, HOSTS, named), host="example-replica")
+        assert name in {s.name for s in loaded.sources}
+
+
+def test_a_name_and_the_target_of_a_relation_are_one_in_either_spelling(tmp_path: Path) -> None:
+    """`é` as two characters is `é` as one, wherever the file names a collection."""
+    text = SOURCES.replace('name = "members"', 'name = "me\u0301lange"').replace(
+        'p_member = "members"', 'p_member = "me\u0301lange"')
+    loaded = settings.load_settings(write(tmp_path, HOSTS, text), host="example-replica")
+    assert [s.name for s in loaded.sources] == ["loans", "m\u00e9lange"]
+    assert dict(loaded.source("loans").relations) == {"p_member": "m\u00e9lange"}
+
+    twice = SOURCES.replace('"loans"', '"m\u00e9lange"', 1).replace(
+        'name = "members"', 'name = "me\u0301lange"')
+    assert "share the name" in load_error(write(tmp_path, HOSTS, twice))
 
 
 def test_bodies_are_off_unless_the_file_turns_them_on(tmp_path: Path) -> None:

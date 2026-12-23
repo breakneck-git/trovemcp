@@ -650,7 +650,7 @@ class WriteService:
         listed, cursor = self._templates(source, after)
         templates = [{"id": t.get("id"), "name": t.get("name"),
                       "is_default": t.get("is_default") is True} for t in listed]
-        return {"ok": True, "collection": name, "templates": templates,
+        return {"ok": True, "collection": source.name, "templates": templates,
                 **({"next": cursor} if cursor is not None else {})}
 
     def _templates(self, source: Source, after: str | None) -> tuple[list[dict], str | None]:
@@ -1127,6 +1127,7 @@ class WriteService:
             source, api_parent = self._under_page(journal, profile, request, parent["page_id"])
         else:
             source = self._in_collection(journal, profile, parent)
+            parent = {"collection": source.name}  # one request_hash for each spelling
             api_parent = {"data_source_id": source.data_source_id}
         name = source.name
         properties = request.get("properties") or {}
@@ -1189,8 +1190,8 @@ class WriteService:
                 "invalid_value",
                 'parent must be {"collection": "<name>"} or {"page_id": "<id>"}',
             )
-        name = parent["collection"]
-        source = self._synced(name)
+        source = self._synced(parent["collection"])
+        name = source.name
         if sources.is_pages(source):
             raise Refused(
                 "invalid_value",
