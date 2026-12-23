@@ -777,9 +777,20 @@ def test_a_key_in_sync_and_in_the_chosen_host_is_refused_with_both_places(
 
     assert ("db_path, incremental_interval_s and token_env are both in [sync] and in "
             "[hosts.example-host]") in load_error(path, "example-host")
-    # The same value in both is no exception, and TROVE_DB does not settle it.
+    # The same value in both is no exception.
     one = write(tmp_path, "[sync]\nincremental_interval_s = 30", HOSTS)
     assert "incremental_interval_s is both in [sync] and in [hosts.example-replica]" in load_error(one)
+
+
+@pytest.mark.parametrize("line", SYNC_HOST.splitlines()[1:])
+def test_trove_db_does_not_settle_a_key_in_sync_and_in_the_chosen_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    monkeypatch.setenv("TROVE_DB", str(tmp_path / "other.db"))
+
+    message = load_error(write(tmp_path, f"[sync]\n{line}\n", HOSTS), "example-host")
+
+    assert f"{line.split(' = ')[0]} is both in [sync] and in [hosts.example-host]" in message
 
 
 def test_a_host_not_chosen_is_not_compared_with_sync(tmp_path: Path) -> None:
