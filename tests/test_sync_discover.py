@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,12 +21,14 @@ from pathlib import Path
 import pytest
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
-from support import client_for
+from support import NOTION_VERSION, client_for
 
 from trove import db, sources
 from trove.catalog import Catalog
-from trove.errors import UnknownCollection
+from trove.errors import CollectionUnavailable, NothingRegistered, UnknownCollection
+from trove.notion import NotionClient
 from trove.profiles import ProfileStore
+from trove.server import RUNS_IN_STATUS, Tools
 from trove.settings import Settings, Source, SyncSettings
 from trove.sync import discover
 from trove.sync.runner import Runner
@@ -448,3 +453,140 @@ def test_a_full_tick_costs_the_search_and_each_collections_own_pass(
         ("GET", f"/v1/data_sources/{DS_A}"), ("POST", f"/v1/data_sources/{DS_A}/query"),
         ("GET", f"/v1/data_sources/{DS_B}"), ("POST", f"/v1/data_sources/{DS_B}/query"),
     ])
+
+
+# -- what status tells of a search that failed ------------------------------------
+
+
+@contextmanager
+def tools_over(settings: Settings) -> Iterator[Tools]:
+    catalog = Catalog(settings, now=lambda: T0)
+    try:
+        yield Tools(catalog)
+    finally:
+        catalog.close()
+
+
+def search_problems(settings: Settings) -> list[str]:
+    with tools_over(settings) as tools:
+        return [line for line in tools.status()["problems"] if "search for databases" in line]
+
+
+FAILED = (f"the search for databases failed at {NOW}: NotionHTTPError: Notion answered 400 "
+          "(validation_error); a new database is not synced until a search goes through, "
+          "those known already are")
+
+
+def test_status_names_a_search_that_failed_until_one_goes_through(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """With twelve collections the passes of the same tick push the row of the search out
+    of the runs `status` shows. The databases known are read, so nothing is stale."""
+    for n in range(10):
+        fake.add_source(f"00000000-0000-4000-8000-0000000001{n:02d}", schema(f"Shelf {n}"))
+    settings = settings_for(db_path=path)
+    runner = runner_for(conn, fake, settings)
+    runner.start()
+    assert runner.tick() == "full"
+    assert len(collections(conn)) == 12
+    assert search_problems(settings) == []
+
+    fake.fail(r"/search$", 400, times=1, code="validation_error")
+    runner._last_full = None
+    assert runner.tick() == "full"
+
+    with tools_over(settings) as tools:
+        report = tools.status()
+    assert report["problems"] == [FAILED]
+    assert len(report["sync_runs"]) == RUNS_IN_STATUS
+    assert "discover" not in {run["kind"] for run in report["sync_runs"]}
+    assert report["freshness"]["stale"] is False
+    assert report["freshness"]["warning"] is None
+
+    runner._last_full = None
+    assert runner.tick() == "full"
+    assert search_problems(settings) == []
+
+
+def test_the_last_search_is_the_last_written_though_the_clock_went_back(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    settings = settings_for(db_path=path)
+    client = client_for(fake)
+    discover.discover(conn, client, settings, "2026-10-17T09:00:00.000Z")
+    fake.fail(r"/search$", 400, times=1, code="validation_error")
+    discover.discover(conn, client, settings, NOW)
+
+    assert search_problems(settings) == [FAILED]
+
+
+@pytest.mark.parametrize("failed_before", [False, True])
+def test_a_search_cut_short_by_a_stop_is_no_failure_and_hides_none(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, failed_before: bool
+) -> None:
+    settings = settings_for(db_path=path)
+    discover.discover(conn, client_for(fake), settings, NOW)
+    if failed_before:
+        fake.fail(r"/search$", 400, times=1, code="validation_error")
+        discover.discover(conn, client_for(fake), settings, NOW)
+    stop = threading.Event()
+    stop.set()
+    stopped = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, stop=stop)
+    discover.discover(conn, stopped, settings, "2026-10-17T07:05:00.000Z")
+    assert conn.execute("SELECT ok FROM sync_runs ORDER BY id DESC").fetchone()["ok"] == 0
+
+    assert search_problems(settings) == ([FAILED] if failed_before else [])
+
+
+def test_a_database_with_no_search_in_its_journal_has_no_such_problem(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    settings = settings_for(db_path=path)
+    runner = runner_for(conn, fake, settings)
+    runner.start()
+    runner.tick()
+    conn.execute("DELETE FROM sync_runs WHERE kind = 'discover'")
+
+    with tools_over(settings) as tools:
+        assert tools.status()["problems"] == []
+
+
+def test_with_nothing_to_read_the_refusal_names_the_search_that_failed(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """A token Notion does not take, at the first start, the pages outside databases
+    left out: access given to a database would mend nothing. Nor did the sync not run,
+    for a server whose file names a source before the sync is started again."""
+    settings = settings_for(exclude=(db.PAGES,), db_path=path)
+    fake.fail(r"/search$", 401, times=1, code="unauthorized")
+    runner = runner_for(conn, fake, settings)
+    runner.start()
+    failure = (f"the search for databases failed at {NOW}: NotionHTTPError: Notion answered "
+               "401 (unauthorized)")
+
+    with tools_over(settings) as tools:
+        for call in (tools.status, tools.describe, tools.writes):
+            with pytest.raises(CollectionUnavailable) as refused:
+                call()
+            assert str(refused.value) == (
+                "collection 'pages' cannot be read: it is not synced, and the sync has no "
+                f"database to read: {failure}")
+    named = Source(name="notices", data_source_id=DS_B)
+    with tools_over(settings_for(named, exclude=(db.PAGES,), db_path=path)) as tools:
+        with pytest.raises(NothingRegistered) as unregistered:
+            tools.status()
+        assert str(unregistered.value) == (
+            "the sync has not registered any of the collections the config names yet "
+            f"(notices): {failure}; put that right and start trove-sync again, then ask again")
+
+
+def test_with_nothing_found_the_refusal_says_to_give_access(
+    conn: sqlite3.Connection, path: Path
+) -> None:
+    settings = settings_for(exclude=(db.PAGES,), db_path=path)
+    with FakeNotion() as empty:
+        runner_for(conn, empty, settings).start()
+
+    with (tools_over(settings) as tools,
+          pytest.raises(CollectionUnavailable, match="give the integration access to one")):
+        tools.status()

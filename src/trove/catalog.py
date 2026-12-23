@@ -157,6 +157,10 @@ _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema, "
            f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
 _RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
+# The last search for databases that ended; one cut short by a stop says nothing of
+# how the search goes. The last written, whatever its time: the clock may go back.
+_SEARCH = ("SELECT ok, error, started_at FROM sync_runs WHERE kind = 'discover' "
+           "AND (ok OR instr(error, ?) = 0) ORDER BY id DESC LIMIT 1")
 # A queue row of these says the page was edited or written since its body was
 # read; `first`, `sweep` and `render` only check a body that may
 # well be current. A body made by another version of `body.render` is not
@@ -500,9 +504,10 @@ class Answer:
             if not self._known:
                 # `pages` is always there unless [sync] exclude names it.
                 raise CollectionUnavailable(db.PAGES, (
-                    "it is not synced, and the sync has no database to read: give the "
-                    "integration access to one, or take a database or \"pages\" out of "
-                    "[sync] exclude"))
+                    "it is not synced, and the sync has no database to read: "
+                    + (self.search_failure() or (
+                        "give the integration access to one, or take a database or "
+                        "\"pages\" out of [sync] exclude"))))
             raise ValueError("freshness of no collection")
         threshold = self._catalog._settings.sync.stale_after_minutes
         meta = self.meta()
@@ -599,6 +604,15 @@ class Answer:
         """The latest `sync_runs` rows, newest first."""
         with self._catalog._lock, self._catalog._reading() as conn:
             return [dict(row) for row in conn.execute(_RUNS, (limit,)).fetchall()]
+
+    def search_failure(self) -> str | None:
+        """The failure of the last search for databases, with its time; None when it
+        went through, or none has ended yet."""
+        with self._catalog._lock, self._catalog._reading() as conn:
+            rows = conn.execute(_SEARCH, (STOPPED,)).fetchall()
+        if not rows or rows[0]["ok"]:
+            return None
+        return f"the search for databases failed at {rows[0]['started_at']}: {rows[0]['error']}"
 
     def meta(self) -> dict[str, str]:
         """`sync_meta` as key -> value; it holds no secret (`db.META_KEYS`)."""
@@ -787,8 +801,10 @@ class Answer:
             raise refusal(field_name, _missing(schema, field_name))
 
     def problems(self) -> list[str]:
-        """Every collection's degradation or refusal as `<collection>: <line>`, and a
-        full pass that has not passed for twice the time it is due in (`_full_overdue`)."""
+        """Every collection's degradation or refusal as `<collection>: <line>`, a
+        full pass that has not passed for twice the time it is due in (`_full_overdue`),
+        and the last search for databases while it is a failed one: `freshness` does not
+        tell it, for the collections known are read as before."""
         out: list[str] = []
         now = self._catalog._now()
         started_at = _catching_up_since(self.meta())
@@ -802,6 +818,9 @@ class Answer:
                 continue
             if overdue:
                 out.append(f"{name}: {overdue}")
+        if failure := self.search_failure():
+            out.append(f"{failure}; a new database is not synced until a search goes "
+                       "through, those known already are")
         return out
 
     def titles(self, name: str, value: Any) -> list[str]:

@@ -579,11 +579,13 @@ The first shows `state`, `runs` and `last exit code`. A `trove-sync` that ends a
 start is seen here, and in its log with the reason, before it is seen in `freshness`:
 the data grows old only with time.
 
-One failure `freshness` does not tell; look in the log for `discovery of data sources
-failed`. It is the search for databases shared with the integration since, made at the
-start and at each full pass. The databases known already are read as before. `sync_runs`
-in `status` has it as a `discover` row that is not `ok`, but shows the last ten rows only:
-with ten collections or more the passes that follow push it out at once.
+One failure `freshness` does not tell, for the databases known already are read as before:
+the search for new ones, made at the start and at each full pass. While the last search
+is a failed one, `problems` in `status` has a line for it, with the time and the error,
+and a database shared with the integration since is not synced. The line goes with the
+next search that goes through. Where the sync has no database to read and the pages
+outside databases are left out, `status`, `describe`, `search` and `writes` are refused,
+and the refusal names that error.
 
 **How old the data of a healthy sync may get.** After a 429 the passes begin 120 s apart,
 twice that after each round of them that meets another, up to 480 s (`backoff_floor_s`,

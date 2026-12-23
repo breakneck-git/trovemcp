@@ -32,13 +32,19 @@ class CollectionUnavailable(TroveError):
 
 
 class NothingRegistered(TroveError):
-    """The config names collections, and the sync has registered none of them yet."""
+    """The config names collections, and the sync has registered none of them yet.
+    `search_failure`: that of its last search for databases, so it did run."""
 
-    def __init__(self, names: list[str]) -> None:
+    def __init__(self, names: list[str], search_failure: str | None = None) -> None:
+        why = (
+            f"{search_failure}; put that right and start trove-sync again"
+            if search_failure else
+            "it has not run on this database, or its first pass has not ended; start "
+            "trove-sync, or wait for that pass"
+        )
         super().__init__(
             "the sync has not registered any of the collections the config names yet "
-            f"({', '.join(names)}): it has not run on this database, or its first pass "
-            "has not ended; start trove-sync, or wait for that pass, then ask again"
+            f"({', '.join(names)}): {why}, then ask again"
         )
         self.names = names
 

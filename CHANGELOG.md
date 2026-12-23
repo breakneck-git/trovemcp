@@ -78,8 +78,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that waited for the signal calls the sync down from then on**: replace it first.
   Instead, let a script of yours ask `status` and look at `freshness.stale` and
   `freshness.full_error`, and let launchd or systemd tell whether the process runs. README,
-  *Watching the sync*, has it in full, with the one failure that only the log tells: a
-  search for new databases that failed. The exit codes and what is said with them stay.
+  *Watching the sync*, has it in full. A search for new databases that failed, which the
+  heartbeat told and `freshness` does not, is a line of `problems` in `status` until one
+  goes through. The exit codes and what is said with them stay.
   The schema of the database stays 13: 0.3.2 opens it as before, and an old
   `heartbeat.withheld_since` in `status` means nothing.
 - `role` of a `[hosts.<name>]` does nothing any more, and a config without it is right:

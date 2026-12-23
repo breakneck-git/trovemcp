@@ -1047,7 +1047,8 @@ def build_server(tools: Tools) -> MCPServer:
         name="status",
         description=(
             "When the sync last ran and how: its state per collection, its "
-            "latest runs, its own metadata, and what degrades answers now. "
+            "latest runs, its own metadata, and in 'problems' what degrades answers "
+            "now, with the last search for new databases while it is a failed one. "
             "A collection whose page bodies the sync keeps ([bodies] in "
             "trove.toml) also has 'bodies_pending' (pages queued for their body), "
             "'bodies_first_done_at' (when none was left to read a first time) and "

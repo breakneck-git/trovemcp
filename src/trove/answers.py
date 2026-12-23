@@ -79,7 +79,7 @@ def registered(answer: Answer) -> list[str]:
             continue
         held.append(name)
     if answer.names and not held:
-        raise NothingRegistered(answer.names)
+        raise NothingRegistered(answer.names, answer.search_failure())
     return [name for name in held if name != PAGES] or held
 
 
