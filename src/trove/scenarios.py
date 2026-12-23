@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from trove import settings
+from trove import answers, settings
 from trove.aggregate import BadAggregate
 from trove.catalog import Answer
 from trove.config import Collection, Scenarios
@@ -140,8 +140,8 @@ def _answered(
         section.update(found.block)
         _note_joins(section, found.read)
         section["count"] = found.result.count
-        section["returned"] = found.result.returned
-        section["items"] = found.result.items
+        section.update(answers.listed(found.result.items, declared.get("offset", 0),
+                                      answers.ANSWER_CHARS_MAX))
         if found.left_out:
             section["fields_not_returned"] = found.left_out
         return section

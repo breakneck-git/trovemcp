@@ -1064,7 +1064,10 @@ def build_server(tools: Tools) -> MCPServer:
                 "overdue, what is waiting. Which sections exist is a property of the "
                 "config rather than of the server. 'today' defaults to the "
                 "current date in the sync timezone and is what date conditions are "
-                "measured against."
+                "measured against. A section that lists items stops past "
+                f"{answers.ANSWER_CHARS_MAX} characters of JSON, as query does: it then says "
+                "'cut': 'chars' and 'next_offset', its 'count' is of all that matched, and "
+                "query with the same arguments and that offset gives the rest."
             ),
             annotations=READ_ONLY,
         )

@@ -13,6 +13,7 @@ import pytest
 from conftest import SCENARIOS
 from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
 
+from trove import answers
 from trove.catalog import Catalog
 from trove.config import Scenarios
 from trove.errors import AmbiguousProject, UnknownProject
@@ -406,3 +407,23 @@ def test_a_section_argument_that_cannot_be_answered_breaks_that_section_alone(
 
     assert named in broken["broken"]
     assert "broken" not in fine
+
+
+def test_a_section_stops_at_the_characters_an_answer_of_query_holds(
+    cat: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    whole, *_ = _sections(cat, tmp_path, 'sort = "Name"')
+    assert whole["count"] == whole["returned"] == len(whole["items"]) > 1
+    assert not {"cut", "next_offset"} & set(whole)
+
+    # Room for the first item alone.
+    monkeypatch.setattr(answers, "ANSWER_CHARS_MAX", len(answers.as_json(whole["items"][0])) + 2)
+    first, rest, second = _sections(
+        cat, tmp_path, 'sort = "Name"', 'sort = "Name"\noffset = 1\nlimit = 1', 'sort = "Name"')
+
+    assert first["items"] == whole["items"][:1] == second["items"]
+    assert (first["count"], first["returned"]) == (whole["count"], 1)
+    assert (first["cut"], first["next_offset"]) == ("chars", 1)
+    # Cut by its own limit alone: nothing is said, as query says nothing.
+    assert rest["items"] == whole["items"][1:2]
+    assert not {"cut", "next_offset"} & set(rest)

@@ -201,7 +201,7 @@ export = false
 # fields = ["Name", "Needed by", "Owner"]
 # sort = "Needed by"
 # order = "asc"    # or "desc"
-# limit = 20       # not set, every item
+# limit = 20       # not set, every item, up to 100000 characters of them
 # offset = 0
 # where = { "Needed by" = { before = "$today" } }
 

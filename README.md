@@ -883,6 +883,8 @@ the `sqlite3` command line tool.
      or write `{"exists": true}`;
    - a `[[briefing.sections]]` entry with a `group_by` takes no `limit`, `sort` or
      `fields`: that section answers `broken` until you delete them from `trove.toml`;
+   - a section of `briefing` lists at most 100000 characters of items: one that is longer
+     says `cut: "chars"` and `next_offset`, and `query` gives the rest;
    - a second `trove-sync` on a database is refused, with or without `[write]`: if you
      run two on one, keep one (see *One sync on a database*). It makes the lock file
      beside the database, so its account needs the right to make files there;

@@ -45,12 +45,8 @@ def query(
     answer = catalog.answer()
     found = query_one(answer, collection, where or {}, fields, sort, order, limit,
                       offset, state)
-    payload = found.payload
-    kept = within(payload["items"], answer_chars)
-    if kept < len(payload["items"]):
-        payload = {**payload, "items": payload["items"][:kept], "returned": kept,
-                   "cut": "chars", "next_offset": offset + kept}
-    return wrap(answer, found.touched, payload)
+    return wrap(answer, found.touched,
+                {**found.payload, **listed(found.payload["items"], offset, answer_chars)})
 
 
 def query_one(
@@ -160,6 +156,15 @@ def within(items: list[dict[str, Any]], chars: int | None) -> int:
         if n and total > chars:
             return n
     return len(items)
+
+
+def listed(items: list[dict[str, Any]], offset: int, chars: int | None) -> dict[str, Any]:
+    """`items`, which begin at `offset` of all that matched, as an answer gives them: as
+    many as fit in `chars` (`within`) and, where some do not, `cut` and the offset to
+    page on with."""
+    kept = within(items, chars)
+    return {"returned": kept, "items": items[:kept],
+            **({"cut": "chars", "next_offset": offset + kept} if kept < len(items) else {})}
 
 
 def as_json(payload: dict[str, Any]) -> str:
