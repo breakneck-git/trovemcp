@@ -901,6 +901,29 @@ def test_a_link_repointed_after_the_load_is_noticed(tmp_path: Path) -> None:
     assert set(store.load().usable()) == {"reader"}
 
 
+def each_link_to(path: Path) -> list[tuple[str, str]]:
+    """Every link of an absolute path from the root on, with the directory it lies in."""
+    links = [*reversed(path.parents), path][1:]
+    return [(str(link.parent), str(link)) for link in links]
+
+
+def test_the_walk_tells_every_directory_from_the_root_on_both_sides_of_a_link(
+    tmp_path: Path
+) -> None:
+    """The first directory below the root is one of them, for the path given and
+    for the absolute target of a link: whoever may write it chooses the file. Read
+    of the walk itself: no test may open such a directory to others."""
+    root = Path(os.path.realpath(tmp_path))  # no link on the way but the one made here
+    _open_dir, safe = open_and_safe(root)
+    (root / "dirlink").symlink_to(safe)
+
+    steps, too_many = profiles._walk(root / "dirlink" / "p.toml")
+
+    assert too_many is False
+    assert [(where, inside) for (where, *_), (inside, *_) in steps] == [
+        *each_link_to(root / "dirlink"), *each_link_to(safe / "p.toml")]
+
+
 def test_the_walk_gives_up_on_a_loop_of_links(tmp_path: Path) -> None:
     """The kernel refuses the loop first; the walk ends on its own too."""
     (tmp_path / "a").symlink_to(tmp_path / "b")

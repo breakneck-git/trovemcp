@@ -335,6 +335,23 @@ def test_a_block_moved_away_while_the_body_before_is_written_is_said_of_the_body
     _the_way_by_hand(answer["error"], write_id)
 
 
+def test_the_first_block_moved_away_while_the_body_before_is_written_is_not_trashed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Nor is the first of the blocks passed over: by its id a DELETE would reach
+    it on the page it was moved to."""
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    new = fake.block_ids(P1)
+    trashed = fake.deletes()
+    fake.slow("PATCH", lambda: _moved_away(fake, new[0]))
+
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == "partial_write", answer
+    assert f"block {new[0]} is no longer in the body" in answer["error"], answer
+    assert fake.deletes() == trashed
+
+
 def test_a_block_left_gone_before_a_revert_again_is_said_of_the_body_as_it_was_left(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

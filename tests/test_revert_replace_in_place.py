@@ -148,6 +148,26 @@ def test_a_block_of_an_append_moved_away_with_one_like_it_in_its_place_stops_its
     assert fake.block_ids(P1)[1:] == [made[0], copy, made[2]]
 
 
+def test_the_first_block_of_an_append_moved_away_stops_a_revert_with_none_before_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """No revert went before it, so no trash of the first block may have landed
+    with its answer lost: that block is not passed over."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "x\n\ny\n\nz\n")
+    made = fake.block_ids(P1)[1:]
+    version = daemon.read_ok()["body_version"]
+    copy = _moved_away(fake, made[0])
+    assert daemon.read_ok()["body_version"] == version
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert made[0] in answer["error"], answer
+    assert fake.deletes() == []
+    assert fake.block_ids(P1)[1:] == [copy, *made[1:]]
+
+
 def test_an_append_journaled_without_its_blocks_is_not_reverted_by_the_trash_alone(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

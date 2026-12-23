@@ -1123,6 +1123,22 @@ def test_the_row_turns_done_only_after_the_answer_is_built(
     assert row["state"] == "failed" and row["reason"] == "after the write landed: RuntimeError"
 
 
+def test_a_revert_of_write_true_is_refused_and_not_taken_for_write_1(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       properties={"Amount": 9})
+    assert done["ok"] is True and done["write_id"] == 1, done
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(True)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "write_id must be the id of a row" in answer["error"], answer
+    assert daemon.since_mark() == []
+    assert daemon.writes()[0]["reverted_by"] is None
+
+
 @pytest.mark.parametrize("op", ["update_page", "trash_page"])
 def test_a_key_a_write_does_not_take_is_refused_before_notion(
     daemon: Daemon, fake: FakeNotion, op: str
