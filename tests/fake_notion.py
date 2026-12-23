@@ -190,6 +190,7 @@ class FakeNotion:
         self._flagless = False
         self._resultless = False
         self._cut_lists = False
+        self._databases_named = False
         self._stale: dict[str, tuple[dict, int]] = {}
         self._hidden: set[str] = set()
         # Data sources search does not return (search gives no complete inventory).
@@ -464,6 +465,11 @@ class FakeNotion:
         with more than 25 page or user mentions ends at the 25th; the whole value
         is read through the property item endpoint, one rich text a property item."""
         self._cut_lists = True
+
+    def name_databases(self) -> None:
+        """Answer the parent of a row with the database beside the data source, which a
+        request names alone. ASSUMPTION, not seen live: Notion does so for every row."""
+        self._databases_named = True
 
     def drop_item_results(self) -> None:
         """Answer every property item listing without the results key at all."""
@@ -1660,7 +1666,12 @@ class FakeNotion:
         ]
 
     def _answer(self, page: dict) -> dict:
-        """A page as an answer carries it: cut long lists under `cut_long_lists`."""
+        """A page as an answer carries it: cut long lists under `cut_long_lists`, the
+        database of a row under `name_databases`."""
+        parent = page["parent"]
+        if self._databases_named and parent.get("type") == "data_source_id":
+            of_source = self._sources[parent["data_source_id"]]["parent"]
+            page = {**page, "parent": {**parent, "database_id": of_source["database_id"]}}
         if not self._cut_lists:
             return page
         props = {}

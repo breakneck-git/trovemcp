@@ -85,13 +85,21 @@ def parent_database(page: dict) -> str | None:
     return found if isinstance(found, str) and found else None
 
 
+def same_parent(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two parents, both as `page_parent` gives them, are one place: of the same
+    type and id. False where they do not tell the id, but of the workspace, which has
+    none. The database of a data source is not compared: an answer may name it, the parent
+    a move asks for does not."""
+    kind, named = one.get("type"), one.get("id")
+    return (kind, named) == (other.get("type"), other.get("id")) and (
+        kind == "workspace" or named is not None)
+
+
 def under_held(page: dict, parent_json: str | None) -> bool:
     """Whether Notion names, for the page as read, the very parent Trove holds it under
     (`pages.parent_json`). False where either does not tell it."""
-    if parent_json is None:
-        return False
-    held, now = json.loads(parent_json), page_parent(page.get("parent"))
-    return held == now and (now.get("type") == "workspace" or now.get("id") is not None)
+    return parent_json is not None and same_parent(
+        json.loads(parent_json), page_parent(page.get("parent")))
 
 
 def before_window(page: dict, field_id: str, start: datetime, tz: tzinfo) -> bool:

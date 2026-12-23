@@ -553,6 +553,44 @@ def test_a_bug_once_a_lost_move_is_found_landed_keeps_the_row_landed(
     assert revert["ok"] is False and "did not land" not in revert["error"], revert
 
 
+def test_a_lost_answer_leaves_a_page_of_the_workspace_where_it_was(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(f"/v1/pages/{FOLDER}/move$", 503, times=1, method="POST")
+
+    answer = daemon.call(op="move_page", profile="mover", page_id=FOLDER,
+                         parent={"collection": "other_db"})
+
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "did not land" in answer["error"]
+
+
+def test_a_place_is_the_same_whether_or_not_its_database_is_named(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """An answer may name it for a row; the parent a move asks for does not."""
+    fake.name_databases()
+
+    already = daemon.call(op="move_page", profile="mover", page_id=P2,
+                          parent={"collection": "example_db"})
+    assert already["ok"] is False and already["code"] == "invalid_value", already
+    assert "already" in already["error"] and moves(fake) == []
+
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST")
+    not_moved = to_other(daemon)
+    assert not_moved["code"] == "notion_error", not_moved
+    assert "did not land" in not_moved["error"]
+
+    fake.fail(f"{MOVE}$", 503, times=1, method="POST", applied=True)
+    moved = to_other(daemon)
+    assert moved["ok"] is True, moved
+    assert held(daemon, P2) == (DS_OTHER, None)
+
+    back = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
+    assert back["ok"] is True, back
+    assert held(daemon, P2) == (DS_MAIN, None)
+
+
 def test_a_lost_answer_and_a_failed_look_are_unknown(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

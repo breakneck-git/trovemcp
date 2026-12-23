@@ -316,6 +316,21 @@ def test_a_page_under_another_row_since_waits_for_the_sync(
     assert call(daemon, "trash_page", "wiki_and_pages")["ok"] is True
 
 
+def test_a_parent_that_names_no_page_is_not_the_one_held(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Held with no id and read with none: neither says which page it is."""
+    fake.set_parent(CHILD, {"type": "page_id", "page_id": None})
+    daemon.conn.execute("UPDATE pages SET parent_json = ? WHERE id = ?",
+                        (json.dumps({"type": "page_id", "id": None}), CHILD))
+    daemon.conn.commit()
+
+    answer = call(daemon, "trash_page", "wiki_and_pages")
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert daemon.sent() == []
+
+
 def test_a_template_of_the_wiki_is_none_of_the_page(daemon: Daemon) -> None:
     answer = daemon.call(op="apply_template", profile="wiki_and_pages", page_id=CHILD,
                          template="default")

@@ -122,6 +122,7 @@ from trove.flatten import (
     flatten_page,
     flatten_value,
     hosted,
+    page_parent,
     page_url,
     strip_file,
     strip_volatile,
@@ -175,6 +176,7 @@ from trove.sync.pages import (
     flagged_gone,
     is_database,
     props_as_read,
+    same_parent,
     under_held,
 )
 from trove.sync.write_journal import (
@@ -1358,7 +1360,7 @@ class WriteService:
                           f"{exc.message}") from None
         if under is None:
             self._not_moved(page, source, page_id)
-        elif not _same_parent(_parent_of(page), under):
+        elif not same_parent(page_parent(_parent_of(page)), page_parent(under)):
             raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
                           f"{_place_text(self._place(_parent_of(page)))}; {_READ_AGAIN}")
         return page
@@ -1925,7 +1927,7 @@ class WriteService:
         page = held if held is not None else self._at_place(profile, level, page_id, source,
                                                             under=expected)
         was = _parent_of(page)
-        if _same_parent(was, to):
+        if same_parent(page_parent(was), page_parent(to)):
             raise Refused("invalid_value", f"page {page_id} is already "
                           f"{_place_text(self._place(to))}")
         body: dict[str, Any] = {"parent": to}
@@ -2021,7 +2023,9 @@ class WriteService:
                     raise _Unknown(f"the answer to the move was lost ({lost}) and the page "
                                    f"could not be read to see where it is ({exc.message})"
                                    ) from None
-                landed = whether_landed(_same_parent(now, to), _same_parent(now, was),
+                there = page_parent(now)
+                landed = whether_landed(same_parent(there, page_parent(to)),
+                                        same_parent(there, page_parent(was)),
                                         f"the answer to the move was lost ({lost})",
                                         f"the page, now {_place_text(self._place(now))},")
         except _Failed as exc:
@@ -3018,17 +3022,6 @@ def _parent_of(page: dict) -> dict:
     """The Notion parent of the page as read; {} when it names none."""
     parent = page.get("parent")
     return parent if isinstance(parent, dict) else {}
-
-
-def _same_parent(a: dict, b: dict) -> bool:
-    """Two Notion parents of one place: the same type and id, any spelling."""
-    kind = a.get("type")
-    if kind != b.get("type"):
-        return False
-    if kind == "workspace":
-        return True
-    x, y = a.get(kind), b.get(kind)
-    return isinstance(x, str) and isinstance(y, str) and hyphenated(x) == hyphenated(y)
 
 
 def _place_text(place: dict) -> str:

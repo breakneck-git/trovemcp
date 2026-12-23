@@ -24,7 +24,9 @@ from test_icon_parent_sync import (  # noqa: F401 - plain_fixture is the fixture
 from trove import answers, db
 from trove.catalog import Catalog
 from trove.errors import BadCondition, BadSort
+from trove.flatten import page_parent
 from trove.server import Tools
+from trove.sync.pages import same_parent
 
 DB_ID = "00000000-0000-4000-8000-0000000000db"
 
@@ -91,6 +93,30 @@ def test_the_parent_is_answered_in_one_form_its_ids_as_the_api_spells_them(
     (item,) = ask(plain, fields=["parent"])["items"]
 
     assert item["parent"] == want
+
+
+IN_DS = {"type": "data_source_id", "data_source_id": DS}
+UNDER_PAGE = {"type": "page_id", "page_id": UNDER}
+WORKSPACE = {"type": "workspace", "workspace": True}
+
+
+@pytest.mark.parametrize(("one", "other", "same"), [
+    (UNDER_PAGE, {"type": "page_id", "page_id": UNDER.replace("-", "").upper()}, True),
+    (UNDER_PAGE, {"type": "page_id", "page_id": DS}, False),
+    (UNDER_PAGE, {"type": "block_id", "block_id": UNDER}, False),
+    (IN_DS, {**IN_DS, "database_id": DB_ID}, True),
+    (WORKSPACE, WORKSPACE, True),
+    # None of these says where the page is.
+    ({"type": "page_id"}, {"type": "page_id"}, False),
+    ({"type": "agent_id", "agent_id": UNDER}, {"type": "agent_id", "agent_id": UNDER}, False),
+    (WORKSPACE, {"type": "agent_id", "agent_id": UNDER}, False),
+    ({}, {}, False),
+])
+def test_two_parents_are_one_place_by_their_type_and_id(
+    one: dict, other: dict, same: bool
+) -> None:
+    assert same_parent(page_parent(one), page_parent(other)) is same
+    assert same_parent(page_parent(other), page_parent(one)) is same
 
 
 def test_a_page_outside_databases_has_them_too(plain: SyncDb) -> None:
