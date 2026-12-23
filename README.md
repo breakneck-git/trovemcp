@@ -896,8 +896,9 @@ the `sqlite3` command line tool.
    - a condition on a number takes a number, not `true` or `"5"`, and one on a checkbox
      takes `true` or `false`, not `1`; `contains` on either is refused;
    - a range of dates on a field that is no date, such as a status, a number or a rollup,
-     or a title or a text where no page holds a date, is refused: compare a date property,
-     or look for a month in a text with `{"contains": "2026-10"}`;
+     or a title or a text whose values hold no date, is refused: compare a date property,
+     or look for a month in a text with `{"contains": "2026-10"}`. A title or a text with
+     no value on any page answers 0, as before;
    - `state` `"active"` or `"closed"` is refused for a database whose `[[sources]]` entry
      has none of `archived_fields`, `archived_rollup` and `status_field` with
      `closed_status`, and for `pages`: declare what closes a page there, or leave `state`
@@ -913,8 +914,8 @@ the `sqlite3` command line tool.
      `[export.contract]` names keys of its items, and its lines begin with the name of
      the file, not of the collection.
 
-   Check the `where` and the `state` of your `[briefing]` sections against these: one that does not fit
-   answers `broken`.
+   Check the `where` and the `state` of your `[briefing]` sections against these: one that
+   does not fit answers `broken`.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
