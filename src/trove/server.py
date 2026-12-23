@@ -16,6 +16,7 @@ import os
 import sys
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from functools import wraps
 from importlib import metadata
 from typing import Annotated, Any, NoReturn
@@ -633,7 +634,13 @@ def _names_spelled(arguments: dict[str, Any]) -> dict[str, Any]:
     out = dict(arguments)
     if isinstance(name := out.get("collection"), str):
         out["collection"] = spelled(name)
-    if isinstance(names := out.get("collections"), list):
+    names = out.get("collections")
+    if isinstance(names, str):
+        # A list sent as the text of its JSON, which the SDK reads after this
+        # (`pre_parse_json`). Any other text is left to it as sent.
+        with suppress(ValueError, RecursionError):
+            names = json.loads(names)
+    if isinstance(names, list):
         out["collections"] = [spelled(n) if isinstance(n, str) else n for n in names]
     if isinstance(parent := out.get("parent"), dict):
         out["parent"] = _names_spelled(parent)

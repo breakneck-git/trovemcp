@@ -185,27 +185,25 @@ def _scopes(
 def _option_fields(
     value: Any, label: str, known: Collection[str], where: str
 ) -> tuple[tuple[str, str], ...]:
-    """`create_options` as (collection, field) pairs. A collection's name may hold
-    a dot: the longest known name before one is the collection. The field is left as
-    written: it is a name of Notion's, compared as Notion spells it."""
+    """`create_options` as (collection, field) pairs. No collection's name holds a dot
+    (`naming.is_name`), so the first one ends it. The field is left as written: it is a
+    name of Notion's, compared as Notion spells it."""
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ConfigInvalid(where, f"{label} {CREATE_OPTIONS} must be a list of strings")
     pairs: list[tuple[str, str]] = []
     for entry in value:
-        parts = [(spelled(entry[:at]), entry[at + 1:])
-                 for at, char in enumerate(entry) if char == "."]
-        named = [part for part in parts if part[0] in known]
-        if "." not in entry or entry.startswith(".") or entry.endswith("."):
+        collection, _, field_name = entry.partition(".")
+        if not collection or not field_name or entry.endswith("."):
             raise ConfigInvalid(
                 where, f"{label} {CREATE_OPTIONS} {entry!r} is not <collection>.<field>"
             )
-        if not named:
+        if spelled(collection) not in known:
             raise ConfigInvalid(
                 where,
                 f"{label} {CREATE_OPTIONS} {entry!r} names no collection; "
                 f"known: {', '.join(sorted(known))}",
             )
-        pairs.append(named[-1])
+        pairs.append((spelled(collection), field_name))
     return tuple(pairs)
 
 

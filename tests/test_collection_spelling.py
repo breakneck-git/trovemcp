@@ -20,6 +20,7 @@ from daemon import DS_OTHER, OTHER, P2, Daemon
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 from fake_notion import FakeNotion
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 from test_body_search import Bodies, kept_settings, tools_for
 
@@ -74,6 +75,35 @@ def test_search_takes_two_spellings_for_one_collection(
     answer = called(tools_for(sync_db, settings), "search", text="chuck",
                     collections=[APART, NAME])
     assert [(hit["id"], hit["collection"]) for hit in answer["items"]] == [(page_id(11), NAME)]
+
+
+@pytest.mark.parametrize("escaped", [True, False], ids=["escaped", "as typed"])
+def test_search_takes_either_spelling_in_a_list_sent_as_the_text_of_its_json(
+    sync_db: SyncDb, fake: FakeNotion, escaped: bool
+) -> None:
+    """Some clients send a list so, and the SDK reads it."""
+    settings = renamed(sync_db, kept_settings(sync_db))
+    kept = Bodies(sync_db, fake)
+    kept.put(page_id(11), "check the chuck")
+    kept.read(settings)
+    tools = tools_for(sync_db, settings)
+    listed = called(tools, "search", text="chuck", collections=[APART])
+    assert [hit["collection"] for hit in listed["items"]] == [NAME]
+
+    sent = json.dumps([APART], ensure_ascii=escaped)
+    assert called(tools, "search", text="chuck", collections=sent) == listed
+
+
+@pytest.mark.parametrize("sent", [
+    f'["{APART}"', APART, f'"{APART}"', f'{{"name": "{APART}"}}', "5", "[" * 100_000,
+], ids=["broken", "a name", "a text", "an object", "a number", "too deep"])
+def test_a_text_that_is_the_json_of_no_list_is_refused_as_what_was_sent(
+    sync_db: SyncDb, sent: str
+) -> None:
+    tools = tools_for(sync_db, renamed(sync_db, settings_for(sync_db.path)))
+    with pytest.raises(ToolError, match="invalid_value: .*collections") as refused:
+        called(tools, "search", text="drill", collections=sent)
+    assert NAME not in str(refused.value)
 
 
 # -- the daemon -------------------------------------------------------------------
