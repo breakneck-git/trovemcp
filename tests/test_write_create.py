@@ -1318,7 +1318,7 @@ def test_a_page_found_not_as_asked_and_broken_after_is_held_so_on_the_retry(
     page was held tells no body."""
     put_others(fake, "Someone else's")
     fake.fail("^/v1/pages$", 503, times=1, method="POST")
-    real = daemon.service._learn
+    real = daemon.service._page_writes.learn
     calls = {"n": 0}
 
     def learn_once_broken(*args: object, **kwargs: object) -> dict:
@@ -1327,7 +1327,7 @@ def test_a_page_found_not_as_asked_and_broken_after_is_held_so_on_the_retry(
             raise RuntimeError("a bug of the daemon")
         return real(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
+    monkeypatch.setattr(daemon.service._page_writes, "learn", learn_once_broken)
     call = {"op": "create_page", "profile": "keeper", "caller": "t", "parent": MAIN_PARENT,
             "properties": {"Name": "Mine"}, "idempotency_key": "k-held"}
     may_have_landed(daemon.service.handle(call, os.getuid()))
@@ -1369,7 +1369,7 @@ def test_a_body_unread_by_the_look_but_read_after_leaves_its_version_unknown(
 
     monkeypatch.setattr(body_read, "tree", tree_once_broken)
     if broken:
-        real_learn = daemon.service._learn
+        real_learn = daemon.service._page_writes.learn
         learnt = {"n": 0}
 
         def learn_once_broken(*args: object, **kwargs: object) -> dict:
@@ -1378,7 +1378,7 @@ def test_a_body_unread_by_the_look_but_read_after_leaves_its_version_unknown(
                 raise RuntimeError("a bug of the daemon")
             return real_learn(*args, **kwargs)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
+        monkeypatch.setattr(daemon.service._page_writes, "learn", learn_once_broken)
         call = {"op": "create_page", "profile": "keeper", "caller": "t",
                 "parent": MAIN_PARENT, "properties": {"Name": "Mine"}, "body": "Hello",
                 "idempotency_key": "k-unread"}
@@ -1832,7 +1832,7 @@ def test_a_row_that_said_unsent_and_then_posted_is_never_posted_again(
     _broken_create(daemon, monkeypatch, lands=False)
     (row,) = daemon.writes()
     assert row["state"] == "failed" and _unsent(daemon, row["id"])
-    real = daemon.service._learn
+    real = daemon.service._page_writes.learn
     calls = {"n": 0}
 
     def learn_once_broken(*args: object, **kwargs: object) -> dict:
@@ -1841,7 +1841,7 @@ def test_a_row_that_said_unsent_and_then_posted_is_never_posted_again(
             raise RuntimeError("a bug of the daemon")
         return real(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(daemon.service, "_learn", learn_once_broken)
+    monkeypatch.setattr(daemon.service._page_writes, "learn", learn_once_broken)
     call = {"op": "create_page", "profile": "editor", "caller": "t", "parent": MAIN_PARENT,
             "properties": {"Name": "Draft one"}, "idempotency_key": "k-bug"}
     may_have_landed(daemon.service.handle(call, os.getuid()))

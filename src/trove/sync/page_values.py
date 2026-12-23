@@ -79,7 +79,7 @@ def held_unread(stored: sqlite3.Row, names: Mapping[str, str]) -> list[str]:
 
 
 def shown(page_id: str, page: dict, names: Mapping[str, str], version: str) -> tuple[dict, str]:
-    """A page object as `query` shows it, and its `version` (`WriteService._version`):
+    """A page object as `query` shows it, and its `version` (`PageWrites.version`):
     the answer of a write."""
     props = props_as_read(page)
     meta = PageMeta(
@@ -104,7 +104,7 @@ def readable(props: dict) -> dict:
 
 
 # A page's properties by id with its lists of 25 or more read whole, and the ids of
-# those that could not be, with why (`relations.complete`): `WriteService._read_whole`.
+# those that could not be, with why (`relations.complete`): `PageWrites.read_whole`.
 Read = tuple[dict[str, Any], dict[str, dict[str, int]]]
 
 
