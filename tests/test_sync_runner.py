@@ -777,9 +777,37 @@ def test_one_collection_failure_does_not_stop_full_tick(conn, fake) -> None:
     assert r.tick() == "full"
     full = {run["collection"]: run for run in runs(conn, "full")}
     assert full["loans"]["ok"] == 0 and full["notices"]["ok"] == 1
-    # loans has no mark yet: the next tick is a full one again.
+    # loans has no mark yet: the next tick reads it whole, and notices goes on by its edits.
     clock.advance(15)
-    assert r.tick() == "full"
+    assert r.tick() == "incremental"
+    assert [run["ok"] for run in runs(conn, "full") if run["collection"] == "loans"] == [0, 1]
+    assert [run["collection"] for run in runs(conn, "full")].count("notices") == 1
+
+
+def test_a_new_source_that_always_fails_with_5xx_does_not_hold_every_tick_full(
+    conn, fake
+) -> None:
+    """The first pass of loans ends with a 504 every time: notices keeps its own rhythm,
+    loans is tried by itself on every tick, and is read once Notion answers."""
+    clock = FakeClock(T0)
+    r = make_runner(conn, fake, clock)
+    r.start()
+    fake.fail(rf"/data_sources/{DS_A}/query", 504, times=10_000)
+
+    kinds = []
+    for _ in range(6):
+        kinds.append(r.tick())
+        clock.advance(15)
+
+    assert kinds == ["full"] + ["incremental"] * 5
+    full = [run["collection"] for run in runs(conn, "full")]
+    assert (full.count("notices"), full.count("loans")) == (1, 6)
+    assert "504" in state(conn, "loans")["attempt_error"]
+
+    fake.clear_failures()
+    assert r.tick() == "incremental"
+    loans = state(conn, "loans")
+    assert loans["attempt_error"] is None and loans["pages_live"] == 1
 
 
 @pytest.mark.parametrize("status", [404, 403])
@@ -1096,7 +1124,9 @@ def test_a_retry_that_fails_otherwise_is_tried_again_at_once(conn, fake) -> None
     _ticks(r, clock, 60)
 
     fake.fail(rf"/data_sources/{DS_A}/query$", 401, times=2)
-    assert _ticks(r, clock, 4) == ["full", "full", "full", "incremental"]
+    assert _ticks(r, clock, 4) == ["full"] + ["incremental"] * 3
+    # Cut at the first tick; then the full tick and the two after it try it again.
+    assert [run["ok"] for run in _of(conn, "full", "loans")] == [0, 0, 0, 0]
 
 
 def test_the_error_of_a_source_that_waits_does_not_grow(conn, fake, monkeypatch) -> None:
@@ -1439,10 +1469,11 @@ def test_a_source_that_fails_for_now_is_tried_again_every_tick(conn, fake, statu
     r = make_runner(conn, fake, clock)
     r.start()
     fake.fail(rf"/data_sources/{DS_A}", status, times=10_000)
-    assert _ticks(r, clock, 3) == ["full"] * 3
+    assert _ticks(r, clock, 3) == ["full"] + ["incremental"] * 2
 
     fake.clear_failures()
-    assert _ticks(r, clock, 2) == ["full", "incremental"]
+    assert _ticks(r, clock, 2) == ["incremental"] * 2
+    assert [run["ok"] for run in _of(conn, "full", "loans")] == [0, 0, 0, 1]
 
 
 # -- the Trove export ----------------------------------------

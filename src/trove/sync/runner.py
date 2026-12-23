@@ -4,8 +4,8 @@ One process at a time on a database (`db_lock.py`), one loop, one writer
 connection open for the whole life of the process. Each tick is one pass over
 every collection, full or incremental, and the next tick never starts before the
 current one ends. A full pass comes every
-`full_interval_s`, when a collection has no mark yet, or when a schema changed
-at start; after a start with marks the first tick is incremental, so the time
+`full_interval_s`, when a collection has no mark yet and this process has not
+tried to read it whole, or when a schema changed at start; after a start with marks the first tick is incremental, so the time
 the host was down is caught up first, and the full pass follows.
 
 A 429 slows the host: the pause is what Notion asked for, then the interval
@@ -29,6 +29,8 @@ failed until it is read whole, whatever else fails meanwhile (`Runner._held`). S
 wait a pass whose listing Notion does not give whole (`NotionIncomplete`), and a full
 pass whose request Notion refuses as invalid (400) or whose window field cannot cut.
 A collection with a mark still gets its edits while its full pass waits.
+One with no mark whose first full pass failed otherwise (5xx, the network, 401) is
+read whole again by itself on every tick, the rest going on by their edits.
 
 A pass is stamped with the time it began, made later by a millisecond while a
 pass of its collection before it holds that stamp (`_pass_stamp`): the stamp is
@@ -246,6 +248,9 @@ class Runner:
         # through, whatever fails meanwhile: the source is not read whole before. In
         # memory alone: after a restart one full tick finds it out anew.
         self._held: dict[tuple[str, Kind], _Held] = {}
+        # The sources this process has begun a full pass of: one still with no mark is
+        # read whole again by its own pass (`NoBaseline`), not by a full tick of all.
+        self._tried: set[str] = set()
         # The last heartbeat sent: when, and whether it said up.
         self._beaten: tuple[datetime, bool] | None = None
         self._bodies = bodies.Worker(conn, client, settings, clock)
@@ -540,21 +545,20 @@ class Runner:
             REFUSED)}
 
     def _every_source_has_a_mark(self) -> bool:
-        """Whether every source has a mark to go on from, a source Notion refuses
-        (`REFUSED` on its last attempt: not shared with the integration, removed, or
-        the token lacks a permission for it) aside. Such a source would hold every tick full and never get a mark; it is
-        still tried each tick by its own full pass (`NoBaseline`), so sharing it is
-        picked up, and the rest keep their rhythm. So is one whose full pass waits for
-        the next full tick (`_held`)."""
+        """Whether every source has a mark to go on from, or needs no full tick to get
+        one: Notion refused it on its last attempt (`REFUSED`: not shared with the
+        integration, removed, or the token lacks a permission for it), or this process
+        has tried to read it whole (`_tried`). Such a source, failing for good, would
+        hold every tick full; it is tried each tick by its own full pass (`NoBaseline`)
+        instead, unless that waits for the next full tick (`_held`), and the rest keep
+        their rhythm."""
         settled = {
             row[0]
             for row in self._conn.execute(
                 "SELECT collection FROM sync_state "
                 "WHERE success_at IS NOT NULL OR full_success_at IS NOT NULL"
             )
-        } | self._refused() | {
-            name for (name, kind), held in self._held.items() if kind == "full" and held.waits
-        }
+        } | self._refused() | self._tried
         return all(
             source.name in settled
             for source in sources.known(self._conn, self._settings)
@@ -564,6 +568,7 @@ class Runner:
 
     def _full_pass(self, source: Source, at: str) -> None:
         key: tuple[str, Kind] = (source.name, "full")
+        self._tried.add(source.name)
         held = self._held.get(key)
         if held is not None:
             # Tried now. If it fails otherwise, the source stays failed, yet with no mark
