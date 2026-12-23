@@ -6,6 +6,7 @@ Every id and value here is invented.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import partial
 
 import pytest
 from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, schema, settings_for
@@ -241,6 +242,29 @@ def test_any_other_failure_stays_the_cause_of_a_late_full_pass(
     _full_failed(sync_db, "10:00", failed)
     _edits_read(sync_db, "10:01")
     assert _loans_problems(sync_db, "10:01") == [f"{OVERDUE}: {failed}"]
+
+
+def test_a_failed_pass_of_the_edits_is_no_answer_of_a_refused_source(sync_db: SyncDb) -> None:
+    """The source has not answered till 10:01, so the full pass is due from then on."""
+    failed = REFUSED_SOURCE[1]
+    _full_failed(sync_db, "09:00", failed)
+    for clock in ("09:01", "09:30"):
+        write.write_run(sync_db.conn, "incremental", "loans", _at(clock), _at(clock), False,
+                        failed, write.RunCounters())
+    _edits_read(sync_db, "10:01")
+    assert _loans_problems(sync_db, "10:01") == []
+
+
+def test_the_freshness_of_an_answer_names_a_late_full_pass_when_status_does(
+    sync_db: SyncDb
+) -> None:
+    _full_failed(sync_db, "10:00", REFUSED_SOURCE[1])
+    for clock, late in (("10:01", False), ("10:32", True)):
+        _edits_read(sync_db, clock)
+        catalog = Catalog(settings_for(sync_db.path),
+                          now=partial(datetime.fromisoformat, _at(clock)))
+        warning = catalog.answer().freshness(["loans"]).warning or ""
+        assert ("no full pass" in warning) is late, clock
 
 
 @pytest.mark.parametrize(("clock", "late"), [("08:31", False), ("08:32", True)])

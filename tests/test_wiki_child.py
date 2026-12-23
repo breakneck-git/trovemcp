@@ -221,6 +221,33 @@ def test_the_page_of_a_wiki_no_longer_shared_is_one_of_the_pages(daemon: Daemon)
     assert held(daemon) == (db.PAGES, True)
 
 
+def test_a_page_marked_gone_in_the_wiki_and_still_there_is_one_of_the_pages(
+    daemon: Daemon
+) -> None:
+    daemon.conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (NOW, CHILD))
+    daemon.conn.commit()
+
+    pages_pass(daemon)
+
+    assert held(daemon) == (db.PAGES, True)
+
+
+def test_a_page_with_no_parent_held_goes_to_the_pages_once(daemon: Daemon) -> None:
+    """The row as an old version left it, before a full pass: it does not tell that the
+    page is where the wiki holds it."""
+    daemon.conn.execute("UPDATE pages SET parent_json = NULL WHERE id = ?", (CHILD,))
+    daemon.conn.commit()
+
+    pages_pass(daemon)
+    assert held(daemon) == (db.PAGES, True)
+
+    for _ in range(2):
+        wiki_pass(daemon)
+        assert held(daemon) == (DS_OTHER, True)
+        pages_pass(daemon)
+        assert held(daemon) == (DS_OTHER, True)
+
+
 def test_the_page_goes_with_its_row_to_the_trash(daemon: Daemon, fake: FakeNotion) -> None:
     fake.trash(O21)
     fake.trash(CHILD)  # Notion carries the flag down
@@ -325,6 +352,29 @@ def test_a_page_under_a_row_of_any_other_database_is_one_of_the_pages(daemon: Da
     refused = call(daemon, "trash_page", "wiki_only", PLAIN)
     assert refused["ok"] is False and refused["code"] == "forbidden", refused
     assert call(daemon, "trash_page", "pages_only", PLAIN)["ok"] is True
+
+
+def test_one_of_the_pages_moved_under_another_page_is_written_at_once(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.set_parent(PLAIN, {"type": "page_id", "page_id": FOLDER})
+
+    answer = call(daemon, "trash_page", "pages_only", PLAIN)
+
+    assert answer["ok"] is True, answer
+
+
+def test_a_relation_to_one_of_the_pages_keeps_its_title_alone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.page(PLAIN)["properties"]["Fee"] = {"id": "fee", "type": "number", "number": 7}
+    before = daemon.props(PLAIN)
+
+    done = daemon.call(op="update_page", profile="editor", page_id=P2,
+                       expected_version=daemon.version(P2), properties={"Owner": [PLAIN]})
+
+    assert done["ok"] is True, done
+    assert daemon.props(PLAIN) == before and held(daemon, PLAIN) == (db.PAGES, True)
 
 
 def test_a_written_relation_shows_at_once_on_its_other_side_in_a_wiki(
