@@ -75,7 +75,7 @@ def test_the_icon_is_answered_in_one_form_without_a_signed_link(
     ({"type": "data_source_id", "data_source_id": DS.replace("-", ""),
       "database_id": DB_ID.upper()},
      {"type": "data_source_id", "id": DS, "database_id": DB_ID}),
-    # ASSUMPTION: whether Notion names the database beside its data source.
+    # ASSUMPTION: Notion may leave out the database (`FakeNotion.name_databases`).
     ({"type": "data_source_id", "data_source_id": DS},
      {"type": "data_source_id", "id": DS, "database_id": None}),
     # A row of a wiki database: Notion names the database, not its data source.

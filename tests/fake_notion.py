@@ -468,7 +468,8 @@ class FakeNotion:
 
     def name_databases(self) -> None:
         """Answer the parent of a row with the database beside the data source, which a
-        request names alone. ASSUMPTION, not seen live: Notion does so for every row."""
+        request names alone. Seen live of two rows of one database; ASSUMPTION: Notion
+        does so for every row."""
         self._databases_named = True
 
     def drop_item_results(self) -> None:

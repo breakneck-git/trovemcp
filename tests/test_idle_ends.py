@@ -352,6 +352,23 @@ def test_a_pass_after_a_long_silence_says_nothing_of_the_collections_to_come(sta
     assert seen == [[now, now, before[2]]]
 
 
+def test_a_pass_with_nothing_new_told_of_from_its_beginning_is_no_run_of_its_own(stand) -> None:
+    """Its end is recorded at once, not kept with the others, and still goes to the row of
+    the hour alone."""
+    at = stand(3)
+    at.clock.advance(3600)
+    at.runner._last_full = at.clock.now  # no full pass is due
+    begun: list[str] = []
+    at.during(0, lambda: begun.append(at.attempt("shelf_0")))
+
+    now = at.tick()
+
+    assert begun == [now]
+    runs = at.conn.execute("SELECT kind, started_at FROM sync_runs WHERE collection = 'shelf_0' "
+                           "AND started_at >= ?", (write.hour_of(now),)).fetchall()
+    assert [tuple(run) for run in runs] == [("incremental_idle", write.hour_of(now))]
+
+
 def test_an_end_that_could_not_be_recorded_is_no_success_later(stand, monkeypatch) -> None:
     """The pass is recorded as failed then, with the ends kept before it, and the end of
     the tick makes no good one of it."""
