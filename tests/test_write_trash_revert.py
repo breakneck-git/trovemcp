@@ -213,6 +213,44 @@ def test_a_pass_that_read_the_page_since_a_lost_restore_is_not_written_over(
     left_as_passed(daemon, P1, passed)
 
 
+def test_a_pass_that_read_the_page_since_a_restore_landed_late_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The answer to the restore of a row of a wiki is lost and the page is still in the
+    trash when read; sent again, it is refused, and the page read once more is out of the
+    trash. An edit and a pass between that reading and the one of the database its parent
+    names are later than the page as read."""
+    fake.make_wiki(DS_MAIN)
+    assert daemon.call(op="trash_page", profile="cleaner", page_id=P1)["ok"] is True
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH")
+    fake.fail(f"/v1/pages/{P1}$", 409, times=1, method="PATCH", applied=True)
+    # The first two are of the look before the PATCH and the one after its lost answer.
+    passed = edited_and_passed_before(daemon, "^/v1/databases/", P1, after=2)
+
+    answer = daemon.call(op="restore_page", profile="cleaner", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    left_as_passed(daemon, P1, passed)
+
+
+def test_a_page_restored_since_a_lost_trash_is_not_marked_gone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The answer to the trash of a row of a wiki is lost: the page is read in the trash,
+    then the database its parent names. A person takes the page out of the trash between
+    the two and a pass writes it: it is not gone."""
+    fake.make_wiki(DS_MAIN)
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    # The first read of the database is of the look before the PATCH.
+    passed = edited_and_passed_before(daemon, "^/v1/databases/", P1, after=1)
+
+    answer = daemon.call(op="trash_page", profile="cleaner", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    assert gone_at(daemon, P1) is None
+    left_as_passed(daemon, P1, passed)
+
+
 def test_a_lost_answer_to_a_trash_that_did_not_land_goes_once_more(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

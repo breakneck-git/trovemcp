@@ -854,15 +854,20 @@ def test_a_daemon_that_died_after_learning_the_id_takes_that_page(
     assert daemon.writes()[0]["state"] == "done"
 
 
+@pytest.mark.parametrize("after", [
+    {"held": {"not_as_asked": [], "body_told": True}}, {},
+], ids=["held", "a row kept before"])
 def test_a_pass_that_read_the_page_known_by_its_id_since_is_not_written_over(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, after: dict
 ) -> None:
     """A row of a wiki is read, then the database its parent names. An edit and a pass
-    between the two are later than the page as read."""
+    between the two are later than the page as read, whether or not the row of the write
+    keeps how the page was held to what was asked."""
     asked = {"Name": "Known", "Amount": 1}
     first = create(daemon, properties=asked, idempotency_key="k-wiki")
     with daemon.conn:
-        daemon.conn.execute("UPDATE writes SET state = 'pending', finished_at = NULL")
+        daemon.conn.execute("UPDATE writes SET state = 'pending', finished_at = NULL, "
+                            "after_json = ?", (json.dumps(after),))
     fake.make_wiki(DS_MAIN)
     passed = edited_and_passed_before(daemon, "^/v1/databases/", first["id"])
 

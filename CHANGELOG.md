@@ -88,8 +88,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `create_page` that looks for its page after a lost answer, in a listing of more than 100
   pages, no longer puts an older state of the page over an edit the sync has read
   meanwhile. Before, Trove did not show that edit until the sync read the page again.
-  The same holds for a row of a wiki database that `create_page`, `trash_page` or
-  `restore_page` reads again after a lost answer or a stop of the sync.
+  The same holds for a row of a wiki database that is read again by its id: by
+  `restore_page` after a lost answer, and by `create_page` called again with its
+  `idempotency_key` where the sync stopped before the first call ended.
+- A `trash_page` whose answer was lost no longer marks a row of a wiki database as gone where
+  a person took it out of the trash meanwhile and the sync has read that. Before, Trove
+  left the page out until the sync read it again.
 
 ## [0.4.0] - 2026-12-24
 

@@ -260,9 +260,9 @@ class Daemon:
 
 def edited_and_passed_before(d: Daemon, path_regex: str, pid: str, *, after: int = 0) -> list[dict]:
     """Before the next request whose path matches is answered (`after` lets that many go
-    first), a person sets the Amount of the page to 7 and an incremental pass of the sync
-    writes it. The request itself is answered only when sent again. The list returned takes
-    the row as the pass left it."""
+    first), a person sets the Amount of the page to 7, out of the trash if it is there, and
+    an incremental pass of the sync writes it. The request itself is answered only when
+    sent again. The list returned takes the row as the pass left it."""
     passed: list[dict] = []
 
     def edited_and_passed() -> None:
@@ -271,6 +271,7 @@ def edited_and_passed_before(d: Daemon, path_regex: str, pid: str, *, after: int
             pass
         (amount,) = [p for p in d.fake.page(pid)["properties"].values() if p["id"] == "eamt"]
         amount["number"] = 7
+        d.fake.restore(pid)
         passes.incremental_pass(d.conn, d.client, d.settings, MAIN, db.utc_now())
         passed.append(d.row(pid))
 
