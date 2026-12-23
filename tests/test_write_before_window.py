@@ -17,6 +17,7 @@ import db_fixtures
 import pytest
 from daemon import DS_MAIN, DS_OTHER, MAIN, NOW, P1, P2, P3, Daemon, main_page, page_id
 from fake_notion import FakeNotion, database_of
+from test_sync_pages import turned_into_a_wiki
 
 from trove import db, sources
 from trove.notion import NotionHTTPError
@@ -175,6 +176,20 @@ def test_a_revert_of_a_create_whose_place_cannot_be_told_promises_no_pass(
     """No pass is known to bring a page of no parent, or of a kind Trove does not know."""
     made = _made(daemon, under_a_page=True)
     fake.page(made["id"])["parent"] = parent
+    _forget(daemon, made["id"])
+
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+
+    assert _refused(daemon, answer, "unknown_collection") == (
+        f"page {made['id']} is not in Trove: no collection it syncs holds it")
+
+
+def test_a_revert_of_a_create_whose_page_is_a_wiki_database_now_promises_no_pass(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The database stands where the page stood, under a page: it is no page to bring."""
+    made = _made(daemon, under_a_page=True)
+    turned_into_a_wiki(fake, made["id"], NOT_SYNCED)
     _forget(daemon, made["id"])
 
     answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])

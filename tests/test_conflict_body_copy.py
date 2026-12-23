@@ -332,6 +332,22 @@ def test_a_read_begun_before_the_edit_a_write_was_refused_for_is_not_kept(
     _client(daemon, body)
 
 
+@pytest.mark.parametrize("reason", [*body_queue._CHECKED, *_BEHIND])
+def test_a_page_queued_whose_copy_is_the_body_as_it_is_keeps_its_queuing_whole(
+    daemon: Daemon, fake: FakeNotion, reason: str
+) -> None:
+    """A read of it under way is kept: it would be read twice for nothing."""
+    _nested(fake)
+    _keep(daemon)
+    daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
+                        "VALUES (?, ?, '2026-01-01T00:00:00.000Z')", (P1, reason))
+    before = _queue(daemon)
+
+    _refused(daemon)
+
+    assert _queue(daemon) == before
+
+
 def test_a_first_read_that_waits_keeps_its_wait(daemon: Daemon, fake: FakeNotion) -> None:
     _nested(fake)
     _keep(daemon)
