@@ -181,6 +181,24 @@ def test_a_refusal_no_pass_has_passed_since_is_the_cause_of_a_late_full_pass(
     assert _loans_problems(sync_db, "10:00") == [f"{OVERDUE}: {failed}"]
 
 
+def test_a_database_twice_in_the_trash_is_named_for_it_until_its_next_full_pass(
+    sync_db: SyncDb
+) -> None:
+    """With no full pass that passed between the two stays, the time counts from its first
+    return: a full pass is late indeed, and the next that passes takes the cause away."""
+    failed = REFUSED_SOURCE[0]
+    said = {}
+    for refused, back in ((("09:00", "09:15"), "09:16"), (("09:30", "09:45"), "09:50")):
+        for clock in refused:
+            _full_failed(sync_db, clock, failed)
+        _edits_read(sync_db, back)
+        said[back] = _loans_problems(sync_db, back)
+    assert said == {"09:16": [], "09:50": [f"{OVERDUE}: {failed}"]}
+
+    write.record_full(sync_db.conn, "loans", _at("10:00"), None)
+    assert _loans_problems(sync_db, "10:00") == []
+
+
 @pytest.mark.parametrize("status", [403, 404])
 def test_a_source_that_refuses_now_is_named_without_the_journal(
     sync_db: SyncDb, status: int

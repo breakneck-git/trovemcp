@@ -117,14 +117,20 @@ class Attempt:
 
     def begin_after(self, minutes: float) -> None:
         """Record that the attempt begins, now, where the last one recorded of the
-        collection is older than `minutes`, or there is none. Given the age past which an
-        answer says that no attempt is made (`[sync] stale_after_minutes`), it writes
-        nothing while each tick begins sooner than that after the one before."""
+        collection is older than half of `minutes`, or there is none. `minutes` is the age
+        past which an answer says that no attempt is made (`[sync] stale_after_minutes`):
+        a pass begun short of it may wait past it for Notion, and half is left for that. A
+        longer wait after a shorter silence is still told as no attempt, until its end is
+        recorded.
+
+        Nothing is written while each tick begins sooner than half of `minutes` after the
+        one before. With `stale_after_minutes` near twice `incremental_interval_s` or under
+        it, the beginning is written on every tick, a commit for each collection."""
         row = self._conn.execute("SELECT attempt_at FROM sync_state WHERE collection = ?",
                                  (self._collection,)).fetchone()
         last = None if row is None else row[0]
         if last is None or (datetime.fromisoformat(self._at) - datetime.fromisoformat(last)
-                            > timedelta(minutes=minutes)):
+                            > timedelta(minutes=minutes / 2)):
             self.begin()
 
     def begin(self, kind: str | None = None) -> None:

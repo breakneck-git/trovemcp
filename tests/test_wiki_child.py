@@ -39,6 +39,8 @@ from fake_notion import FakeNotion
 
 from trove import db, sources
 from trove.catalog import Catalog
+from trove.errors import CollectionUnavailable
+from trove.notion import NotionHTTPError
 from trove.server import Tools
 from trove.settings import Settings
 from trove.sync import outside, passes, write
@@ -222,6 +224,38 @@ def test_the_page_of_a_wiki_no_longer_shared_is_one_of_the_pages(daemon: Daemon)
     pages_pass(daemon)
 
     assert held(daemon) == (db.PAGES, True)
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "restricted_resource"),
+                                              (404, "object_not_found")])
+def test_the_page_stays_in_a_wiki_of_sources_that_is_refused(
+    daemon: Daemon, fake: FakeNotion, status: int, code: str
+) -> None:
+    """A database named in [[sources]] is never confirmed gone: its page is answered, or
+    refused, as its rows are, and does not go to the pages and back with each refusal."""
+    settings = daemon.settings
+    fake.fail(rf"/data_sources/{DS_OTHER}/query$", status, times=100, code=code)
+    with pytest.raises(NotionHTTPError):
+        full_at(daemon, settings, 1)
+
+    pages_pass(daemon)
+
+    tools = Tools(Catalog(settings, now=lambda: datetime.now(UTC)))
+    assert CHILD not in shown(daemon, settings, db.PAGES)
+    if status == 403:
+        answer = tools.query("other_db")
+        assert {CHILD, O21} <= {item["id"] for item in answer["items"]}
+        assert "403" in answer["freshness"]["warning"]
+    else:
+        with pytest.raises(CollectionUnavailable, match="404"):
+            tools.query("other_db")
+        assert [line for line in tools.status()["problems"]
+                if line.startswith("other_db:") and "404" in line]
+
+    fake.clear_failures()
+    full_at(daemon, settings, 2)
+    assert CHILD in shown(daemon, settings, "other_db")
+    assert CHILD not in shown(daemon, settings, db.PAGES)
 
 
 def test_a_page_marked_gone_in_the_wiki_and_still_there_is_one_of_the_pages(

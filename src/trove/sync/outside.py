@@ -652,7 +652,10 @@ def _take(
 def _of_a_wiki(conn: sqlite3.Connection, page: dict, synced: Container[str]) -> bool:
     """Whether a collection of `synced` data sources holds the page, whose parent is no
     data source, live where Notion has it now: a page under a row of a wiki database. One
-    moved since, a row of any database put under a page, is one of the pages."""
+    moved since, a row of any database put under a page, is one of the pages. `synced`
+    leaves out the data sources confirmed gone alone: while Notion refuses the wiki (403,
+    or 404 for one of [[sources]], never confirmed), the page is answered as its rows are,
+    and is not taken to the pages and back, its body read anew, with each refusal."""
     row = conn.execute(
         "SELECT data_source_id, parent_json FROM pages WHERE id = ? AND gone_at IS NULL",
         (page["id"],),

@@ -21,7 +21,7 @@ from trove import db
 from trove.catalog import Catalog
 from trove.server import Tools
 from trove.settings import Settings, Source
-from trove.sync import passes, write
+from trove.sync import outside, passes, write
 from trove.sync.idle_ends import IdleEnds
 from trove.sync.runner import Runner
 
@@ -296,6 +296,106 @@ def test_after_an_hour_with_no_sync_a_pass_under_way_is_told_of(
     at.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     at.tick()
     assert written(at.conn)[0] == 1  # the next tick is as any
+
+
+@pytest.mark.parametrize(("silence", "wait"), [(19 * 60, 300), (11 * 60, 600)])
+@pytest.mark.parametrize(("n", "collection"), [(0, "shelf_0"), (None, db.PAGES)])
+def test_a_pass_that_waits_past_the_threshold_is_told_of_after_a_silence_short_of_it(
+    stand, n: int | None, collection: str, silence: int, wait: int
+) -> None:
+    """The silence is under the 20 minutes past which an answer says that no attempt is
+    made, and a pause Notion asks for takes the pass over them."""
+    at = stand(3)
+    at.clock.advance(silence - INTERVAL)
+    at.runner._last_full = at.clock.now  # no full pass is due
+    seen: list[str | None] = []
+
+    def waits() -> None:
+        at.clock.advance(wait)
+        seen.append(at.answer(lambda tools: tools.query(collection))["freshness"]["warning"])
+
+    at.during(n, waits)
+    at.tick()
+
+    [warning] = seen
+    assert "minutes old" in (warning or "")
+    assert "no sync attempt" not in (warning or "")
+
+
+@pytest.mark.parametrize("silence", [60, 10 * 60])
+def test_after_a_short_silence_no_beginning_is_written(stand, silence: int) -> None:
+    """Up to half the threshold: a tick is one commit, as any."""
+    at = stand(3)
+    at.clock.advance(silence - INTERVAL)
+    at.runner._last_full = at.clock.now  # no full pass is due
+    before = at.marks("attempt_at")
+    seen: list[list] = []
+    at.during(1, lambda: seen.append(at.marks("attempt_at")))
+    at.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    at.tick()
+
+    assert seen == [before]
+    assert written(at.conn)[0] == 1
+
+
+def test_a_pass_after_a_long_silence_says_nothing_of_the_collections_to_come(stand) -> None:
+    at = stand(3)
+    at.clock.advance(3600)
+    at.runner._last_full = at.clock.now  # no full pass is due
+    before = at.marks("attempt_at")
+    seen: list[list] = []
+    at.during(1, lambda: seen.append(at.marks("attempt_at")))
+
+    now = at.tick()
+
+    assert seen == [[now, now, before[2]]]
+
+
+def test_an_end_that_could_not_be_recorded_is_no_success_later(stand, monkeypatch) -> None:
+    """The pass is recorded as failed then, with the ends kept before it, and the end of
+    the tick makes no good one of it."""
+    at = stand(3)
+    at.fake.fail(rf"/data_sources/{ds(1)}/query$", 400, times=1, code="validation_error")
+    at.tick()  # so the end of its next pass is not kept, but recorded at once
+    before = at.marks()
+    real = write.record_idle
+    failed: list[str] = []
+
+    def failing(conn, collection, *args):
+        if collection == "shelf_1" and not failed:
+            failed.append(collection)
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, collection, *args)
+
+    monkeypatch.setattr(write, "record_idle", failing)
+    with pytest.raises(sqlite3.OperationalError, match="disk"):
+        at.tick()
+
+    assert failed == ["shelf_1"]
+    assert at.marks() == [db.stamp(at.clock.now), before[1], before[2]]
+    assert "disk I/O error" in at.marks("attempt_error")[1]
+
+
+def test_a_sweep_that_writes_is_still_told_of_as_a_full_pass(stand) -> None:
+    at = stand(1)
+    at.clock.advance(outside.SWEEP_S)
+    at.runner._last_full = at.clock.now  # no full pass of the databases is due
+    for n in range(100, 350):  # three answers of the search
+        at.fake.put_loose_page(page(n, at.clock.now))
+    seen: list[tuple[int, str]] = []
+
+    def look() -> None:
+        stored = at.conn.execute("SELECT count(*) FROM pages WHERE data_source_id = ?",
+                                 (db.PAGES,)).fetchone()[0]
+        seen.append((stored, at.status()["sync_state"][db.PAGES]["attempt_kind"]))
+
+    at.during(None, look)
+    at.tick()
+
+    assert seen[0] == (0, "full")
+    assert seen[-1][0] > 0  # an answer is written once the next has come
+    assert {kind for _stored, kind in seen} == {"full"}
 
 
 def test_an_attempt_ahead_of_the_clock_is_not_taken_for_a_long_silence(stand) -> None:

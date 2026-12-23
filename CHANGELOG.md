@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for one still there, and `query` refused it until the next full pass.
 - After a time on an older version, a database that had been in the trash and is back is not
   taken for one still gone, with the date of then, at the first 404 Notion answers for it.
+- After a silence of the sync a little shorter than `stale_after_minutes`, answers no longer
+  say that no attempt to sync is made while its first pass waits for Notion. A wait of more
+  than half of `stale_after_minutes` may still be told so.
 
 ## [0.4.0] - 2026-12-24
 

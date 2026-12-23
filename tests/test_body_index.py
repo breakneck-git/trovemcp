@@ -470,6 +470,30 @@ def test_what_changes_on_either_side_of_the_build_is_in_it_once(
     assert numbered.rows() == numbered.with_text()
 
 
+def test_the_same_text_read_again_is_put_in_the_index_being_built_that_lacks_it(
+    numbered: Host, small: None
+) -> None:
+    """The index that answers has a row of the page: that is no proof of one in the next.
+    A round reads no body while there is one to build, so the read is given its end."""
+    numbered.start()
+    numbered.drain(0)
+    assert numbered.rebuilding()
+    page = PAGES[0]
+    numbered.conn.execute("DELETE FROM body_search_next WHERE rowid = "
+                          "(SELECT rowid FROM pages WHERE id = ?)", (page,))
+    kept = numbered.conn.execute("SELECT markdown, body_version, lossless FROM bodies "
+                                 "WHERE page_id = ?", (page,)).fetchone()
+    stamp = db.stamp(numbered.clock.now)
+
+    with db.transaction(numbered.conn):
+        numbered.worker()._keep(page, tuple(kept), stamp, stamp, None)
+    numbered.drain()
+
+    assert not numbered.rebuilding()
+    assert numbered.found("mark_11") == {page}
+    assert numbered.rows() == numbered.with_text()
+
+
 # -- whose the index is ------------------------------------------------------------
 
 
