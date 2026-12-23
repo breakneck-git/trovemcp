@@ -85,9 +85,13 @@ def test_second_run_waits_for_the_first(tmp_path):
     wait_for(first_in)
     second = run_wrapper(lock, py(stamp.format(second_in)))
     assert second.stdout
-    second_text = second.stdout.readline()
-    seen.touch()
-    second_text += second.communicate(timeout=30)[0]
+    second_text = ""
+    for line in second.stdout:  # its lint steps come first
+        second_text += line
+        if "waiting" in line:
+            seen.touch()
+    seen.touch()  # it ended and never waited: the first is not left to its own limit
+    second.wait(timeout=30)
     first.communicate(timeout=30)
 
     assert first.returncode == second.returncode == 0
