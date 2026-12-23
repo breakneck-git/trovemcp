@@ -298,50 +298,38 @@ def test_only_a_queuing_that_leaves_the_copy_current_is_made_anew(
 # -- a read of the body under way when the write is refused ---------------------------
 
 
-@pytest.mark.parametrize("reason", _BEHIND)
+@pytest.mark.parametrize("copy", [True, False], ids=["a copy", "no copy"])
+@pytest.mark.parametrize("reason", [*body_queue._CHECKED, *_BEHIND])
 def test_a_read_begun_before_the_edit_a_write_was_refused_for_is_not_kept(
-    daemon: Daemon, fake: FakeNotion, reason: str
+    daemon: Daemon, fake: FakeNotion, reason: str, copy: bool
 ) -> None:
+    """Whatever the page is queued for, its copy kept or not read yet: the next read
+    gives the body a write goes through at, with no second conflict."""
     _nested(fake)
     _keep(daemon)
     old = _copy(daemon)
+    if not copy:
+        daemon.conn.execute("DELETE FROM bodies WHERE page_id = ?", (P1,))
     daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
                         "VALUES (?, ?, '2026-01-01T00:00:00.000Z')", (P1, reason))
     worker = _begun(daemon, fake)
     _edit(fake)
     _refused(daemon, old)
+    assert P1 in _queue(daemon)
 
     worker.drain(60, threading.Event())
 
+    assert _queue(daemon) == {}
+    assert _copy(daemon) != old
+
     async def body(s: Session) -> None:
         now = _payload(await s.call("read_body", page_id=P1))
-        assert "EDITED" in now["markdown"], now
+        assert now["source"] == "db" and "EDITED" in now["markdown"], now
         done = _payload(await s.call("append_body", page_id=P1, markdown="more",
                                      expected_body_version=now["body_version"]))
         assert done["ok"] is True, done
 
     _client(daemon, body)
-    assert _copy(daemon) != old
-
-
-def test_a_first_read_begun_before_the_edit_a_write_was_refused_for_is_not_kept(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
-    """With no copy yet the page stays queued for its first read, begun anew."""
-    _nested(fake)
-    _keep(daemon)
-    daemon.conn.execute("DELETE FROM bodies WHERE page_id = ?", (P1,))
-    daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
-                        "VALUES (?, 'first', '2026-01-01T00:00:00.000Z')", (P1,))
-    worker = _begun(daemon, fake)
-    _edit(fake)
-    _refused(daemon)
-    assert _queue(daemon)[P1]["reason"] == "first"
-
-    worker.drain(60, threading.Event())
-
-    assert _queue(daemon) == {}
-    assert _copy(daemon) == daemon.read_ok()["body_version"]
 
 
 def test_a_first_read_that_waits_keeps_its_wait(daemon: Daemon, fake: FakeNotion) -> None:
