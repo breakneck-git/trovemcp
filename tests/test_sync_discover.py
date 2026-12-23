@@ -30,7 +30,7 @@ from trove.notion import NotionClient
 from trove.profiles import ProfileStore
 from trove.server import RUNS_IN_STATUS, Tools
 from trove.settings import Settings, Source, SyncSettings
-from trove.sync import discover
+from trove.sync import discover, write
 from trove.sync.runner import Runner
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
@@ -117,7 +117,34 @@ def searches(fake: FakeNotion, mark: int = 0, value: str = "data_source") -> int
         ("  Café — 2026!  ", "cafe_2026"),
         ("Ёлка и щука", "yolka_i_shchuka"),
         ("", "untitled"),
-        ("日本", "untitled"),
+        ("日本", "日本"),
+        ("Σχέδια 2026", "σχέδια_2026"),
+        ("हिन्दी सूची", "हिन्दी_सूची"),
+        ("Straße", "straße"),
+        ("Қазақ", "қазақ"),
+        ("日本 Café", "日本_café"),
+        ("🎉", "untitled"),
+        # What the old rule dropped was no letter: the name is the old one.
+        ("a—b", "ab"),
+        ("½ price", "12_price"),
+        ("Объём", "obyom"),
+        # The old names of a title with an apostrophe, by the way it is typed: U+02BC is
+        # no letter lost. The long vowel mark, a modifier letter as well, is a letter.
+        ("Пам'ять", "pam_yat"),
+        ("Пам\u2019ять", "pamyat"),
+        ("Пам\u02bcять", "pamyat"),
+        ("日\u02bc本", "日_本"),
+        ("データ", "データ"),
+        # Compatibility forms, and letters that come apart from their marks.
+        ("ＡＢＣ 日本", "abc_日本"),
+        ("\u30cf\u309a\u30f3", "\u30d1\u30f3"),
+        ("\u1112\u1161\u11ab", "\ud55c"),
+        ("\u304b\u200b\u3099", "\u304c"),
+        # What is not seen is not in the name, and is no letter lost.
+        ("日\u200b本\ufe0f", "日本"),
+        ("Café \u3164", "cafe"),
+        ("\u3164", "untitled"),
+        ("  日本 — (東京)!  ", "日本_東京"),
     ],
 )
 def test_a_collection_is_named_by_the_slug_of_its_title(given: str, expected: str) -> None:
@@ -128,8 +155,16 @@ def test_a_taken_name_takes_a_suffix_from_the_id() -> None:
     assert sources.collection_name("Notices", DS_C, taken={"notices"}) == "notices_000000d3"
 
 
+def test_a_taken_name_in_another_script_takes_a_suffix_then_the_whole_id() -> None:
+    taken = {"日本"}
+    assert sources.collection_name("日本", DS_C, taken) == "日本_000000d3"
+    taken.add("日本_000000d3")
+    assert sources.collection_name("日本", DS_C, taken) == f"日本_{DS_C.replace('-', '')}"
+
+
 def test_the_name_of_the_pseudo_collection_is_never_given_to_a_data_source() -> None:
     assert sources.collection_name("Pages", DS_C, taken=()) == "pages_000000d3"
+    assert sources.collection_name("Ｐａｇｅｓ", DS_C, taken=()) == "pages_000000d3"
 
 
 # -- discovery by the runner --------------------------------------------------
@@ -184,6 +219,20 @@ def test_a_renamed_database_keeps_its_collection_name(
     fake.source(DS_B)["title"] = title("Journal")
     discover.discover(conn, client_for(fake), settings, NOW)
     assert collections(conn)[DS_B] == "notices"
+
+
+def test_a_name_an_older_version_gave_stays_and_the_next_database_gets_its_own(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """0.3 named `日本` `untitled`: the name is kept by id, not made again."""
+    settings = settings_for(db_path=path)
+    fake.source(DS_B)["title"] = title("日本")
+    write.ensure_source(conn, Source(name="untitled", data_source_id=DS_B), "日本")
+    fake.add_source(DS_C, schema("日本"))
+    for _pass in range(2):
+        discover.discover(conn, client_for(fake), settings, NOW)
+    runner_for(conn, fake, settings).start()
+    assert collections(conn) == {DS_A: "sad_i_ogorod", DS_B: "untitled", DS_C: "日本"}
 
 
 def test_a_data_source_the_search_misses_stays_synced(

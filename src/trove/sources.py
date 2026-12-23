@@ -22,6 +22,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import replace
 
 from trove.db import PAGES
+from trove.naming import is_letter, lettered
 from trove.settings import Settings, Source, bare
 
 # No data source is named as the pseudo-collection of pages outside databases.
@@ -38,11 +39,30 @@ _NOT_WORD = re.compile(r"[^a-z0-9]+")
 
 
 def slug(title: str) -> str:
-    """The title in lower-case Latin letters, digits and `_`; "untitled" when
-    nothing of it is left. Cyrillic is transliterated, accents dropped."""
-    lowered = "".join(_CYRILLIC.get(ch, ch) for ch in title.lower())
-    ascii_only = unicodedata.normalize("NFKD", lowered).encode("ascii", "ignore").decode()
-    return _NOT_WORD.sub("_", ascii_only).strip("_") or "untitled"
+    """The title as a name: in lower-case Latin letters, digits and `_` when that
+    loses no letter or digit of it, Cyrillic transliterated and accents dropped;
+    else the whole of it in its own letters (`naming.lettered`). "untitled" when
+    nothing of it is left.
+
+    Decided by the whole title, not by each letter: a word half in Latin and half in
+    its own script is no word."""
+    if any(_lost(ch) for ch in title):
+        name = lettered(title)
+    else:
+        name = _NOT_WORD.sub("_", _latin(title).encode("ascii", "ignore").decode())
+    return re.sub("_+", "_", name).strip("_") or "untitled"
+
+
+def _latin(text: str) -> str:
+    """The text in lower case, its Cyrillic transliterated, and its letters apart
+    from their accents."""
+    return unicodedata.normalize("NFKD", "".join(_CYRILLIC.get(ch, ch) for ch in text.lower()))
+
+
+def _lost(ch: str) -> bool:
+    """Whether `ch` is a letter or a digit that Latin letters and digits do not hold."""
+    return is_letter(ch) and any(
+        is_letter(part) and _NOT_WORD.match(part) for part in _latin(ch))
 
 
 def collection_name(title: str, ds_id: str, taken: Collection[str]) -> str:
