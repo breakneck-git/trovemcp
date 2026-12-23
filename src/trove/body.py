@@ -871,9 +871,10 @@ _LINK = re.compile(
 class Parsed(NamedTuple):
     """The blocks a markdown body makes, and what of it they hold otherwise than it
     says, each a text naming its line: code in a language Notion does not have,
-    written as plain text; a list that starts elsewhere than 1, written from 1
-    (Notion answers 400 to `list_start_index` and `list_format`, and the whole
-    request with them is lost: neither is ever sent)."""
+    written as plain text; a list that starts elsewhere than 1, written without its
+    start, so that Notion numbers it from 1 or on from the numbered items right before
+    it (which of the two is not looked at). Notion answers 400 to `list_start_index` and
+    `list_format`, and the whole request with them is lost: neither is ever sent."""
 
     blocks: list[dict[str, Any]]
     languages: tuple[str, ...] = ()
@@ -1105,8 +1106,9 @@ class _Parser:
             end = self.close(i)
             start = tok.attrGet("start")  # None: the list is not numbered, or starts at 1
             if start is not None:
-                self.starts.append(f"{self.line(tok)}the list starts at 1, not at {start}: "
-                                   "Notion's API takes no start of a list")
+                self.starts.append(f"{self.line(tok)}the start of the list, {start}, is not "
+                                   "kept, for Notion's API takes none: it is numbered from 1, "
+                                   "or on from the numbered items right before it")
             items: list[dict[str, Any]] = []
             j = i + 1
             while j < end - 1:

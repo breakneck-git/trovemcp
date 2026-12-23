@@ -217,13 +217,14 @@ def test_code_in_a_language_notion_does_not_take_is_not_lossless() -> None:
     ("3. a\n4. b\n", ((1, 3),)),
     ("ok\n\n0) a\n\n- b\n\n  7. c\n", ((3, 0), (7, 7))),
 ])
-def test_a_list_that_starts_elsewhere_is_written_from_1_and_said(
+def test_a_list_that_starts_elsewhere_is_written_without_its_start_and_said(
     markdown: str, starts: tuple[tuple[int, int], ...]
 ) -> None:
     made = parsed(markdown)
     assert made.starts == tuple(
-        f"body line {line}: the list starts at 1, not at {n}: Notion's API takes no start "
-        "of a list" for line, n in starts)
+        f"body line {line}: the start of the list, {n}, is not kept, for Notion's API takes "
+        "none: it is numbered from 1, or on from the numbered items right before it"
+        for line, n in starts)
     assert "list_start_index" not in str(made.blocks) and "list_format" not in str(made.blocks)
 
 

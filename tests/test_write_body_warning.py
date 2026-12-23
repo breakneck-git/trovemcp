@@ -1,6 +1,6 @@
 """What a write of a body changes in the markdown it is given, and writes all the
 same, is said in the `warning` of its answer, by line: code in a language Notion
-does not have goes as plain text, a list that starts elsewhere than 1 starts at 1.
+does not have goes as plain text, the start of a numbered list is not kept.
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
@@ -20,7 +20,8 @@ from test_write_create import _lands_with_its_answer_lost, create
 MARKDOWN = "ok\n\n```brainfudge\n+\n```\n\n5. five\n6. six\n"
 LANGUAGE = ("body line 3: code in 'brainfudge' is written as plain text: Notion has no such "
             "language")
-START = ("body line 7: the list starts at 1, not at 5: Notion's API takes no start of a list")
+START = ("body line 7: the start of the list, 5, is not kept, for Notion's API takes none: it is "
+         "numbered from 1, or on from the numbered items right before it")
 SAID = f"{LANGUAGE}; {START}"
 
 

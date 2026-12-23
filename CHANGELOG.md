@@ -16,10 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `toml`. Before, it was written as plain text.
 - A write of a body says in a `warning`, by the line, what it wrote otherwise than the
   markdown says: code in a language Notion does not have, written as plain text, and a
-  numbered list that starts elsewhere than 1, written from 1. Before, both went with no
-  word. The language is named by `append_body`, `replace_body`, `create_page`,
-  `update_block`, a `revert` that writes markdown back, and their `dry_run`; the start of
-  a list by the same but `update_block`, which leaves the number of an item alone.
+  numbered list that starts elsewhere than 1, whose start is not kept: Notion numbers it
+  from 1, or on from the numbered items right before it. Before, both went with no word.
+  The language is named by `append_body`, `replace_body`, `create_page`, `update_block`,
+  a `revert` that writes markdown back, and their `dry_run`; the start of a list by the
+  same but `update_block`, which leaves the number of an item alone.
 
 ### Changed
 
