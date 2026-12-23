@@ -10,7 +10,7 @@ second rule. Contentless: the text is kept once, in `bodies`.
 The sync is its one writer. It begins an index only with [bodies] on (`ensure`): not
 every SQLite has trigram and `contentless_delete` (3.43), and one without them must
 not stop a sync that keeps no bodies. A body written or dropped, or its page's
-properties written, changes its index row in the same transaction (`put`, `drop`,
+title changed, changes its index row in the same transaction (`put`, `drop`,
 `retitle`), whether bodies are on or not, so long as the index is there. No
 migration makes it, and `db_schema` does not count it: a reader asks
 `sqlite_master` (`exists`).
@@ -163,7 +163,7 @@ def put(conn: sqlite3.Connection, page_id: str, markdown: str | None) -> None:
 
 
 def retitle(conn: sqlite3.Connection, page_id: str) -> None:
-    """The page's index row anew for its properties as now written, its kept
+    """The page's index row anew for its title (`title`) as now written, its kept
     body as it is; inside the caller's transaction that writes the page. A
     title changed is found by its new words at once, not once the body is
     read again, which may fail for long or wait out the minute of the edit."""
@@ -259,13 +259,14 @@ def _finish(conn: sqlite3.Connection, process: str | None, now: str) -> None:
 
 def _insert(conn: sqlite3.Connection, tables: Iterable[str], rowid: int, props_json: str,
             markdown: str) -> None:
-    words = f"{_title(props_json)}\n{body.visible(markdown)}".casefold()
+    words = f"{title(props_json)}\n{body.visible(markdown)}".casefold()
     for table in tables:
         conn.execute(f"INSERT INTO {table}(rowid, text) VALUES (?, ?)", (rowid, words))
 
 
-def _title(props_json: str) -> str:
-    """The page's title as text: its one property of type title."""
+def title(props_json: str) -> str:
+    """The page's title as text, as the index holds it: its one property of type title,
+    whatever the id."""
     for prop in json.loads(props_json).values():
         if isinstance(prop, dict) and prop.get("type") == "title":
             value = flatten_value(prop)

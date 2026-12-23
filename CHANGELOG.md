@@ -193,6 +193,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bodies. The next start of `trove-sync` adds an index to the database; its schema stays
   at 13, and 0.3.2 opens it as before
   ([#145](https://github.com/breakneck-git/trovemcp/issues/145)).
+- With `[bodies]` on, a change of a property other than the title no longer puts the whole
+  body of the page into the index of the search again. Before, every changed property did,
+  and a pass over many edited pages took several times longer than without bodies. A new
+  title is still found at once
+  ([#146](https://github.com/breakneck-git/trovemcp/issues/146)).
 
 ## [0.3.2] - 2026-12-23
 

@@ -17,11 +17,12 @@ import dataclasses
 import json
 import sys
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, NOW_DT, SyncDb, page_id, settings_for
+from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, page_id, settings_for
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -300,6 +301,109 @@ def test_a_page_written_again_unchanged_leaves_the_index_alone(kept: Bodies, syn
     assert not [s for s in statements if body_search.TABLE in s]
 
 
+def _index_writes(sync_db: SyncDb, write_page: Callable[[], object]) -> list[str]:
+    """The statements that change the index while `write_page` runs."""
+    statements: list[str] = []
+    sync_db.conn.set_trace_callback(statements.append)
+    try:
+        write_page()
+    finally:
+        sync_db.conn.set_trace_callback(None)
+    assert statements  # the page was written
+    return [s for s in statements
+            if s.startswith(("INSERT", "DELETE")) and body_search.TABLE in s]
+
+
+def test_a_change_of_another_property_leaves_the_index_alone(kept: Bodies, sync_db) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    sync_db.put("loans", 12, Name="Mitre saw", Fee=1)
+
+    assert _index_writes(sync_db, lambda: sync_db.put(
+        "loans", 12, Name="Mitre saw", Fee=2, Status="Open")) == []
+
+    assert _found(sync_db, "mitre") == _found(sync_db, "blade") == {SAW}
+
+
+def test_a_title_formatted_anew_with_the_same_text_leaves_the_index_alone(
+    kept: Bodies, sync_db
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    sync_db.put("loans", 12, Name="Mitre saw")
+    parts = [{"type": "text", "text": {"content": part, "link": None},
+              "annotations": {"bold": bold}, "plain_text": part}
+             for part, bold in (("Mitre", True), (" saw", False))]
+    pid = SCHEMAS["loans"]["Name"][0]
+    bold = {pid: {"id": pid, "type": "title", "title": parts}}
+
+    assert _index_writes(sync_db, lambda: sync_db.put("loans", 12, raw=bold)) == []
+
+    assert _found(sync_db, "mitre saw") == {SAW}
+
+
+def test_a_title_under_another_property_is_still_the_title(kept: Bodies, sync_db) -> None:
+    """The title told by its type, not by the id of its property: the same text under
+    another one is no change, and a new text under it is found at once."""
+    kept.put(SAW, "blade")
+    kept.read()
+    sync_db.put("loans", 12, Name="Mitre saw")
+    source = sync_db.sources["loans"]
+
+    def put(text: str) -> None:
+        props = {"q001": {"id": "q001", "type": "title", "title": [{"plain_text": text}]}}
+        write.upsert_page(sync_db.conn, source, {
+            "id": SAW, "created_time": "2026-10-01T09:00:00.000Z",
+            "last_edited_time": "2026-10-17T10:00:00.000Z"}, props, text, None, NOW)
+
+    assert _index_writes(sync_db, lambda: put("Mitre saw")) == []
+    assert _found(sync_db, "mitre") == {SAW}
+
+    put("Band saw")
+    assert _found(sync_db, "band") == {SAW}
+    assert _found(sync_db, "mitre") == set()
+
+
+@pytest.mark.parametrize("title", ["Mitre saw", "Band saw"], ids=["same title", "new title"])
+def test_a_page_moved_to_another_collection_is_found_there_by_its_title_and_body(
+    kept: Bodies, sync_db, title: str
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    sync_db.put("loans", 12, Name="Mitre saw")
+    pid = SCHEMAS["notices"]["Title"][0]
+    props = {pid: {"id": pid, "type": "title", "title": [{"plain_text": title}]}}
+
+    write.upsert_page(sync_db.conn, sync_db.sources["notices"], {
+        "id": SAW, "created_time": "2026-10-01T09:00:00.000Z",
+        "last_edited_time": "2026-10-17T10:00:00.000Z"}, props, title, None, NOW,
+        keep_body=True)
+
+    both = dataclasses.replace(kept_settings(sync_db), sources=settings_for(sync_db.path).sources)
+    for words in (title, "blade"):
+        where = {"body": {"contains": words}}
+        assert ids(tools_for(sync_db, both).query("notices", where=where)) == {SAW}
+        assert ids(tools_for(sync_db, both).query("loans", where=where)) == set()
+    assert _index_rows(sync_db, "mitre") == (title == "Mitre saw")
+
+
+@pytest.mark.parametrize("title", ["Mitre saw", "Band saw"], ids=["same title", "new title"])
+def test_a_page_back_from_the_trash_is_found_once_its_body_is_read(
+    kept: Bodies, sync_db, title: str
+) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+    sync_db.put("loans", 12, Name="Mitre saw")
+    sync_db.gone("loans", [SAW])
+    assert _found(sync_db, "blade") == set()
+
+    sync_db.put("loans", 12, Name=title)
+    kept.read()
+
+    assert _found(sync_db, title) == _found(sync_db, "blade") == {SAW}
+    assert _index_rows(sync_db, "mitre") == (title == "Mitre saw")
+
+
 def test_a_page_gone_or_out_of_the_window_is_found_no_more(kept: Bodies, sync_db) -> None:
     for page in (DRILL, SAW, LADDER):
         kept.put(page, "common text")
@@ -351,6 +455,11 @@ def test_a_sqlite_without_the_index_stops_the_sync_at_its_start(
     with pytest.raises(body_search.BodyIndexUnsupported):
         kept.worker().start()
     assert not body_search.exists(sync_db.conn)
+
+
+def _found(sync_db: SyncDb, text: str) -> set[str]:
+    """The loans whose title or body holds `text`."""
+    return ids(tools_for(sync_db).query("loans", where={"body": {"contains": text}}))
 
 
 def _index_rows(sync_db: SyncDb, text: str) -> int:
