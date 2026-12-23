@@ -75,6 +75,7 @@ from trove.flatten import (
     flatten_value,
     page_url,
     persons,
+    shows_pages,
     strip_record,
 )
 from trove.join import Path as JoinPath
@@ -253,6 +254,8 @@ class Loaded:
     # The people whose ids the items hold, by id, and the fields that hold them.
     people: dict[str, Person] = field(default_factory=dict)
     people_fields: frozenset[str] = frozenset()
+    # The rollups whose values on some page are relations (`shows_pages`).
+    page_rollups: frozenset[str] = frozenset()
 
     def comparable(
         self, where: dict[str, Any], fields: Iterable[str] | None = None
@@ -736,14 +739,25 @@ class Answer:
         return field_name in PAGE_KEYS or self._current(name).schema.id_of(field_name) is not None
 
     def holds_page_ids(self, name: str, field_name: str) -> bool:
-        """Whether the field is ids of pages: a relation, followed or not, or `id`."""
+        """Whether the field is ids of pages: a relation, followed or not, a rollup that
+        shows one, or `id`. Of a rollup its values say it: its schema may not."""
+        return (field_name == "id" or self._type(name, field_name) == "relation"
+                or self.shows_pages(name, field_name))
+
+    def shows_pages(self, name: str, field_name: str) -> bool:
+        """Whether the field is a rollup that holds ids of pages."""
+        return (self._type(name, field_name) == "rollup"
+                and field_name in self.load(name).page_rollups)
+
+    def _type(self, name: str, field_name: str) -> str | None:
+        """The type the schema gives the property of that name."""
         schema = self._current(name).schema
-        pid = schema.id_of(field_name)
-        return field_name == "id" or (pid is not None and schema.type_of(pid) == "relation")
+        return schema.type_of(schema.id_of(field_name) or "")
 
     def unfollowed(self, name: str, field_name: str) -> bool:
-        """Whether the field is a relation whose pages have no names here: trove.toml
-        gives it no collection, and its database is none the sync holds (`_targets`)."""
+        """Whether the field is a relation, or a rollup that shows one, whose pages have no
+        names here: trove.toml gives it no collection, and the schemas lead to none the sync
+        holds (`_targets`, `rollup_targets`)."""
         return (field_name not in PAGE_KEYS and self.holds_page_ids(name, field_name)
                 and field_name not in self.collection(name).relations)
 
@@ -769,8 +783,7 @@ class Answer:
         of its name, is its own, but for `archived`, a checkbox like any other."""
         if field_name in PAGE_KEYS:
             return "checkbox" if field_name == "archived" else field_name
-        schema = self._current(name).schema
-        return schema.type_of(schema.id_of(field_name) or "")
+        return self._type(name, field_name)
 
     def check_condition(
         self,
@@ -867,6 +880,17 @@ class Answer:
             out.append(f"{failure}; a new database is not synced until a search goes "
                        "through, those known already are")
         return out
+
+    def group_names(self, name: str, field_name: str) -> Callable[[Any], list[str]] | None:
+        """What turns a value of the field into the groups it is in: the titles of the pages
+        a followed relation holds, the ids of those of one not followed; None for a field
+        that holds no pages."""
+        target = self.collection(name).relations.get(field_name)
+        if target is not None:
+            return self.title_resolver(target)
+        if self.unfollowed(name, field_name):
+            return lambda value: list(dict.fromkeys(_leaf_strings(value)))
+        return None
 
     def titles(self, name: str, value: Any) -> list[str]:
         """The titles a relation value points at in collection `name`, the title field
@@ -1108,6 +1132,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
     shown: dict[str, dict[str, Any]] = {}
     people: dict[str, Person] = {}
     people_fields: set[str] = set()
+    page_rollups: set[str] = set()
     for page in pages:
         props: dict[str, Any] = json.loads(page["props_json"])
         read = {key: json.loads(page[f"{key}_json"]) for key in SHOWN_KEYS
@@ -1136,6 +1161,8 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
                 continue
             if prop.get("type") != schema.type_of(pid):
                 mismatched.setdefault(page["id"], set()).add(field_name)
+            if shows_pages(prop):
+                page_rollups.add(field_name)
             for each in persons(prop):
                 kind = "group" if each.get("object") == "group" else each.get("type")
                 named = Person(each.get("name"), kind, page["fetched_at"] or "")
@@ -1170,6 +1197,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
         items=items, incomplete=incomplete, degraded=lines, type_mismatch=count,
         mismatched=mismatched, unsupported=unsupported, shown=shown,
         people=people, people_fields=frozenset(people_fields),
+        page_rollups=frozenset(page_rollups),
     )
 
 

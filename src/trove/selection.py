@@ -142,7 +142,8 @@ def aggregated(
         group_by=group_by,
         metric=metric,
         value_field=value_field,
-        resolve={field: answer.title_resolver(target) for field, target in targets.items()},
+        resolve={field: named for field in fields
+                 if (named := answer.group_names(collection, field)) is not None},
         include_empty=include_empty,
         collection=grouped.collection,
         bucket=bucket,

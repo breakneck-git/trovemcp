@@ -516,40 +516,48 @@ def test_a_declared_target_stands_over_the_one_of_the_schema() -> None:
     assert (dict(spec.relations), lines) == ({"Member": "members"}, [])
 
 
-# A relation whose target cannot be followed.
+# A relation whose target cannot be followed. Each takes the database `name` away.
 
 
-def _excluded(sync: SyncDb, settings: Settings) -> Settings:
-    return replace(settings, sync=replace(settings.sync, exclude=(ds_id(2),)))
+def _excluded(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    exclude = (sync.sources[name].data_source_id,)
+    return replace(settings, sync=replace(settings.sync, exclude=exclude))
 
 
-def _gone(sync: SyncDb, settings: Settings) -> Settings:
-    sync.fail("members", NOW, "Notion answered 404", http=404)
+def _gone(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    sync.fail(name, NOW, "Notion answered 404", http=404)
     return settings
 
 
-def _unread(sync: SyncDb, settings: Settings) -> Settings:
-    sync.conn.execute("UPDATE data_sources SET schema_json = NULL WHERE collection = 'members'")
+def _unread(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    sync.conn.execute("UPDATE data_sources SET schema_json = NULL WHERE collection = ?", (name,))
     return settings
 
 
-def _unregistered(sync: SyncDb, settings: Settings) -> Settings:
-    sync.conn.execute("DELETE FROM sync_state WHERE collection = 'members'")
+def _unregistered(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    sync.conn.execute("DELETE FROM sync_state WHERE collection = ?", (name,))
     return settings
 
 
-def _unnamed(sync: SyncDb, settings: Settings) -> Settings:
-    raw = schema("loans")
-    raw["properties"]["Member"]["relation"] = {"type": "single_property", "single_property": {}}
-    write.store_schema(sync.conn, sync.sources["loans"], raw, NOW)
+def _unnamed(sync: SyncDb, settings: Settings, name: str) -> Settings:
+    """The relations of loans and checkins into it do not say where they point."""
+    for holder in ("loans", "checkins"):
+        raw = schema(holder, sync.extra.get(holder))
+        for prop in raw["properties"].values():
+            if prop["type"] == "relation" and (
+                    prop["relation"]["data_source_id"] == sync.sources[name].data_source_id):
+                prop["relation"] = {"type": "single_property", "single_property": {}}
+        write.store_schema(sync.conn, sync.sources[holder], raw, NOW)
     return settings
 
 
-@pytest.fixture(params=[_excluded, _gone, _unread, _unregistered, _unnamed],
-                ids=lambda how: how.__name__.strip("_"))
+LOST = [_excluded, _gone, _unread, _unregistered, _unnamed]
+
+
+@pytest.fixture(params=LOST, ids=lambda how: how.__name__.strip("_"))
 def unfollowed(request: pytest.FixtureRequest, lent: SyncDb) -> Tools:
     settings = undeclared(settings_for(lent.path))
-    return tools_of(request.param(lent, settings))
+    return tools_of(request.param(lent, settings, "members"))
 
 
 def test_an_unfollowed_relation_is_compared_by_id(unfollowed: Tools) -> None:
@@ -770,3 +778,117 @@ def test_a_rollup_that_shows_no_relation_of_a_known_page_leads_nowhere(
     rollup: dict[str, Any], keeper: dict[str, Any] | None
 ) -> None:
     assert _followed(rollup, keeper) == {}
+
+
+# A rollup that shows a relation, and whose target is not known.
+
+
+def _shows_unique(sync: SyncDb, settings: Settings) -> Settings:
+    return undeclared(with_borrowers(sync, "show_unique"))
+
+
+def _shown_deleted(sync: SyncDb, settings: Settings) -> Settings:
+    write.store_schema(sync.conn, sync.sources["loans"], schema("loans"), NOW)
+    return settings
+
+
+def _says_no_ids(sync: SyncDb, settings: Settings) -> Settings:
+    raw = schema("checkins", sync.extra["checkins"])
+    raw["properties"]["Borrower"]["rollup"] = {"function": "show_original"}
+    write.store_schema(sync.conn, sync.sources["checkins"], raw, NOW)
+    return settings
+
+
+def _lost(how: Callable[..., Settings], name: str) -> Callable[..., Settings]:
+    return lambda sync, settings: how(sync, settings, name)
+
+
+@pytest.fixture(params=[
+    *(pytest.param(_lost(how, name), id=f"{name} {how.__name__.strip('_')}")
+      for name in ("loans", "members") for how in LOST),
+    *(pytest.param(how, id=how.__name__.strip("_"))
+      for how in (_shows_unique, _shown_deleted, _says_no_ids)),
+])
+def unled(request: pytest.FixtureRequest, sync_db: SyncDb) -> Tools:
+    """The tools where `Borrower` holds pages and its schema leads to no collection."""
+    return tools_of(request.param(sync_db, undeclared(with_borrowers(sync_db))))
+
+
+NO_TARGET = (r"Borrower.* points at a database Trove does not know.*"
+             r"\[sources\.relations\]")
+
+
+@pytest.mark.parametrize("test", [
+    "Greta", {"in": [page_id(1), "Greta"]}, {"not": "Greta"}, {"not_in": ["Greta"]},
+    {"contains": "Gre"}, ["Greta"], "", 5,
+], ids=str)
+def test_a_rollup_of_unknown_pages_compared_by_name_is_refused(unled: Tools, test: Any) -> None:
+    for where in ({"Borrower": test}, {"any_of": [{"Visit": "Drill back"}, {"Borrower": test}]}):
+        with pytest.raises(BadCondition, match=NO_TARGET) as refused:
+            unled.query("checkins", where)
+        assert "compare it by page id, or name its collection" in str(refused.value)
+        with pytest.raises(BadCondition, match=NO_TARGET):
+            unled.aggregate("checkins", "Visit", where=where)
+
+
+def test_a_rollup_of_unknown_pages_is_compared_and_grouped_by_id(unled: Tools) -> None:
+    greta, amos = page_id(1), page_id(2)
+    for test, count in (
+        (greta, 2), ({"contains": amos}, 1), ({"contains": amos.replace("-", "")}, 1),
+        ({"in": [amos, UNKNOWN]}, 1), ({"not": amos}, 2), ({"not_in": [greta]}, 1),
+        (None, 1), ({"exists": True}, 2),
+    ):
+        assert unled.query("checkins", {"Borrower": test})["count"] == count, test
+
+    grouped = unled.aggregate("checkins", "Borrower")
+    assert grouped["groups"] == [{"key": greta, "value": 2}, {"key": amos, "value": 1}]
+    assert (grouped["without_value"], grouped["unresolved"]) == (1, 0)
+    assert unled.aggregate("checkins", ["Borrower", "Visit"])["groups"][0]["key"] == {
+        "Borrower": greta, "Visit": "Both back"}
+
+
+def test_a_path_does_not_go_on_through_a_rollup_of_unknown_pages(unled: Tools) -> None:
+    with pytest.raises(BadCondition, match="Borrower in checkins" + NO_TARGET[len("Borrower.*"):]):
+        unled.query("checkins", {"Borrower.Name": "Greta"})
+
+
+def test_a_path_that_ends_in_a_rollup_of_unknown_pages_is_read_by_id(sync_db: SyncDb) -> None:
+    settings = undeclared(with_borrowers(sync_db, "show_unique"))
+    sync_db.extra["loans"] = {"Keeper": KEEPER, "Checkins": ("p018", "relation")}
+    write.store_schema(sync_db.conn, sync_db.sources["loans"],
+                       schema("loans", sync_db.extra["loans"]), NOW)
+    sync_db.put("loans", 11, Name="Drill", Checkins=[page_id(41)])
+    tools = tools_of(settings)
+
+    with pytest.raises(BadCondition, match=NO_TARGET):
+        tools.query("loans", {"Checkins.Borrower": "Greta"})
+    assert names(tools.query("loans", {"Checkins.Borrower": page_id(1)})) == ["Drill"]
+    assert tools.aggregate("loans", "Checkins.Borrower")["groups"] == [
+        {"key": page_id(1), "value": 1}]
+
+
+@pytest.mark.parametrize(("value", "found"), [
+    ({"type": "number", "number": 5, "function": "sum"}, 5),
+    ({"type": "array", "function": "show_original",
+      "array": [{"type": "number", "number": 5}]}, {"contains": 5}),
+    ({"type": "array", "function": "show_original",
+      "array": [{"type": "rich_text", "rich_text": of_text("rich_text", "Greta")}]},
+     {"contains": "Greta"}),
+], ids=["number", "list of numbers", "list of texts"])
+def test_a_rollup_that_holds_no_pages_is_a_value_like_any_other(
+    sync_db: SyncDb, value: dict[str, Any], found: Any
+) -> None:
+    loans_with(sync_db, "Shown", "rollup", value)
+    tools = tools_of(settings_for(sync_db.path))
+
+    assert names(tools.query("loans", {"Shown": found})) == ["Drill"]
+    assert tools.query("loans", {"Shown": {"contains": "no such"}})["count"] == 0
+
+
+@pytest.mark.parametrize("spelled", [page_id(2).replace("-", ""), "{" + page_id(2) + "}"])
+def test_a_followed_rollup_takes_an_id_in_any_spelling(sync_db: SyncDb, spelled: str) -> None:
+    tools = tools_of(undeclared(with_borrowers(sync_db)))
+
+    assert names(tools.query("checkins", {"Borrower": spelled}), "Visit") == ["Both back"]
+    assert names(tools.query("checkins", {"Borrower": {"contains": spelled}}), "Visit") == [
+        "Both back"]

@@ -165,6 +165,19 @@ def _text(prop: Mapping[str, Any], key: str) -> str:
     return "".join(x.get("plain_text", "") for x in (prop.get(key) or []))
 
 
+def shows_pages(prop: Mapping[str, Any]) -> bool:
+    """Whether the value is a rollup of relations: what `flatten_value` gives is lists of
+    page ids, or empty ones."""
+    return prop.get("type") == "rollup" and any(
+        element.get("type") == "relation" for element in _elements(prop))
+
+
+def _elements(rollup: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The values a rollup lists; none where it gives one value."""
+    r = rollup.get("rollup") or {}
+    return (r.get("array") or []) if r.get("type") == "array" else []
+
+
 def persons(prop: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The objects of the people, bots and groups whose ids `flatten_value` gives for
     `prop`: a people property, who made or last edited a page, a rollup of these."""
@@ -174,9 +187,7 @@ def persons(prop: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     elif kind in ("created_by", "last_edited_by"):
         found = [prop.get(kind) or {}]
     elif kind == "rollup":
-        r = prop.get("rollup") or {}
-        elements = (r.get("array") or []) if r.get("type") == "array" else []
-        return [person for element in elements for person in persons(element)]
+        return [person for element in _elements(prop) for person in persons(element)]
     else:
         return []
     return [person for person in found if person.get("id")]

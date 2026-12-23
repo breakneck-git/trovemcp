@@ -8,7 +8,8 @@ schema stays as the sync wrote it.
   page as well as with its id, with every operator `query` has; `contains` takes a
   part of the title, or the whole id. A path that ends in a relation is compared in
   the same way.
-  A relation into a database Trove does not hold has ids alone: a name is refused.
+  A relation into a database Trove does not hold has ids alone: a name is refused, and
+  so it is on a rollup that shows a relation, where its database is not known.
 - `Manuscript.Author` on a review is the author of the reviewed manuscript,
   `Manuscript.Author.Imprint` that author's imprint: field names joined by dots, every
   name but the last a relation. A path reaches a set of values (a manuscript has
@@ -104,7 +105,14 @@ class Grouped:
     notes: Notes = field(default_factory=Notes)
 
 
-_NOT_SYNCED = "points at a database Trove does not sync"
+_DECLARE = "name its collection in [sources.relations]"
+
+
+def _nowhere(answer: Answer, name: str, field_name: str) -> str:
+    """Why the pages an unfollowed field holds have no names (`Answer.unfollowed`). The
+    database of a rollup may be one Trove syncs, only its schema does not lead there."""
+    known = "know" if answer.shows_pages(name, field_name) else "sync"
+    return f"points at a database Trove does not {known}"
 
 
 def annotate(block: dict[str, Any], *notes: Notes) -> None:
@@ -146,9 +154,9 @@ def parse_path(answer: Answer, name: str, text: str) -> Path | None:
             raise BadCondition(text, f"{part} in {here}: {problem}")
         target = answer.collection(here).relations.get(part)
         if target is None and answer.unfollowed(here, part):
-            raise BadCondition(
-                text, f"{part} in {here} {_NOT_SYNCED}, so the path cannot go on through it"
-            )
+            declare = f"; {_DECLARE}" if answer.shows_pages(here, part) else ""
+            raise BadCondition(text, f"{part} in {here} {_nowhere(answer, here, part)}, so the "
+                                     f"path cannot go on through it{declare}")
         if target is None:
             raise BadCondition(
                 text, f"{part} is not a relation of {here}, so the path cannot go on through it"
@@ -218,7 +226,9 @@ def narrow(
         path = paths.get(each)
         holder, last = (path.collection, path.last) if path else (name, each)
         if answer.unfollowed(holder, last) and names_no_id(where, each):
-            raise BadCondition(each, f"{last} {_NOT_SYNCED}: compare it by page id")
+            declare = f", or {_DECLARE}" if answer.shows_pages(holder, last) else ""
+            raise BadCondition(each, f"{last} {_nowhere(answer, holder, last)}: compare it by "
+                                     f"page id{declare}")
         if each != "id" and answer.holds_page_ids(holder, last):
             titled = path is not None and last in answer.collection(holder).relations
             where, spelled[each] = with_linked_ids(where, each, lists_as_written=titled)
