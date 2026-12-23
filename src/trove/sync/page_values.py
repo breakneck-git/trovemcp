@@ -10,7 +10,7 @@ import copy
 import json
 import sqlite3
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -36,7 +36,7 @@ from trove.version import (
     page_version,
 )
 from trove.write_base import Refused, option_key
-from trove.write_values import Planned, landed
+from trove.write_values import Planned, hosted_names, landed, plain, plan, resolve
 
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 KEEP = object()
@@ -324,6 +324,58 @@ def record(
     if options_created:
         record["options_created"] = dict(options_created)
     return record
+
+
+def plan_values(
+    properties: Mapping[str, Any], schema: dict, live: dict,
+    request: Mapping[str, Any], icon_now: Any = None, *,
+    option_fields: Collection[str] = frozenset(), destructive: bool = False,
+) -> list[Planned]:
+    """The values of a write; `icon_now` is the page's icon as read now, which
+    an icon in `request` replaces. In `option_fields`, the names of the
+    properties where the profile may make an option (`create_options`);
+    `destructive`: an update_page_destructive, which may replace what is lost."""
+    planned: list[Planned] = []
+    seen: dict[str, str] = {}
+    # The files Notion hosts that the write replaces: a link cannot put them back.
+    replaced: list[str] = []
+    for key, value in properties.items():
+        prop = resolve(schema, key)
+        if prop["id"] in seen:
+            raise Refused(
+                "invalid_value",
+                f"{prop['name']} is given twice (as {seen[prop['id']]!r} and {key!r})",
+            )
+        seen[prop["id"]] = key
+        one = plan(prop, value, create=prop["name"] in option_fields)
+        current = live.get(one.pid)
+        if one.kind == "files":
+            lost = hosted_names(current)
+            if lost:
+                replaced.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
+        if (
+            one.kind in ("title", "rich_text")
+            and isinstance(current, dict)
+            and not plain(current)
+            and not request.get("allow_flatten")
+        ):
+            raise Refused(
+                "invalid_value",
+                f"{one.name} holds formatting, links or mentions that a string would "
+                "wipe; pass allow_flatten: true to write it as plain text",
+            )
+        planned.append(one)
+    icon = request.get("icon")
+    replaced += icon_lost(KEEP if icon is None else icon, icon_now)
+    if not destructive:
+        refuse_lost(replaced)
+    if destructive and not replaced:
+        raise Refused(
+            "invalid_value",
+            "the write loses nothing: it is a write of update_page, not of "
+            "update_page_destructive",
+        )
+    return planned
 
 
 def to_make(planned: list[Planned]) -> dict[str, list[str]]:

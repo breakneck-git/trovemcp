@@ -103,7 +103,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -233,9 +233,6 @@ from trove.write_values import (
     landed,
     only,
     page_id_of,
-    plain,
-    plan,
-    resolve,
     restore,
 )
 
@@ -908,7 +905,7 @@ class WriteService:
         journal.open("pending")
         return self._carry_out(
             journal, page_id, source, stored, page, expected,
-            lambda schema, live, icon_now: self._plan(
+            lambda schema, live, icon_now: page_values.plan_values(
                 properties, schema, live, request, icon_now,
                 option_fields=profile.option_fields(source.name), destructive=destructive),
             profile=profile, level=LEVEL["update_page"],
@@ -1137,8 +1134,8 @@ class WriteService:
         if held is None:
             raise Refused("unknown_collection", f"collection {name!r} is not synced yet")
         schema = json.loads(held["schema_json"] or "{}")
-        planned = self._plan(properties, schema, {}, request,
-                             option_fields=profile.option_fields(name))
+        planned = page_values.plan_values(properties, schema, {}, request,
+                                          option_fields=profile.option_fields(name))
         api: dict[str, Any] = {
             "parent": api_parent,
             "properties": {p.pid: {p.kind: p.api} for p in planned},
@@ -2608,57 +2605,6 @@ class WriteService:
             version_after=version_after,
         )
         return answer
-
-    def _plan(
-        self, properties: Mapping[str, Any], schema: dict, live: dict,
-        request: Mapping[str, Any], icon_now: Any = None, *,
-        option_fields: Collection[str] = frozenset(), destructive: bool = False,
-    ) -> list[Planned]:
-        """The values of a write; `icon_now` is the page's icon as read now, which
-        an icon in `request` replaces. In `option_fields`, the names of the
-        properties where the profile may make an option (`create_options`);
-        `destructive`: an update_page_destructive, which may replace what is lost."""
-        planned: list[Planned] = []
-        seen: dict[str, str] = {}
-        # The files Notion hosts that the write replaces: a link cannot put them back.
-        replaced: list[str] = []
-        for key, value in properties.items():
-            prop = resolve(schema, key)
-            if prop["id"] in seen:
-                raise Refused(
-                    "invalid_value",
-                    f"{prop['name']} is given twice (as {seen[prop['id']]!r} and {key!r})",
-                )
-            seen[prop["id"]] = key
-            one = plan(prop, value, create=prop["name"] in option_fields)
-            current = live.get(one.pid)
-            if one.kind == "files":
-                lost = hosted_names(current)
-                if lost:
-                    replaced.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
-            if (
-                one.kind in ("title", "rich_text")
-                and isinstance(current, dict)
-                and not plain(current)
-                and not request.get("allow_flatten")
-            ):
-                raise Refused(
-                    "invalid_value",
-                    f"{one.name} holds formatting, links or mentions that a string would "
-                    "wipe; pass allow_flatten: true to write it as plain text",
-                )
-            planned.append(one)
-        icon = request.get("icon")
-        replaced += page_values.icon_lost(page_values.KEEP if icon is None else icon, icon_now)
-        if not destructive:
-            page_values.refuse_lost(replaced)
-        if destructive and not replaced:
-            raise Refused(
-                "invalid_value",
-                "the write loses nothing: it is a write of update_page, not of "
-                "update_page_destructive",
-            )
-        return planned
 
     def _lists(
         self, page: dict, planned: list[Planned]
