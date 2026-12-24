@@ -2965,6 +2965,81 @@ def test_a_body_read_a_week_ago_is_read_again_and_a_younger_one_not(conn, fake) 
     assert queued(conn) == {}
 
 
+def _looks_for_the_weekly_check(conn: sqlite3.Connection, act: Callable[[], object]) -> int:
+    """How many times `act` has the kept bodies looked through for those due."""
+    asked: list[str] = []
+    conn.set_trace_callback(asked.append)
+    act()
+    conn.set_trace_callback(None)
+    return sum("SELECT b.page_id, 'sweep'" in sql for sql in asked)
+
+
+def test_the_bodies_due_for_the_weekly_check_are_looked_for_once_an_hour(conn, fake) -> None:
+    """Each look reads every body kept, with the lock of the writer held."""
+    clock = FakeClock(T0, stop_after=1)
+    kept(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+
+    def three_hours() -> None:
+        for _ in range(3 * 240):
+            after(worker, clock, 15)
+
+    assert _looks_for_the_weekly_check(conn, three_hours) == 3
+
+
+def test_a_body_due_within_the_hour_is_read_at_the_next_look_or_the_next_start(
+    conn, fake
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    kept(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    after(worker, clock, 15)
+    read_at(conn, 1, clock.now - WEEK + timedelta(minutes=10))
+    put_body(fake, page_id(1), [block("paragraph", "changed")])
+
+    after(worker, clock, 59 * 60)
+    assert stored(conn, 1)["markdown"] == "text 1\n"
+    after(worker, clock, 60)
+    assert stored(conn, 1)["markdown"] == "changed\n"
+
+    read_at(conn, 1, clock.now - WEEK - timedelta(seconds=1))
+    put_body(fake, page_id(1), [block("paragraph", "changed again")])
+    worker_for(conn, fake, clock).drain(15, threading.Event())  # a new process
+    assert stored(conn, 1)["markdown"] == "changed again\n"
+
+
+def test_a_clock_set_back_puts_off_no_look_for_the_weekly_check(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    kept(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    after(worker, clock, 15)
+    clock.now -= timedelta(days=1)
+
+    assert _looks_for_the_weekly_check(conn, lambda: after(worker, clock, 15)) == 1
+    assert _looks_for_the_weekly_check(conn, lambda: after(worker, clock, 15)) == 0
+
+
+def test_a_look_for_the_weekly_check_that_fails_is_made_again_the_next_round(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    kept(conn, fake, clock, 1)
+    read_at(conn, 1, clock.now - WEEK - timedelta(seconds=1))
+    put_body(fake, page_id(1), [block("paragraph", "changed")])
+    worker = worker_for(conn, fake, clock)
+
+    def full(*_args: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(body_queue, "sweep", full)
+        with pytest.raises(sqlite3.OperationalError):
+            after(worker, clock, 15)
+    after(worker, clock, 15)
+
+    assert stored(conn, 1)["markdown"] == "changed\n"
+
+
 def test_the_sweep_reads_the_longest_unread_first_and_after_any_edit(conn, fake) -> None:
     clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1, 2, 3)

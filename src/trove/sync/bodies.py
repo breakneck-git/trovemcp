@@ -97,6 +97,9 @@ UNSERVED_CAP_S = 30 * 60
 # A body is read again this long after it was last read (`sweep`): an edit of a
 # block below the top level may move no `last_edited_time` of the page.
 SWEEP_S = 7 * 24 * 3600
+# The bodies due for that are looked for no more often than this: each look reads the
+# whole of `bodies`, its text too, in a transaction that keeps every other write waiting.
+SWEEP_EVERY_S = 3600
 # A body read before the end of the minute of its `last_edited_time` is read
 # again after it.
 SAME_MINUTE_S = EDIT_TIME_STEP_S
@@ -191,6 +194,9 @@ class Worker:
         # the rounds after.
         self._carried = 0.0
         self._filled = clock()
+        # When the bodies due for the weekly check were last looked for (`_sweep`); None
+        # in a new process, whose first round looks.
+        self._swept: datetime | None = None
         # A write journaled `pending` before this is one an earlier process left:
         # no write of this one is under way under it (`_written`).
         self._born = db.utc_now()
@@ -267,9 +273,7 @@ class Worker:
         idle = False
         keeping = self._keeping()
         there = self._there(keeping)
-        with db.transaction(self._conn):
-            body_queue.sweep(self._conn, keeping,
-                             db.stamp(began - timedelta(seconds=SWEEP_S)), db.stamp(began))
+        self._sweep(keeping, began)
         spent_by: dict[str, write.RunCounters] = {}
         batch: list[str] = []
         while budget >= 1 and not stop.is_set() and stretch.left() > 0:
@@ -310,6 +314,17 @@ class Worker:
             for collection, counters in spent_by.items():
                 write.add_to_hour(self._conn, "bodies", collection, hour, counters)
         return stretch.left()
+
+    def _sweep(self, keeping: list[str], now: datetime) -> None:
+        """Queue the bodies due for the weekly check (`body_queue.sweep`), unless that was
+        done less than `SWEEP_EVERY_S` ago. A clock set back to before it puts off no look."""
+        if (self._swept is not None
+                and 0 <= (now - self._swept).total_seconds() < SWEEP_EVERY_S):
+            return
+        with db.transaction(self._conn):
+            body_queue.sweep(self._conn, keeping, db.stamp(now - timedelta(seconds=SWEEP_S)),
+                             db.stamp(now))
+        self._swept = now
 
     def _index(self, stretch: _Stretch, stop: threading.Event) -> None:
         """Build the index of the bodies' text on (`body_search.build`), each batch a
