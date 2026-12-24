@@ -24,12 +24,12 @@ from trove import body_held, body_search
 
 def ensure(conn: sqlite3.Connection) -> None:
     """The indexes `release` finds the held bodies by, for each page written, and the
-    worker the bodies written through the daemon, before each body it reads
-    (`bodies.Worker._next`); without them each of these reads the whole queue, which on a
-    first sync holds every page. Inside the caller's transaction, at each start of the
-    sync, [bodies] on or not: `release` runs in both. They are no migration and `db_schema`
-    does not count them: the version before opens the file, and keeps the indexes with
-    every row it writes, as any SQLite does."""
+    worker the bodies written through the daemon and the failed ones due for another try,
+    before each body it reads (`bodies.Worker._next`); without them each of these reads
+    the whole queue, which on a first sync holds every page. Inside the caller's
+    transaction, at each start of the sync, [bodies] on or not: `release` runs in both.
+    They are no migration and `db_schema` does not count them: the version before opens
+    the file, and keeps the indexes with every row it writes, as any SQLite does."""
     conn.execute(
         "CREATE INDEX IF NOT EXISTS body_queue_by_error ON body_queue(last_error) "
         "WHERE last_error IS NOT NULL"
@@ -37,6 +37,10 @@ def ensure(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS body_queue_refresh ON body_queue(queued_at) "
         "WHERE reason = 'refresh'"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS body_queue_failed ON body_queue(not_before) "
+        "WHERE attempts > 0"
     )
 
 

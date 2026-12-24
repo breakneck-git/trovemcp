@@ -80,7 +80,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from trove import body, body_held, body_search, db, sources
-from trove.notion import NotionClient
+from trove.notion import REQUEST_S, NotionClient
 from trove.settings import EDIT_TIME_STEP_S, Settings
 from trove.sync import body_queue, body_read, pages, passes, write
 from trove.sync.body_read import Reader
@@ -98,6 +98,13 @@ RETRY_CAP_S = 6 * 3600
 # The cap where Notion did not serve the read (`NotionUnavailable.reached`): it may be
 # an outage of bodies alone, which the passes do not tell, and that ends.
 UNSERVED_CAP_S = 30 * 60
+# After a read that failed no failed body is tried again for this many times as long as
+# that read took: all the tries again take a quarter of the time at most, however many
+# bodies fail and however long each takes, and the rest is for the bodies not failed.
+RETRY_REST = 3
+# The longest one try of a request takes, the wait before it is sent again with it. The
+# clock may say more of it, the host asleep meanwhile: no more is counted (`Worker._took`).
+TRY_MAX_S = REQUEST_S + 1
 # A body is read again this long after it was last read (`sweep`): an edit of a
 # block below the top level may move no `last_edited_time` of the page.
 SWEEP_S = 7 * 24 * 3600
@@ -169,6 +176,8 @@ class _Reading:
         next(self.steps)  # to just before the first request: none is sent
         # A request of the tree got no answer: the steps send it again.
         self.cut = False
+        # The seconds its requests took of the time of the bodies (`Worker._took`).
+        self.took = 0.0
 
 
 class _Unserved(NamedTuple):
@@ -198,6 +207,10 @@ class Worker:
         # write down: it is, or the passes met the outage too (`drain`). None is asked for again before that. In memory alone: after a
         # restart each is asked for again, and the next one is again failed itself.
         self._down: dict[str, _Unserved | None] = {}
+        # The rest of the tries again (`RETRY_REST`): when a read last failed, and the
+        # seconds from then on without one. In memory alone: a restart costs one try more.
+        self._rested = clock()
+        self._rest_s = 0.0
         # Whether Notion answers, as the passes of the last tick found it: the runner
         # says so after each (`Runner.tick`). Unless it does, no such failure is a page's own.
         self.notion_answers = False
@@ -376,32 +389,65 @@ class Worker:
         """The page to read next: (id, `queued_at`, `last_edited_time`, attempts)
         and its collection; None when none is due.
 
-        A body written through the daemon comes first. The others are taken from `batch`,
-        the pages due in their order, at most `most` of them, filled anew once it is
+        A body written through the daemon comes first, then a failed one due for another
+        try, the longest due first, unless they rest (`RETRY_REST`): by the freshest edit
+        the same few would take every try there is. The others are taken from `batch`,
+        the pages due and not failed in their order, at most `most` of them, filled anew once it is
         empty: to put the whole queue in order for each body would cost more than the
         read of it where the queue is long. The row of each is read again when its turn
         comes: one gone or put off meanwhile is passed by. One edited meanwhile waits for
         the next batch, unless it is in this one."""
         if not keeping:
             return None
-        # By its own index: `+` keeps the plan off that of the pages of a data source.
-        written = self._due(keeping, "AND q.reason = 'refresh' ORDER BY "
-                            "p.last_edited_time DESC, q.page_id LIMIT 1")
-        if written:
-            return written[0]
+        # Each by its own index: `+` keeps the plan off that of the pages of a data source.
+        first = self._due(keeping, "AND q.reason = 'refresh' AND q.attempts = 0 ORDER BY "
+                          "p.last_edited_time DESC, q.page_id LIMIT 1")
+        if not first and self._resting() <= 0:
+            first = self._due(keeping, "AND q.attempts > 0 ORDER BY q.not_before LIMIT 1")
+        if first:
+            return first[0]
         while True:
             if not batch:
                 batch += [item[0][0] for item in self._due(
                     # The edited, freshest first; then the ones only checked (`sweep`,
                     # `render`), the longest unread first.
-                    keeping, "ORDER BY q.reason IN ('sweep', 'render'), "
+                    keeping, "AND q.attempts = 0 ORDER BY q.reason IN ('sweep', 'render'), "
                     "CASE WHEN q.reason IN ('sweep', 'render') THEN b.synced_at END, "
                     "p.last_edited_time DESC, q.page_id LIMIT ?", most)]
                 if not batch:
                     return None
-            found = self._due(keeping, "AND q.page_id = ?", batch.pop(0))
+            found = self._due(keeping, "AND q.attempts = 0 AND q.page_id = ?", batch.pop(0))
             if found:
                 return found[0]
+
+    def _resting(self) -> float:
+        """The seconds left with no failed body tried again. A clock set back to before
+        the rest began ends it."""
+        since = (self._clock() - self._rested).total_seconds()
+        return max(0.0, self._rest_s - since) if since >= 0 else 0.0
+
+    def _rest(self, reading: _Reading) -> None:
+        """This read failed now: no failed body is tried again for `RETRY_REST` times as
+        long as it took, nor before a longer rest under way is over."""
+        self._rest_s = max(self._resting(), RETRY_REST * reading.took)
+        self._rested = self._clock()
+
+    def _tries(self, reading: _Reading) -> int:
+        """The requests sent for this body, the client's repeats with them."""
+        return reading.reader.gets + self._client.pauses()
+
+    def _took(self, reading: _Reading, began: datetime, tries: int) -> float:
+        """The seconds of the bodies' time that went on the requests of this body since
+        `began`, when `_tries` was `tries`: those by the clock, at most `TRY_MAX_S` a try,
+        or those rpm earns as many requests in, whichever is more."""
+        sent = self._tries(reading) - tries
+        elapsed = max(0.0, (self._clock() - began).total_seconds())
+        return max(min(elapsed, sent * TRY_MAX_S), sent * 60 / self._settings.bodies.rpm)
+
+    def _own(self, failed: Failed) -> bool:
+        """Whether a request Notion did not serve is the page's failure, not Notion's: it
+        got there, and the passes of the last tick went through."""
+        return failed.reached and self.notion_answers
 
     def _due(self, keeping: list[str], rest: str, *given: object) -> list[_Item]:
         """The queued pages of these data sources that may be read now, those `rest` of
@@ -432,7 +478,7 @@ class Worker:
                 else None
         except Refused as exc:
             if exc.code != "body_too_large":
-                self._unexpected(page_id, queued_at, attempts, exc)
+                self._unexpected(reading, exc)
             else:
                 # The bounds it was read under go with it: other bounds, read anew.
                 too_large = json.dumps({"blocks": reader.blocks,
@@ -441,15 +487,16 @@ class Worker:
                                         "gets_max": reader.gets_max})
                 self._store(reading, (None, None, None), too_large)
         except Failed as exc:
-            if exc.reached and self.notion_answers:
+            if self._own(exc):
                 if attempts == 0:  # one that failed before says nothing of Notion
                     if self._down.keys() - {page_id}:
                         self._down[page_id] = _Unserved(queued_at, exc.message, self._clock())
+                        self._rest(reading)
                         log.warning("body of %s not read, nor that of a page before it: "
                                     "Notion is taken for down: %s", page_id, exc.message)
                         return False
                     self._down[page_id] = None
-                self._failed(page_id, queued_at, attempts, exc.message, UNSERVED_CAP_S)
+                self._failed(reading, exc.message, UNSERVED_CAP_S)
                 return True
             if not exc.answered:
                 # The connection failed, a 429, a stop, or a request Notion did not
@@ -460,14 +507,14 @@ class Worker:
                 # (`_walk`). An answer Notion left incomplete is the body's: it
                 # waits its turn like a refusal.
                 return None if reading.cut else False
-            self._failed(page_id, queued_at, attempts, exc.message)
+            self._failed(reading, exc.message)
         except (sqlite3.Error, MemoryError):
             raise  # everyone's, not this body's: it ends the process
         except Exception as exc:  # noqa: BLE001 - recorded and logged by _unexpected
-            self._unexpected(page_id, queued_at, attempts, exc)
+            self._unexpected(reading, exc)
         else:
             if trashed is not None:
-                self._failed(page_id, queued_at, attempts, body_held.held(trashed))
+                self._failed(reading, body_held.held(trashed))
             else:
                 self._store(reading, (rendered.markdown, rendered.version,
                                       int(rendered.lossless)), None)
@@ -494,7 +541,11 @@ class Worker:
 
     def _in_trash(self, reading: _Reading) -> str | None:
         """`body_read.in_trash` of the page, read by the body's reader."""
-        return body_read.in_trash(self._client, reading.reader, reading.item[0])
+        began, tries = self._clock(), self._tries(reading)
+        try:
+            return body_read.in_trash(self._client, reading.reader, reading.item[0])
+        finally:
+            reading.took += self._took(reading, began, tries)
 
     def _walk(self, reading: _Reading, stretch: _Stretch, gets: float,
               stop: threading.Event) -> list[dict] | None:
@@ -505,10 +556,10 @@ class Worker:
         `Failed`, the steps left to send it again (`cut`)."""
         try:
             reading.cut = False
-            failed = next(reading.steps)
+            failed = self._step(reading)
             while failed is None and (not stop.is_set() and stretch.left() > 0
                                       and reading.reader.gets + 1 <= gets):
-                failed = next(reading.steps)
+                failed = self._step(reading)
             if failed is not None:
                 reading.cut = True
                 raise failed
@@ -516,6 +567,18 @@ class Worker:
             tree: list[dict] = done.value
             return tree
         return None
+
+    def _step(self, reading: _Reading) -> Failed | None:
+        """The next request of the tree, its time counted to the read, unless it got no
+        answer for no fault of the page: it is sent again."""
+        began, tries = self._clock(), self._tries(reading)
+        failed = None
+        try:
+            failed = next(reading.steps)
+        finally:
+            if failed is None or self._own(failed):
+                reading.took += self._took(reading, began, tries)
+        return failed
 
     def _store(self, reading: _Reading, text: tuple, too_large: str | None) -> None:
         """Write the body and take the page off the queue. A read that met a
@@ -621,12 +684,11 @@ class Worker:
         lead = max(answer.rtt_s, MIN_LEAD_S)
         return said - timedelta(seconds=lead), lead
 
-    def _unexpected(self, page_id: str, queued_at: str, attempts: int,
-                    exc: Exception) -> None:
+    def _unexpected(self, reading: _Reading, exc: Exception) -> None:
         """A bug of ours or a block of a shape we do not expect: logged with its
         traceback and tried again later, as a failed read; the other bodies go on."""
-        log.error("body of %s not read", page_id, exc_info=exc)
-        self._failed(page_id, queued_at, attempts, passes.describe(exc))
+        log.error("body of %s not read", reading.item[0], exc_info=exc)
+        self._failed(reading, passes.describe(exc))
 
     def _down_in(self, data_source_ids: list[str]) -> list[str]:
         """The pages of `_down` in these data sources."""
@@ -650,8 +712,9 @@ class Worker:
         for page_id in page_ids:
             del self._down[page_id]
 
-    def _failed(self, page_id: str, queued_at: str, attempts: int, error: str,
-                cap_s: int = RETRY_CAP_S) -> None:
+    def _failed(self, reading: _Reading, error: str, cap_s: int = RETRY_CAP_S) -> None:
+        page_id, queued_at, _edited_at, attempts = reading.item
+        self._rest(reading)
         with db.transaction(self._conn):
             self._put_off(page_id, queued_at, attempts, error, cap_s, self._clock())
 

@@ -23,7 +23,7 @@ from trove import body_held, db
 from trove.sync import body_queue
 from trove.sync.runner import Runner
 
-INDEX = "body_queue_by_error"
+INDEXES = {"body_queue_by_error", "body_queue_refresh", "body_queue_failed"}
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def unindexed(sync_db: SyncDb, fake: FakeNotion) -> SyncDb:
     """The database as the version before left it, its queue with no index."""
     for source in sources():
         fake.add_source(source.data_source_id, schema(source.name))
-    assert INDEX not in indexes(sync_db.conn)
+    assert INDEXES.isdisjoint(indexes(sync_db.conn))
     return sync_db
 
 
@@ -123,14 +123,14 @@ def test_the_bodies_held_for_the_page_alone_are_released(
 
 
 @pytest.mark.parametrize("bodies_on", [True, False], ids=["bodies on", "bodies off"])
-def test_a_start_makes_the_index_once_and_the_schema_keeps_its_number(
+def test_a_start_makes_the_indexes_once_and_the_schema_keeps_its_number(
     unindexed: SyncDb, fake: FakeNotion, bodies_on: bool
 ) -> None:
     conn = unindexed.conn
 
     start(unindexed, fake, bodies_on=bodies_on)
 
-    assert INDEX in indexes(conn)
+    assert indexes(conn).keys() >= INDEXES
     assert schemas(conn) == ("13", "5")
     made = structure(conn)
     start(unindexed, fake, bodies_on=bodies_on)

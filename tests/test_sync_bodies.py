@@ -27,11 +27,12 @@ from support import NOTION_VERSION, FakeClock, aged, client_for
 from test_body import block
 
 from trove import body, body_held, body_search, db
-from trove.notion import NotionClient, NotionUnavailable
+from trove.notion import REQUEST_S, NotionClient, NotionUnavailable
 from trove.settings import BodySettings, Settings, Source, SyncSettings
 from trove.sync import bodies, body_queue, body_read, write
 from trove.sync.body_read import Reader
 from trove.sync.runner import Runner
+from trove.sync.write_journal import Failed
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
 DS_B = "00000000-0000-4000-8000-0000000000d2"
@@ -1387,6 +1388,21 @@ def test_pages_that_answer_in_no_time_hold_the_next_tick_by_one_of_them_at_most(
     assert [n for n in range(9, 13) if stored(conn, n) is None] == []
 
 
+def test_pages_never_served_fail_once_each_and_the_rest_are_read(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twelve of them first in the queue, and more others than a round reads."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 42)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))  # 15 requests a round
+    _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), *range(1, 13))
+
+    run_rounds(runner, clock, 24)
+
+    assert [n for n in range(13, 43) if stored(conn, n) is None] == []
+    assert _failed_pages(conn) == [page_id(n) for n in range(1, 13)]
+
+
 def test_pages_never_served_with_no_other_queued_fail_once_each_is_asked(conn, fake) -> None:
     clock = FakeClock(T0, stop_after=1)
     _queue_of(conn, fake, clock, 5, *range(1, 6))
@@ -1518,6 +1534,285 @@ def test_a_process_ended_after_failures_are_written_leaves_the_queue_of_one_that
     assert [(page, row["attempts"]) for page, row in sorted(left.items())] == [
         (page_id(n), 1) for n in (1, 2, 3)]
     assert queued(conn) == left
+
+
+# -- the tries again of failed bodies, all of them together ----------------------------
+
+
+def _reads_noted(monkeypatch: pytest.MonkeyPatch, clock: FakeClock) -> list[tuple[str, float]]:
+    """Each read of a body from here on, as it ends: the page and the seconds it took."""
+    real = bodies.Worker._read
+    noted: list[tuple[str, float]] = []
+
+    def read(self: bodies.Worker, reading, *args):
+        began = clock.now
+        outcome = real(self, reading, *args)
+        noted.append((reading.item[0], (clock.now - began).total_seconds()))
+        return outcome
+
+    monkeypatch.setattr(bodies.Worker, "_read", read)
+    return noted
+
+
+def test_tries_again_of_failed_bodies_take_a_quarter_of_the_time(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 25)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))
+    _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), *range(1, 25))
+    run_rounds(runner, clock, 60)
+    assert len(_failed_pages(conn)) == 24
+    noted = _reads_noted(monkeypatch, clock)
+    began = clock.now
+
+    run_rounds(runner, clock, 240)
+
+    assert 0 < sum(took for _, took in noted) <= 0.27 * (clock.now - began).total_seconds()
+    # In turn: none is tried again before each of the others was.
+    tries = [[page for page, _ in noted].count(page_id(n)) for n in range(1, 25)]
+    assert max(tries) - min(tries) <= 1
+
+
+def _asked_fail_from(monkeypatch: pytest.MonkeyPatch, nth: int) -> Callable[[], int]:
+    """The `nth` request of the first page's body is refused; how many it was asked."""
+    real = Reader.page
+    asked: list[str] = []
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        if block_id == page_id(1):
+            asked.append(block_id)
+            if len(asked) >= nth:
+                self.gets += 1
+                raise Failed("object_not_found", "HTTP 404", 404)
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    return lambda: len(asked)
+
+
+def _put_off(conn, clock: FakeClock, *pages: int, reason: str = "edited") -> None:
+    """The pages queued with a failure behind them, due since: the last of them longest."""
+    with db.transaction(conn):
+        for ago, n in enumerate(pages, 1):
+            conn.execute(
+                "INSERT OR REPLACE INTO body_queue(page_id, reason, queued_at, not_before, "
+                "attempts, last_error) VALUES (?, ?, ?, ?, 3, 'HTTP 503')",
+                (page_id(n), reason, db.stamp(clock.now),
+                 db.stamp(clock.now - timedelta(minutes=ago))))
+
+
+def _failing_slowly(conn, fake, clock: FakeClock, monkeypatch: pytest.MonkeyPatch, count: int,
+                    *bad: int) -> bodies.Worker:
+    """A worker with pages 1 to `count` queued: a read of `bad` fails after 30 s."""
+    synced(conn, fake, clock, *range(1, count + 1))
+    for n in range(1, count + 1):
+        put_body(fake, page_id(n), [block("paragraph", f"text {n}")])
+    worker = worker_for(conn, fake, clock)
+    real = Reader.page
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        if block_id in {page_id(n) for n in bad}:
+            self.gets += 1
+            clock.advance(30)
+            raise Failed("failed", "HTTP 503", reached=True)
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    return worker
+
+
+@pytest.mark.parametrize("reason", ["edited", "refresh"])
+def test_no_failed_body_is_tried_for_three_times_as_long_as_the_last_one_took(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """The bodies not failed yet are read meanwhile, one written through the daemon too."""
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 4, 1)
+    _put_off(conn, clock, 2, 1, reason=reason)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(60, threading.Event())
+    assert [page for page, _ in noted] == [page_id(n) for n in (1, 3, 4)]
+    after(worker, clock, 89)
+    assert len(noted) == 3
+    after(worker, clock, 1)
+
+    assert [page for page, _ in noted[3:]] == [page_id(2)]
+
+
+def test_a_failure_taken_for_notion_being_down_holds_the_tries_again_too(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 3, 1, 2)
+    noted = _reads_noted(monkeypatch, clock)
+    worker.drain(60, threading.Event())  # both fail, the second at its end
+    worker.drain(15, threading.Event())
+    assert [page for page, _ in noted] == [page_id(n) for n in (1, 2, 3)]
+
+    after(worker, clock, 89)
+    assert len(noted) == 3  # the first is due since 59 s
+    after(worker, clock, 1)
+
+    assert [page for page, _ in noted[3:]] == [page_id(1)]
+
+
+def test_a_body_that_failed_in_a_round_is_not_tried_again_in_its_turn_there(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The third page, taken with the others at the start, is written through the daemon
+    and fails before its turn; that comes after its own wait and before the end of the
+    rest."""
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 3, 3)
+    failing = Reader.page
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        if block_id == page_id(1):
+            with db.transaction(conn):
+                body_queue.refresh(conn, page_id(3), db.stamp(clock.now + timedelta(seconds=1)))
+        if block_id == page_id(2):
+            clock.advance(61)
+        return failing(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(300, threading.Event())
+
+    assert [page for page, _ in noted] == [page_id(n) for n in (1, 3, 2)]
+
+
+def test_failed_bodies_that_are_read_again_wait_for_no_other(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an outage the queue is read at once, the longest due first, before the bodies
+    never tried."""
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 5)
+    _put_off(conn, clock, 1, 3, 2)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(60, threading.Event())
+
+    assert [page for page, _ in noted] == [page_id(n) for n in (2, 3, 1, 4, 5)]
+    assert queued(conn) == {}
+
+
+# The most the tries again rest after one request the client sent three times: a sleep of
+# the host counts for no more than the longest it takes.
+LONGEST_REST = timedelta(seconds=3 * 3 * (REQUEST_S + 1))
+
+
+def test_a_host_asleep_in_a_read_that_fails_holds_the_tries_again_no_longer_than_a_slow_one(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    runner = runner_for(conn, fake, clock, settings_for())
+    _put_off(conn, clock, 2, 1)
+    _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), 1)
+    slow = runner._client._opener.open
+    slept: list[int] = []
+
+    def asleep(request, *args, **kwargs):
+        if f"/blocks/{page_id(1)}/" in request.full_url and not slept:
+            slept.append(1)
+            clock.advance(8 * 3600)
+        return slow(request, *args, **kwargs)
+
+    monkeypatch.setattr(runner._client._opener, "open", asleep)
+    run_rounds(runner, clock, 1)
+    assert slept and stored(conn, 2) is None
+    woke = clock.now
+
+    while stored(conn, 2) is None and clock.now - woke < timedelta(hours=2):
+        run_rounds(runner, clock, 1)
+
+    assert clock.now - woke <= LONGEST_REST + timedelta(seconds=30)
+
+
+def test_the_hours_a_cut_read_waited_for_the_network_hold_no_try_again(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first page is cut by a network that is gone, and is not served once it is back."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    runner = runner_for(conn, fake, clock, settings_for())
+    _put_off(conn, clock, 2, 1)
+    real = runner._client._opener.open
+    _page_fails(monkeypatch, runner, clock,
+                urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")), 1)
+    run_rounds(runner, clock, 6 * 120)  # some 6 hours
+    assert stored(conn, 2) is None and queued(conn)[page_id(1)]["attempts"] == 3
+    monkeypatch.setattr(runner._client._opener, "open", real)
+    _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), 1)
+    back = clock.now
+
+    while stored(conn, 2) is None and clock.now - back < timedelta(hours=2):
+        run_rounds(runner, clock, 1)
+
+    # 30 s of its own, three times as long after it, and a round.
+    assert clock.now - back <= timedelta(seconds=30 + 90 + 30)
+
+
+def test_a_long_read_that_fails_holds_the_tries_again_for_the_requests_it_took(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quick requests, but at `rpm` they are the time of the bodies: 4 a minute here."""
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1, 2)
+    put_body(fake, page_id(1), [block("paragraph", f"line {n}") for n in range(401)])
+    put_body(fake, page_id(2), [block("paragraph", "text 2")])
+    worker = worker_for(conn, fake, clock, settings_for(rpm=4))
+    _put_off(conn, clock, 2, 1)
+    asked = _asked_fail_from(monkeypatch, 5)
+
+    while asked() < 5:
+        after(worker, clock, 15)
+    failed = clock.now
+    while stored(conn, 2) is None:
+        after(worker, clock, 15)
+
+    # Five requests are 75 s of the bodies at that rpm.
+    assert timedelta(seconds=3 * 75) <= clock.now - failed <= timedelta(seconds=3 * 75 + 30)
+
+
+def test_a_short_failure_ends_no_longer_wait_of_the_tries_again(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 3, 1)
+    fake.fail(rf"/v1/blocks/{page_id(3)}/children", 404, times=1000)
+    _put_off(conn, clock, 2, 1)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(60, threading.Event())  # the first fails in 30 s, the third at once
+    after(worker, clock, 60)
+
+    assert [page for page, _ in noted] == [page_id(1), page_id(3)]
+
+
+def test_a_clock_set_back_ends_the_wait_of_the_tries_again(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 2, 1)
+    _put_off(conn, clock, 2, 1)
+    with db.transaction(conn):
+        conn.execute("UPDATE body_queue SET not_before = ? WHERE page_id = ?",
+                     (db.stamp(clock.now - timedelta(days=2)), page_id(2)))
+        conn.execute("UPDATE body_queue SET not_before = ? WHERE page_id = ?",
+                     (db.stamp(clock.now - timedelta(days=3)), page_id(1)))
+    worker.drain(30, threading.Event())
+    assert stored(conn, 2) is None
+
+    clock.now -= timedelta(days=1)
+    aged(worker)
+    worker.drain(30, threading.Event())
+
+    assert stored(conn, 2)["markdown"] == "text 2\n"
 
 
 @pytest.mark.parametrize(("how", "cap"), [
@@ -3006,6 +3301,7 @@ def test_a_round_puts_the_whole_queue_in_order_once_not_for_each_body(conn, fake
     plans = {conn.execute(f"EXPLAIN QUERY PLAN {sql}").fetchone()[3]
              for sql in looks if sql not in whole}
     assert plans == {"SCAN q USING INDEX body_queue_refresh",  # of `refresh` rows alone
+                     "SCAN q USING INDEX body_queue_failed",  # of failed ones, in order
                      "SEARCH q USING INDEX sqlite_autoindex_body_queue_1 (page_id=?)"}
 
 
