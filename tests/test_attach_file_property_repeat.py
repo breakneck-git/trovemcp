@@ -55,7 +55,7 @@ def _by_its_name(answer: dict[str, Any], write_id: int, *, created: bool = False
     said = answer.get("warning", "")
     return ((answer["ok"], answer["created"]) == (True, created)
             and f"the file of write {write_id} is known by its name alone" in said
-            and "it was not there before that write" in said
+            and "it was not there under that name before that write" in said
             and "a person may have put it there" in said
             and f"the revert of write {write_id} does not take it out" in said)
 

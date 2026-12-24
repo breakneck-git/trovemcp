@@ -459,7 +459,8 @@ class PageReverts:
         if done == "attach_file":
             then = ("attach_file the same file again: it is looked for on the page first, and "
                     "put there only where Notion says it is not; then revert the write that "
-                    "call answers with")
+                    "call answers with; where its 'warning' says that the file is known by its "
+                    "name alone, take it out by hand instead")
         elif done == TAKE_OFF:
             then = revert_again(row["reverts"])
         else:

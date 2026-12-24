@@ -85,9 +85,9 @@ class There(NamedTuple):
             return {}
         write_id = self.row["id"]
         return {"warning": (
-            f"the file of write {write_id} is known by its name alone: it was not there before "
-            f"that write, but a person may have put it there; the revert of write {write_id} "
-            "does not take it out")}
+            f"the file of write {write_id} is known by its name alone: it was not there under "
+            "that name before that write, but a person may have put it there; the revert of "
+            f"write {write_id} does not take it out")}
 
 
 class Waiting(NamedTuple):

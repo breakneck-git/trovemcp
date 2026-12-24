@@ -32,6 +32,7 @@ from test_attach_file_property import (  # noqa: F401 - a fixture
 from test_attach_file_property_repeat import (
     BESIDE,
     OTHER,
+    _by_its_name,
     _lands_late,
     _lost,
     _new_format,
@@ -512,6 +513,7 @@ def test_the_file_of_a_write_that_lost_its_answer_goes_where_its_repeat_put_it_t
         _lands_late(daemon, fake)
     error = _refused(daemon, _undo(daemon, row["id"]), "invalid_value")
     assert "attach_file the same file again" in error
+    assert "known by its name alone, take it out by hand instead" in error
     made, _ = _put(daemon, sender)
 
     answer = _undo(daemon, made["write_id"])
@@ -565,6 +567,29 @@ def test_a_file_a_person_put_in_place_of_ours_as_the_look_for_it_waited_stays(
     assert "by its name alone" in _refused(daemon, _undo(daemon, made["write_id"]),
                                            "version_conflict")
     assert _files(fake) == [_by_hand("q3.pdf", 6)]
+
+
+def test_a_file_a_person_gave_the_name_of_ours_as_the_look_for_it_waited_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """It was in the property before the write, under another name: the answer does not say
+    that it was not there."""
+    _files(fake).append(_by_hand())
+    theirs = _hash(_files(fake)[0])
+
+    def person() -> None:
+        _files(fake).pop()
+        _files(fake)[0]["name"] = "q3.pdf"
+
+    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=True)
+    fake.fail("/file_uploads/[^/]+$", 429, times=1, method="GET", retry_after="0", then=person)
+
+    made, _ = _put(daemon, sender)
+
+    assert _by_its_name(made, made["write_id"], created=True), made
+    assert "by its name alone" in _refused(daemon, _undo(daemon, made["write_id"]),
+                                           "version_conflict")
+    assert [(_hash(one), one["name"]) for one in _files(fake)] == [(theirs, "q3.pdf")]
 
 
 # -- the file there again ------------------------------------------------------------------------------
