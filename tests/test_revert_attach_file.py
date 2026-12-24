@@ -452,6 +452,33 @@ def test_a_bug_of_ours_once_the_file_is_off_is_settled_by_the_next(
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
 
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_bug_of_ours_as_the_revert_before_is_settled_says_what_may_have_landed(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    landed: bool
+) -> None:
+    """The lost request of the revert before may still land until that one is ended; once it
+    is known to have made nothing, this call has written nothing either."""
+    def broken(*_args: Any, **_named: Any) -> None:
+        raise RuntimeError("a bug")
+
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed)
+    with monkeypatch.context() as patch:
+        patch.setattr(attach_revert, "then_queued" if landed else "_as_it_was", broken)
+        answer = _undo(daemon, made["write_id"])
+
+    assert daemon.sent() == [] and daemon.writes()[1]["id"] == lost
+    if landed:
+        may_have_landed(answer)
+        assert answer["write_id"] == lost and daemon.writes()[1]["state"] == "unknown"
+    else:
+        assert answer["code"] == "internal_error", answer
+        assert "nothing was written" in answer["error"]
+        assert daemon.writes()[1]["reason"] == "not_landed"
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
 # -- once and again --------------------------------------------------------------------------
 
 
