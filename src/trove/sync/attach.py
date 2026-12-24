@@ -32,6 +32,7 @@ from typing import Any, NamedTuple
 
 from trove import write_protocol
 from trove.notion import (
+    UPLOAD_S,
     NotionClient,
     NotionHTTPError,
     NotionUnavailable,
@@ -56,7 +57,7 @@ from trove.sync.write_journal import (
 )
 from trove.sync.write_place import Places
 from trove.sync.write_socket import Receive
-from trove.upload_files import block_of
+from trove.upload_files import NAME_MAX_BYTES, block_of
 from trove.version import canonical_json
 from trove.write_base import Refused
 from trove.write_protocol import UPLOAD_MAX
@@ -81,6 +82,10 @@ class Described(NamedTuple):
         name, size, sha256 = (request.get(key) for key in ("name", "size", "sha256"))
         if not isinstance(name, str) or not name or "/" in name:
             raise Refused("invalid_value", "name must be the name of a file, without its folder")
+        if (length := len(name.encode(errors="surrogatepass"))) > NAME_MAX_BYTES:
+            # Not said again, as `block_of` says it: here it is of any length.
+            raise Refused("invalid_value", f"name is {length} bytes; Notion takes at most "
+                                           f"{NAME_MAX_BYTES} bytes")
         if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= UPLOAD_MAX:
             raise Refused("invalid_value", f"size must be the bytes of the file, 1 to {UPLOAD_MAX}")
         if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
@@ -129,7 +134,7 @@ class Attachments:
         data = file.taken(receive)
         journal.open_unsent(**kept)
         in_time = partial(_in_time, arrived)
-        upload_id = self._uploaded(file, data, in_time)
+        upload_id = self._uploaded(file, data, partial(in_time, UPLOAD_S))
         with ExitStack() as until_done:
             with _not_put():
                 until_done.enter_context(self._body_turn(arrived, wait_s))
@@ -217,13 +222,14 @@ def _created(answer: Mapping[str, Any]) -> tuple[str, str]:
     return upload_id, content_type
 
 
-def _in_time(arrived: float) -> None:
-    """Refused `busy` where the request that puts the file on the page would end past the
-    caller's wait for its answer."""
+def _in_time(arrived: float, upload_s: float = 0.0) -> None:
+    """Refused `busy` where the request that puts the file on the page, after an upload of
+    `upload_s`, would end past the caller's wait for its answer."""
     spent = time.monotonic() - arrived
-    if write_protocol.past_answer(spent, write_protocol.call_seconds(gets=0, patches=1), 1.0):
-        raise Refused("busy", f"the upload of the file took the call {spent:.0f} s, and leaves "
-                      "no time to put it on the page: call again")
+    left = upload_s + write_protocol.call_seconds(gets=0, patches=1)
+    if write_protocol.past_answer(spent, left, 1.0):
+        raise Refused("busy", f"the call has taken {spent:.0f} s, and the rest of it would end "
+                      "past the wait for its answer: call again")
 
 
 def _said_not_put(exc: Failed) -> Failed:

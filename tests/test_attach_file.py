@@ -270,6 +270,7 @@ def test_the_daemon_takes_no_file_of_a_profile_that_names_no_folder(
     {"name": "q3\n.pdf"}, {"name": "q\ud800.pdf"},
     {"size": 0}, {"size": -1}, {"size": 20 * 2**20 + 1}, {"size": True}, {"size": "9"},
     {"sha256": None}, {"sha256": "ab"}, {"sha256": "g" * 64}, {"sha256": "A" * 64},
+    {"sha256": "a" * 65}, {"sha256": "a" * 64 + "\n"},
     {"path": "/etc/q3.pdf"},
 ])
 def test_the_daemon_holds_the_description_of_a_file_to_its_form(
@@ -281,6 +282,19 @@ def test_the_daemon_holds_the_description_of_a_file_to_its_form(
     # What was wrong is named, and no operation unknown to the daemon is.
     assert next(iter(changed)) in answer["error"]
     assert daemon.requests() == []
+
+
+@pytest.mark.parametrize("name", [
+    "q" * 900_000 + ".pdf", "." + "q" * 900_000, "q\n" * 300_000, "é" * 449 + ".pdf",
+], ids=["long", "hidden", "of many lines", "long in bytes alone"])
+def test_a_name_past_the_limit_is_refused_and_not_said_again(
+    daemon: Daemon, folder: Path, name: str
+) -> None:
+    answer = daemon.call(**_described(name=name))
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert "name" in answer["error"] and "900 bytes" in answer["error"]
+    assert len(answer["error"]) < 200 and daemon.requests() == []
 
 
 def test_a_hidden_name_is_refused_by_the_daemon_too(daemon: Daemon, folder: Path) -> None:
@@ -625,6 +639,20 @@ def test_a_wait_that_took_the_time_of_the_call_is_the_last(
     assert daemon.sent()[-1][1].endswith(path.rstrip("$"))
 
 
+@pytest.mark.parametrize("path", ["/file_uploads$", "/send$"])
+def test_an_upload_that_could_outlast_the_wait_for_the_answer_is_not_begun_again(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """There is time to put the file on the page, but not to send it for as long as it may
+    take: the caller would be gone before it is told that nothing was put there."""
+    fake.fail(path, 429, times=1, retry_after="1", then=lambda: monkeypatch.setattr(
+        write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 50))
+
+    _nothing_put(daemon, _sent(sender), "busy")
+
+    assert daemon.sent()[-1][1].endswith(path.rstrip("$"))
+
+
 UPLOAD = "00000000-0000-4000-a000-000000000001"
 
 
@@ -852,6 +880,7 @@ def test_a_daemon_gone_once_it_has_the_file_may_have_put_it_there(
 
     assert said.startswith("outcome_unknown: ") and "see `writes`" in said
     assert "idempotency_key" not in said  # the tool takes none
+    assert "look at the end of the page" in said and "a second time" in said
     assert data == PDF
 
 
