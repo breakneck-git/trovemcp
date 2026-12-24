@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again take a quarter of the time at most. Where many pages are not served, each is tried
   less often than every 30 minutes: 70 of them about every three hours. A page edited since
   is read without that wait.
+- `update_block`, and its `revert`, no longer read the body after the write: `body_version`
+  is reckoned from the body read before and the block as Notion answers it. An edit takes
+  about half the requests, and works on a body of up to about 125 requests to read, where
+  it was `body_too_large` from 63 on. An edit made in Notion during the call elsewhere in the
+  body is no longer said in the answer: the next write by that `body_version`, or the
+  `revert`, is refused `version_conflict`, and the edit stays. One seen in the block itself
+  is said as before (`body_version` null and a `warning`).
+- An `update_block` that Notion asks to wait with is not sent again where it would end after
+  the answer is no longer waited for: it is refused `busy`, nothing written.
+- The `warning` of a write of a body that is not as the write left it no longer says that the
+  body was read after it.
 
 ### Fixed
 

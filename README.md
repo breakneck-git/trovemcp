@@ -1143,7 +1143,7 @@ tools; the rest appear only when you allow them.
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
 | `append_body`, `replace_body` | adds to or replaces a page's body from markdown | profile: `write` |
-| `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown; a block inside a copy of a synced block belongs to the original's page and is refused, by `delete_blocks` too | profile: `write` |
+| `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown, and reads the body before the write only; a block inside a copy of a synced block belongs to the original's page and is refused, by `delete_blocks` too | profile: `write` |
 | `delete_blocks` | sends blocks of a page's body, named as `update_block` names one, to Notion's trash with their children | profile: `write`, and `delete` where a block is or holds a page, `admin` where a block is or holds a database |
 | `apply_template`, `apply_template_destructive` | adds a template's content to a page of a collection; the second erases the body first | profile: `write` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
@@ -1388,7 +1388,7 @@ restart, and the server tells the client its tools changed.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with |
 | `body_too_large` | the body takes more blocks, requests or time than one call has |
-| `busy` | the call's time went on waiting for another write, or on what is read before the write; nothing was written: call again |
+| `busy` | the call's time went on waiting for another write, or on what is read before the write, or an `update_block` had to wait too long to be sent again; nothing was written: call again |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -1775,7 +1775,7 @@ where the body was edited after that (`version_conflict`), the refusal says whic
 names the same way by hand, what was left trashed with the blocks that stood before. A body one call does not read comes back only from the page history
 in Notion.
 
-After an `append_body`, a `replace_body`, an `update_block`, or a `delete_blocks` that
+After an `append_body`, a `replace_body`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
 Notion keeps the text in another form — the write has landed, but its answer has
 `body_version` null and a `warning` (null and no `warning` where that body could
@@ -1793,6 +1793,16 @@ the write. Nor is the same text cut into other pieces, nor an edit of what
 `body_version` does not hold: spaces and tabs at the ends of a line of a list item, a
 quote, or a paragraph or a heading with no children (with children they are seen, and
 in a toggle heading with or without them).
+
+After an `update_block` the body is not read again: its `body_version` is reckoned from the
+body read before the write and the block as Notion answered it. Where that block is not
+as the write left it, the answer has `body_version` null and the same `warning`, and the
+`revert` is refused `version_conflict`. An edit made meanwhile elsewhere in the body, a page
+in it renamed too, is not in that answer: the next write by the `body_version` given, or
+the `revert`, is refused `version_conflict`, and the edit stays. So one `update_block`
+takes one read of the body, and works on a body of up to about 125 requests to read.
+After a 429 the body is read anew before the edit is sent again; where that would end after
+the answer is no longer waited for, it is not sent, and the call is refused `busy`.
 
 After an `update_schema` or an `update_schema_destructive` the schema is read once more.
 Where it is not, in every property, the one Notion answered the change with — someone
