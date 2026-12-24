@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -110,9 +111,10 @@ def types(schema: Mapping[str, Any]) -> list[str]:
     """The kinds of value a JSON schema takes, each in words of its own. What else the
     schema demands (an `enum`, a `maximum`) stays in them as it stands. A model of its own
     is refused: its fields are not here but in `$defs`, and a change of them would pass."""
-    if "$ref" in schema:
+    # Wherever it stands: under `anyOf`, `oneOf`, `prefixItems`, `properties`.
+    if model := re.search(r'"\$ref": "([^"]*)"', json.dumps(schema)):
         raise NotImplementedError(
-            f"an argument is a model of its own, {schema['$ref']}: the snapshot would not hold "
+            f"an argument is a model of its own, {model[1]}: the snapshot would not hold "
             "its fields; have `types` read them from $defs first")
     said = {key: value for key, value in schema.items()
             if key not in ("title", "description", "examples", "default")}
@@ -250,7 +252,7 @@ def _starts(entry: str, config: Path) -> str:
         return "the MCP server"
     if process.returncode == 2 and settings.Host.token_env in said:
         return "the sync"
-    return f"neither the server nor the sync: {said}"
+    raise RuntimeError(f"{entry} is neither the server nor the sync: {said}")
 
 
 def _tools(folder: Path) -> dict[str, Any]:

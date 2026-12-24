@@ -150,10 +150,20 @@ def test_a_type_is_told_without_the_words_for_people(
     assert types(schema) == said
 
 
-def test_an_argument_that_is_a_model_of_its_own_is_not_passed_by() -> None:
-    model = {"anyOf": [{"$ref": "#/$defs/Place"}, {"type": "null"}]}
+MODEL = {"$ref": "#/$defs/Place"}
+
+
+@pytest.mark.parametrize("schema", [
+    MODEL,
+    {"type": "array", "items": {"anyOf": [MODEL, {"type": "null"}]}},
+    {"oneOf": [MODEL, {"type": "null"}], "discriminator": {"propertyName": "kind"}},
+    {"allOf": [MODEL]},
+    {"type": "array", "prefixItems": [{"type": "string"}, MODEL]},
+    {"type": "object", "properties": {"place": MODEL}},
+])
+def test_an_argument_that_is_a_model_of_its_own_is_not_passed_by(schema: dict[str, Any]) -> None:
     with pytest.raises(NotImplementedError, match=r"#/\$defs/Place.*would not hold its fields"):
-        types({"type": "array", "items": model})
+        types(schema)
 
 
 # -- the config as it is read -----------------------------------------------------------
