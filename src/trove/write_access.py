@@ -462,8 +462,9 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
 
 # What a repeat of a write whose answer is lost may do, by operation.
 _RETRY = {"create_page": SECOND_PAGE,
-          "attach_file": "look at the end of the page first, for a retry may put the file "
-                         "there a second time"}
+          "attach_file": "call again with the same file: it is looked for on the page first, "
+                         "and put there a second time only if the first call puts it there "
+                         "after that look"}
 
 
 def _lost(reading: bool, what: str, op: str) -> Refused:

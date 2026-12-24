@@ -1,0 +1,843 @@
+"""The same file sent to the same page again: one block, whatever became of the calls
+before, their lost answers and a daemon stopped in the middle.
+
+The calls go as in `test_attach_file`: by the tool of a real server, or by the socket of
+the daemon where a test is of the bytes asked for. The fake Notion answers as the live one
+was seen to: an upload expires until it is attached and never after (probe T1), a second
+attachment of one upload is a second block (T5), and a block names its file only where it is
+of type `file` (T4). Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from daemon import DS_OTHER, P1, P2, Daemon
+from fake_notion import PERSON_ID, FakeNotion
+from test_attach_file import (  # noqa: F401 - fixtures
+    ALL_SENT,
+    PDF,
+    _attach,
+    _described,
+    _sent,
+    _uploads,
+    folder,
+    sender,
+)
+from test_body import block
+from test_read_body import _put
+from test_server_write import _payload, _refusal
+from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixture
+
+from trove import write_protocol
+from trove.sync.write_journal import trim_past_keep
+
+PUT = ("PATCH", "children")
+LOST: dict[str, Any] = {"status": 503, "times": 1, "method": "PATCH"}
+
+
+def _again(daemon: Daemon, sender: Any, **changed: Any) -> tuple[dict[str, Any], bool]:  # noqa: F811
+    """The call made again from here, its answer, and whether it asked for the bytes. The
+    requests of the calls before are counted no more."""
+    daemon.mark = len(daemon.fake.requests)
+    one = sender(**changed)
+    answer = one.heard()
+    if answer != write_protocol.GO:
+        return answer, False
+    one.send(PDF)
+    return one.heard(), True
+
+
+def _gets(daemon: Daemon) -> list[str]:
+    """What the calls since the mark read of Notion, in order, ids left out."""
+    kinds = {"pages": "page", "users": "me", "file_uploads": "upload"}
+    read = []
+    for method, path in daemon.since_mark():
+        if method == "GET":
+            parts = path.partition("?")[0].split("/")
+            read.append("children" if parts[-1] == "children" else kinds.get(parts[2], "block"))
+    return read
+
+
+def _kept(row: dict[str, Any]) -> dict[str, Any]:
+    return json.loads(row["after_json"])
+
+
+def _lost(daemon: Daemon, fake: FakeNotion, sender: Any, *, landed: bool = True,  # noqa: F811
+          **changed: Any) -> dict[str, Any]:
+    """The row of a call that lost the answer to putting the file on the page, `landed` or
+    not, and that Notion told nothing more after: nobody knows whether it is there."""
+    fake.fail("/children$", applied=landed, **LOST)
+    fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
+    answer, _ = _again(daemon, sender, **changed)
+    fake.clear_failures()
+    assert answer["code"] == "outcome_unknown", answer
+    row = daemon.writes()[-1]
+    assert row["state"] == "unknown" and answer["write_id"] == row["id"]
+    return row
+
+
+def _others(daemon: Daemon, name: str = "q3.pdf", kind: str = "pdf", page: str = P1) -> str:
+    """The id of a block with a file put on the page by the token's bot, and by no write of
+    the journal: another program with the same token."""
+    client = daemon.client
+    made = client.create_file_upload(name)
+    client.send_file_upload(made["id"], name, made["content_type"], PDF)
+    shown = {"type": "file_upload", "file_upload": {"id": made["id"]}}
+    return client.append_block_children(
+        page, {"children": [{"type": kind, kind: shown}]})["results"][0]["id"]
+
+
+def _block(fake: FakeNotion, block_id: str) -> dict[str, Any]:
+    return next(b for blocks in fake._children.values() for b in blocks if b["id"] == block_id)
+
+
+def _moved(fake: FakeNotion, block_id: str, parent: str) -> None:
+    """A person drags the block under another parent."""
+    found = _block(fake, block_id)
+    for blocks in fake._children.values():
+        if found in blocks:
+            blocks.remove(found)
+    fake._children.setdefault(parent, []).append(found)
+
+
+# -- the same file, the same page --------------------------------------------------
+
+
+def test_the_same_file_sent_again_is_one_block(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    first = _payload(_attach(daemon, folder / "q3.pdf"))
+    daemon.mark = len(fake.requests)
+    second = _payload(_attach(daemon, folder / "q3.pdf"))
+
+    assert first["created"] is True
+    assert second == {**first, "created": False}
+    assert fake.block_ids(P1) == [first["block_id"]]
+    assert daemon.sent() == [] and len(daemon.writes()) == 1
+    # The page, as before any write, and the block.
+    assert _gets(daemon) == ["page", "block"]
+
+
+def test_the_bytes_of_a_file_already_there_are_not_asked_for(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    first = _sent(sender)
+
+    assert _again(daemon, sender) == ({**first, "created": False}, False)
+
+
+def test_the_plan_does_not_stop_a_file_already_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    first = _sent(sender)
+    daemon.service._attachments._plan_max = None
+    fake.upload_limit = 1
+
+    assert _again(daemon, sender) == ({**first, "created": False}, False)
+
+
+def test_the_same_bytes_under_another_name_are_another_file(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    (folder / "copy.pdf").write_bytes(PDF)
+
+    first = _payload(_attach(daemon, folder / "q3.pdf"))
+    second = _payload(_attach(daemon, folder / "copy.pdf"))
+
+    assert second["created"] is True
+    assert fake.block_ids(P1) == [first["block_id"], second["block_id"]]
+
+
+def test_other_bytes_under_the_same_name_are_another_file(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    first = _payload(_attach(daemon, folder / "q3.pdf"))
+    (folder / "q3.pdf").write_bytes(PDF + b"corrected\n")
+    second = _payload(_attach(daemon, folder / "q3.pdf"))
+
+    assert second["created"] is True
+    assert fake.block_ids(P1) == [first["block_id"], second["block_id"]]
+
+
+def test_the_same_file_on_another_page_has_a_block_of_its_own(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    first = _payload(_attach(daemon, folder / "q3.pdf"))
+    other = _payload(_attach(daemon, folder / "q3.pdf", P2))
+
+    assert other["created"] is True
+    assert (fake.block_ids(P1), fake.block_ids(P2)) == ([first["block_id"]], [other["block_id"]])
+
+
+def test_two_calls_at_once_put_one_block(
+    daemon: Daemon, fake: FakeNotion, sender: Any, held: Any  # noqa: F811
+) -> None:
+    release = held("/send$")
+    first = sender()
+    assert first.heard() == write_protocol.GO
+    first.send(PDF)
+    _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+    second = sender()
+    release.set()
+    made, again = first.heard(), second.heard()
+
+    assert made["created"] is True and again == {**made, "created": False}
+    assert fake.block_ids(P1) == [made["block_id"]]
+
+
+def test_the_row_holds_the_hash_of_the_request_and_not_that_of_the_file(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    _sent(sender)
+    _again(daemon, sender, page_id=P2)
+
+    one, other = daemon.writes()
+    assert len(one["request_hash"]) == 64 and one["request_hash"] != other["request_hash"]
+    assert _described()["sha256"] not in json.dumps(one)
+
+
+# -- the block since -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("since", ["in the trash", "on another page", "of another type",
+                                   "not to be read"])
+def test_a_file_no_longer_there_is_put_there_anew(
+    daemon: Daemon, fake: FakeNotion, folder: Path, since: str  # noqa: F811
+) -> None:
+    first = _payload(_attach(daemon, folder / "q3.pdf"))
+    gone = first["block_id"]
+    if since == "in the trash":
+        fake._trash_block(gone)
+    elif since == "on another page":
+        _moved(fake, gone, P2)
+    elif since == "of another type":
+        shown = _block(fake, gone)
+        shown["type"], shown["file"] = "file", shown.pop("pdf")
+    else:
+        fake.fail(f"/blocks/{gone}$", 404, times=1, code="object_not_found")
+
+    second = _payload(_attach(daemon, folder / "q3.pdf"))
+
+    assert second["created"] is True and second["write_id"] != first["write_id"]
+    assert fake.block_ids(P1)[-1] == second["block_id"] != gone
+    # And it is the new one that a third call finds.
+    assert _payload(_attach(daemon, folder / "q3.pdf")) == {**second, "created": False}
+
+
+def test_a_file_moved_inside_the_page_is_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    toggle = block("toggle", "attachments")
+    _put(fake, P1, [toggle])
+    first = _sent(sender)
+    _moved(fake, first["block_id"], toggle["id"])
+
+    assert _again(daemon, sender) == ({**first, "created": False}, False)
+    assert _gets(daemon) == ["page", "block", "block"]
+
+
+def test_a_block_that_cannot_be_read_now_stops_the_call(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    first = _sent(sender)
+    fake.fail(f"/blocks/{first['block_id']}$", 503, times=99)
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], asked) == ("notion_error", False), answer
+    assert f"write {first['write_id']}" in answer["error"]
+    assert "nothing was written" in answer["error"]
+    fake.clear_failures()
+    # The call that failed hides the one that put the file there from no later one.
+    assert _again(daemon, sender) == ({**first, "created": False}, False)
+
+
+def test_a_write_past_the_keep_of_the_journal_is_known_by_its_block(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    first = _sent(sender)
+    assert trim_past_keep(daemon.conn, "2100-01-01T00:00:00.000Z",
+                          "2100-01-01T00:00:00.000Z") == 1
+
+    assert _again(daemon, sender) == ({**first, "created": False}, False)
+
+
+# -- where a call broke off ------------------------------------------------------------
+
+
+def _leaves(daemon: Daemon, sender: Any) -> None:  # noqa: F811
+    one = sender()
+    assert one.heard() == write_protocol.GO
+    one.send(PDF[:9])
+    one.leave()
+    _until(daemon.writes, "the row of the call cut off")
+
+
+def _body_busy(daemon: Daemon, sender: Any) -> dict[str, Any]:  # noqa: F811
+    daemon.service._write_wait_s = 0.05
+    assert daemon.client.body_turn.acquire(0, holder="append_body")
+    try:
+        return _again(daemon, sender)[0]
+    finally:
+        daemon.client.body_turn.release()
+
+
+@pytest.mark.parametrize(("path", "applied", "code"), [
+    ("/file_uploads$", True, "notion_error"), ("/file_uploads$", False, "notion_error"),
+    ("/send$", False, "notion_error"), ("/send$", True, None), ("/children$", True, None),
+], ids=["create", "create not made", "send not made", "send", "put"])
+def test_a_lost_answer_and_a_repeat_leave_one_block(
+    daemon: Daemon, fake: FakeNotion, folder: Path,  # noqa: F811
+    path: str, applied: bool, code: str | None
+) -> None:
+    """`code` None: the call itself found that its request had been carried out."""
+    fake.fail(path, 503, times=1, applied=applied, method="PATCH" if "child" in path else "POST")
+
+    first = _attach(daemon, folder / "q3.pdf")
+    second = _payload(_attach(daemon, folder / "q3.pdf"))
+
+    if code is None:
+        assert _payload(first)["created"] is True
+        assert second == {**_payload(first), "created": False}
+    else:
+        said = _refusal(first)
+        assert said.startswith(f"{code}: ") and "nothing was put on the page" in said
+        assert second["created"] is True
+    assert fake.block_ids(P1) == [second["block_id"]]
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+def test_a_call_cut_off_before_its_bytes_came_and_a_repeat_leave_one_block(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _leaves(daemon, sender)
+
+    answer, asked = _again(daemon, sender)
+
+    assert answer["created"] is True and asked
+    assert fake.block_ids(P1) == [answer["block_id"]]
+
+
+def test_a_file_uploaded_and_not_put_is_uploaded_anew(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    assert _body_busy(daemon, sender)["code"] == "busy"
+
+    answer, asked = _again(daemon, sender)
+
+    assert answer["created"] is True and asked and _uploads(daemon) == ALL_SENT
+    assert fake.block_ids(P1) == [answer["block_id"]]
+
+
+def test_bytes_that_did_not_come_whole_are_not_put_on_the_page(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    fake.fail("/send$", 503, times=1, applied=False)
+
+    answer = _sent(sender)
+
+    assert "the upload of the file was lost" in answer["error"]
+    assert _uploads(daemon) == ALL_SENT[:2] and _gets(daemon)[-1] == "upload"
+
+
+def test_a_put_that_landed_is_found_by_the_repeat(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender)
+
+    answer, asked = _again(daemon, sender)
+
+    [block_id] = fake.block_ids(P1)
+    assert (answer, asked) == ({"ok": True, "write_id": row["id"], "created": False,
+                                "block_id": block_id}, False)
+    assert _gets(daemon) == ["page", "upload", "me", "children"] and daemon.sent() == []
+    [done] = daemon.writes()
+    assert (done["state"], done["reason"]) == ("done", None)
+    assert _kept(done) == {**_kept(row), "block_id": block_id}
+    assert _again(daemon, sender) == (answer, False)
+    assert _gets(daemon) == ["page", "block"]
+
+
+def test_a_put_that_did_not_land_is_made_again_with_the_same_upload(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender, landed=False)
+    assert fake.block_ids(P1) == []
+
+    answer, asked = _again(daemon, sender)
+
+    [block_id] = fake.block_ids(P1)
+    assert (answer, asked) == ({"ok": True, "write_id": row["id"], "created": True,
+                                "block_id": block_id}, False)
+    assert _uploads(daemon) == [PUT]
+    # The place of the page is looked at again right before the file is put there.
+    assert _gets(daemon) == ["page", "upload", "page"]
+    [done] = daemon.writes()
+    assert done["state"] == "done" and _kept(done)["upload_id"] == _kept(row)["upload_id"]
+    assert _again(daemon, sender) == ({**answer, "created": False}, False)
+
+
+def test_a_put_made_again_is_a_request_of_its_own_time(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Its answer lost too, the row says when that one was: what another call holds a block
+    to, that this request may have made."""
+    row = _lost(daemon, fake, sender, landed=False)
+    long_ago = "2020-01-01T00:00:00.000Z"
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET created_at = ?, finished_at = ?",
+                            (long_ago, long_ago))
+    seen: list[dict[str, Any]] = []
+    fake.slow("PATCH", lambda: seen.extend(daemon.writes()))
+    fake.fail("/children$", applied=False, **LOST)
+
+    answer, _ = _again(daemon, sender)
+
+    [on_its_way], [after] = seen, daemon.writes()
+    assert (answer["code"], after["id"], after["state"]) == ("outcome_unknown", row["id"],
+                                                            "unknown")
+    assert (on_its_way["state"], on_its_way["reason"]) == ("pending", None)
+    assert after["finished_at"] > row["finished_at"]
+
+
+def test_the_plan_does_not_stop_a_file_uploaded_already(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _lost(daemon, fake, sender, landed=False)
+    daemon.service._attachments._plan_max, fake.upload_limit = None, 1
+
+    answer, _ = _again(daemon, sender)
+
+    assert answer["created"] is True and _uploads(daemon) == [PUT]
+
+
+def test_a_put_that_had_not_landed_yet_is_not_said_to_have_failed(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Notion has not put the file there when the call looks, and may still: what the
+    repeat asks about is the same upload."""
+    fake.fail("/children$", applied=False, **LOST)
+
+    answer = _sent(sender)
+
+    assert answer["code"] == "outcome_unknown" and "may have landed" in answer["error"]
+    [row] = daemon.writes()
+    daemon.client.append_block_children(P1, {"children": [{"type": "pdf", "pdf": {
+        "type": "file_upload", "file_upload": {"id": _kept(row)["upload_id"]}}}]})
+    again, asked = _again(daemon, sender)
+    assert (again["created"], again["write_id"], asked) == (False, row["id"], False)
+    assert len(fake.block_ids(P1)) == 1
+
+
+@pytest.mark.parametrize("said", [
+    {}, {"results": None}, {"results": []}, {"results": [7]}, {"results": [{"id": None}]}, [],
+])
+def test_an_answer_that_names_no_block_and_a_repeat_leave_one_block(
+    daemon: Daemon, fake: FakeNotion, sender: Any, said: Any  # noqa: F811
+) -> None:
+    fake.fail("/children$", 200, times=1, applied=True, raw=json.dumps(said).encode(),
+              method="PATCH")
+
+    first = _sent(sender)
+
+    assert first["ok"] is True and first["created"] is True, first
+    assert fake.block_ids(P1) == [first["block_id"]]
+    assert _again(daemon, sender) == ({**first, "created": False}, False)
+
+
+def test_an_upload_past_its_hour_is_begun_anew(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender, landed=False)
+    fake.date = lambda: datetime.now(UTC) + timedelta(hours=2)
+
+    answer, asked = _again(daemon, sender)
+
+    assert answer["created"] is True and asked and answer["write_id"] != row["id"]
+    assert _uploads(daemon) == ALL_SENT
+    assert fake.block_ids(P1) == [answer["block_id"]]
+    # Nothing can come of the first one any more, and its row says so.
+    before, after = daemon.writes()
+    assert (before["state"], before["reason"], after["state"]) == ("failed", "not_landed", "done")
+
+
+def test_an_upload_past_its_hour_and_not_said_to_have_expired_yet_is_begun_anew(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _lost(daemon, fake, sender, landed=False)
+    fake.fail("/file_uploads/[^/]+$", 200, times=1, method="GET", raw=json.dumps(
+        {"status": "uploaded", "expiry_time": "2020-01-01T00:00:00.000Z"}).encode())
+
+    answer, asked = _again(daemon, sender)
+
+    assert answer["created"] is True and asked and _uploads(daemon) == ALL_SENT
+
+
+SINCE = {"created_time": "2020-01-01T00:00:00.000Z"}
+
+
+@pytest.mark.parametrize("answered", [
+    {"status": "uploaded", **SINCE}, {"status": "uploaded", "expiry_time": 7, **SINCE},
+    {"status": "pending", "expiry_time": None, **SINCE}, {"expiry_time": None, **SINCE}, {},
+    {"status": "uploaded", "expiry_time": None},
+])
+def test_an_upload_not_told_of_as_it_should_be_settles_nothing(
+    daemon: Daemon, fake: FakeNotion, sender: Any, answered: dict[str, Any]  # noqa: F811
+) -> None:
+    """The last of them says it is attached, and not since when to look for it."""
+    row = _lost(daemon, fake, sender)
+    fake.fail("/file_uploads/[^/]+$", 200, times=1, method="GET",
+              raw=json.dumps(answered).encode())
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+    assert daemon.sent() == [] and len(fake.block_ids(P1)) == 1
+    assert _again(daemon, sender)[0]["created"] is False
+
+
+# -- a daemon stopped in the middle --------------------------------------------------------
+
+
+@pytest.fixture
+def stopped_at(
+    daemon: Daemon, fake: FakeNotion, short_dir: Path
+) -> Iterator[Callable[[str | None], Callable[[], Daemon]]]:
+    """`stopped_at(method)`: the daemon dies as Notion gets the last request of `method`,
+    or, with None, now: what it gives starts another over the database as it stood on the
+    disk then."""
+    started: list[Daemon] = []
+    root = short_dir / "again"
+    root.mkdir()
+
+    def at(method: str | None) -> Callable[[], Daemon]:
+        def copied() -> None:
+            (root / "t.db").unlink(missing_ok=True)
+            live, copy = sqlite3.connect(short_dir / "t.db"), sqlite3.connect(root / "t.db")
+            live.backup(copy)
+            live.close()
+            copy.close()
+
+        def start() -> Daemon:
+            fake._slow.clear()
+            started.append(Daemon(root, fake))
+            started[-1].profiles_path.write_text(daemon.profiles_path.read_text())
+            return started[-1]
+
+        if method is None:
+            copied()
+        else:
+            fake.slow(method, copied)
+        return start
+
+    yield at
+    for one in started:
+        one.close()
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_daemon_stopped_as_it_put_the_file_there_and_a_repeat_leave_one_block(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any,  # noqa: F811
+    stopped_at: Any, landed: bool
+) -> None:
+    start = stopped_at("PATCH")
+    _lost(daemon, fake, sender, landed=landed)
+    after = start()
+    [row] = after.writes()
+    assert (row["state"], row["reason"]) == ("unknown", "daemon_stopped")
+
+    answer = _payload(_attach(after, folder / "q3.pdf"))
+
+    assert (answer["created"], answer["write_id"]) == (not landed, row["id"])
+    assert fake.block_ids(P1) == [answer["block_id"]]
+    assert _uploads(after) == ([] if landed else [PUT])
+
+
+def test_a_daemon_stopped_before_it_put_the_file_there_begins_anew(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any,  # noqa: F811
+    stopped_at: Any
+) -> None:
+    start = stopped_at("POST")
+    fake.fail("/send$", 400, times=1)  # nothing more came of the call that died there
+    _sent(sender)
+    after = start()
+    [row] = after.writes()
+    assert row["state"] == "unknown" and _kept(row)["unsent"] is True
+
+    answer = _payload(_attach(after, folder / "q3.pdf"))
+
+    assert answer["created"] is True and _uploads(after) == ALL_SENT
+    assert fake.block_ids(P1) == [answer["block_id"]]
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["busy", "stopped"])
+def test_a_file_that_waited_for_the_write_of_a_body_was_put_nowhere_and_begins_anew(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any,  # noqa: F811
+    stopped_at: Any, monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    """The file is uploaded and its turn does not come, or the daemon dies in that wait."""
+    starts: list[Callable[[], Daemon]] = []
+
+    def waited(_timeout: float, **_holder: str) -> bool:
+        starts.append(stopped_at(None))
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon.client.body_turn, "acquire", waited)
+        assert _sent(sender)["code"] == "busy"
+    after = starts[0]() if stopped else daemon
+    [row] = after.writes()
+    assert row["state"] == ("unknown" if stopped else "failed") and _kept(row)["unsent"] is True
+    assert "upload_id" not in _kept(row)
+    after.mark = len(fake.requests)
+
+    answer = _payload(_attach(after, folder / "q3.pdf"))
+
+    assert answer["created"] is True and _uploads(after) == ALL_SENT
+    assert fake.block_ids(P1) == [answer["block_id"]]
+
+
+# -- a repeat that comes to nothing itself ---------------------------------------------------
+
+
+def test_a_repeat_refused_on_its_way_hides_the_write_before_it_from_no_later_one(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The last row of the file is the one refused, and nothing of it went: what decides is
+    the one before, whose file came to the page late."""
+    row = _lost(daemon, fake, sender, landed=False)
+    busy = _body_busy(daemon, sender)
+    assert busy["code"] == "busy" and busy["write_id"] != row["id"]
+    assert daemon.writes()[0] == row
+    daemon.client.append_block_children(P1, {"children": [{"type": "pdf", "pdf": {
+        "type": "file_upload", "file_upload": {"id": _kept(row)["upload_id"]}}}]})
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["created"], answer["write_id"], asked) == (False, row["id"], False)
+    assert len(fake.block_ids(P1)) == 1
+
+
+@pytest.mark.parametrize("fails", [
+    {"status": 400}, {"status": 429, "retry_after": "1"}, {"status": 503},
+])
+def test_a_put_made_again_that_fails_leaves_the_write_as_unknown_as_it_was(
+    daemon: Daemon, fake: FakeNotion, sender: Any, fails: dict[str, Any]  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender, landed=False)
+    fake.fail("/children$", times=99, method="PATCH", **fails)
+
+    answer, _ = _again(daemon, sender)
+
+    assert (answer["code"], answer["write_id"]) == ("outcome_unknown", row["id"]), answer
+    assert [r["state"] for r in daemon.writes()] == ["unknown"]
+    fake.clear_failures()
+    assert _again(daemon, sender)[0]["created"] is True
+    assert len(fake.block_ids(P1)) == 1
+
+
+def test_with_no_time_left_the_file_put_again_is_not(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """There is time to ask Notion of the upload, and none to put it on the page."""
+    row = _lost(daemon, fake, sender, landed=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 2)
+        answer, _ = _again(daemon, sender)
+
+    assert answer["code"] == "busy" and "nothing was put on the page" in answer["error"]
+    assert daemon.sent() == [] and daemon.writes()[0] == row
+    assert _again(daemon, sender)[0]["created"] is True
+
+
+def test_with_no_time_left_the_page_is_not_looked_through(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender)
+    with monkeypatch.context() as patch:
+        patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 0.5)
+        answer, _ = _again(daemon, sender)
+
+    assert (answer["code"], answer["write_id"]) == ("outcome_unknown", row["id"])
+    assert _gets(daemon) == ["page"]
+    assert _again(daemon, sender)[0]["created"] is False
+
+
+def test_a_page_moved_since_gets_no_file_again(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender, landed=False)
+    fake.fail("/file_uploads/[^/]+$", 200, times=1, method="GET",
+              raw=json.dumps({"status": "uploaded",
+                              "expiry_time": "2100-01-01T00:00:00.000Z"}).encode(),
+              then=lambda: fake.page(P1).update(
+                  parent={"type": "data_source_id", "data_source_id": DS_OTHER}))
+
+    answer, _ = _again(daemon, sender)
+
+    assert answer["ok"] is False and "nothing was put on the page" in answer["error"]
+    assert daemon.sent() == [] and daemon.writes()[0] == row
+
+
+# -- whose block it is -------------------------------------------------------------------
+
+
+def test_the_file_is_found_past_the_first_hundred_blocks(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", f"line {n}") for n in range(150)])
+    _lost(daemon, fake, sender)
+
+    answer, _ = _again(daemon, sender)
+
+    assert answer["created"] is False and answer["block_id"] == fake.block_ids(P1)[-1]
+    assert _gets(daemon) == ["page", "upload", "me", "children", "children"]
+
+
+def test_two_blocks_that_could_be_the_file_are_not_chosen_between(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender)
+    other = _others(daemon)
+    both = fake.block_ids(P1)
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+    assert all(one in answer["error"] for one in both) and other in both
+    assert "another name" in answer["error"]
+    assert fake.block_ids(P1) == both and daemon.writes()[-1]["state"] == "unknown"
+
+
+def test_a_file_block_is_told_by_its_name_too(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _others(daemon, "before.txt", "file")
+    _lost(daemon, fake, sender, name="notes.txt")
+    _others(daemon, "after.txt", "file")
+
+    answer, _ = _again(daemon, sender, name="notes.txt")
+
+    assert answer["created"] is False
+    assert _block(fake, answer["block_id"])["file"]["name"] == "notes.txt"
+
+
+def _not_ours(daemon: Daemon, fake: FakeNotion, whose: str, ours: str) -> None:
+    """The block the lost request made taken off the page, and one like it left there."""
+    fake._trash_block(ours)
+    if whose == "another write's":
+        return  # there already
+    like = _block(fake, _others(daemon))
+    if whose == "a person's":
+        like["created_by"] = {"object": "user", "id": PERSON_ID}
+    elif whose == "an older one":
+        like["created_time"] = "2026-12-01T10:00:00.000Z"
+    elif whose == "a link":
+        like["pdf"] = {"type": "external", "external": {"url": "https://example.com/q3.pdf"}}
+    else:
+        like["type"], like["image"] = "image", like.pop("pdf")
+
+
+@pytest.mark.parametrize("whose", ["a person's", "an older one", "a link", "an image",
+                                   "another write's"])
+def test_a_block_like_it_is_not_taken_for_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any, whose: str  # noqa: F811
+) -> None:
+    if whose == "another write's":
+        _again(daemon, sender, name="another.pdf")
+    row = _lost(daemon, fake, sender)
+    _not_ours(daemon, fake, whose, fake.block_ids(P1)[-1])
+    left = fake.block_ids(P1)
+    assert len(left) == 1
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+    assert "another name" in answer["error"] and fake.block_ids(P1) == left
+
+
+@pytest.mark.parametrize(("name", "settled"), [("other.pdf", False), ("other.txt", True)])
+def test_a_block_another_lost_write_may_have_made_is_not_taken(
+    daemon: Daemon, fake: FakeNotion, sender: Any, name: str, settled: bool  # noqa: F811
+) -> None:
+    """Two files sent to one page, both answers lost: of the blocks one is left, and it is
+    the other's. Where that one could not have made it, it is the file."""
+    other = _lost(daemon, fake, sender, name=name)
+    _lost(daemon, fake, sender)
+    of_other, of_ours = fake.block_ids(P1)
+    if not settled:
+        fake._trash_block(of_ours)
+
+    answer, _ = _again(daemon, sender)
+
+    if settled:
+        assert (answer["created"], answer["block_id"]) == (False, of_ours)
+    else:
+        assert answer["code"] == "outcome_unknown" and f"write {other['id']}" in answer["error"]
+        assert fake.block_ids(P1) == [of_other]
+
+
+# -- a dry run --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("before", ["nothing", "there", "removed", "landed", "not landed",
+                                    "past its hour"])
+def test_a_dry_run_says_whether_the_file_would_be_put_there(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any, before: str  # noqa: F811
+) -> None:
+    if before in ("there", "removed"):
+        made = _sent(sender)
+        if before == "removed":
+            fake._trash_block(made["block_id"])
+    elif before != "nothing":
+        _lost(daemon, fake, sender, landed=before == "landed")
+        if before == "past its hour":
+            fake.date = lambda: datetime.now(UTC) + timedelta(hours=2)
+    rows, on_page = daemon.writes(), fake.block_ids(P1)
+    daemon.mark = len(fake.requests)
+
+    answer = _payload(_attach(daemon, folder / "q3.pdf", dry_run=True))
+
+    there = before in ("there", "landed")
+    assert answer["dry_run"] is True and answer["created"] is not there
+    assert answer.get("block_id") == (on_page[0] if there else None)
+    # Nothing is written, in the row of the call before either.
+    assert daemon.writes()[:-1] == rows and daemon.writes()[-1]["state"] == "dry_run"
+    assert daemon.sent() == [] and fake.block_ids(P1) == on_page
+    assert _again(daemon, sender)[0]["created"] is not there
+
+
+def test_a_dry_run_that_cannot_tell_says_so_and_is_no_write(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender)
+    extra = _others(daemon)
+
+    answer, _ = _again(daemon, sender, dry_run=True)
+
+    assert answer["code"] == "outcome_unknown" and "nothing was written" in answer["error"]
+    assert f"write {row['id']}" in answer["error"] and answer["write_id"] != row["id"]
+    before, dry = daemon.writes()
+    assert before == row and dry["state"] == "failed"
+    fake._trash_block(extra)
+    assert _again(daemon, sender)[0]["write_id"] == row["id"]
+
+
+# -- the words -----------------------------------------------------------------------------
+
+
+def test_what_a_lost_answer_says_to_do_is_what_a_repeat_does(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    fake.fail("/children$", applied=False, **LOST)
+
+    said = _sent(sender)["error"]
+
+    assert "the same file sent again is looked for there first" in said

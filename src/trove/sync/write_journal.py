@@ -166,7 +166,7 @@ def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
 
 def one_made(candidates: list[dict], open_other: Callable[[dict], int | None],
              made: str) -> dict | None:
-    """The one of `candidates` (pages or comments: `made`) a lost POST may have made,
+    """The one of `candidates` (pages, comments or blocks: `made`) a lost POST may have made,
     or None when there are none: more than one is `Ambiguous`, and so is one that
     another write left without an outcome may have made (`open_other`, `open_before`)."""
     if len(candidates) > 1:
@@ -178,6 +178,21 @@ def one_made(candidates: list[dict], open_other: Callable[[dict], int | None],
     if other is not None:
         raise Ambiguous([found["id"]], other, made=made)
     return found
+
+
+def made_since(conn: sqlite3.Connection, row_id: int | None, listed: Iterable[dict], me: str,
+               since: datetime, *, op: str, key: str) -> list[dict]:
+    """Of the comments or blocks `listed`, those the lost request of the row `row_id` may
+    have made: by the token's user `me`, no sooner than `since`, and named by no other row
+    of `op` as the one it made (`key` of its `after_json`)."""
+    return [
+        one for one in listed
+        if (one.get("created_by") or {}).get("id") == me
+        and datetime.fromisoformat(one["created_time"]) >= since
+        and not conn.execute(
+            "SELECT 1 FROM writes WHERE op = ? AND id != ? AND json_extract(after_json, ?) = ?",
+            (op, row_id, f"$.{key}", one["id"])).fetchone()
+    ]
 
 
 def as_compared(text: str) -> str:
@@ -445,7 +460,11 @@ class Journal:
 
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
-        target, or, for one that makes a database or a view, whether it was made."""
+        target, or, for one that makes a database or a view, whether it was made. An
+        attach_file looks itself."""
+        if self._fields.get("op") == "attach_file":
+            return ("read the page; the same file sent again is looked for there first, and put "
+                    "there only where Notion says it is not")
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"
@@ -478,9 +497,16 @@ class Journal:
             self.keeps_lost_at = False
         return bool(again)
 
+    def send_again(self) -> None:
+        """The taken row (`take`), whose lost request made nothing so far, is `pending`
+        again: its request goes now, and a lost answer to it has a time of its own."""
+        self.update(state="pending", reason=None)
+        self.keeps_lost_at = False
+        self.lost_at = None
+
     def not_landed(self) -> None:
-        """The taken row (`take`), whose lost request another request with its key found
-        made nothing, ends `failed` `not_landed` and frees the key for that request:
+        """The taken row (`take`), whose lost request this call, another request, found
+        made nothing, ends `failed` `not_landed` and frees its key for this request:
         the journal holds no row until it opens its own, nor a lost answer of one."""
         self.close("failed", reason="not_landed", idempotency_key=None)
         self.id = None

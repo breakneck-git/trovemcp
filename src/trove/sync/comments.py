@@ -72,6 +72,7 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
+    made_since,
     one_made,
     open_before,
     other_listed,
@@ -281,16 +282,10 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
         raise Unknown(f"the answer to the comment was lost, and the comments of {on} could "
                       f"not be read to see whether it was made ({type(exc).__name__}: "
                       f"{exc})") from None
-    candidates = [
-        c for c in listed
-        if (c.get("created_by") or {}).get("id") == me
-        and datetime.fromisoformat(c["created_time"]) >= since
-        and (discussion is None or c.get("discussion_id") == discussion)
-        and not conn.execute(
-            "SELECT 1 FROM writes WHERE op = 'add_comment' AND id != ? "
-            "AND json_extract(after_json, '$.comment_id') = ?", (journal.id, c["id"]),
-        ).fetchone()
-    ]
+    candidates = made_since(
+        conn, journal.id,
+        (c for c in listed if discussion is None or c.get("discussion_id") == discussion),
+        me, since, op="add_comment", key="comment_id")
 
     def open_other(found: dict) -> int | None:
         return open_before(conn.execute(

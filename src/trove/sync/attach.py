@@ -5,10 +5,10 @@ the file (`upload_files`) and describes it by its name, its size and its sha256.
 the description is held to its form, and the profile to a folder in `upload_from`: which
 folder it was, only the server knows. A call goes:
 
-    the turn of files → the place and the rights → the limit of the plan → the bytes, held
-    to their description → journal `pending`, `unsent` → upload created → bytes sent →
-    the turn of bodies → the rights and the place again → journal, `unsent` off → the block
-    → `done`
+    the turn of files → the place and the rights → what became of the same file sent there
+    before (`attach_repeat`) → the limit of the plan → the bytes, held to their description
+    → journal `pending`, `unsent` → upload created → bytes sent → the turn of bodies → the
+    rights and the place again → journal, `unsent` off → the block → `done`
 
 The bytes are asked for only once nothing refuses the call, and are kept nowhere but in
 memory: one file at a time (`Attachments.turn`). An upload takes as long as the network
@@ -16,8 +16,16 @@ does, and the other writes go on meanwhile: the turn of bodies is taken after it
 
 Until the request that makes the block the page has nothing of the call, whatever became
 of the upload: Notion drops one put nowhere within its hour. So all that breaks before it
-is an ordinary refusal, a bug of ours too. Only that request, its answer lost, leaves the
-outcome unknown; it is not sent again, for a second is a second block.
+is an ordinary refusal, a bug of ours too. Only that request, its answer lost, may leave the
+outcome unknown: the call does not send it again, for a second is a second block, but asks
+Notion whether the upload is on a page, and looks for its block there.
+
+The same file sent to the page again is answered the block it has there, its bytes not
+asked for. An earlier write whose outcome nobody knows is taken up again, its row with it:
+its block found, it is `done`; its upload on no page, that upload is put there, and no
+second one. Until one or the other is so its row stays `unknown`, whatever stops the call:
+its request may still land, and a later call must ask of that upload. One risk is left: a
+request that lands after Notion said it had not, when the file was put there again.
 """
 
 from __future__ import annotations
@@ -44,12 +52,14 @@ from trove.notion import (
 )
 from trove.profiles import OP_LEVEL, UPLOAD_FROM, Profile
 from trove.settings import is_id
+from trove.sync.attach_repeat import Asked, Earlier, Lapsed, There, Unclear, Waiting
 from trove.sync.body_write import then_queued
 from trove.sync.write_journal import (
     Failed,
     Journal,
     LookBroke,
     Unknown,
+    after_of,
     before_repeat,
     failure,
     once_sent,
@@ -105,10 +115,12 @@ class Described(NamedTuple):
 class Attachments:
     """The files put on pages, one at a time: `turn` is that of the call under way."""
 
-    def __init__(self, conn: sqlite3.Connection, client: NotionClient, places: Places) -> None:
+    def __init__(self, conn: sqlite3.Connection, client: NotionClient, places: Places,
+                 bot: Callable[[], str]) -> None:
         self._conn = conn
         self._client = client
         self._places = places
+        self._earlier = Earlier(conn, client, bot)
         self.turn = WriteTurn()
         # The largest file the plan of the workspace takes, once Notion was asked.
         self._plan_max: int | None = None
@@ -124,19 +136,39 @@ class Attachments:
         bodies."""
         _sends_files(profile)
         file = Described.of(request)
-        kept = {"name": file.name, "size": file.size}
-        journal.note(after_json=canonical_json(kept))
+        asked = Asked(page_id, file.name, file.sha256, file.block)
+        kept: dict[str, Any] = {"name": file.name, "size": file.size}
+        journal.note(after_json=canonical_json(kept), request_hash=asked.request_hash())
         source, _stored = self._places.stored(page_id)
         journal.note(collection=source.name)
         self._places.allow_held(profile, _LEVEL, source, page_id)
-        self._within_plan(file)
-        if request.get("dry_run"):
-            return journal.dry_run(page_id=page_id, name=file.name, size=file.size,
-                                   block=file.block)
-        data = file.taken(receive)
-        journal.open_unsent(**kept)
+        before = self._earlier.of(asked, arrived)
+        dry_run = bool(request.get("dry_run"))
+        if isinstance(before, Unclear):
+            if dry_run:
+                raise Failed("outcome_unknown", f"{before.why}; nothing was written")
+            journal.take(before.row)
+            raise Unknown(before.why)
+        would = partial(journal.dry_run, page_id=page_id, name=file.name, size=file.size,
+                        block=file.block)
+        if isinstance(before, There):
+            return would(created=False, block_id=before.block_id) if dry_run \
+                else self._there(journal, page_id, before)
+        waiting = before.row if isinstance(before, Waiting) else None
+        if waiting is None:
+            self._within_plan(file)
+        if dry_run:
+            return would(created=True)
         in_time = partial(_in_time, arrived)
-        upload_id = self._uploaded(file, data, partial(in_time, UPLOAD_S))
+        if waiting is not None:
+            kept = after_of(waiting)
+        else:
+            data = file.taken(receive)
+            if isinstance(before, Lapsed):
+                journal.take(before.row)
+                journal.not_landed()
+            journal.open_unsent(**kept)
+            kept["upload_id"] = self._uploaded(file, data, partial(in_time, UPLOAD_S))
         with ExitStack() as until_done:
             with _not_put():
                 until_done.enter_context(self._body_turn(arrived, wait_s))
@@ -145,8 +177,9 @@ class Attachments:
                 until_done.enter_context(self._places.held(profile, _LEVEL, source, page_id))
                 self._client.look_if_paused()
                 in_time()
-                journal.sending(upload_id=upload_id)
-            return self._put(journal, page_id, file, {**kept, "upload_id": upload_id}, in_time)
+                if waiting is None:
+                    journal.sending(upload_id=kept["upload_id"])
+            return self._put(journal, asked, kept, in_time, arrived, waiting=waiting)
 
     def _within_plan(self, file: Described) -> None:
         """Refused where the plan of the workspace takes no file so large. Notion is asked
@@ -163,18 +196,31 @@ class Attachments:
     def _uploaded(self, file: Described, data: bytes, in_time: Callable[[], None]) -> str:
         """The id of the file uploaded, on no page yet. It is begun, and each request goes
         again after a 429, while the call has time (`in_time`): none of them touches a page,
-        so nothing is looked at."""
+        so nothing is looked at. An upload whose creation lost its answer is let go: it
+        expires within its hour."""
         with _not_put(), before_repeat(self._client, in_time):
             in_time()
             try:
                 upload_id, content_type = _created(self._client.create_file_upload(file.name))
-                self._client.send_file_upload(upload_id, file.name, content_type, data)
+                try:
+                    self._client.send_file_upload(upload_id, file.name, content_type, data)
+                except WriteUncertain as exc:
+                    self._sent_whole(upload_id, _upload_lost(exc))
             except WriteUncertain as exc:
-                raise Failed("notion_error", "the answer to the upload of the file was lost "
-                                             f"({exc.reason})") from None
+                raise Failed("notion_error", _upload_lost(exc)) from None
             except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
                 raise failure(exc) from None
         return upload_id
+
+    def _sent_whole(self, upload_id: str, lost: str) -> None:
+        """`Failed`, saying what was `lost`, unless Notion has all the bytes of the upload."""
+        try:
+            status = read(self._client.get_file_upload, upload_id).get("status")
+        except Failed as exc:
+            raise Failed(exc.code, f"{lost}, and Notion could not be asked whether it has the "
+                                   f"file ({exc.message})") from None
+        if status != "uploaded":
+            raise Failed("notion_error", f"{lost}, and Notion does not have the whole file")
 
     @contextmanager
     def _body_turn(self, arrived: float, wait_s: float) -> Iterator[None]:
@@ -192,27 +238,72 @@ class Attachments:
         finally:
             turn.release()
 
-    def _put(self, journal: Journal, page_id: str, file: Described, kept: dict[str, Any],
-             in_time: Callable[[], None]) -> dict:
+    def _put(self, journal: Journal, asked: Asked, kept: dict[str, Any],
+             in_time: Callable[[], None], arrived: float, *, waiting: sqlite3.Row | None) -> dict:
         """The uploaded file made the last block of the page, by one request, and the row
-        `done` with what it `kept` and the block."""
-        shown = {"type": file.block, file.block: {
+        `done` with what it `kept` and the block. `waiting`: the row of an earlier write
+        taken up, whose own request lost its answer: only now, for all that may refuse the
+        call before would end it as refused, and nothing that stops this request says that
+        the page has no file."""
+        if waiting is not None:
+            journal.take(waiting)
+            journal.send_again()
+        shown = {"type": asked.block, asked.block: {
             "type": "file_upload", "file_upload": {"id": kept["upload_id"]}}}
         try:
             with before_repeat(self._client, in_time, also=True):
-                answer = self._client.append_block_children(page_id, {"children": [shown]})
+                answer = self._client.append_block_children(asked.page_id, {"children": [shown]})
         except WriteUncertain as exc:
-            lost = Unknown(f"the answer to putting the file on the page was lost ({exc.reason})")
-            return then_queued(self._conn, journal, page_id,
-                               lambda: outcome_unknown(journal, lost))
+            return self._lost(journal, asked, kept, exc.reason, arrived)
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-            raise _said_not_put(failure(exc)) from None
+            stop = failure(exc)
         except Failed as exc:  # a look before it was sent again
-            raise _said_not_put(exc) from None
-        made = {"block_id": answer["results"][0]["id"]}
+            stop = exc
+        else:
+            block_id = _block_made(answer)
+            if block_id is None:
+                return self._lost(journal, asked, kept, "it names no block", arrived)
+            return self._done(journal, asked.page_id, kept, block_id, created=True)
+        if waiting is None:
+            raise _said_not_put(stop)
+        raise Unknown("the answer to putting the file on the page was lost before, and it could "
+                      f"not be put there now ({stop.message})")
+
+    def _lost(self, journal: Journal, asked: Asked, kept: dict[str, Any], reason: str,
+              arrived: float) -> dict:
+        """The answer of a call whose request to the page lost its own, or was given one
+        that does not say what was made (`reason`): the block where it is found there, else
+        that nobody knows. Notion has the upload on no page: not that it failed either, for
+        the request may be on its way still."""
+        row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (journal.id,)).fetchone()
+        now = self._earlier.settled(row, asked, arrived)
+        if isinstance(now, There):
+            return self._done(journal, asked.page_id, kept, now.block_id, created=True)
+        why = now.why if isinstance(now, Unclear) else "Notion did not have it there yet"
+        lost = Unknown(f"the answer to putting the file on the page was lost ({reason}); {why}")
+        return then_queued(self._conn, journal, asked.page_id,
+                           lambda: outcome_unknown(journal, lost))
+
+    def _there(self, journal: Journal, page_id: str, found: There) -> dict:
+        """The answer of a call whose file the page has: the write that put it there and its
+        block; that write is `done` now, where nobody knew its outcome."""
+        if found.row["state"] == "done":
+            return {"ok": True, "write_id": found.row["id"], "created": False,
+                    "block_id": found.block_id}
+        journal.take(found.row)
+        return self._done(journal, page_id, after_of(found.row), found.block_id, created=False)
+
+    def _done(self, journal: Journal, page_id: str, kept: dict[str, Any], block_id: str, *,
+              created: bool) -> dict:
+        """The row `done` with what it `kept` and the block, and the answer."""
         then_queued(self._conn, journal, page_id, partial(
-            journal.end, "done", after_json=canonical_json({**kept, **made})))
-        return {"ok": True, "write_id": journal.id, "created": True, **made}
+            journal.end, "done", reason=None,
+            after_json=canonical_json({**kept, "block_id": block_id})))
+        return {"ok": True, "write_id": journal.id, "created": created, "block_id": block_id}
+
+
+def _upload_lost(exc: WriteUncertain) -> str:
+    return f"the answer to the upload of the file was lost ({exc.reason})"
 
 
 def _sends_files(profile: Profile) -> None:
@@ -233,6 +324,14 @@ def _created(answer: Mapping[str, Any]) -> tuple[str, str]:
         raise Failed("notion_error", "Notion created an upload for the file and gave no content "
                                      "type to send it with, so it was not sent", answered=True)
     return upload_id, content_type
+
+
+def _block_made(answer: Mapping[str, Any]) -> str | None:
+    """The id of the block Notion says it put on the page; None where it names none."""
+    made = answer.get("results")
+    first = made[0] if isinstance(made, list) and made else None
+    block_id = first.get("id") if isinstance(first, dict) else None
+    return block_id if is_id(block_id) else None
 
 
 def _in_time(arrived: float, upload_s: float = 0.0) -> None:

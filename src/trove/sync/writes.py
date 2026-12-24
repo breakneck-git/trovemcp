@@ -38,7 +38,8 @@ none, the row is `failed` `not_landed` and the key goes to the new request.
 `append_body` (level `write`) is `body_write`'s: markdown appended to the body
 of a page Trove holds, against the `body_version` the caller read.
 `attach_file` (level `write`, and `upload_from` in the profile) is `attach`'s: a file of
-the caller's machine uploaded, then put at the end of the body by one request.
+the caller's machine uploaded, then put at the end of the body by one request, and once
+however often the same file is sent there.
 `add_comment` (level `comment`, which `write` and `admin` include) is
 `comments`'; it has no revert. `apply_template` (level `write`) PATCHes a
 template of the page's collection onto it, which Notion applies after it
@@ -408,7 +409,8 @@ class WriteService:
         self._page_creates = PageCreates(conn, client, settings, self._places,
                                          self._page_writes)
         self._admin = writes_admin.AdminWrites(conn, client, settings)
-        self._attachments = attach.Attachments(conn, client, self._places)
+        self._attachments = attach.Attachments(conn, client, self._places,
+                                               self._page_creates.bot)
         self._page_reverts = PageReverts(conn, client, self._places, self._page_writes,
                                          self._page_moves, self._admin)
         # Writes of bodies go one at a time, and so do the others (`WriteTurn`,

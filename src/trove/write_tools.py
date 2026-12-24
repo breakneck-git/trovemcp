@@ -530,10 +530,15 @@ def register(tool: Register, tools: Tools) -> None:
             "Notion plan of the workspace takes (5 MiB on the free one). Whoever can see the "
             "page can open the file. It has no revert: delete_blocks takes 'block_id' of the "
             "answer off the page, but Notion's API deletes no file from its storage. "
-            "'dry_run' checks the file, the profile and the page, sends "
-            "nothing to Notion, and says what would be put there. If the answer from Notion "
-            "is lost, the file may or may not be on the page (outcome_unknown): read_body "
-            "with_ids before sending it again. A refusal starts with its code."
+            "A file this tool put on the page, sent there again under the same name with the same "
+            "content, is not put there twice: 'created' is false, with the 'block_id' it has "
+            "and the 'write_id' of the write that put it there. One taken off the page since "
+            "is put there anew; for a second copy send it under another name. "
+            "'dry_run' checks the file, the profile and the page, changes nothing in Notion, "
+            "and says by 'created' whether the file would be put there. outcome_unknown: the "
+            "answer from Notion was lost and the call could not tell whether the file is on "
+            "the page. Call again: it is looked for before it is put there, and only one that "
+            "gets there after that look is there twice. A refusal starts with its code."
         ),
         annotations=WRITES,
     )

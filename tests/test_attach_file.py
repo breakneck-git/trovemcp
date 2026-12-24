@@ -235,7 +235,7 @@ def test_a_dry_run_says_what_would_be_done_and_writes_nothing(
 
     [row] = daemon.writes()
     assert answer == {"ok": True, "dry_run": True, "write_id": row["id"], "page_id": P1,
-                      "name": "q3.pdf", "size": len(PDF), "block": "pdf"}
+                      "name": "q3.pdf", "size": len(PDF), "block": "pdf", "created": True}
     assert (row["op"], row["state"], row["target_id"], row["collection"]) == (
         "attach_file", "dry_run", P1, "example_db")
     assert json.loads(row["after_json"]) == {"name": "q3.pdf", "size": len(PDF)}
@@ -742,7 +742,7 @@ def _sent(sender: Any) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("path", "status", "applied", "said"), [
     ("/file_uploads$", 400, False, "HTTP 400"), ("/file_uploads$", 503, True, "lost"),
-    ("/send$", 400, False, "HTTP 400"), ("/send$", 503, True, "lost"),
+    ("/send$", 400, False, "HTTP 400"), ("/send$", 503, False, "lost"),
     ("/children$", 400, False, "HTTP 400"),
 ])
 def test_what_notion_does_not_take_leaves_nothing_on_the_page(
@@ -908,11 +908,12 @@ def test_bytes_notion_did_not_take_to_the_end_leave_nothing_on_the_page(
 
 @pytest.mark.parametrize("fails", [
     {"status": 503, "applied": True}, {"status": 200, "applied": True, "raw": b"{}"},
-], ids=["the answer lost", "a bug of ours after it"])
+], ids=["the answer lost", "an answer that names no block"])
 def test_a_file_that_may_be_on_the_page_is_said_to_be_so(
     daemon: Daemon, fake: FakeNotion, sender: Any, fails: dict[str, Any]
 ) -> None:
     fake.fail("/children$", times=1, method="PATCH", **fails)
+    fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
 
     answer = _sent(sender)
 
@@ -927,17 +928,19 @@ def test_a_file_that_may_be_on_the_page_is_said_to_be_so(
     daemon.client.body_turn.release()
 
 
-@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("lost", [None, {"status": 503}, {"status": 200, "raw": b"{}"}],
+                         ids=["put", "the answer lost", "an answer that names no block"])
 def test_the_copy_of_the_body_is_read_anew_after_a_file_was_put_or_may_have_been(
-    daemon: Daemon, fake: FakeNotion, sender: Any, lost: bool
+    daemon: Daemon, fake: FakeNotion, sender: Any, lost: dict[str, Any] | None
 ) -> None:
     with daemon.conn:
         daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
                             "VALUES (?, 'sweep', '2026-10-01T00:00:00.000Z')", (P1,))
     if lost:
-        fake.fail("/children$", 503, times=1, applied=True, method="PATCH")
+        fake.fail("/children$", times=1, applied=True, method="PATCH", **lost)
+        fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
 
-    assert _sent(sender)["ok"] is not lost
+    assert _sent(sender)["ok"] is (lost is None)
 
     queued = daemon.conn.execute("SELECT reason FROM body_queue WHERE page_id = ?", (P1,))
     assert queued.fetchone()[0] == "refresh"
@@ -1035,7 +1038,7 @@ def test_a_daemon_gone_once_it_has_the_file_may_have_put_it_there(
 
     assert said.startswith("outcome_unknown: ") and "see `writes`" in said
     assert "idempotency_key" not in said  # the tool takes none
-    assert "look at the end of the page" in said and "a second time" in said
+    assert "looked for on the page first" in said and "a second time" in said
     assert data == PDF
 
 
