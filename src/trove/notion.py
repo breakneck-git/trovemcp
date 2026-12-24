@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import re
+import secrets
 import socket
 import threading
 import time
@@ -31,7 +32,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.message import Message
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
@@ -361,6 +362,38 @@ class _Exchange:
                 with suppress(OSError):
                     socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
             return True
+
+
+@dataclass(frozen=True)
+class _Form:
+    """The body of a request that is no JSON: `multipart/form-data` of one file. Its repr
+    has no byte of it."""
+
+    content_type: str
+    data: bytes = field(repr=False)
+
+
+# What may not stand in a quoted string of a header, as it is: its end, its escape and
+# the control characters, line ends among them.
+_NOT_QUOTED = re.compile(r'[\x00-\x1f\x7f"\\]')
+_HEADER_VALUE = re.compile(r"[\x20-\x7e]+")
+
+
+def _file_form(name: str, content_type: str, data: bytes) -> _Form:
+    """A file as the field `file` of a form. A sign of its name that would break the header
+    goes percent-encoded, as browsers send it; the name Notion keeps is the one the upload
+    was created with. ValueError for a type that is no value of a header."""
+    if _HEADER_VALUE.fullmatch(content_type) is None:
+        raise ValueError("the content type of a file is not one a header can carry")
+    quoted = _NOT_QUOTED.sub(lambda sign: f"%{ord(sign[0]):02X}", name)
+    boundary = secrets.token_hex(16)
+    while boundary.encode() in data:
+        boundary = secrets.token_hex(16)
+    head = (f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{quoted}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n")
+    return _Form(f"multipart/form-data; boundary={boundary}", b"".join(
+        (head.encode(errors="replace"), data, f"\r\n--{boundary}--\r\n".encode())))
 
 
 class _Request(urllib.request.Request):
@@ -758,6 +791,10 @@ class NotionClient:
         """The user the token is: for an integration, its bot."""
         return self._call("GET", "/users/me")
 
+    def get_file_upload(self, upload_id: str) -> dict:
+        """A file upload: its `status`, and its `expiry_time`, null once it is attached."""
+        return self._call("GET", f"/file_uploads/{quote(upload_id, safe='')}")
+
     def list_users(self, start_cursor: str | None = None) -> dict:
         """One page of the people and bots of the workspace, up to `PAGE_SIZE`; guests and
         groups are not among them. Each may come with an email: `strip_people`."""
@@ -810,6 +847,18 @@ class NotionClient:
         """POST a page (post-page): its answer is the new page. Never sent
         twice on its own, as `patch_page`: a second POST is a second page."""
         return self._call("POST", "/pages", body, write=True)
+
+    def create_file_upload(self, name: str) -> dict:
+        """POST a file upload, of one file sent whole: the answer has its `id` and the
+        `content_type` Notion takes from the extension of the name. Never sent twice on
+        its own."""
+        return self._call("POST", "/file_uploads", {"filename": name}, write=True)
+
+    def send_file_upload(self, upload_id: str, name: str, content_type: str, data: bytes) -> dict:
+        """POST the bytes of a file to the upload created for it; the answer is the
+        upload. Never sent twice on its own."""
+        return self._call("POST", f"/file_uploads/{quote(upload_id, safe='')}/send",
+                          _file_form(name, content_type, data), write=True)
 
     def patch_data_source(self, ds_id: str, body: dict) -> dict:
         """PATCH a data source: schema, title, icon, trash. Never sent
@@ -1059,7 +1108,7 @@ class NotionClient:
     # -- transport ----------------------------------------------------------
 
     def _call(
-        self, method: str, path: str, body: dict | None = None, *, write: bool = False
+        self, method: str, path: str, body: dict | _Form | None = None, *, write: bool = False
     ) -> dict:
         """The answer to a request, sent again as the module says: a write only after
         a 429, and only with a look declared (`before_repeat`), taken before each
@@ -1126,9 +1175,14 @@ class NotionClient:
                 self._slot.notify_all()
 
     def _send(
-        self, method: str, path: str, body: dict | None, attempt: int, write: bool = False
+        self, method: str, path: str, body: dict | _Form | None, attempt: int,
+        write: bool = False,
     ) -> dict:
-        data = json.dumps(body).encode() if body is not None else None
+        data, content_type = None, "application/json"
+        if isinstance(body, _Form):
+            data, content_type = body.data, body.content_type
+        elif body is not None:
+            data = json.dumps(body).encode()
         request = _Request(
             self._base_url + path,
             data=data,
@@ -1136,7 +1190,7 @@ class NotionClient:
             headers={
                 "Authorization": f"Bearer {self._token}",
                 "Notion-Version": self._version,
-                "Content-Type": "application/json",
+                "Content-Type": content_type,
             },
         )
         with self._turn():

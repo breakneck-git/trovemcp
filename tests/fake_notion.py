@@ -14,16 +14,17 @@ from __future__ import annotations
 import copy
 import email.utils
 import json
+import mimetypes
 import re
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 MAX_PAGE_SIZE = 100
@@ -221,6 +222,9 @@ class FakeNotion:
         self.edited_as: str | None = None
         self._created = 0
         self.users_me = 0  # GET /v1/users/me answered
+        # File uploads by id: as an answer gives them, and `data`, `part`, `path`.
+        self._uploads: dict[str, dict] = {}
+        self._signed_links = 0
         self._users: list[dict] = []
         # The body each created page was given: its `children` as sent.
         self.children: dict[str, list[dict]] = {}
@@ -603,8 +607,12 @@ class FakeNotion:
         split = urlsplit(handler.path)
         length = int(handler.headers.get("Content-Length") or 0)
         raw = handler.rfile.read(length) if length else b""
+        body: Any
         try:
-            body = json.loads(raw) if raw else None
+            if (handler.headers.get("Content-Type") or "").startswith("multipart/"):
+                body = _form_file(handler.headers["Content-Type"], raw)
+            else:
+                body = json.loads(raw) if raw else None
         except ValueError:
             body = raw.decode("utf-8", "replace")
         with self._lock:
@@ -664,7 +672,7 @@ class FakeNotion:
                 "code": exc.code,
                 "message": exc.message,
             }
-        self._reply(handler, status, payload)
+        self._reply(handler, status, self._signed(payload) if self._uploads else payload)
 
     def _next_failure(self, method: str, path: str) -> dict | None:
         for rule in self._failures:
@@ -721,6 +729,15 @@ class FakeNotion:
         if method == "GET" and parts == ["users"]:
             return 200, self._without_cursor(
                 {**_listed(self._users, parse_qs(query)), "type": "user", "user": {}})
+        if method == "POST" and parts == ["file_uploads"]:
+            with self._lock:
+                return 200, self._create_upload(body)
+        if method == "POST" and len(parts) == 3 and parts[0] == "file_uploads" \
+                and parts[2] == "send":
+            with self._lock:
+                return 200, self._send_upload(parts[1], body)
+        if method == "GET" and len(parts) == 2 and parts[0] == "file_uploads":
+            return 200, self._upload_answer(parts[1])
         if method == "POST" and parts == ["search"]:
             return 200, self._search(body or {})
         if method == "POST" and parts == ["pages"]:
@@ -838,7 +855,8 @@ class FakeNotion:
             if not isinstance(value, dict) or kind not in value:
                 raise _invalid(f"{name} is expected to be {kind}")
             before = [x["id"] for x in prop.get("relation") or []] if kind == "relation" else []
-            prop[kind] = _patch_value(self, ds_id, name, kind, value[kind])
+            prop[kind] = self._files(name, value[kind], prop.get("files") or []) \
+                if kind == "files" else _patch_value(self, ds_id, name, kind, value[kind])
             if kind == "relation":
                 prop["has_more"] = False
                 moved.append((prop["id"], before, [x["id"] for x in prop["relation"]]))
@@ -1120,6 +1138,155 @@ class FakeNotion:
             if page["parent"].get("data_source_id") == ds_id:
                 yield page["properties"]
 
+    def _now(self) -> datetime:
+        """The moment by the fake's clock (`date`), or the real one."""
+        said = self.date() if self.date is not None else None
+        return said if isinstance(said, datetime) else datetime.now(UTC)
+
+    def upload(self, upload_id: str) -> dict:
+        """A file upload as kept: what an answer gives of it, and `data`, the bytes sent,
+        and `part`, the name and the type the form carried, both None before the send."""
+        return self._uploads[upload_id]
+
+    def _create_upload(self, body: Any) -> dict:
+        """POST /v1/file_uploads for one file sent whole, by its name alone: the type is
+        told by the extension, and a name with none is refused."""
+        if not isinstance(body, dict) or set(body) != {"filename"} \
+                or not isinstance(body["filename"], str):
+            raise _invalid("only a filename is understood here")
+        name = body["filename"]
+        extension = name.rpartition(".")[2].lower() if "." in name else ""
+        content_type = _UPLOAD_TYPES.get(extension) or _TYPES.guess_type(f"a.{extension}")[0]
+        if content_type is None:
+            raise _invalid("Provided `filename` is missing a valid extension or `content_type`.")
+        n = len(self._uploads) + 1
+        upload_id = f"00000000-0000-4000-a000-{n:012d}"
+        now = self._now()
+        made = _whole_minute(_stamp(now))
+        self._uploads[upload_id] = {
+            "object": "file_upload", "id": upload_id, "created_time": made,
+            "created_by": {"id": BOT_ID, "type": "bot"}, "last_edited_time": made,
+            "expiry_time": _stamp(now + timedelta(hours=1)), "in_trash": False,
+            "status": "pending", "filename": name, "content_type": content_type,
+            "content_length": None, "data": None, "part": None,
+            # Its own for each upload, of one name and the same bytes too.
+            "path": f"/{WORKSPACE_ID}/00000000-0000-4000-a100-{n:012d}/{quote(name, safe='')}",
+        }
+        return {**self._upload_answer(upload_id),
+                "upload_url": f"{self.base_url}/file_uploads/{upload_id}/send"}
+
+    def _upload_answer(self, upload_id: str) -> dict:
+        """GET /v1/file_uploads/{id}. One not attached within its hour is `expired`
+        (documented, not seen live)."""
+        kept = self._uploads.get(upload_id)
+        if kept is None:
+            raise _Rejected(404, "object_not_found", "no such file upload")
+        if kept["expiry_time"] is not None and _when(kept["expiry_time"]) <= self._now():
+            kept["status"] = "expired"
+        return {k: v for k, v in kept.items() if k not in ("data", "part", "path")}
+
+    def _send_upload(self, upload_id: str, body: Any) -> dict:
+        """POST /v1/file_uploads/{id}/send: the bytes, once. The name stays the one the
+        upload was created with."""
+        status = self._upload_answer(upload_id)["status"]
+        if status != "pending":
+            raise _invalid(
+                f"File upload with ID `{upload_id}` has a status of `{status}`. File uploads "
+                "must be in a `pending` status to use the send API. Attach your file upload to "
+                "a page, block, or database to use it.")
+        if not isinstance(body, dict) or set(body) != {"file"}:
+            raise _invalid("body.file should be defined")
+        sent = body["file"]
+        self._uploads[upload_id].update(
+            status="uploaded", content_type=sent["content_type"].partition(";")[0],
+            content_length=len(sent["data"]), data=sent["data"],
+            part=(sent["filename"], sent["content_type"]))
+        return self._upload_answer(upload_id)
+
+    def _attachable(self, item: Any, where: str) -> str:
+        """The id of the upload `{type: file_upload, file_upload: {id}}` names, one that
+        can be attached; attached before or not."""
+        upload_id = (item.get("file_upload") or {}).get("id")
+        if upload_id not in self._uploads:
+            raise _Rejected(404, "object_not_found", f"{where}: no such file upload")
+        status = self._upload_answer(upload_id)["status"]
+        if status != "uploaded":
+            # In words of the fake: not seen live.
+            raise _invalid(f"{where}: a file upload with a status of {status} is not attached")
+        return upload_id
+
+    def _attached(self, upload_id: str) -> dict:
+        """The upload attached: it expires no more, and reads as a file Notion hosts."""
+        kept = self._uploads[upload_id]
+        kept["expiry_time"] = None
+        return {"type": "file", "file": {"url": FILES_HOST + kept["path"], "expiry_time": None}}
+
+    def _files(self, name: str, value: Any, held: list[dict]) -> list[dict]:
+        """What a files property that holds `held` holds after a write of `value`: links,
+        uploads, and the files Notion hosts there now, given back as they were read, under
+        another name too. Nothing is attached by a write that is refused."""
+        if not isinstance(value, list) or len(value) > 100:
+            raise _invalid(f"{name} is expected to be files, at most 100")
+        by_path = {urlsplit(item["file"]["url"]).path: item["file"]
+                   for item in held if item.get("type") == "file"}
+        uploads: dict[int, str] = {}
+        for n, item in enumerate(value):
+            where = f"body.properties.{name}.files[{n}]"
+            if not isinstance(item, dict) or not {"file", "external", "file_upload"} & set(item):
+                raise _invalid("body failed validation. Fix one:\n" + "\n".join(
+                    f"{where}.{kind} should be defined, instead was `undefined`."
+                    for kind in ("file", "external", "file_upload")))
+            if not isinstance(item.get("name"), str):
+                raise _invalid(f"{where}: an item with no name was not seen live")
+            if item.get("type") == "file_upload":
+                uploads[n] = self._attachable(item, where)
+            elif item.get("type") == "file":
+                if urlsplit(item["file"]["url"]).path not in by_path:
+                    raise _invalid(f"{where}: a hosted file is taken only where it is held")
+            elif item.get("type") != "external" or not str(
+                    (item.get("external") or {}).get("url")).startswith("https://"):
+                raise _invalid(f"{where}: a file is expected to be external with an https url")
+        out = []
+        for n, item in enumerate(value):
+            if n in uploads:
+                now: dict = self._attached(uploads[n])
+            elif item["type"] == "file":
+                now = {"type": "file", "file": by_path[urlsplit(item["file"]["url"]).path]}
+            else:
+                now = {"type": "external", "external": {"url": item["external"]["url"]}}
+            out.append({"name": item["name"], **now})
+        return out
+
+    def _file_block(self, kind: str, payload: dict) -> dict:
+        """What a block of a file reads back as: a file block by its name too, the others
+        without it. Who made it and when, as a block of a body carries it live."""
+        if payload.get("type") != "file_upload":
+            raise _invalid(f"body.children: a {kind} is made of a file upload here")
+        upload_id = self._attachable(payload, f"body.children.{kind}")
+        content = {"caption": _rich_text(payload.get("caption") or [], "caption"),
+                   **self._attached(upload_id)}
+        if kind == "file":
+            content["name"] = self._uploads[upload_id]["filename"]
+        made, by = _whole_minute(_stamp(self._now())), {"object": "user", "id": BOT_ID}
+        return {"created_time": made, "last_edited_time": made, "created_by": by,
+                "last_edited_by": by, kind: content}
+
+    def _signed(self, value: Any) -> Any:
+        """An answer with each link to an uploaded file signed anew for an hour: its path
+        stays, the rest of it is new in every answer."""
+        if isinstance(value, list):
+            return [self._signed(one) for one in value]
+        if not isinstance(value, dict):
+            return value
+        url = value.get("url")
+        if isinstance(url, str) and url.startswith(FILES_HOST) and "expiry_time" in value:
+            with self._lock:
+                self._signed_links += 1
+                n = self._signed_links
+            return {"url": f"{url}?X-Amz-Signature={n:064x}",
+                    "expiry_time": _stamp(self._now() + timedelta(hours=1))}
+        return {key: self._signed(one) for key, one in value.items()}
+
     def _new_blocks(self, blocks: Any, *, depth: int) -> list[dict]:
         """Blocks of a request (at most 100 in an array, 2 levels of
         nesting in a request) as Notion keeps them: an id, `has_children`, rich
@@ -1134,11 +1301,12 @@ class FakeNotion:
         out = []
         for block in blocks:
             kind = block.get("type") if isinstance(block, dict) else None
-            if kind not in _WRITABLE_BLOCKS:
+            if kind not in _WRITABLE_BLOCKS | _FILE_BLOCKS:
                 raise _invalid(f"block type {kind!r} is not understood here")
             payload = dict(block.get(kind) or {})
             children = payload.pop("children", [])
-            if kind != "divider":
+            of_file = self._file_block(kind, payload) if kind in _FILE_BLOCKS else {}
+            if kind != "divider" and not of_file:
                 payload["rich_text"] = _rich_text(payload.get("rich_text"), kind)
                 payload.setdefault("color", "default")
             if kind == "code":
@@ -1147,7 +1315,8 @@ class FakeNotion:
             block_id = f"00000000-0000-4000-b000-{self._block_seq:012d}"
             self._children[block_id] = self._new_blocks(children, depth=depth + 1)
             out.append({"object": "block", "id": block_id, "type": kind, kind: payload,
-                        "has_children": bool(self._children[block_id]), "in_trash": False})
+                        "has_children": bool(self._children[block_id]), "in_trash": False,
+                        **of_file})
         return out
 
     def _level(self, block_id: str) -> int:
@@ -1900,6 +2069,42 @@ _WRITABLE_BLOCKS = frozenset({
 })
 
 
+# The blocks a file upload is put in.
+_FILE_BLOCKS = frozenset({"file", "image", "pdf", "audio", "video"})
+WORKSPACE_ID = "00000000-0000-4000-a200-000000000001"
+FILES_HOST = "https://files.example.test"
+# The types live Notion told by the extension; of another, the table of Python has it, not
+# that of the machine.
+_UPLOAD_TYPES = {
+    "txt": "text/plain; charset=utf-8", "pdf": "application/pdf", "png": "image/png",
+    "svg": "image/svg+xml", "tiff": "image/tiff", "webp": "image/webp", "heic": "image/heic",
+    "mp3": "audio/mpeg", "m4a": "audio/mp4", "mp4": "application/mp4",
+    "mov": "video/quicktime", "key": "application/vnd.apple.keynote",
+}
+_TYPES = mimetypes.MimeTypes()
+
+
+def _stamp(moment: datetime) -> str:
+    """A moment as Notion writes one, to the millisecond."""
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _form_file(content_type: str, raw: bytes) -> dict:
+    """`{"file": {filename, content_type, data}}` of a multipart body, read strictly:
+    exactly one part, of the headers a file has and no other. ValueError for any else."""
+    boundary = content_type.partition("boundary=")[2].encode()
+    parts = (b"\r\n" + raw).split(b"\r\n--" + boundary)
+    if not boundary or len(parts) != 3 or parts[0] or parts[2] != b"--\r\n":
+        raise ValueError("not one part between its boundaries")
+    head, empty_line, data = parts[1].partition(b"\r\n\r\n")
+    told = re.fullmatch(
+        r'\r\nContent-Disposition: form-data; name="file"; filename="([^"\\\x00-\x1f\x7f]*)"'
+        r"\r\nContent-Type: ([\x20-\x7e]+)", head.decode())
+    if not empty_line or told is None:
+        raise ValueError("not the headers of a file")
+    return {"file": {"filename": told[1], "content_type": told[2], "data": data}}
+
+
 def _listed(results: list[dict], query: dict[str, list[str]]) -> dict:
     """One page of a listing by `start_cursor` (an offset here) and `page_size` ≤ 100."""
     size = int((query.get("page_size") or ["100"])[0])
@@ -2103,20 +2308,6 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
             raise _invalid(f"{name} is expected to be place")
         return {"lat": value["lat"], "lon": value["lon"],
                 **{k: value.get(k) for k in optional}}
-    if kind == "files":
-        # A write takes links (`external`, an https url) or completed file
-        # uploads; a file Notion hosts is not written by its link.
-        if not isinstance(value, list) or len(value) > 100:
-            raise _invalid(f"{name} is expected to be files, at most 100")
-        for item in value:
-            if not isinstance(item, dict) or item.get("type") != "external":
-                raise _invalid(f"{name}: a file is expected to be external")
-            url = (item.get("external") or {}).get("url")
-            if not isinstance(item.get("name"), str) or not isinstance(url, str) \
-                    or not url.startswith("https://"):
-                raise _invalid(f"{name}: a file is expected to be external with an https url")
-        return [{"name": i["name"], "type": "external", "external": {"url": i["external"]["url"]}}
-                for i in value]
     if kind == "relation":
         if not isinstance(value, list) or len(value) > 100:
             raise _invalid(f"{name} is expected to be relation, at most 100")

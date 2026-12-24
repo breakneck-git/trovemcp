@@ -535,7 +535,8 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     page, POST of its move, PATCH of a data source and a database, POST of a database and
     the views of level admin, PATCH of the children of a block, which
     appends to a body, PATCH of a block, which writes its own content or takes it
-    out of the trash, DELETE of a block, which sends it to the trash.
+    out of the trash, DELETE of a block, which sends it to the trash, POST of a file
+    upload and of its bytes.
     Nothing goes away for good: a page or a block goes to the trash,
     only a view is deleted and a body erased by a PATCH that applies a template."""
     public = {
@@ -572,6 +573,9 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "patch_page",
         "move_page",
         "create_page",
+        "create_file_upload",
+        "send_file_upload",
+        "get_file_upload",
         "patch_data_source",
         "get_database",
         "patch_database",
@@ -600,6 +604,8 @@ WRITE_CALLS: dict[str, tuple[Any, ...]] = {
     "delete_block": ("x",),
     "create_comment": ({},),
     "create_page": ({},),
+    "create_file_upload": ("a.txt",),
+    "send_file_upload": ("x", "a.txt", "text/plain", b"x"),
     "patch_data_source": ("x", {}),
     "patch_database": ("x", {}),
     "create_database": ({},),
