@@ -136,6 +136,13 @@ def test_the_boundary_is_never_in_the_file(
     assert fake.upload(uploaded(client, data=data))["data"] == data
 
 
+def test_an_id_is_one_segment_of_the_path(fake: FakeNotion, client: NotionClient) -> None:
+    with pytest.raises(NotionHTTPError):
+        client.send_file_upload("../pages/x?y#z", "a.pdf", "application/pdf", DATA)
+    assert [path for _, path, _, _ in fake.requests] == [
+        "/v1/file_uploads/..%2Fpages%2Fx%3Fy%23z/send"]
+
+
 def test_a_send_with_no_clear_answer_may_have_landed_and_is_not_repeated(
     fake: FakeNotion, client: NotionClient
 ) -> None:
@@ -331,6 +338,21 @@ def test_a_file_goes_in_small_pieces_and_little_of_it_waits_in_the_system(
     assert max(sizes) <= 16 * 1024
 
 
+def test_no_request_but_a_send_has_the_system_hold_little(
+    fake: FakeNotion, client: NotionClient, on_sockets: list[tuple[str, int, int]]
+) -> None:
+    port = urlsplit(fake.base_url).port
+    made = client.create_file_upload("a.pdf")
+    client.get_file_upload(made["id"])
+    client.get_page(PAGE)
+    client.append_block_children(PAGE, {"children": [{"type": "divider", "divider": {}}]})
+    assert {what for what, to, _ in on_sockets if to == port} == {"send"}
+
+    client.send_file_upload(made["id"], "a.pdf", "application/pdf", DATA)
+    client.get_page(PAGE)
+    assert [what for what, to, _ in on_sockets if to == port].count("buffer") == 1
+
+
 def test_a_file_is_sent_for_as_long_as_its_bytes_move(reader: Callable[..., Reader]) -> None:
     """Longer than a socket operation may take, and than another request may.
 
@@ -388,6 +410,15 @@ def test_an_upload_expires_in_an_hour_until_it_is_attached(client: NotionClient)
 
     after = client.get_file_upload(upload_id)
     assert (after["status"], after["expiry_time"]) == ("uploaded", None)
+
+
+def test_the_hour_of_an_upload_ends_on_a_whole_minute(
+    fake: FakeNotion, client: NotionClient
+) -> None:
+    fake.date = lambda: datetime(2026, 11, 1, 11, 51, 3, 217000, tzinfo=UTC)
+    made = client.create_file_upload("report.pdf")
+    assert (made["created_time"], made["expiry_time"]) == (
+        "2026-11-01T11:51:00.000Z", "2026-11-01T12:51:00.000Z")
 
 
 def test_an_upload_past_its_hour_is_not_attached(fake: FakeNotion, client: NotionClient) -> None:

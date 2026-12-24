@@ -1171,7 +1171,7 @@ class FakeNotion:
         self._uploads[upload_id] = {
             "object": "file_upload", "id": upload_id, "created_time": made,
             "created_by": {"id": BOT_ID, "type": "bot"}, "last_edited_time": made,
-            "expiry_time": _stamp(now + timedelta(hours=1)), "in_trash": False,
+            "expiry_time": _whole_minute(_stamp(now + timedelta(hours=1))), "in_trash": False,
             "status": "pending", "filename": name, "content_type": content_type,
             "content_length": None, "data": None, "part": None,
             # Its own for each upload, of one name and the same bytes too.
