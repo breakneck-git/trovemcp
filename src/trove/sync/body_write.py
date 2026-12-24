@@ -1349,6 +1349,9 @@ class Writer:
         # What ended a request that landed all the same (`_twice`): the next is
         # not sent.
         self.stopped: Failed | Unknown | None = None
+        # Why the last answer lost was lost (`_twice`), None with none: a request that
+        # did not land when last read may yet.
+        self.lost: str | None = None
         # delete_blocks ("delete") and its revert ("restore"): `old` are the
         # blocks to trash or to take out of the trash, `trashed` how many are.
         self.mode: str | None = None
@@ -1538,6 +1541,7 @@ class Writer:
         self._look_if_paused()
 
         def there(why: str) -> bool | None:
+            self.lost = why
             return landed(why) or None
 
         def stop(what: Failed | Unknown) -> None:

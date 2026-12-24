@@ -264,6 +264,9 @@ def test_a_block_changed_while_notion_asked_to_wait_stays(
 
     assert (answer["code"], len(daemon.sent())) == ("version_conflict", 1), answer
     assert "caption" in answer["error"] and fake.block_ids(P1) == [made["block_id"]]
+    # No answer was lost: Notion did not take that DELETE.
+    assert "nothing was written" in answer["error"]
+    assert daemon.writes()[-1]["state"] == "failed"
 
 
 def test_a_delete_notion_asked_to_wait_with_goes_again(
@@ -374,6 +377,50 @@ def test_a_delete_that_does_not_land_twice_is_a_failure_and_may_be_made_again(
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
 
+def _no_time(patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S)
+
+
+@pytest.mark.parametrize("landed", [True, False])
+@pytest.mark.parametrize(("stop", "said"), [
+    ("caption", "has a caption now"), ("time", "no time left"), ("page", "other_db"),
+])
+def test_a_look_that_stops_the_second_delete_does_not_say_that_the_first_made_nothing(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    stop: str, said: str, landed: bool
+) -> None:
+    """The first lost its answer and may land yet, after the call has ended."""
+    made = _sent(sender)
+    shown = _block(fake, made["block_id"])
+    parent = fake.page(P1)["parent"]
+    with monkeypatch.context() as patch:
+        stops: dict[str, Callable[[], None]] = {
+            "caption": lambda: _captioned(fake, shown),
+            "time": lambda: _no_time(patch),
+            "page": lambda: fake.page(P1).update(
+                parent={"type": "data_source_id", "data_source_id": DS_OTHER}),
+        }
+        fake.fail("/blocks/", 503, times=1, method="DELETE", then=stops[stop])
+        answer = _undo(daemon, made["write_id"])
+
+    may_have_landed(answer)
+    assert said in answer["error"] and "nothing was written" not in answer["error"]
+    assert f"revert write {made['write_id']} again" in answer["error"]
+    assert len(daemon.sent()) == 1 and fake.block_ids(P1) == [made["block_id"]]
+    lost = daemon.writes()[-1]
+    assert (lost["id"], lost["state"]) == (answer["write_id"], "unknown")
+
+    fake.page(P1)["parent"] = parent
+    shown[shown["type"]]["caption"] = []
+    if landed:
+        fake._trash_block(made["block_id"])
+    again = _undo(daemon, made["write_id"])
+
+    _off(daemon, again, made)
+    assert (again["write_id"] == lost["id"]) is landed
+    assert len(daemon.sent()) == (0 if landed else 1)
+
+
 def _unknown(daemon: Daemon, fake: FakeNotion, made: dict[str, Any], landed: bool) -> int:
     """The row of a revert that lost the answer to its DELETE, `landed` or not, and could
     not read the block after."""
@@ -412,6 +459,26 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
         row = daemon.writes()[1]
         assert (row["id"], row["state"], row["reason"]) == (lost, "failed", "not_landed")
         assert answer["write_id"] != lost and len(daemon.sent()) == 1
+
+
+def test_a_revert_refused_leaves_the_one_before_it_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The DELETE of the one before may land yet: only a revert that sends its own, or finds
+    the file off the page, tells what became of it."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    _captioned(fake, _block(fake, made["block_id"]))
+
+    error = _refused(daemon, _undo(daemon, made["write_id"]), "version_conflict")
+
+    assert "nothing was written by this call" in error
+    _attached, before, refused = daemon.writes()
+    assert (before["id"], before["state"], refused["state"]) == (lost, "unknown", "refused")
+    fake._trash_block(made["block_id"])
+    answer = _undo(daemon, made["write_id"])
+    _off(daemon, answer, made)
+    assert answer["write_id"] == lost and daemon.sent() == []
 
 
 @pytest.mark.parametrize("landed", [True, False])
@@ -458,8 +525,9 @@ def test_a_bug_of_ours_as_the_revert_before_is_settled_says_what_may_have_landed
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
     landed: bool
 ) -> None:
-    """The lost request of the revert before may still land until that one is ended; once it
-    is known to have made nothing, this call has written nothing either."""
+    """The file off the page, this call takes up the row of the revert before, whose request
+    did it. Still on it, the look at the block breaks before that row is touched: this call
+    has written nothing, and the one before stays unknown."""
     def broken(*_args: Any, **_named: Any) -> None:
         raise RuntimeError("a bug")
 
@@ -469,14 +537,14 @@ def test_a_bug_of_ours_as_the_revert_before_is_settled_says_what_may_have_landed
         patch.setattr(attach_revert, "then_queued" if landed else "_as_it_was", broken)
         answer = _undo(daemon, made["write_id"])
 
-    assert daemon.sent() == [] and daemon.writes()[1]["id"] == lost
+    before = daemon.writes()[1]
+    assert daemon.sent() == [] and (before["id"], before["state"]) == (lost, "unknown")
     if landed:
         may_have_landed(answer)
-        assert answer["write_id"] == lost and daemon.writes()[1]["state"] == "unknown"
+        assert answer["write_id"] == lost
     else:
         assert answer["code"] == "internal_error", answer
-        assert "nothing was written" in answer["error"]
-        assert daemon.writes()[1]["reason"] == "not_landed"
+        assert "nothing was written" in answer["error"] and answer["write_id"] != lost
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
 
