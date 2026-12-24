@@ -14,7 +14,8 @@ schema stays as the sync wrote it.
 - `{"Owner": "Ada Corran"}` on a field of people, or on who created or last edited the
   page, compares with the name in the same way: a name stands for the title. The names
   are those the pages of the collection give (`Loaded.people`). A person with no name is
-  as a page not held; where no one in the field has a name, a name is refused.
+  as a page not held; where no person in the field has a name, a name is refused, and so
+  it is on a rollup of people, compared by id alone.
 - `Manuscript.Author` on a review is the author of the reviewed manuscript,
   `Manuscript.Author.Imprint` that author's imprint: field names joined by dots, every
   name but the last a relation. A path reaches a set of values (a manuscript has
@@ -115,6 +116,15 @@ class Grouped:
 _DECLARE = "name its collection in [sources.relations]"
 
 
+def _nameless(answer: Answer, name: str, field_name: str) -> str:
+    """Why a field compared by id alone (`Answer.by_id_alone`) takes no name, and what to do."""
+    if answer.shows_people(name, field_name):
+        return (f"{field_name} is a rollup of people, which takes no name: compare it by user "
+                "id, or by name the property it shows, through a path")
+    declare = f", or {_DECLARE}" if answer.declarable(name, field_name) else ""
+    return f"{field_name} {_nowhere(answer, name, field_name)}: compare it by page id{declare}"
+
+
 def _nowhere(answer: Answer, name: str, field_name: str) -> str:
     """Why the pages an unfollowed field holds have no names (`Answer.unfollowed`). Their
     database may be one Trove syncs and cannot read now, and that of a rollup one the
@@ -126,17 +136,19 @@ def _nowhere(answer: Answer, name: str, field_name: str) -> str:
 
 
 def _unnamed(answer: Answer, name: str, field_name: str) -> bool:
-    """Whether the field holds people and none of them has a name: Notion gave none, and
-    a name would find no one, whoever is there. Not so of a field empty on every page."""
+    """Whether the field holds someone with no name and no person with one: Notion gives
+    none, and a name would find no one, whoever is there. A group with a name does not say
+    that people have theirs. Not so of a field empty on every page, or of groups alone."""
     known = answer.people(name)
-    anyone = False
+    hidden = False
     for item in answer.load(name).items:
         for each in _ids(item.get(field_name)):
             if (person := known.get(each)) is not None:
-                if person.name is not None:
+                if person.name is None:
+                    hidden = True
+                elif person.type != "group":
                     return False
-                anyone = True
-    return anyone
+    return hidden
 
 
 def annotate(block: dict[str, Any], *notes: Notes) -> None:
@@ -249,46 +261,52 @@ def narrow(
     for each in fields:
         path = paths.get(each)
         holder, last = (path.collection, path.last) if path else (name, each)
-        if answer.unfollowed(holder, last) and names_no_id(where, each):
-            declare = f", or {_DECLARE}" if answer.declarable(holder, last) else ""
-            raise BadCondition(each, f"{last} {_nowhere(answer, holder, last)}: compare it by "
-                                     f"page id{declare}")
-        people = answer.holds_people(holder, last)
-        if people and names_no_id(where, each) and _unnamed(answer, holder, last):
-            raise BadCondition(each, f"Notion gave no name of anyone in {last}: compare it by user "
-                                     "id, or give the integration *Read user information without "
-                                     "email addresses*; the names come with the next full pass")
-        if people or (each != "id" and answer.holds_page_ids(holder, last)):
-            titled = path is not None and _by_name(answer, holder, last)
-            where, spelled[each] = with_linked_ids(where, each, lists_as_written=titled)
-    # Relations not followed have no titles to read: they are compared by id alone.
-    unfollowed = [each for each in fields if each not in paths and answer.unfollowed(name, each)]
-    if not paths and not names and not unfollowed:
+        alone, named = answer.by_id_alone(holder, last), _by_name(answer, holder, last)
+        if alone and names_no_id(where, each):
+            raise BadCondition(each, _nameless(answer, holder, last))
+        if (answer.holds_people(holder, last) and names_no_id(where, each)
+                and _unnamed(answer, holder, last)):
+            raise BadCondition(each, f"Notion gave the name of no person in {last}: compare it by "
+                                     "id, a group too, or give the integration *Read user "
+                                     "information without email addresses*; the names come with "
+                                     "the next full pass")
+        if alone or named or (path is not None and last == "id"):
+            where, spelled[each] = with_linked_ids(
+                where, each, lists_as_written=named and path is not None)
+    alone_here = [each for each in fields if each not in paths and answer.by_id_alone(name, each)]
+    if not paths and not names and not alone_here:
         return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
 
     index = _Index(answer)
-    # What a path reads depends on the ids of its first relation alone: items that
-    # link the same way share one reading (`_Index.reach`), and nothing changes it.
-    reads: dict[tuple[str, tuple[str, ...]], list[Any]] = {}
+    # What a path reads depends on the ids of its first relation alone, and a field on its
+    # own: items that hold the same ids share one reading, and nothing changes it.
+    reads: dict[tuple[str, tuple[str, ...] | str], list[Any]] = {}
     copies = []
     for item in items:
         copy = dict(item)
         for each in names:
-            ids = _ids(item.get(each))
-            titles, untitled = index.names_of(name, each, ids)
-            copy[each] = _as_relation(
-                ids, titles, item.get(each), spelled.get(each), bool(untitled)
-            )
-        for each in unfollowed:
+            stored = item.get(each)
+            ids = _ids(stored)
+            # The ids do not tell how a rollup holds them, a list for each page it shows, nor
+            # a lone id from a list of one: the first is not shared, the second is by itself.
+            same = tuple(ids) if stored == ids else stored if isinstance(stored, str) else None
+            reading = None if same is None else reads.get((each, same))
+            if reading is None:
+                titles, untitled = index.names_of(name, each, ids)
+                reading = _as_relation(ids, titles, stored, spelled.get(each), bool(untitled))
+                if same is not None:
+                    reads[each, same] = reading
+            copy[each] = reading
+        for each in alone_here:
             ids = _ids(item.get(each))
             copy[each] = _as_relation(ids, [], item.get(each), spelled.get(each))
         for text, path in paths.items():
-            key = (text, _first(path, item))
-            if key not in reads:
-                reads[key] = _as_condition_reads(index.reach(path, item), spelled.get(text))
-            copy[text] = reads[key]
+            linked = (text, _first(path, item))
+            if linked not in reads:
+                reads[linked] = _as_condition_reads(index.reach(path, item), spelled.get(text))
+            copy[text] = reads[linked]
         copies.append(copy)
-    view = replace(spec, joined=(*spec.joined, *paths, *names, *unfollowed))
+    view = replace(spec, joined=(*spec.joined, *paths, *names, *alone_here))
     matched = run_query(copies, where=where, collection=view, calendar=calendar).items
     kept = {c["id"] for c in matched}
     notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))

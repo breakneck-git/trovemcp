@@ -1108,9 +1108,10 @@ name, ignoring case, or a whole id, the others compare the whole name as it is w
 group is found by its name too. A name that several people have finds the items of all of
 them; the id finds one. The names are those of `people` above, so of one person renamed
 the name read last is found, not the one before. An item that `not` or `not_in` keeps
-though a person in it has no name is named in `undetermined`. Where Notion gave no name of
-anyone in the field, a condition by name is refused and says which right is missing; one
-by id is answered. A rollup of people is compared by id alone.
+though a person in it has no name is named in `undetermined`. Where Notion gave the
+name of no person in the field, a condition by name, that of a group too, is refused and
+says which right is missing; one by id is answered. A rollup of people is compared by id
+alone, and a name there is refused.
 
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a

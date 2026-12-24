@@ -143,6 +143,16 @@ def test_an_id_is_taken_in_any_spelling_and_by_contains_whole(
     assert loans(tools, {field: {"contains": ADA[-6:]}}) == set()
 
 
+def test_two_fields_of_one_person_are_each_read_by_their_own_condition(
+    named_db: SyncDb,
+) -> None:
+    """Made and edited by the same person, whose id each condition spells its own way."""
+    tools, plain = tools_for(named_db), BEN.replace("-", "")
+
+    assert loans(tools, {"Made by": BEN, "Edited by": plain}) == {13}
+    assert loans(tools, {"Made by": plain, "Edited by": BEN}) == {13}
+
+
 def test_a_group_is_found_by_its_name(named_db: SyncDb) -> None:
     loan(named_db, 15, [GROUP])
     tools = tools_for(named_db)
@@ -314,6 +324,32 @@ def test_a_field_with_no_person_on_any_page_answers_a_name(tmp_path: Path, field
     sync.close()
 
 
+@pytest.mark.parametrize("field", ["Owner", "Member.Keeper"])
+def test_a_group_with_a_name_does_not_say_that_the_names_of_people_are_given(
+    nameless_db: SyncDb, field: str
+) -> None:
+    """Notion may name a group where it names no person: a name is refused still, the
+    group's too."""
+    nameless_db.put("members", 2, Name="Amos", Keeper=[GROUP])
+    loan(nameless_db, 13, [GROUP], member=[2])
+    tools = tools_for(nameless_db)
+
+    for test in ("Ada Corran", "Editors", {"not": "Ada Corran"}):
+        with pytest.raises(BadCondition, match=RIGHT):
+            tools.query("loans", where={field: test})
+    assert loans(tools, {field: EDITORS}) == {13}
+
+
+def test_a_field_of_groups_alone_answers_a_name(nameless_db: SyncDb) -> None:
+    nameless_db.put("members", 1, Name="Greta", Keeper=[GROUP])
+    loan(nameless_db, 11, [GROUP], member=[1])
+    tools = tools_for(nameless_db)
+
+    for field in ("Owner", "Member.Keeper"):
+        assert loans(tools, {field: "Editors"}) == {11}
+        assert loans(tools, {field: "Ada Corran"}) == set()
+
+
 def test_the_refusal_is_of_the_field_not_of_the_collection(nameless_db: SyncDb) -> None:
     """Another field that has a name is answered."""
     loan(nameless_db, 13, [ADA_C])
@@ -340,12 +376,46 @@ def test_a_cut_field_is_named_truncated_for_a_name_as_for_an_id(named_db: SyncDb
         assert answers[0] == answers[1]
 
 
-def test_a_rollup_of_people_is_compared_by_id_alone(named_db: SyncDb) -> None:
-    loan(named_db, 15, [], raw=crew({"type": "people", "people": [ADA_C]}))
-    tools = tools_for(named_db)
+@pytest.fixture
+def crews(named_db: SyncDb) -> Tools:
+    """Loan 15 has a crew of Ada, 16 of Ben and who made it, 17 of people properties that
+    are all empty; the others show no page. A member holds such a rollup too."""
+    named_db.extra["members"]["Crew"] = ("p210", "rollup")
+    write.store_schema(named_db.conn, named_db.sources["members"],
+                       schema("members", named_db.extra["members"]), LATE)
+    held = crew({"type": "people", "people": [ADA_C]})["p204"]
+    named_db.put("members", 3, Name="Iris", raw={"p210": {**held, "id": "p210"}})
+    loan(named_db, 15, [], member=[3], raw=crew({"type": "people", "people": [ADA_C]}))
+    loan(named_db, 16, [], raw=crew({"type": "people", "people": [BEN_H]},
+                                    {"type": "created_by", "created_by": ADA_C}))
+    loan(named_db, 17, [], raw=crew({"type": "people", "people": []}))
+    return tools_for(named_db)
 
-    assert loans(tools, {"Crew": {"contains": ADA}}) == {15}
-    assert loans(tools, {"Crew": {"contains": "Ada Corran"}}) == set()
+
+@pytest.mark.parametrize("field", ["Crew", "Member.Crew"])
+def test_a_rollup_of_people_refuses_a_name(crews: Tools, field: str) -> None:
+    """As a rollup that shows a relation does where the titles are not known."""
+    for test in ("Ada Corran", {"contains": "Ada"}, {"in": [ADA, "Ada Corran"]},
+                 {"not": "Ada Corran"}, {"not_in": ["Ada Corran"]}):
+        for where in ({field: test}, {"any_of": [{"Name": "Loan 12"}, {field: test}]}):
+            with pytest.raises(BadCondition, match="Crew is a rollup of people.*by user id"):
+                crews.query("loans", where=where)
+            with pytest.raises(BadCondition, match="Crew is a rollup of people.*by user id"):
+                crews.aggregate("loans", "Name", where=where)
+
+
+def test_a_rollup_of_people_takes_an_id_in_any_spelling(crews: Tools) -> None:
+    rest = {11, 12, 13, 14, 17}
+
+    for spelled in (ADA, *spellings(ADA)):
+        for test in (spelled, {"contains": spelled}, {"in": [spelled]}):
+            assert loans(crews, {"Crew": test}) == {15, 16}
+            assert loans(crews, {"Member.Crew": test}) == {15}
+        for test in ({"not": spelled}, {"not_in": [spelled]}):
+            assert loans(crews, {"Crew": test}) == rest
+            assert loans(crews, {"Member.Crew": test}) == rest | {16}
+    assert loans(crews, {"Crew": {"in": [[[BEN], ADA]]}}) == {16}
+    assert loans(crews, {"Crew": None}) == loans(crews, {"Crew": {"exists": False}}) == rest
 
 
 def test_a_path_to_a_page_not_read_since_the_field_became_people_ends_in_no_one(

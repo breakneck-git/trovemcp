@@ -11,15 +11,21 @@ Every id and value here is invented.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 from db_fixtures import (
+    BORROWER,
+    NOW,
     NOW_DT,
     SyncDb,
     build_wide,
     page_id,
+    schema,
     settings_for,
+    shown_pages,
+    with_borrowers,
     with_member_branches,
 )
 
@@ -27,6 +33,7 @@ from trove import join
 from trove.catalog import Catalog
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.server import Tools
+from trove.sync import write
 
 EARLIER = "2026-10-18T07:30:00.000Z"
 
@@ -1152,3 +1159,46 @@ def test_a_path_grouped_by_is_walked_once_for_pages_that_link_the_same_way(
 
     assert [(group["key"], group["value"]) for group in answer["groups"]] == [("Hill", 2)]
     assert len(walks) == 1
+
+
+def test_a_page_on_the_way_not_read_since_the_field_became_a_relation_has_no_link(
+    tmp_path: Path,
+) -> None:
+    """The empty text it still holds is no lost link."""
+    sync = SyncDb(tmp_path / "trove.db", {"loans": {"Member": ("p003", "rich_text")}})
+    sync.register()
+    sync.put("loans", 11, Name="Drill")
+    sync.put("checkins", 41, Visit="Drill back", Start="2026-10-17", Loan=[page_id(11)])
+    sync.succeed_all()
+    assert write.store_schema(sync.conn, sync.sources["loans"], schema("loans"), NOW)
+    tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
+
+    for path in ("Loan.Member", "Loan.Member.Name"):
+        answer = tools.aggregate("checkins", path)
+        assert (answer["without_value"], answer["unresolved"]) == (1, 0)
+        assert _count(tools, "checkins", {path: None}) == 1
+        assert "undetermined" not in tools.query("checkins", where={path: {"not": "Greta"}})
+    sync.close()
+
+
+def test_rollups_of_the_same_pages_grouped_otherwise_are_told_apart(tmp_path: Path) -> None:
+    """A whole list is compared as the rollup holds it, a list for each page it shows."""
+    sync = SyncDb(tmp_path / "trove.db")
+    sync.register()
+    greta, amos = page_id(1), page_id(2)
+    sync.put("members", 1, Name="Greta")
+    sync.put("members", 2, Name="Amos")
+    settings = with_borrowers(sync)
+    for n, pages in ((44, [[greta], [amos]]), (45, [[greta, amos]])):
+        sync.put("checkins", n, Visit=f"Visit {n}", Start="2026-10-17",
+                 raw={BORROWER[0]: shown_pages(*pages)})
+    sync.succeed_all()
+    tools = Tools(Catalog(settings, now=lambda: NOW_DT))
+
+    def found(shown: list[Any]) -> list[str]:
+        items = tools.query("checkins", where={"Borrower": {"eq": shown}})["items"]
+        return [item["Visit"] for item in items]
+
+    assert found([[greta], [amos]]) == ["Visit 44"]
+    assert found([[greta, amos]]) == ["Visit 45"]
+    sync.close()

@@ -14,9 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a path, with every operator a relation takes. A group is found by its name too. Before, a
   condition by name gave an empty answer, or, negated, every item; a lone value on a people
   property, an id too, was refused. An item a negation keeps though a person in it has no name
-  is named in `undetermined`, and where Notion gave no name of anyone in the field the
-  condition is refused with the right the integration lacks. A rollup of people is still
-  compared by id alone.
+  is named in `undetermined`, and where Notion gave the name of no person in the field the
+  condition is refused with the right the integration lacks.
 - The package says it supports Python 3.14, and CI tests it.
 - `create_page`, `update_page` and `update_page_destructive` take a person by name in a
   people property, as `["Ada Corran"]`, beside ids. The name is looked for among the users of
@@ -31,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on a relation. Before, it found a part of the id.
 - An id of a person in a condition may be spelled in any way the id of a page may: with no
   dashes or in capitals too. Before, such a spelling matched no one in most conditions.
+- A rollup of people is compared as one that shows a relation Trove does not follow: by id
+  alone, a lone id too, and a name is refused. Before, a name found nothing or, negated, left
+  every item in, and a lone id was refused. One whose people properties are all empty has no
+  value.
+- A page on the way of a path that was not read since a text of it, empty there, became a
+  relation has no link: `aggregate` counts the item in `without_value`, and `null` finds it.
+  Before, it was a lost link, counted in `unresolved`.
 - The sync writes far less to disk while nothing changes in Notion: what the passes of one
   round over the collections found is written once for all of them, not once for each, and
   in a long round once per `incremental_interval_s`. So `success_at` and `attempt_at`

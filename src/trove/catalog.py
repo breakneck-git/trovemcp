@@ -786,6 +786,16 @@ class Answer:
         the page. Not a rollup of these, which is compared by id alone."""
         return self._kind(name, field_name) in PERSON_KINDS
 
+    def shows_people(self, name: str, field_name: str) -> bool:
+        """Whether the field is a rollup that holds ids of people."""
+        return (self._kind(name, field_name) == "rollup"
+                and field_name in self.load(name).people_fields)
+
+    def by_id_alone(self, name: str, field_name: str) -> bool:
+        """Whether the field holds ids that a condition reads by no name: an `unfollowed`
+        one, or a rollup of people."""
+        return self.unfollowed(name, field_name) or self.shows_people(name, field_name)
+
     def people(self, name: str) -> Mapping[str, Person]:
         """The people the collection names, by id."""
         return self.load(name).people
