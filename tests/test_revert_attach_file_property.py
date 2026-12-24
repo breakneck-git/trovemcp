@@ -347,6 +347,23 @@ def test_what_the_row_keeps_for_the_next_revert_is_there_before_the_list_goes(
     assert [_kept(row)["namesakes"] for row in seen] == [[old], [old, new]]
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_the_copy_of_the_body_is_not_read_anew_for_a_property(
+    daemon: Daemon, fake: FakeNotion, sender: Any, known: bool  # noqa: F811
+) -> None:
+    with daemon.conn:
+        daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
+                            "VALUES (?, 'sweep', '2026-10-01T00:00:00.000Z')", (P1,))
+    made, _ = _put(daemon, sender)
+    if known:
+        _off(daemon, _undo(daemon, made["write_id"]), made)
+    else:
+        _unknown(daemon, fake, made, landed=True)
+
+    queued = daemon.conn.execute("SELECT reason FROM body_queue WHERE page_id = ?", (P1,))
+    assert [reason for (reason,) in queued] == ["sweep"]
+
+
 def test_a_journal_that_fails_once_the_file_is_off_is_settled_by_the_next(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
