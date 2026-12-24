@@ -20,6 +20,7 @@ from fake_notion import FakeNotion, database_of
 from support import FakeClock
 from test_write_admin import PROFILES_4
 
+from trove import db
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable
 from trove.server import Tools
@@ -27,6 +28,8 @@ from trove.sync.runner import Runner
 
 DB_MAIN = database_of(DS_MAIN)
 IN_TRASH = "the data source is gone: it is in the trash in Notion"
+BACK_ERROR = "Trove took it out of the trash, and the next pass reads it"
+BROUGHT_BACK = f"the data source is not read yet: {BACK_ERROR}"
 BOTH = """
 [profiles.both]
 admin = ["example_db", "other_db"]
@@ -40,6 +43,7 @@ class Stand:
         self.fake = fake
         self.daemon = Daemon(root, fake)
         self.daemon.profiles_path.write_text(PROFILES_4 + BOTH)
+        self.named = self.daemon.settings.sources
         # Known from here on as found by the sync, under the names they have.
         object.__setattr__(self.daemon.settings, "sources", ())
         self.clock = FakeClock(datetime(2026, 10, 17, 8, 0, tzinfo=UTC))
@@ -78,6 +82,14 @@ class Stand:
         self.tick()
         assert self.query() == IN_TRASH
         return trashed
+
+    def restart(self) -> None:
+        """A new process of the sync over the same database; the writes are not served."""
+        self.daemon.close()
+        self.daemon.conn = db.open_writer(self.daemon.settings.host.db_path)
+        self.runner = Runner(self.daemon.conn, self.daemon.client, self.daemon.settings,
+                             clock=self.clock, sleep=self.clock.sleep)
+        self.runner.start()
 
     def reads(self) -> list[str]:
         """The data sources whose schema was read since the write of the last call."""
@@ -248,6 +260,32 @@ def test_one_trashed_again_right_after_the_restore_is_confirmed_gone_anew(
     assert stand.tools.status()["freshness"]["stale"] is False
 
 
+def _inside_the_next_pass(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch, act: Callable[[], object]
+) -> None:
+    """`act` comes in the middle of the next pass, a full one: once Notion has answered it
+    that the database is in the trash, before the pass has that answer."""
+    client = stand.daemon.client
+    real = client.get_data_source
+    full = stand.full
+    acted: list[dict] = []
+
+    def answered_before(ds_id: str, *args: Any, **kwargs: Any) -> dict:
+        answer = real(ds_id, *args, **kwargs)
+        if ds_id == DS_MAIN and not acted:
+            assert answer["in_trash"] is True
+            acted.append(answer)
+            act()
+        return answer
+
+    def and_it_did() -> None:
+        full()
+        assert acted
+
+    monkeypatch.setattr(client, "get_data_source", answered_before)
+    monkeypatch.setattr(stand, "full", and_it_did)
+
+
 @pytest.mark.parametrize("confirmed", [False, True], ids=["first", "confirmed_twice"])
 def test_a_restore_inside_a_full_pass_is_not_undone_by_what_the_pass_read_before_it(
     stand: Stand, monkeypatch: pytest.MonkeyPatch, confirmed: bool
@@ -260,21 +298,9 @@ def test_a_restore_inside_a_full_pass_is_not_undone_by_what_the_pass_read_before
         stand.trash()
     else:
         stand.call("trash_database", collection="example_db")
-    client = stand.daemon.client
-    real = client.get_data_source
-    restored: list[dict] = []
-
-    def answered_before_the_restore(ds_id: str, *args: Any, **kwargs: Any) -> dict:
-        answer = real(ds_id, *args, **kwargs)
-        if ds_id == DS_MAIN and not restored:
-            assert answer["in_trash"] is True
-            restored.append(answer)
-            stand.call("restore_database", collection="example_db")
-        return answer
-
-    monkeypatch.setattr(client, "get_data_source", answered_before_the_restore)
+    _inside_the_next_pass(stand, monkeypatch, lambda: stand.call(
+        "restore_database", collection="example_db"))
     stand.full()
-    assert restored
     assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
     assert stand.tools.status()["freshness"]["stale"] is True
 
@@ -349,3 +375,150 @@ def test_a_dry_run_of_a_restore_leaves_it_gone(stand: Stand) -> None:
     assert stand.query() == IN_TRASH
     asked = [path for _method, path in stand.daemon.since_mark() if DS_MAIN in path]
     assert asked == [f"/v1/data_sources/{DS_MAIN}"]  # the check before the write
+
+
+# -- between the restore and the pass that reads it: what is said of it ---------
+
+
+def _said_brought_back(stand: Stand) -> None:
+    report = stand.tools.status()
+    assert stand.query() == BROUGHT_BACK
+    assert report["problems"] == [f"example_db: {BROUGHT_BACK}"]
+    assert report["freshness"]["stale"] is True
+    assert report["sync_state"]["example_db"]["gone_at"] is None
+
+
+def _said_in_trash(stand: Stand) -> None:
+    assert stand.query() == IN_TRASH
+    assert stand.tools.status()["problems"] == [f"example_db: {IN_TRASH}"]
+
+
+def _said_gone_by_the_next_passes(stand: Stand) -> None:
+    """An ordinary pass asks for the rows alone, and is told of a 404; a full one is told
+    why."""
+    stand.tick()
+    assert stand.query() == "the data source is gone: Notion answered 404 (object_not_found)"
+    stand.full()
+    _said_in_trash(stand)
+
+
+def _restored_inside_a_pass(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch,
+    back: Callable[[Stand, dict], dict] = _restore,
+) -> None:
+    trashed = stand.call("trash_database", collection="example_db")
+    _inside_the_next_pass(stand, monkeypatch, lambda: back(stand, trashed))
+    stand.full()
+
+
+@pytest.mark.parametrize("back", [_restore, _revert], ids=["restore_database", "revert"])
+def test_one_brought_back_inside_a_pass_is_said_to_be_back_until_the_next(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch, back: Callable[[Stand, dict], dict]
+) -> None:
+    _restored_inside_a_pass(stand, monkeypatch, back)
+    _said_brought_back(stand)
+
+    stand.tick()
+
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert stand.tools.status()["problems"] == []
+
+
+def test_one_named_in_the_config_is_said_to_be_back_too(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is never confirmed gone, and fails its passes as any other does."""
+    object.__setattr__(stand.daemon.settings, "sources", stand.named)
+
+    _restored_inside_a_pass(stand, monkeypatch)
+
+    _said_brought_back(stand)
+
+
+def test_one_whose_schema_is_not_read_after_the_restore_is_said_to_be_back(
+    stand: Stand, fake: FakeNotion
+) -> None:
+    """The pass that found it in the trash ended long before the restore."""
+    stand.trash()
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 400, 1, method="GET", after=1,
+              code="validation_error")
+
+    stand.call("restore_database", collection="example_db")
+
+    _said_brought_back(stand)
+
+
+def test_the_warning_beside_the_rows_of_one_brought_back_does_not_say_it_is_in_the_trash(
+    stand: Stand
+) -> None:
+    stand.trash()
+    stand.call("restore_database", collection="example_db")
+
+    freshness = stand.tools.query("example_db")["freshness"]
+
+    assert freshness["stale"] is True
+    assert freshness["attempt_error"] == f"example_db: {BACK_ERROR}"
+    assert "in the trash" not in freshness["warning"]
+
+
+def test_one_put_in_the_trash_in_notion_after_the_restore_is_gone_by_the_next_pass(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _restored_inside_a_pass(stand, monkeypatch)
+    stand.fake.database(DB_MAIN)["in_trash"] = True
+    _said_brought_back(stand)
+
+    _said_gone_by_the_next_passes(stand)
+
+
+def test_one_trove_puts_in_the_trash_again_is_in_the_trash_at_once(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _restored_inside_a_pass(stand, monkeypatch)
+    _said_brought_back(stand)
+
+    stand.call("trash_database", collection="example_db")
+
+    _said_in_trash(stand)
+    _said_gone_by_the_next_passes(stand)
+
+
+def test_one_restored_and_trashed_again_inside_a_pass_is_in_the_trash(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def twice(stand: Stand, trashed: dict) -> dict:
+        _restore(stand, trashed)
+        return stand.call("trash_database", collection="example_db")
+
+    _restored_inside_a_pass(stand, monkeypatch, twice)
+
+    _said_in_trash(stand)
+
+
+def test_a_restart_before_the_next_pass_does_not_say_it_is_in_the_trash(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start reads the schema, and the rows kept are answered until the pass."""
+    _restored_inside_a_pass(stand, monkeypatch)
+
+    stand.restart()
+
+    freshness = stand.tools.status()["freshness"]
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert freshness["stale"] is True
+    assert freshness["attempt_error"] == f"example_db: {BACK_ERROR}"
+    stand.tick()
+    assert stand.query() == ["Item 1", "Item 2"]
+    assert stand.tools.status()["freshness"]["stale"] is False
+
+
+def test_one_trashed_again_before_a_restart_is_gone_by_the_first_pass_after_it(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _restored_inside_a_pass(stand, monkeypatch)
+    stand.fake.database(DB_MAIN)["in_trash"] = True
+
+    stand.restart()
+
+    _said_brought_back(stand)
+    _said_gone_by_the_next_passes(stand)

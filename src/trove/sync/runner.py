@@ -340,6 +340,8 @@ class Runner:
                 except TroveError as exc:
                     # The pass has recorded it in sync_state and sync_runs.
                     self._failed(source.name, self._kind_of(source.name, at, kind), exc)
+                    if isinstance(exc, SourceInTrash):
+                        write.told_of_the_trash(self._conn, source.data_source_id, returns)
                     self._confirm_gone(source, exc, at, missing, found, returns)
                 except (sqlite3.Error, MemoryError):
                     # Everyone's, not the collection's: it ends the process.

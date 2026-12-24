@@ -687,13 +687,18 @@ class AdminWrites:
         whatever Notion, late to show it, answers next, or told the pass under way
         (`write.brought_back`). The schema of each of its
         collections is read again, to take back the 404 kept of it at once; one not read
-        is left to the next pass, and the answer is the same."""
-        def read_again(database: dict) -> None:
-            if body.get("in_trash") is not False:
+        is left to the next pass, and the answer is the same. One put in the trash is no
+        longer said to be back (`write.trashed_again`)."""
+        def follow(database: dict) -> None:
+            if "in_trash" not in body:
                 return
             for held in database.get("data_sources") or []:
                 source = sources.of_data_source(self._conn, self._settings, held["id"])
-                if source is not None:
+                if source is None:
+                    continue
+                if body["in_trash"]:
+                    write.trashed_again(self._conn, source.data_source_id)
+                else:
                     passes.schema_read_again(self._conn, self._client, source)
                     write.brought_back(self._conn, source.data_source_id)
 
@@ -705,7 +710,7 @@ class AdminWrites:
                 "database", self._client.get_database, self._client.patch_database,
                 lambda database, key: strip_file(database.get(key)),
                 lambda database: _unchanged_flat("database", expect, database),
-                _database_holds, _database_shown, _database_flat, revertible, read_again),
+                _database_holds, _database_shown, _database_flat, revertible, follow),
             dry_run=dry_run)
 
     # -- views ----------------------------------------------------------------

@@ -83,7 +83,7 @@ from trove.flatten import (
 )
 from trove.join import Path as JoinPath
 from trove.join import parse_path
-from trove.notion import GONE, IN_TRASH, REFUSED, STOPPED
+from trove.notion import BROUGHT_BACK, GONE, IN_TRASH, REFUSED, STOPPED
 from trove.query import condition_fields, range_on, refuse_mistyped
 from trove.schema_map import (
     BODY,
@@ -1158,11 +1158,11 @@ def _cause(status: int, error: str | None) -> tuple[str, str | None]:
     """The refusal `status` of a data source as its cause, and the last attempt's
     error left to tell. The status stands while a pass runs or a later attempt ends
     otherwise; the error is quoted in its place only when it is that same answer,
-    with Notion's code or as what it says of the trash (`IN_TRASH`), and left to tell
-    after it when it is another."""
+    with Notion's code, as what it says of the trash (`IN_TRASH`) or as what came of
+    that (`BROUGHT_BACK`), and left to tell after it when it is another."""
     cause = f"Notion answered {status}"
     error = error or None
-    if status in GONE and error == IN_TRASH:
+    if status in GONE and error in (IN_TRASH, BROUGHT_BACK):
         return error, None
     if error is not None and (error == cause or error.startswith(f"{cause} (")):
         return error, None
@@ -1172,6 +1172,8 @@ def _cause(status: int, error: str | None) -> tuple[str, str | None]:
 def _gone(status: int, error: str | None) -> str:
     """Why a data source answered with `status` (`GONE`) is refused."""
     cause, error = _cause(status, error)
+    if cause == BROUGHT_BACK:
+        return f"the data source is not read yet: {cause}"
     reason = f"the data source is gone: {cause}"
     if error is None:
         return reason

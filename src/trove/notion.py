@@ -178,6 +178,9 @@ STOPPED = "the sync was asked to stop"
 # The error of a pass over a data source in the trash (`SourceInTrash`), which
 # `catalog` quotes as why it is gone.
 IN_TRASH = "it is in the trash in Notion"
+# What stands in place of IN_TRASH once Trove itself took the data source out of the
+# trash, until the next pass ends (`sync/write.py` `brought_back`).
+BROUGHT_BACK = "Trove took it out of the trash, and the next pass reads it"
 
 # What Notion answers for an object removed, or not shared with the integration
 # (`object_not_found`): the page, its body or the data source is gone.

@@ -20,7 +20,7 @@ from typing import Any
 
 from trove import body_search, db
 from trove.flatten import capped, page_icon, page_parent, strip_people
-from trove.notion import STOPPED, RequestStats
+from trove.notion import BROUGHT_BACK, IN_TRASH, STOPPED, RequestStats
 from trove.schema_map import property_name
 from trove.settings import Source
 from trove.sync import body_queue
@@ -740,11 +740,12 @@ def record_source_http(conn: sqlite3.Connection, collection: str, status: int | 
 
 # How many times Trove itself took each data source out of the trash (`brought_back`): what
 # a pass was told of it before the last of them is no word of it now (`confirm_gone`). A
-# count, not a time: the clock may go back. A table of the writer's connection alone
-# (TEMP), as `sweep_needed`: the passes and the writes share it, and a pass outlives no
-# process.
+# count, not a time: the clock may go back. `back` is 0 once Trove put it in the trash
+# again (`trashed_again`). A table of the writer's connection alone (TEMP), as
+# `sweep_needed`: the passes and the writes share it, and a pass outlives no process.
 _RETURNS = ("CREATE TEMP TABLE IF NOT EXISTS returns("
-            "data_source_id TEXT PRIMARY KEY, times INTEGER NOT NULL)")
+            "data_source_id TEXT PRIMARY KEY, times INTEGER NOT NULL, "
+            "back INTEGER NOT NULL DEFAULT 1)")
 
 
 def returns(conn: sqlite3.Connection) -> dict[str, int]:
@@ -783,12 +784,44 @@ def forget_gone(conn: sqlite3.Connection, ds_id: str) -> None:
 
 def brought_back(conn: sqlite3.Connection, ds_id: str) -> None:
     """Trove took the data source `ds_id` out of the trash: it is not confirmed gone, nor
-    is it by the pass under way, if any (`confirm_gone`)."""
+    is it by the pass under way, if any (`confirm_gone`), and what the last pass said of
+    the trash is over (`BROUGHT_BACK`)."""
     with transaction(conn):
         conn.execute(_RETURNS)
-        conn.execute("INSERT INTO temp.returns VALUES (?, 1) "
-                     "ON CONFLICT(data_source_id) DO UPDATE SET times = times + 1", (ds_id,))
+        conn.execute("INSERT INTO temp.returns(data_source_id, times) VALUES (?, 1) "
+                     "ON CONFLICT(data_source_id) DO UPDATE SET times = times + 1, back = 1",
+                     (ds_id,))
         _forget(conn, {ds_id})
+        _say_instead(conn, ds_id, IN_TRASH, BROUGHT_BACK)
+
+
+def trashed_again(conn: sqlite3.Connection, ds_id: str) -> None:
+    """Trove put the data source `ds_id` in the trash: where it had brought it back and no
+    pass has ended since, it is said to be in the trash as before."""
+    with transaction(conn):
+        conn.execute(_RETURNS)
+        conn.execute("UPDATE temp.returns SET back = 0 WHERE data_source_id = ?", (ds_id,))
+        _say_instead(conn, ds_id, BROUGHT_BACK, IN_TRASH)
+
+
+def told_of_the_trash(conn: sqlite3.Connection, ds_id: str, before: Mapping[str, int]) -> None:
+    """A pass ended on the answer that the data source `ds_id` is in the trash. Where Trove
+    brought it back since `before` (`returns`), the answer may be older than that, and
+    what the pass recorded says so (`BROUGHT_BACK`); the next one asks anew."""
+    if returns(conn).get(ds_id) == before.get(ds_id):
+        return
+    with transaction(conn):
+        if conn.execute("SELECT back FROM temp.returns WHERE data_source_id = ?",
+                        (ds_id,)).fetchone()[0]:
+            _say_instead(conn, ds_id, IN_TRASH, BROUGHT_BACK)
+
+
+def _say_instead(conn: sqlite3.Connection, ds_id: str, old: str, new: str) -> None:
+    """Put `new` for `old` as the error of the last attempt, inside the caller's
+    transaction. Not as that of the last full pass, which did fail for it."""
+    conn.execute(
+        "UPDATE sync_state SET attempt_error = ? WHERE attempt_error = ? AND collection = "
+        "(SELECT collection FROM data_sources WHERE id = ?)", (new, old, ds_id))
 
 
 def forget_outlived(conn: sqlite3.Connection) -> None:
