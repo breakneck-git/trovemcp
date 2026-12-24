@@ -1062,6 +1062,9 @@ def test_update_database_patches_the_database_of_the_collection(
     assert answer["database"]["title"] == "Examples"
     assert answer["diff"]["is_locked"] == [False, True]
     assert answer["diff"]["title"] == ["", "Examples"]
+    fields = {"title", "description", "icon", "cover", "is_inline", "is_locked"}
+    assert fields <= set(answer["diff"])
+    assert fields | {"id", "url", "in_trash"} <= set(answer["database"])
     (row,) = daemon.writes()
     assert row["op"] == "update_database" and row["state"] == "done"
     assert row["target_kind"] == "database" and row["target_id"] == DB_MAIN
@@ -1233,6 +1236,7 @@ def test_list_views_reads_every_view_of_the_collection(daemon: Daemon, fake: Fak
     answer = daemon.call(op="list_views", profile="owner", collection="example_db")
 
     assert answer["ok"] is True, answer
+    assert answer["collection"] == "example_db"
     (view,) = answer["views"]
     assert view["name"] == "Default view" and view["type"] == "table"
     assert view["database_id"] == DB_MAIN and view["data_source_id"] == DS_MAIN
@@ -1323,8 +1327,19 @@ def test_update_view_patches_only_what_is_given(daemon: Daemon, fake: FakeNotion
     assert view_requests(fake) == [("PATCH", f"/v1/views/{view['id']}",
                                     {"name": "Everything", "filter": None})]
     assert answer["diff"] == {"name": ["Default view", "Everything"], "filter": [None, None]}
+    assert answer["view"]["name"] == "Everything"
     (row,) = daemon.writes()
     assert row["target_kind"] == "view" and row["collection"] == "example_db"
+
+
+def test_the_diff_of_a_view_is_by_the_field_it_changed(daemon: Daemon, fake: FakeNotion) -> None:
+    (view,) = views_of(fake)
+    answer = daemon.call(op="update_view", profile="owner", view_id=view["id"],
+                         sorts=[{"property": "Due", "direction": "ascending"}],
+                         quick_filters={"Done": {"checkbox": {"equals": True}}},
+                         configuration={"type": "table"})
+    assert answer["ok"] is True, answer
+    assert set(answer["diff"]) == {"sorts", "quick_filters", "configuration"}
 
 
 def test_a_view_named_by_its_id_spelled_otherwise_is_journaled_as_the_api_spells_it(

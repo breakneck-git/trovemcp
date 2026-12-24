@@ -23,6 +23,8 @@ from trove.version import page_version
 NOW = "2026-10-18T08:00:00.000Z"
 # The moment the reading tests ask at.
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
+# The keys a page carries beside its own fields, in an answer that gives the page.
+ITEM_KEYS = {"id", "url", "created_time", "last_edited_time", "archived", "version"}
 
 
 def ds_id(n: int) -> str:

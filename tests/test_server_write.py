@@ -27,7 +27,7 @@ from typing import Any, TextIO, cast
 
 import pytest
 from daemon import MAIN, OTHER, P1, P2, PEOPLE, PROFILES, T11, Daemon, page_id
-from db_fixtures import settings_toml, spellings, write_toml
+from db_fixtures import ITEM_KEYS, settings_toml, spellings, write_toml
 from fake_notion import FakeNotion, database_of
 from mcp import ClientSession, MCPError, StdioServerParameters, types
 from mcp.client import Client
@@ -343,7 +343,10 @@ def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
 
     assert dry["dry_run"] is True
     assert dry["notion_request"]["method"] == "PATCH"
+    assert set(dry["notion_request"]) == {"method", "path", "body"}
+    assert dry["version"] == version
     assert done["ok"] is True and done["page"]["Status"] == "Beta"
+    assert ITEM_KEYS <= set(done["page"])
     assert done["diff"]["Done"] == [False, True]
     assert fake.patches() == [(f"/v1/pages/{P1}", {"properties": {
         "ests": {"select": {"name": "Beta"}}, "edon": {"checkbox": True},
@@ -1251,6 +1254,7 @@ def test_list_templates_without_a_profile_goes_a_hundred_at_a_time(
 
     first, rest, unknown = _session(_config(daemon), body)
 
+    assert first["ok"] is True and first["collection"] == "example_db", first
     assert len(first["templates"]) == 100 and first["next"], first
     assert first["templates"][0] == {"id": "00000000-0000-4000-8000-000000000000",
                                      "name": "Template 0", "is_default": True}
@@ -1275,6 +1279,11 @@ def test_apply_template_adds_to_the_body_and_has_no_confirmation(
     assert fake.patches() == [(f"/v1/pages/{P1}", {"template": {"type": "default"}})]
     (row,) = daemon.writes()
     assert (row["op"], row["state"], row["caller"]) == ("apply_template", "done", CALLER)
+    assert done["write_id"] == row["id"] and done["page_id"] == P1
+    assert done["template"]["erase_content"] is False and done["template"]["body"]
+    dry = daemon.call(op="apply_template", profile="editor", page_id=P1, template="default",
+                      dry_run=True)
+    assert set(dry["notion_request"]) == {"method", "path", "body"}, dry
 
 
 def test_apply_template_destructive_erases_the_body_read_and_has_no_revert(
@@ -1305,6 +1314,7 @@ def test_apply_template_destructive_erases_the_body_read_and_has_no_revert(
         "template": {"type": "template_id", "template_id": TEMPLATE}, "erase_content": True})]
     assert fake.block_ids(P1) == []
     row = daemon.writes()[0]
+    assert done["template"]["template_id"] == TEMPLATE and done["template"]["erase_content"] is True
     assert row["op"] == "apply_template_destructive" and row["state"] == "done"
     # What was erased is kept in the journal: nothing else holds it.
     assert json.loads(row["before_json"]) == "old text\n"

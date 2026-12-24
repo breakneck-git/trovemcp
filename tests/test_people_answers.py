@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
+from db_fixtures import ITEM_KEYS, NOW_DT, SyncDb, page_id, schema, settings_for
 
 from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
@@ -165,6 +165,7 @@ def test_an_answer_with_no_person_in_it_has_the_keys_it_had(people_db: SyncDb) -
     assert list(tools.query("loans", where={"Name": "Loan 12"})) == [
         "freshness", "collection", "coverage", "truncated", "degraded",
         "collection_freshness", "count", "returned", "items"]
+    assert ITEM_KEYS <= set(tools.query("loans", where={"Name": "Loan 12"})["items"][0])
     assert list(tools.aggregate("loans", "Name")) == [
         "freshness", "collection", "coverage", "truncated", "degraded",
         "collection_freshness", "group_by", "metric", "item_count", "without_value",

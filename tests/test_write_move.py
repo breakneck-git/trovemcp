@@ -28,6 +28,7 @@ from daemon import (
     page_id,
     text,
 )
+from db_fixtures import ITEM_KEYS
 from fake_notion import FakeNotion
 from test_server_write import CALLER, Session, _config, _payload, _session
 
@@ -110,6 +111,7 @@ def test_a_move_to_a_collection_posts_its_parent_and_writes_through(
     assert answer["moved"] == {"from": {"collection": "example_db"},
                                "to": {"collection": "other_db"}}
     assert answer["page"]["Name"] == "Item 2" and answer["db_fresh"] is True
+    assert ITEM_KEYS <= set(answer["page"])
     assert held(daemon, P2) == (DS_OTHER, None)
     (row,) = daemon.writes()
     assert (row["op"], row["state"], row["collection"]) == ("move_page", "done", "other_db")
@@ -707,6 +709,22 @@ def test_revert_of_a_page_from_the_workspace_is_refused(
     assert answer["code"] == "invalid_value", answer
     assert "workspace" in answer["error"]
     assert len(moves(fake)) == 1
+
+
+@pytest.mark.parametrize(("parent", "named"), [
+    ({"type": "block_id", "block_id": page_id(501)}, {"block_id": page_id(501)}),
+    ({"type": "workspace", "workspace": True}, {"workspace": True}),
+])
+def test_a_move_says_where_the_page_is_by_the_kind_of_its_parent(
+    daemon: Daemon, fake: FakeNotion, parent: dict, named: dict
+) -> None:
+    fake.page(FOLDER)["parent"] = parent
+
+    answer = daemon.call(op="move_page", profile="mover", page_id=FOLDER,
+                         parent={"collection": "other_db"}, dry_run=True)
+
+    assert answer["ok"] is True, answer
+    assert answer["moved"]["from"] == named
 
 
 # -- the sync after a move ------------------------------------------------------------

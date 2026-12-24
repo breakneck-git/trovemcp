@@ -318,6 +318,7 @@ def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
 
     assert done["ok"] is True, done
     assert done["lost_files"] == {"Files": {"page_count": 1, "pages": [{"page_id": P1, "files": ["kept.txt"]}]}}
+    assert done["collection"] == "example_db"
     assert len(fake.patches()) == 1
     refused = hosted.call(op="revert", profile="owner", write_id=done["write_id"])
     assert refused["code"] == "invalid_value" and "kept.txt" in refused["error"], refused

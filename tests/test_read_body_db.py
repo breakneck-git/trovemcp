@@ -152,6 +152,7 @@ def test_a_fresh_body_is_answered_from_the_database_without_the_daemon(setup: Se
 
     answer = _payload(setup.read(LOAN))
 
+    assert answer["ok"] is True
     assert answer["markdown"] == "Kept text\n"
     assert answer["body_version"] == kept["body_version"]
     assert answer["lossless"] is True

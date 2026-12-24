@@ -197,6 +197,7 @@ def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"]["method"] == "PATCH"
     assert answer["notion_request"]["path"] == f"/v1/blocks/{para['id']}"
+    assert set(answer["notion_request"]) == {"method", "path", "body"}
     assert fake.block_updates() == []
     assert _rows(daemon, "update_block")[0]["state"] == "dry_run"
 

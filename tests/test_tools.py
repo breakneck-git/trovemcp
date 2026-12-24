@@ -132,6 +132,7 @@ def test_query_and_aggregate_carry_the_collections_own_freshness(
         # The oldest it touched: the window outside_window read.
         assert answer["freshness"]["success_at"] == EARLIER
         assert answer["collection_freshness"]["success_at"] == NOW
+        assert answer["collection"] == "loans"
         assert set(answer["collection_freshness"]) == set(answer["freshness"])
 
 

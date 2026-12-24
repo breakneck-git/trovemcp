@@ -36,6 +36,7 @@ from daemon import (
     page_id,
     text,
 )
+from db_fixtures import ITEM_KEYS
 from fake_notion import BOT_ID, FakeNotion
 from support import NOTION_VERSION
 
@@ -142,6 +143,7 @@ def test_create_posts_the_page_writes_it_through_and_journals(
     assert answer["id"] == new and new.replace("-", "") in answer["url"]
     assert answer["page"]["Name"] == "Fresh" and answer["page"]["Status"] == "Beta"
     assert answer["page"]["version"] == answer["version"]
+    assert ITEM_KEYS <= set(answer["page"])
     assert answer["diff"] == {"Name": [None, "Fresh"], "Amount": [None, 5],
                               "Status": [None, "Beta"], "Owner": [None, [T11]]}
     assert answer["db_fresh"] is True
@@ -283,6 +285,7 @@ def test_the_same_key_again_returns_the_same_page_without_notion(
     assert second["id"] == first["id"] and second["write_id"] == first["write_id"]
     assert second["page"]["Name"] == "Report 2026-11"
     assert second["version"] == first["version"]
+    assert second["url"] == first["url"] and second["diff"] == {} and second["db_fresh"] is True
     assert daemon.since_mark() == []
     assert len(fake.posts()) == 1
     (w,) = daemon.writes()

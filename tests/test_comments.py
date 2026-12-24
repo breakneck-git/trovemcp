@@ -994,9 +994,11 @@ def test_an_anchor_puts_the_comment_on_its_block_nested_or_not(
 ) -> None:
     inner = _nested(fake)
 
-    answer = _comment(daemon, "about it", anchor="nested **line**")
+    answer = _comment(daemon, "about it", anchor="nested **line**", idempotency_key="note-2")
+    again = _comment(daemon, "about it", anchor="nested **line**", idempotency_key="note-2")
 
     assert answer["ok"] is True, answer
+    assert again["created"] is False and again["block_id"] == inner["id"], again
     (made,) = fake.comments()
     assert made["parent"] == {"type": "block_id", "block_id": inner["id"]}
     assert answer == {"ok": True, "write_id": answer["write_id"], "comment_id": made["id"],

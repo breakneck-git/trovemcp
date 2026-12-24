@@ -40,7 +40,9 @@ def logged(sync_db: SyncDb) -> Iterator[Catalog]:
 
 
 def test_counts_are_of_live_pages(cat: Catalog, sync_db: SyncDb) -> None:
-    assert describe(cat.answer())["collections"]["loans"]["count"] == 2
+    held = describe(cat.answer())["collections"]["loans"]
+    assert held["count"] == 2 and held["collection"] == "loans"
+    assert "success_at" in held["freshness"]
 
     sync_db.gone("loans", [page_id(12)])
 

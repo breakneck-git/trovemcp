@@ -31,6 +31,7 @@ from daemon import (
     may_have_landed,
     page_id,
 )
+from db_fixtures import ITEM_KEYS
 from fake_notion import FakeNotion
 
 from trove import db
@@ -80,6 +81,7 @@ def test_trash_moves_the_page_to_the_trash_and_marks_it_gone(
     assert answer["db_fresh"] is True
     assert answer["diff"] == {"in_trash": [False, True]}
     assert answer["version"] == version
+    assert ITEM_KEYS <= set(answer["page"])
     (r,) = daemon.writes()
     assert r["op"] == "trash_page" and r["state"] == "done"
     assert r["profile"] == "cleaner" and r["target_id"] == P1
@@ -104,6 +106,7 @@ def test_restore_takes_the_page_out_of_the_trash_and_back_into_trove(
     assert daemon.props(P1) == props
     assert answer["diff"] == {"in_trash": [True, False]}
     assert answer["page"]["Amount"] == 1
+    assert ITEM_KEYS <= set(answer["page"])
     assert daemon.writes()[-1]["op"] == "restore_page"
 
 

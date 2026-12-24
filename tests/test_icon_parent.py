@@ -59,6 +59,9 @@ def by_id(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
     ({"type": "icon", "icon": {"name": "gear", "color": "green"}},
      {"type": "icon", "name": "gear", "color": "green"}),
     ({"type": "sticker", "sticker": {"url": SIGNED}}, {"type": "sticker"}),
+    # A shape that is no icon Notion has: its type is said, and as none.
+    ("gear", {"type": None}),
+    ({"url": "https://example.test/i.png"}, {"type": None}),
 ])
 def test_the_icon_is_answered_in_one_form_without_a_signed_link(
     plain: SyncDb, icon: Any, want: Any
@@ -84,6 +87,8 @@ def test_the_icon_is_answered_in_one_form_without_a_signed_link(
     ({"type": "page_id", "page_id": UNDER.replace("-", "")}, {"type": "page_id", "id": UNDER}),
     ({"type": "block_id", "block_id": UNDER}, {"type": "block_id", "id": UNDER}),
     ({"type": "workspace", "workspace": True}, {"type": "workspace"}),
+    ({"type": "agent_id", "agent_id": UNDER}, {"type": "agent_id"}),
+    ("nowhere", {"type": None}),
 ])
 def test_the_parent_is_answered_in_one_form_its_ids_as_the_api_spells_them(
     plain: SyncDb, parent: dict, want: dict
