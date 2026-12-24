@@ -130,12 +130,15 @@ def test_every_file_of_the_page_is_in_site_and_none_is_of_another_host() -> None
     assert not re.search(r"""://|["'`]//""", script)
 
 
-def test_the_icon_takes_nothing_from_elsewhere() -> None:
-    icon = (SITE / "favicon.svg").read_text(encoding="utf-8")
-    refs = _css_refs(icon)
-    for _, attrs in _read(icon).tags:
-        refs += [attrs[name] for name in ("href", "xlink:href", "src") if name in attrs]
-    outside = [ref for ref in refs if not ref.startswith("#")]
+def test_no_drawing_takes_anything_from_elsewhere() -> None:
+    drawings = {path.name: path.read_text(encoding="utf-8") for path in SITE.rglob("*.svg")}
+    assert {"favicon.svg", "logo.svg"} <= set(drawings)
+    outside: list[str] = []
+    for name, drawing in drawings.items():
+        refs = _css_refs(drawing)
+        for _, attrs in _read(drawing).tags:
+            refs += [attrs[one] for one in ("href", "xlink:href", "src") if one in attrs]
+        outside += [f"{name}: {ref}" for ref in refs if not ref.startswith("#")]
     assert not outside, f"loaded from elsewhere: {outside}"
 
 

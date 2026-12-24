@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>TroveMCP</title>
+  <path fill="#E3A72F" d="M0 0h64v64h-64z"/>
+  <path fill="#E4EFEB" d="M18 47H53V55H18a4 4 0 0 1 0-8z"/>
+  <path fill="#F4A9B8" d="M21 13h26v30h-26z"/>
+  <path fill="#0D3236" fill-rule="evenodd" d="M18 6H54V58H18a8 8 0 0 1-8-8V14a8 8 0 0 1 8-8zM22 14H46V34H36L28 42V34H22zM18 48H54V54H18a3 3 0 0 1 0-6z"/>
+</svg>
