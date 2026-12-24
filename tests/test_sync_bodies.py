@@ -1293,13 +1293,15 @@ def test_a_page_that_always_meets_a_5xx_holds_no_other_while_passes_go_through(
 
 
 def _page_fails(monkeypatch: pytest.MonkeyPatch, runner: Runner, clock: FakeClock,
-                error: Exception, *pages: int) -> None:
-    """Each try of a body request of `pages` takes the client's 10 s, then `error`."""
+                error: Exception, *pages: int, takes: float = 10,
+                path: str = "/blocks/{}/") -> None:
+    """Each try of a body request of `pages` (of `path`, by the id) takes the client's 10 s,
+    or `takes`, then `error`."""
     real = runner._client._opener.open
 
     def fail(request, *args, **kwargs):
-        if any(f"/blocks/{page_id(n)}/" in request.full_url for n in pages):
-            clock.advance(10)
+        if any(path.format(page_id(n)) in request.full_url for n in pages):
+            clock.advance(takes)
             raise error
         return real(request, *args, **kwargs)
 
@@ -1481,6 +1483,22 @@ def test_an_outage_the_passes_met_too_is_no_failure_of_a_page_not_served_before_
     run_rounds(runner, clock, 1)
 
     assert stored(conn, 3) is not None and stored(conn, 2) is not None
+
+
+def test_the_pages_asked_before_an_outage_are_not_asked_again_right_after_it(conn, fake) -> None:
+    """They wait until Notion gives another body, or each of the others was asked too."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 5, 1, 2, 3, 4)
+    worker = worker_for(conn, fake, clock)
+    after(worker, clock, 15)
+    worker.notion_answers = False
+    after(worker, clock, 15)
+    worker.notion_answers = True
+    mark = len(fake.requests)
+
+    after(worker, clock, 15)
+
+    assert set(body_gets(fake, mark)) == {f"/v1/blocks/{page_id(3)}/children"}
 
 
 def _collection_away(conn: sqlite3.Connection, away: bool) -> None:
@@ -1731,6 +1749,35 @@ def test_a_host_asleep_in_a_read_that_fails_holds_the_tries_again_no_longer_than
         run_rounds(runner, clock, 1)
 
     assert clock.now - woke <= LONGEST_REST + timedelta(seconds=30)
+
+
+@pytest.mark.parametrize(("path", "takes", "took"), [
+    # An answer that comes in pieces, never whole: each try to the end of its time.
+    ("/blocks/{}/", REQUEST_S, 91.5),
+    # A body read empty, and whether the page is in the trash not answered.
+    ("/pages/{}", 10, 31.5),
+], ids=["three tries of 30 s", "the look for the trash"])
+def test_all_the_time_a_failed_read_took_is_counted_to_its_rest(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, path: str, takes: float, took: float
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    put_body(fake, page_id(1), [])
+    runner = runner_for(conn, fake, clock, settings_for())
+    _put_off(conn, clock, 2, 1)
+    _page_fails(monkeypatch, runner, clock, TimeoutError("timed out"), 1, takes=takes, path=path)
+    monkeypatch.setattr(runner._client, "_sleep", clock.advance)
+    noted = _reads_noted(monkeypatch, clock)
+    run_rounds(runner, clock, 1)
+    [(page, seconds)] = noted
+    assert page == page_id(1) and took <= seconds <= took + 1
+    failed = clock.now
+
+    while stored(conn, 2) is None:
+        run_rounds(runner, clock, 1)
+
+    # From the end of the round it failed in, and to the end of one the rest was over in.
+    assert 3 * took - 30 <= (clock.now - failed).total_seconds() <= 3 * took + 60
 
 
 def test_the_hours_a_cut_read_waited_for_the_network_hold_no_try_again(

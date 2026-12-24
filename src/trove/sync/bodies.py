@@ -35,11 +35,11 @@ each round after asks for one page not asked yet, until Notion answers for a bod
 none is left to ask for while the passes go through. It was no outage then, and each
 of these pages takes the failure it had (`Worker._blame`): left as they were, all of
 them would be asked again for each that failed. A tick with no pass gone through after
-it says that it was one, and none of them takes it. A read that failed so begins anew at its next try,
-`UNSERVED_CAP_S` later at most: under a page put in the trash meanwhile Notion gives the rest
-of it empty, and the two parts would make no body the page ever had. The same where
-no pass went through is Notion's own, and like a connection that fails, a 429 or a
-stop ends the round and leaves the queue as it was. A page that does not answer in
+it says that it was one, and none of them takes it. A read that failed so begins anew at
+its next try, `UNSERVED_CAP_S` later at most: under a page put in the trash meanwhile
+Notion gives the rest of it empty, and the two parts would make no body the page ever
+had. The same where no pass went through is Notion's own, and like a connection that
+fails, a 429 or a stop ends the round and leaves the queue as it was. A page that does not answer in
 time takes the client's tries of 10 s each: a round begins none once its stretch is
 over, so the next tick waits for one such page at most. A body is
 read request by request, and a pause that ends under way leaves it for the next. A
@@ -204,8 +204,9 @@ class Worker:
         # The pages Notion failed to give since a body was last read to its end, or refused:
         # the first of them failed, another says that Notion may be down (`_read`), and its
         # failure waits here until that is known (`_blame`); None where there is none to
-        # write down: it is, or the passes met the outage too (`drain`). None is asked for again before that. In memory alone: after a
-        # restart each is asked for again, and the next one is again failed itself.
+        # write down: it is, or the passes met the outage too (`drain`). None is asked for
+        # again before that. In memory alone: after a restart each is asked
+        # for again, and the next one is again failed itself.
         self._down: dict[str, _Unserved | None] = {}
         # The rest of the tries again (`RETRY_REST`): when a read last failed, and the
         # seconds from then on without one. In memory alone: a restart costs one try more.
