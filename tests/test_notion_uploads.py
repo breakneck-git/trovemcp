@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import socket
+import ssl
 import threading
 import time
 import tracemalloc
@@ -286,17 +287,64 @@ def reader(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.M
         one._listener.close()
 
 
+@pytest.fixture
+def on_sockets(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, int]]:
+    """What this process did to its sockets, in order: `("buffer", port, bytes)`, the most
+    it lets the system hold unsent, and `("send", port, bytes)`, one `sendall`, which has
+    the timeout of the socket for all of it; `port` is the one at the other end."""
+    done: list[tuple[str, int, int]] = []
+    limit = socket.socket.setsockopt
+
+    def limited(sock: socket.socket, level: int, option: int, *value: Any) -> None:
+        if (level, option) == (socket.SOL_SOCKET, socket.SO_SNDBUF):
+            done.append(("buffer", sock.getpeername()[1], value[0]))
+        limit(sock, level, option, *value)
+
+    def telling(real: Callable[..., None]) -> Callable[..., None]:
+        def sendall(sock: socket.socket, data: Any, *flags: int) -> None:
+            done.append(("send", sock.getpeername()[1], len(data)))
+            real(sock, data, *flags)
+        return sendall
+
+    monkeypatch.setattr(socket.socket, "setsockopt", limited)
+    monkeypatch.setattr(ssl.SSLSocket, "sendall", telling(ssl.SSLSocket.sendall))
+    monkeypatch.setattr(socket.socket, "sendall", telling(socket.socket.sendall))
+    return done
+
+
+def test_a_file_goes_in_small_pieces_and_little_of_it_waits_in_the_system(
+    reader: Callable[..., Reader], on_sockets: list[tuple[str, int, int]]
+) -> None:
+    """So no piece has long to go, and little is left to go when the wait for the answer
+    begins, however slow the network."""
+    fast = reader(1000 * MIB)
+    port = fast._listener.getsockname()[1]
+
+    fast.client().send_file_upload("u", "a.pdf", "application/pdf", bytes(5 * MIB))
+
+    (first, _, held), *then = [one for one in on_sockets if one[1] == port]
+    assert first == "buffer"
+    assert 0 < held <= 128 * 1024
+    assert {what for what, _, _ in then} == {"send"}
+    sizes = [size for _, _, size in then]
+    assert sum(sizes) > 5 * MIB
+    assert max(sizes) <= 16 * 1024
+
+
 def test_a_file_is_sent_for_as_long_as_its_bytes_move(reader: Callable[..., Reader]) -> None:
-    """Longer than a socket operation may take, and than another request may; what the
-    system took and has not sent yet leaves in time for the answer too."""
-    slow = reader(MIB)
-    client = slow.client(timeout_s=1, request_s=1, upload_s=30)
+    """Longer than a socket operation may take, and than another request may.
+
+    The client waits for the answer while the server reads what its system took ahead of
+    it. That is more on a busy machine, and macOS heeds no limit on it but its own, of
+    4 MiB: a second at this rate, of the three there are."""
+    slow = reader(4 * MIB)
+    client = slow.client(timeout_s=3, request_s=1, upload_s=30)
     began = time.monotonic()
 
-    assert client.send_file_upload("u", "a.pdf", "application/pdf", bytes(5 * MIB)) == {}
+    assert client.send_file_upload("u", "a.pdf", "application/pdf", bytes(20 * MIB)) == {}
 
     assert time.monotonic() - began > 4
-    assert slow.got > 5 * MIB
+    assert slow.got > 20 * MIB
 
 
 def test_a_file_whose_bytes_stop_moving_is_broken_off(reader: Callable[..., Reader]) -> None:
