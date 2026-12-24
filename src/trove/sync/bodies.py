@@ -29,10 +29,13 @@ client's tries, an answer that is no JSON or one that does not come in time
 (`NotionUnavailable.reached`) is such a failure where a pass of the last tick went
 through (`Worker.notion_answers`), and the round goes on with the next page: a page Notion
 never gives would hold all the others. One on another page, not failed before,
-with no body read to its end since is an outage begun after the passes
+with no body read to its end since may be an outage begun after the passes
 (`Worker._down`): it ends the round and leaves that page's queuing as it was, and
-each round after asks for one page not asked yet, until a body is read or none is
-left to ask for. A read that failed so begins anew at its next try,
+each round after asks for one page not asked yet, until Notion answers for a body or
+none is left to ask for while the passes go through. It was no outage then, and each
+of these pages takes the failure it had (`Worker._blame`): left as they were, all of
+them would be asked again for each that failed. A tick with no pass gone through after
+it says that it was one, and none of them takes it. A read that failed so begins anew at its next try,
 `UNSERVED_CAP_S` later at most: under a page put in the trash meanwhile Notion gives the rest
 of it empty, and the two parts would make no body the page ever had. The same where
 no pass went through is Notion's own, and like a connection that fails, a 429 or a
@@ -74,6 +77,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from trove import body, body_held, body_search, db, sources
 from trove.notion import NotionClient
@@ -167,6 +171,14 @@ class _Reading:
         self.cut = False
 
 
+class _Unserved(NamedTuple):
+    """A read Notion did not serve, not written down as the page's failure yet."""
+
+    queued_at: str
+    error: str
+    at: datetime
+
+
 class Worker:
     """Reads queued bodies within the budget of `[bodies] rpm`, request by
     request: a body that takes more than a round's budget or pause is read on
@@ -181,10 +193,11 @@ class Worker:
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
         # The pages Notion failed to give since a body was last read to its end, or refused:
-        # the first of them failed, another says that Notion is down (`_read`). None
-        # is asked for again before that, or before each queued page was. In memory
-        # alone: after a restart the next one is again failed itself.
-        self._down: set[str] = set()
+        # the first of them failed, another says that Notion may be down (`_read`), and its
+        # failure waits here until that is known (`_blame`); None where there is none to
+        # write down: it is, or the passes met the outage too (`drain`). None is asked for again before that. In memory alone: after a
+        # restart each is asked for again, and the next one is again failed itself.
+        self._down: dict[str, _Unserved | None] = {}
         # Whether Notion answers, as the passes of the last tick found it: the runner
         # says so after each (`Runner.tick`). Unless it does, no such failure is a page's own.
         self.notion_answers = False
@@ -270,6 +283,8 @@ class Worker:
         budget = self._bucket(began)
         # Spent, unless the round ends with some left or owed.
         self._carried, self._filled = 0.0, began
+        if not self.notion_answers:  # down for the passes too: no page's own failure
+            self._down = dict.fromkeys(self._down)
         idle = False
         keeping = self._keeping()
         there = self._there(keeping)
@@ -282,7 +297,9 @@ class Worker:
             if self._reading is None:
                 found = self._next(there, batch, int(budget))
                 if found is None:
-                    self._down.clear()  # each was asked: from the first again
+                    # Each page of these was asked, and is from the first again. One of
+                    # a collection away waits as it is, with those not asked of there.
+                    self._blame(self._down_in(there))
                     idle = True
                     break
                 reader = Reader(self._client, body_read.TREE_GETS_MAX, resumable=True)
@@ -426,12 +443,12 @@ class Worker:
         except Failed as exc:
             if exc.reached and self.notion_answers:
                 if attempts == 0:  # one that failed before says nothing of Notion
-                    others = self._down - {page_id}
-                    self._down.add(page_id)
-                    if others:
+                    if self._down.keys() - {page_id}:
+                        self._down[page_id] = _Unserved(queued_at, exc.message, self._clock())
                         log.warning("body of %s not read, nor that of a page before it: "
                                     "Notion is taken for down: %s", page_id, exc.message)
                         return False
+                    self._down[page_id] = None
                 self._failed(page_id, queued_at, attempts, exc.message, UNSERVED_CAP_S)
                 return True
             if not exc.answered:
@@ -454,7 +471,7 @@ class Worker:
             else:
                 self._store(reading, (rendered.markdown, rendered.version,
                                       int(rendered.lossless)), None)
-        self._down.clear()
+        self._blame(list(self._down))
         return True
 
     def _emptied(self, reading: _Reading, markdown: str) -> bool:
@@ -611,19 +628,45 @@ class Worker:
         log.error("body of %s not read", page_id, exc_info=exc)
         self._failed(page_id, queued_at, attempts, passes.describe(exc))
 
+    def _down_in(self, data_source_ids: list[str]) -> list[str]:
+        """The pages of `_down` in these data sources."""
+        if not self._down:
+            return []
+        return [row[0] for row in self._conn.execute(
+            "SELECT id FROM pages WHERE id IN (SELECT value FROM json_each(?)) "
+            f"AND +data_source_id IN ({', '.join('?' * len(data_source_ids))})",
+            (json.dumps(list(self._down)), *data_source_ids))]
+
+    def _blame(self, page_ids: list[str]) -> None:
+        """Take these pages off `_down` and write down their failures, all at once: Notion
+        was not down, so each is the page's own."""
+        waiting = [(page_id, unserved) for page_id in page_ids
+                   if (unserved := self._down[page_id]) is not None]
+        if waiting:
+            with db.transaction(self._conn):
+                for page_id, unserved in waiting:
+                    self._put_off(page_id, unserved.queued_at, 0, unserved.error,
+                                  UNSERVED_CAP_S, unserved.at)
+        for page_id in page_ids:
+            del self._down[page_id]
+
     def _failed(self, page_id: str, queued_at: str, attempts: int, error: str,
                 cap_s: int = RETRY_CAP_S) -> None:
-        wait = min(cap_s, RETRY_BASE_S * 2 ** attempts)
-        not_before = db.stamp(self._clock() + timedelta(seconds=wait))
+        with db.transaction(self._conn):
+            self._put_off(page_id, queued_at, attempts, error, cap_s, self._clock())
+
+    def _put_off(self, page_id: str, queued_at: str, attempts: int, error: str,
+                 cap_s: int, at: datetime) -> None:
+        """Write down that a read of the page failed `at` then, inside the caller's
+        transaction: it waits from there for its next try. Only the queuing that was
+        read takes the failure: a page queued anew since is tried again at once, its
+        body's error as it was."""
+        not_before = db.stamp(at + timedelta(seconds=min(cap_s, RETRY_BASE_S * 2 ** attempts)))
         log.warning("body of %s not read (try %d, next after %s): %s",
                     page_id, attempts + 1, not_before, error)
-        with db.transaction(self._conn):
-            # Only the queuing that was read takes the failure: a page queued
-            # anew while it was read is tried again at once, its body's error
-            # as it was.
-            if self._conn.execute(
-                "UPDATE body_queue SET attempts = attempts + 1, last_error = ?, not_before = ? "
-                "WHERE page_id = ? AND queued_at = ?", (error, not_before, page_id, queued_at),
-            ).rowcount:
-                self._conn.execute("UPDATE bodies SET error = ? WHERE page_id = ?",
-                                   (error, page_id))
+        if self._conn.execute(
+            "UPDATE body_queue SET attempts = attempts + 1, last_error = ?, not_before = ? "
+            "WHERE page_id = ? AND queued_at = ?", (error, not_before, page_id, queued_at),
+        ).rowcount:
+            self._conn.execute("UPDATE bodies SET error = ? WHERE page_id = ?",
+                               (error, page_id))

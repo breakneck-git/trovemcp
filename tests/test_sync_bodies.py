@@ -1387,6 +1387,139 @@ def test_pages_that_answer_in_no_time_hold_the_next_tick_by_one_of_them_at_most(
     assert [n for n in range(9, 13) if stored(conn, n) is None] == []
 
 
+def test_pages_never_served_with_no_other_queued_fail_once_each_is_asked(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 5, *range(1, 6))
+    worker = worker_for(conn, fake, clock)
+
+    for _ in range(4):  # two pages, then one a round
+        after(worker, clock, 15)
+    assert _failed_pages(conn) == [page_id(1)]
+    after(worker, clock, 15)
+
+    rows = queued(conn)
+    assert [rows[page_id(n)]["attempts"] for n in range(1, 6)] == [1] * 5
+    assert all("HTTP 503" in row["last_error"] for row in rows.values())
+    # Each waits from its own read, the second page's a minute ago by now.
+    assert rows[page_id(2)]["not_before"] == db.stamp(clock.now)
+    assert rows[page_id(5)]["not_before"] == db.stamp(clock.now + timedelta(seconds=45))
+
+
+def test_a_page_not_served_whose_copy_is_kept_says_so_once_another_is_read(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    kept(conn, fake, clock, 1, 2, 3)
+    with db.transaction(conn):
+        for n in (1, 2, 3):
+            body_queue.edited(conn, page_id(n), db.stamp(clock.now))
+    for n in (1, 2):
+        fake.fail(rf"/v1/blocks/{page_id(n)}/children", 503, times=10**6)
+    worker = worker_for(conn, fake, clock)
+
+    after(worker, clock, 15)
+    assert stored(conn, 2)["error"] is None  # Notion may be down
+    mark = len(fake.requests)
+    after(worker, clock, 15)
+
+    assert set(body_gets(fake, mark)) == {f"/v1/blocks/{page_id(3)}/children"}
+    assert stored(conn, 2)["markdown"] == "text 2\n"
+    assert "HTTP 503" in stored(conn, 2)["error"]
+
+
+def test_a_page_not_served_and_edited_since_is_read_anew_with_no_failure(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 3, 1, 2)
+    worker = worker_for(conn, fake, clock)
+    after(worker, clock, 15)
+    later = db.stamp(clock.now + timedelta(seconds=1))
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(2), later)
+
+    clock.advance(15)
+    real = worker._read
+    states: list[dict] = []
+
+    def read(*args):
+        outcome = real(*args)
+        states.append(queued(conn)[page_id(2)])
+        return outcome
+
+    worker._read = read  # type: ignore[method-assign]
+    worker.drain(15, threading.Event())
+
+    # The third page was read: the edit of the second stands as it was queued.
+    assert (states[0]["queued_at"], states[0]["attempts"]) == (later, 0)
+
+
+def test_an_outage_the_passes_met_too_is_no_failure_of_a_page_not_served_before_it(
+    conn, fake
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 3, 1, 2)
+    runner = runner_for(conn, fake, clock, settings_for())
+    run_rounds(runner, clock, 1)
+    assert _failed_pages(conn) == [page_id(1)]
+    fake.fail(r"/v1/", 503, times=10**6)
+    run_rounds(runner, clock, 1)  # no pass goes through
+    fake.clear_failures()
+
+    run_rounds(runner, clock, 1)
+
+    assert stored(conn, 3) is not None and stored(conn, 2) is not None
+
+
+def _collection_away(conn: sqlite3.Connection, away: bool) -> None:
+    """The data source of the loans confirmed gone, or answered for again."""
+    with db.transaction(conn):
+        conn.execute("INSERT OR REPLACE INTO sync_meta(key, value, updated_at) VALUES (?, ?, ?)",
+                     (db.GONE_KEY, json.dumps({DS_A: db.stamp(T0)} if away else {}), db.stamp(T0)))
+        conn.execute("UPDATE sync_state SET attempt_http = ? WHERE collection = 'loans'",
+                     (404 if away else None,))
+    assert db.gone(conn) == ({"loans"} if away else set())
+
+
+def test_pages_of_a_collection_away_are_not_taken_for_asked(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 4, 1, 2, 3, 4)
+    worker = worker_for(conn, fake, clock)
+    after(worker, clock, 15)
+    before = queued(conn)
+    _collection_away(conn, True)
+
+    after(worker, clock, 15)
+
+    assert queued(conn) == before
+    _collection_away(conn, False)
+    for _ in range(3):
+        after(worker, clock, 15)
+    assert _failed_pages(conn) == [page_id(n) for n in range(1, 5)]
+
+
+def test_a_process_ended_after_failures_are_written_leaves_the_queue_of_one_that_was_not(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 6, 1, 2, 3)
+    worker = worker_for(conn, fake, clock)
+    for _ in range(2):
+        after(worker, clock, 15)
+    assert _failed_pages(conn) == [page_id(1)]
+
+    def killed(*_args: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(body_queue, "count", killed)
+        with pytest.raises(KeyboardInterrupt):
+            after(worker, clock, 15)
+    left = queued(conn)
+    for _ in range(2):  # a process each time
+        worker_for(conn, fake, clock).drain(15, threading.Event())
+
+    assert [(page, row["attempts"]) for page, row in sorted(left.items())] == [
+        (page_id(n), 1) for n in (1, 2, 3)]
+    assert queued(conn) == left
+
+
 @pytest.mark.parametrize(("how", "cap"), [
     ("5xx", 30 * 60), ("not json", 30 * 60), ("no answer in time", 30 * 60),
     ("refused", 6 * 3600)])
