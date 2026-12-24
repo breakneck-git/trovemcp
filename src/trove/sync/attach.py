@@ -41,6 +41,7 @@ from trove.notion import (
     WriteUncertain,
 )
 from trove.profiles import OP_LEVEL, UPLOAD_FROM, Profile
+from trove.settings import is_id
 from trove.sync.body_write import then_queued
 from trove.sync.write_journal import (
     Failed,
@@ -62,6 +63,8 @@ from trove.write_protocol import UPLOAD_MAX
 
 _LEVEL = OP_LEVEL["attach_file"]
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# A content type, parameters and all: printable ASCII, so that a header can carry it.
+_CONTENT_TYPE = re.compile(r"[!-.0-~]+/[ -~]+")
 
 
 class Described(NamedTuple):
@@ -153,14 +156,13 @@ class Attachments:
         while the call has time: none of them touches a page, so nothing is looked at."""
         with _not_put(), before_repeat(self._client, in_time):
             try:
-                made = self._client.create_file_upload(file.name)
-                self._client.send_file_upload(made["id"], file.name, made["content_type"], data)
+                upload_id, content_type = _created(self._client.create_file_upload(file.name))
+                self._client.send_file_upload(upload_id, file.name, content_type, data)
             except WriteUncertain as exc:
                 raise Failed("notion_error", "the answer to the upload of the file was lost "
                                              f"({exc.reason})") from None
             except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
                 raise failure(exc) from None
-        upload_id: str = made["id"]
         return upload_id
 
     @contextmanager
@@ -200,6 +202,19 @@ class Attachments:
         then_queued(self._conn, journal, page_id, partial(
             journal.end, "done", after_json=canonical_json({**kept, **made})))
         return {"ok": True, "write_id": journal.id, "created": True, **made}
+
+
+def _created(answer: Mapping[str, Any]) -> tuple[str, str]:
+    """The id and the content type of the upload Notion says it created; Failed where
+    either is none, before a byte of the file is sent."""
+    upload_id, content_type = answer.get("id"), answer.get("content_type")
+    if not is_id(upload_id):
+        raise Failed("notion_error", "Notion created an upload for the file and gave no id of "
+                                     "it, so the file was not sent", answered=True)
+    if not isinstance(content_type, str) or not _CONTENT_TYPE.fullmatch(content_type):
+        raise Failed("notion_error", "Notion created an upload for the file and gave no content "
+                                     "type to send it with, so it was not sent", answered=True)
+    return upload_id, content_type
 
 
 def _in_time(arrived: float) -> None:

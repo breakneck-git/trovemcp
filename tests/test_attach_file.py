@@ -12,7 +12,7 @@ import json
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -113,13 +113,6 @@ def _uploads(daemon: Daemon) -> list[tuple[str, str]]:
 
 
 ALL_SENT = [("POST", "file_uploads"), ("POST", "send"), ("PATCH", "children")]
-
-
-def _plan(fake: FakeNotion, limit: Any, times: int = 1) -> None:
-    """Notion says of the workspace that a file of it is at most `limit` bytes."""
-    fake.fail("/users/me", 200, times=times, raw=json.dumps({
-        "object": "user", "id": "00000000-0000-4000-8000-0000000000b0", "type": "bot",
-        "bot": {"workspace_limits": {"max_file_upload_size_in_bytes": limit}}}).encode())
 
 
 def _nothing_put(daemon: Daemon, answer: dict[str, Any], code: str) -> dict[str, Any]:
@@ -327,6 +320,31 @@ def test_the_file_is_the_last_block_of_the_page(
     assert _uploads(daemon) == ALL_SENT
 
 
+def test_the_name_is_the_one_the_disk_has_not_the_one_the_call_gives(
+    daemon: Daemon, fake: FakeNotion, folder: Path
+) -> None:
+    (folder / "cafe\u0301.png").write_bytes(PDF)
+
+    tried = _payload(_attach(daemon, folder / "cafe\u0301.png", dry_run=True))
+    _payload(_attach(daemon, folder / "cafe\u0301.png"))
+
+    assert (tried["name"], tried["block"]) == ("caf\u00e9.png", "image")
+    kept = json.loads(daemon.writes()[-1]["after_json"])
+    assert kept["name"] == fake.upload(kept["upload_id"])["filename"] == "caf\u00e9.png"
+
+
+def test_the_case_of_the_name_is_that_of_the_disk(
+    daemon: Daemon, fake: FakeNotion, folder: Path
+) -> None:
+    if not (folder / "Q3.PDF").exists():
+        pytest.skip("the file system tells the cases apart")
+
+    _payload(_attach(daemon, folder / "Q3.PDF"))
+
+    kept = json.loads(daemon.writes()[-1]["after_json"])
+    assert kept["name"] == fake.upload(kept["upload_id"])["filename"] == "q3.pdf"
+
+
 def test_the_row_says_no_request_went_until_the_one_that_puts_the_file(
     daemon: Daemon, fake: FakeNotion, folder: Path
 ) -> None:
@@ -350,7 +368,7 @@ def test_the_row_says_no_request_went_until_the_one_that_puts_the_file(
 def test_a_file_past_the_limit_of_the_plan_is_refused_before_it_is_taken(
     daemon: Daemon, fake: FakeNotion, folder: Path, dry_run: bool
 ) -> None:
-    _plan(fake, 10)
+    fake.upload_limit = 10
 
     said = _refusal(_attach(daemon, folder / "q3.pdf", dry_run=dry_run))
 
@@ -362,25 +380,21 @@ def test_a_file_past_the_limit_of_the_plan_is_refused_before_it_is_taken(
 def test_the_limit_is_asked_once_and_again_only_for_a_file_past_it(
     daemon: Daemon, fake: FakeNotion, folder: Path
 ) -> None:
-    _plan(fake, 10)
-
-    def asked() -> int:
-        return daemon.since_mark().count(("GET", "/v1/users/me"))
-
+    fake.upload_limit = len(PDF) - 1
     refused = daemon.call(**_described())
-    # A larger plan was bought since: here Notion names no limit.
+    fake.upload_limit = len(PDF)  # a larger plan was bought since
     taken = daemon.call(**_described())
     after = daemon.call(**_described())
 
     assert (refused["ok"], taken["ok"], after["ok"]) == (False, True, True)
-    assert asked() == 2
+    assert fake.users_me == 2
 
 
 @pytest.mark.parametrize("said", [None, "10", True, 0, -1])
 def test_a_limit_notion_does_not_say_is_the_one_of_a_file_sent_whole(
     daemon: Daemon, fake: FakeNotion, folder: Path, said: Any
 ) -> None:
-    _plan(fake, said)
+    fake.upload_limit = said
 
     assert daemon.call(**_described())["ok"] is True
 
@@ -611,19 +625,102 @@ def test_a_wait_that_took_the_time_of_the_call_is_the_last(
     assert daemon.sent()[-1][1].endswith(path.rstrip("$"))
 
 
+UPLOAD = "00000000-0000-4000-a000-000000000001"
+
+
 @pytest.mark.parametrize("created", [
-    {}, {"id": "00000000-0000-4000-a000-000000000001", "content_type": "a\nb"},
+    {"id": UPLOAD},
+    {"id": UPLOAD, "content_type": None},
+    {"id": UPLOAD, "content_type": "application/pdf\nX-Other: 1"},
+    {"id": UPLOAD, "content_type": "application/pdf\n"},
+    {"id": UPLOAD, "content_type": "pdf"},
+    {"content_type": "application/pdf"},
+    {"id": 7, "content_type": "application/pdf"},
+    {"id": "../users/me", "content_type": "application/pdf"},
 ])
+def test_an_upload_notion_does_not_tell_of_as_it_should_gets_no_bytes(
+    daemon: Daemon, fake: FakeNotion, folder: Path, created: dict[str, Any]
+) -> None:
+    fake.fail("/file_uploads$", 200, times=1, raw=json.dumps(created).encode())
+
+    said = _refusal(_attach(daemon, folder / "q3.pdf"))
+
+    assert said.startswith("notion_error: ") and "nothing was put on the page" in said
+    assert ("no content type" if created.get("id") == UPLOAD else "no id") in said
+    assert "X-Other" not in said
+    assert _uploads(daemon) == ALL_SENT[:1] and fake.block_ids(P1) == []
+    [row] = daemon.writes()
+    assert row["state"] == "failed" and json.loads(row["after_json"])["unsent"] is True
+
+
 def test_a_bug_of_ours_before_the_file_is_put_there_says_that_it_is_not(
-    daemon: Daemon, fake: FakeNotion, sender: Any, created: dict[str, str]
+    daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Requests that write have gone by then, but none to the page."""
-    fake.fail("/file_uploads$", 200, times=1, raw=json.dumps(created).encode())
+    def breaks() -> None:
+        raise KeyError("a bug")
+
+    monkeypatch.setattr(daemon.client, "look_if_paused", breaks)
 
     row = _nothing_put(daemon, _sent(sender), "internal_error")
 
-    assert row["reason"] in ("KeyError", "ValueError")
-    assert _uploads(daemon) == ALL_SENT[:1]
+    assert row["reason"] == "KeyError"
+    assert _uploads(daemon) == ALL_SENT[:2]
+
+
+def _slow(conn: socket.socket) -> None:
+    while conn.recv(1 << 13):
+        time.sleep(0.01)  # 5 MiB in over 6 s
+
+
+def _stands(conn: socket.socket) -> None:
+    conn.recv(1024)
+    time.sleep(10)
+
+
+def _refuses_early(conn: socket.socket) -> None:
+    conn.recv(1024)
+    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}")
+
+
+@pytest.mark.parametrize(("meets", "timeout_s", "upload_s", "why"), [
+    (_slow, 10.0, 2.0, "no whole answer in 2 s"), (_stands, 1.0, 60.0, "TimeoutError"),
+    (_refuses_early, 10.0, 60.0, "network error"),
+])
+def test_bytes_notion_did_not_take_to_the_end_leave_nothing_on_the_page(
+    daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch,
+    meets: Callable[[socket.socket], None], timeout_s: float, upload_s: float, why: str,
+) -> None:
+    """The limit of an upload ran out; the bytes stood still; Notion refused them unread and
+    closed, its answer lost with the connection."""
+    data = bytes(5 << 20)  # more than the system holds unsent
+    client = daemon.client
+    real = client.send_file_upload
+
+    def serve() -> None:
+        with suppress(OSError):
+            conn, _ = listener.accept()
+            with conn:
+                meets(conn)
+
+    def send(*args: Any) -> dict[str, Any]:
+        with monkeypatch.context() as patch:
+            patch.setattr(client, "_base_url", f"http://127.0.0.1:{listener.getsockname()[1]}/v1")
+            patch.setattr(client, "_timeout_s", timeout_s)
+            patch.setattr(client, "_upload_s", upload_s)
+            return real(*args)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=serve, daemon=True).start()
+        monkeypatch.setattr(client, "send_file_upload", send)
+        one = sender(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        assert one.heard() == {"go": True}
+        one.send(data)
+        answer = one.heard()
+
+    _nothing_put(daemon, answer, "notion_error")
+    assert "the upload of the file was lost" in answer["error"] and why in answer["error"]
+    assert ("PATCH", "children") not in _uploads(daemon)
 
 
 @pytest.mark.parametrize("fails", [
