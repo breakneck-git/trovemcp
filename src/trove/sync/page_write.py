@@ -191,15 +191,10 @@ class PageWrites:
         patched: dict,
         icon_written: bool,
     ) -> dict:
-        """Read the page back, write it through, close the row, answer."""
-        fresh, fetched_at = self.read_after(page_id)
-        result = fresh if fresh is not None else patched
+        """Take the page in, close the row, answer."""
+        result, version, fresh = self.taken_in(page_id, source, schema, stored, planned, patched)
         after_live = props_as_read(result)
-        schema = self.learn(source, schema, planned, result)
-        written = None if fresh is None else self.write_through(
-            source, schema, fresh, fetched_at, stored)
         diff = {p.name: [diff[p.name][0], page_values.flat(after_live.get(p.pid))] for p in planned}
-        version = self.version_written(result, written)
         shown, version_after = page_values.shown(page_id, result, names, version)
         answer = {
             "ok": True,
@@ -207,7 +202,7 @@ class PageWrites:
             "page": shown,
             "version": version_after,
             "diff": diff,
-            "db_fresh": written is not None,
+            "db_fresh": fresh,
             **page_values.made_key(page_values.to_make(planned)),
         }
         # Last: a row is done only once its answer is made.
@@ -221,6 +216,18 @@ class PageWrites:
             version_after=version_after,
         )
         return answer
+
+    def taken_in(self, page_id: str, source: Source, schema: dict, stored: sqlite3.Row,
+                 planned: list[Planned], patched: dict) -> tuple[dict, str, bool]:
+        """The page a PATCH was just answered for, read back and written through: as
+        Notion has it now, or as it was `patched` where it could not be read; its version;
+        whether the database holds it so."""
+        fresh, fetched_at = self.read_after(page_id)
+        result = fresh if fresh is not None else patched
+        schema = self.learn(source, schema, planned, result)
+        written = None if fresh is None else self.write_through(
+            source, schema, fresh, fetched_at, stored)
+        return result, self.version_written(result, written), written is not None
 
     def lists(
         self, page: dict, planned: list[Planned]

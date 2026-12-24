@@ -59,10 +59,10 @@ class Asked(NamedTuple):
 
 
 class There(NamedTuple):
-    """The file is in the body of the page: the block the write of `row` made."""
+    """The file is on the page: what the write of `row` made there, as its row keeps it."""
 
     row: sqlite3.Row
-    block_id: str
+    made: Mapping[str, Any]
 
 
 class Waiting(NamedTuple):
@@ -114,7 +114,7 @@ class Earlier:
             return None
         block_id = after_of(row)["block_id"]
         try:
-            return There(row, block_id) if self._in_place(asked, block_id, arrived) else None
+            return There(row, {"block_id": block_id}) if self._in_place(asked, block_id, arrived) else None
         except Failed as exc:
             raise Failed(exc.code, f"write {row['id']} put this file on the page, and whether it "
                          f"is still there could not be read ({exc.message}); nothing was written",
@@ -153,8 +153,9 @@ class Earlier:
             return Unclear(row, f"whether write {row['id']} put the file on the page could not "
                                 f"be read ({exc.message})")
 
-    def _settled(self, row: sqlite3.Row, asked: Asked,
-                 arrived: float) -> There | Waiting | Lapsed | Unclear:
+    def _attached(self, row: sqlite3.Row, arrived: float) -> datetime | Waiting | Lapsed | Unclear:
+        """What Notion says of the upload of `row`: when it was created, by its own clock,
+        where it is attached; else what that leaves of it."""
         upload = self._get(arrived, self._client.get_file_upload, after_of(row)["upload_id"])
         status, expires = upload.get("status"), upload.get("expiry_time", "")
         if status == "expired":
@@ -165,6 +166,13 @@ class Earlier:
         if status != "uploaded" or expires is not None or since is None:
             return Unclear(row, f"what Notion says of the upload of write {row['id']} does not "
                                 "tell whether it is on the page")
+        return since
+
+    def _settled(self, row: sqlite3.Row, asked: Asked,
+                 arrived: float) -> There | Waiting | Lapsed | Unclear:
+        since = self._attached(row, arrived)
+        if not isinstance(since, datetime):
+            return since
         # Attached. A block is made no sooner than the upload it shows: both times are
         # Notion's own, cut to the minute alike, whatever the clock of this machine says.
         me = self.me(arrived)
@@ -180,7 +188,7 @@ class Earlier:
                                                f"{exc.other}, left without an outcome")
         else:
             if block is not None:
-                return There(row, block["id"])
+                return There(row, {"block_id": block["id"]})
             which = ("its block is not among those of the top level now: it may have been "
                      "moved or deleted")
         return Unclear(row, f"write {row['id']} put the file on the page, and {which}; to put "

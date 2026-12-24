@@ -56,61 +56,92 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     if flagged_gone(live):
         raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
     journal.takes_file_off = True
-    made = after_of(row)
-    block_id, name = made["block_id"], made["name"]
-    told = {"page_id": page_id, "block_id": block_id, "name": name, "warning": _STORED}
-    writer = Writer(client, 0)
     before = _left_open(conn, row["id"])
-    none_landed = "nothing was written" + ("" if before is None else " by this call")
-
-    def held_as_it_was(block: dict | None) -> None:
-        if block is None:
-            gone = f"block {block_id} is in the trash, or cannot be read by the integration"
-            raise Refused("invalid_value", gone if writer.lost is not None else
-                          f"the file of write {row['id']} is no longer on the page: its {gone}; "
-                          "nothing to revert")
-        _as_it_was(files, page_id, block, name, arrived,
-                   none_landed=none_landed if writer.lost is None else None)
-        time_for(arrived, write_protocol.call_seconds(gets=0, deletes=1),
-                 "take the file off the page")
-
-    def done() -> dict:
-        then_queued(conn, journal, page_id, partial(
-            journal.end, "done", reason=None,
-            after_json=canonical_json({"block_id": block_id, "name": name})))
-        return {"ok": True, "write_id": journal.id, **told}
-
-    block = files.block(block_id, arrived)
-    if before is not None and block is None:
+    off = _Block(conn, client, files, journal, page_id, row, arrived,
+                 "nothing was written" + ("" if before is None else " by this call"))
+    now = off.now()
+    if before is not None and now is None:
         if dry_run:
-            return journal.dry_run(**{**told, "warning": (
+            return journal.dry_run(**{**off.told, "warning": (
                 f"the file is off the page already, and nothing would be sent: write "
                 f"{before['id']}, a revert whose outcome is not known, would end done; {_STORED}")})
         journal.take(before)
-        return done()
-    held_as_it_was(block)
+        return off.done()
+    off.as_it_was(now)
     if dry_run:
-        return journal.dry_run(**told)
+        return journal.dry_run(**off.told)
     if before is not None:
         journal.take(before)
         journal.not_landed()
     journal.open("pending")
     try:
-        with before_repeat(client, lambda: held_as_it_was(files.block(block_id, arrived)),
-                           also=True):
-            writer.trash(block_id)
+        off.send()
     except Unknown as exc:
         unknown = exc
     except Failed as exc:
-        if writer.lost is None:
+        if off.lost is None:
             raise
-        # The block was read after whatever ended the call: a read that fails is `Unknown`.
-        unknown = Unknown(f"an answer to the trash of block {block_id} was lost "
-                          f"({writer.lost}), and the block was not in the trash when last read; "
-                          f"what ended the call: {exc.message}")
+        # The page was read after whatever ended the call: a read that fails is `Unknown`.
+        unknown = Unknown(f"{off.left()}; what ended the call: {exc.message}")
     else:
-        return done()
+        return off.done()
     return then_queued(conn, journal, page_id, lambda: outcome_unknown(journal, unknown))
+
+
+class _Block:
+    """The block the write of `row` made. `none_landed`: the words that no request to take
+    it off landed, for as long as none can have."""
+
+    def __init__(self, conn: sqlite3.Connection, client: NotionClient, files: Earlier,
+                 journal: Journal, page_id: str, row: sqlite3.Row, arrived: float,
+                 none_landed: str) -> None:
+        made = after_of(row)
+        self._id, self._name, self._write_id = made["block_id"], made["name"], row["id"]
+        self._conn, self._client, self._files = conn, client, files
+        self._journal, self._page_id, self._arrived = journal, page_id, arrived
+        self._none_landed = none_landed
+        self._writer = Writer(client, 0)
+        # What the answer says of the file taken off.
+        self.told = {"page_id": page_id, "block_id": self._id, "name": self._name,
+                     "warning": _STORED}
+
+    @property
+    def lost(self) -> str | None:
+        """Why an answer to a request of this call was lost; None where none was."""
+        return self._writer.lost
+
+    def now(self) -> dict | None:
+        """The file as the page has it now; None where it is off the page."""
+        return self._files.block(self._id, self._arrived)
+
+    def as_it_was(self, block: dict | None) -> None:
+        """Refused unless `block`, as just read, may be taken off, and in time."""
+        if block is None:
+            gone = f"block {self._id} is in the trash, or cannot be read by the integration"
+            raise Refused("invalid_value", gone if self.lost is not None else
+                          f"the file of write {self._write_id} is no longer on the page: its "
+                          f"{gone}; nothing to revert")
+        _as_it_was(self._files, self._page_id, block, self._name, self._arrived,
+                   none_landed=self._none_landed if self.lost is None else None)
+        time_for(self._arrived, write_protocol.call_seconds(gets=0, deletes=1),
+                 "take the file off the page")
+
+    def send(self) -> None:
+        """The file taken off the page, looked at again before each later request."""
+        with before_repeat(self._client, lambda: self.as_it_was(self.now()), also=True):
+            self._writer.trash(self._id)
+
+    def left(self) -> str:
+        """What is known once an answer was `lost` and the call ended with none."""
+        return (f"an answer to the trash of block {self._id} was lost ({self.lost}), and the "
+                "block was not in the trash when last read")
+
+    def done(self) -> dict:
+        """The row `done`, and the answer."""
+        then_queued(self._conn, self._journal, self._page_id, partial(
+            self._journal.end, "done", reason=None,
+            after_json=canonical_json({"block_id": self._id, "name": self._name})))
+        return {"ok": True, "write_id": self._journal.id, **self.told}
 
 
 def _left_open(conn: sqlite3.Connection, write_id: int) -> sqlite3.Row | None:
