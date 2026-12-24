@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
@@ -137,16 +137,18 @@ class Earlier:
                          f"is still there could not be read ({exc.message}); nothing was written",
                          exc.status, answered=exc.answered, reached=exc.reached) from None
 
-    def in_field(self, row: sqlite3.Row, field: Field, files: Files, then: str) -> dict | None:
+    def in_field(self, row: sqlite3.Row, field: Field, files: Files, then: str,
+                 beside: Iterable[str] = ()) -> dict | None:
         """The file the write of `row` put in the property, among the `files` it holds now,
         whatever a person named it since; None where it holds it no more. Were Notion to
         spell the paths anew, no file would be known by them: so `version_conflict`, ending
-        in `then`, where one of its name is there that no row knows."""
+        in `then`, where one of its name is there that no row knows, nor is of those seen
+        `beside` it."""
         made = after_of(row)
         for one in files:
             if made.get("path_hash") is not None and path_hash(one) == made["path_hash"]:
                 return one
-        if self._paths(row["target_id"]).issuperset(named(files, made["name"])):
+        if {*self._paths(row["target_id"]), *beside}.issuperset(named(files, made["name"])):
             return None
         raise Refused("version_conflict", f"the file of write {row['id']} is not in property "
                       f"{field.name!r} now, or cannot be told from the {made['name']!r} that is "

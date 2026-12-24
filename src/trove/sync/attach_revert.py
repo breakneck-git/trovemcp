@@ -1,4 +1,5 @@
-"""The revert of an `attach_file`: the block that shows the file goes to the trash.
+"""The revert of an `attach_file`: the block that shows the file goes to the trash, or the
+file leaves the files property it was put in (`_Element`).
 
 The write kept no version of the body, and none is compared: the blocks around the file are
 no part of it. Its own block is read instead, and goes only as the write left it
@@ -20,11 +21,22 @@ file itself stays in the storage of Notion, whose API deletes none.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
 from trove import write_protocol
-from trove.notion import NotionClient
+from trove.notion import NotionClient, WriteUncertain
+from trove.sync.attach_field import (
+    Field,
+    FileList,
+    Files,
+    Row,
+    missing,
+    named,
+    names,
+    path_hash,
+)
 from trove.sync.attach_repeat import Earlier, shows, time_for
 from trove.sync.body_write import Writer, then_queued
 from trove.sync.pages import flagged_gone
@@ -32,10 +44,14 @@ from trove.sync.write_journal import (
     WITHOUT_OUTCOME,
     Failed,
     Journal,
+    NotLanded,
     Unknown,
     after_of,
+    as_compared,
     before_repeat,
+    once_sent,
     outcome_unknown,
+    send_write,
 )
 from trove.upload_files import block_of
 from trove.version import canonical_json
@@ -43,22 +59,30 @@ from trove.write_base import Refused
 
 # What it does, as the table of reverses names it (`page_revert.REVERSE`).
 TAKE_OFF = "take_file_off"
+# The same of a file in a files property, which is written in the turn of properties.
+TAKE_OUT = "take_file_out"
 _STORED = ("only the page loses the file: Notion's API deletes no file from its storage, so "
            "Notion keeps it")
 
 
 def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, journal: Journal,
-             page_id: str, row: sqlite3.Row, live: dict[str, Any], *, arrived: float,
-             dry_run: bool) -> dict:
-    """The block the attach_file of `row` made on the page, `live` as just read, sent to the
-    trash. Inside `Places.held`, whose look at the page is followed by one at the block
-    before the request goes again."""
+             at: Row, row: sqlite3.Row, live: dict[str, Any], *, again: Callable[[], dict],
+             arrived: float, dry_run: bool) -> dict:
+    """The file the attach_file of `row` put on the page, `live` as just read, taken off it:
+    its block sent to the trash, or the list of its property sent without it. Inside
+    `Places.held`, whose look at the page is followed by one at the block before the request
+    goes again; a list is made of the page as `again` reads it."""
+    page_id = at.page_id
     if flagged_gone(live):
         raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
     journal.takes_file_off = True
     before = _left_open(conn, row["id"])
-    off = _Block(conn, client, files, journal, page_id, row, arrived,
-                 "nothing was written" + ("" if before is None else " by this call"))
+    none_landed = "nothing was written" + ("" if before is None else " by this call")
+    in_field = "property" in after_of(row)
+    off: _Block | _Element = (
+        _Element(client, files, journal, at, row, live, before, again, arrived, none_landed)
+        if in_field
+        else _Block(conn, client, files, journal, page_id, row, arrived, none_landed))
     now = off.now()
     if before is not None and now is None:
         if dry_run:
@@ -69,11 +93,11 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
         return off.done()
     off.as_it_was(now)
     if dry_run:
-        return journal.dry_run(**off.told)
+        return journal.dry_run(**off.told, **off.would)
     if before is not None:
         journal.take(before)
         journal.not_landed()
-    journal.open("pending")
+    journal.open("pending", **off.opens)
     try:
         off.send()
     except Unknown as exc:
@@ -85,6 +109,8 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
         unknown = Unknown(f"{off.left()}; what ended the call: {exc.message}")
     else:
         return off.done()
+    if in_field:
+        return outcome_unknown(journal, unknown)
     return then_queued(conn, journal, page_id, lambda: outcome_unknown(journal, unknown))
 
 
@@ -101,7 +127,10 @@ class _Block:
         self._journal, self._page_id, self._arrived = journal, page_id, arrived
         self._none_landed = none_landed
         self._writer = Writer(client, 0)
-        # What the answer says of the file taken off.
+        # What the answer says of the file taken off, and a dry run alone; what its row opens
+        # with.
+        self.would: dict[str, Any] = {}
+        self.opens: dict[str, Any] = {}
         self.told = {"page_id": page_id, "block_id": self._id, "name": self._name,
                      "warning": _STORED}
 
@@ -142,6 +171,105 @@ class _Block:
             self._journal.end, "done", reason=None,
             after_json=canonical_json({"block_id": self._id, "name": self._name})))
         return {"ok": True, "write_id": self._journal.id, **self.told}
+
+
+class _Element:
+    """The file the write of `row` put in a files property: as `_Block`, for a list. The
+    PATCH sent again is not the same one: its list is made of the page read anew, for a
+    person may have changed it since."""
+
+    def __init__(self, client: NotionClient, files: Earlier, journal: Journal, at: Row,
+                 row: sqlite3.Row, live: dict[str, Any], before: sqlite3.Row | None,
+                 again: Callable[[], dict], arrived: float, none_landed: str) -> None:
+        made = after_of(row)
+        self._kept = {key: made[key] for key in ("name", "property", "path_hash") if key in made}
+        self._name: str = self._kept["name"]
+        self._field = Field.asked(at.stored, self._kept["property"])
+        self._files, self._journal, self._at, self._row = files, journal, at, row
+        self._page, self._again, self._arrived = live, again, arrived
+        self._none_landed = none_landed
+        self._list = FileList(client, at.page_id, self._field, self._without_it)
+        # Those of its name last seen beside it, by this call or by the one of `before`: with
+        # the file gone they are not taken for it. In the row for as long as that is not known.
+        self._namesakes: list[str] = [] if before is None else after_of(before)["namesakes"]
+        # What the property holds once the file is taken out of it.
+        self._left: Files = []
+        self.lost: str | None = None
+        self.told = {"page_id": at.page_id, "property": self._field.name, "name": self._name,
+                     "warning": _STORED}
+
+    def _find(self, files: Files) -> dict | None:
+        return self._files.in_field(self._row, self._field, files, self._by_hand(),
+                                    self._namesakes)
+
+    def _by_hand(self) -> str:
+        """The way on, for as long as no request can have landed; then it is the call's."""
+        return "" if self.lost is not None else (f"; {self._none_landed}: look at the property, "
+                                                 "and take the file out by hand if not needed")
+
+    def now(self) -> dict | None:
+        files = self._field.files(self._page)
+        one = self._find(files)
+        self.would = {"beside": names([other for other in files if other is not one])}
+        return one
+
+    @property
+    def opens(self) -> dict[str, Any]:
+        return {"after_json": canonical_json({**self._kept, "namesakes": self._namesakes})}
+
+    def as_it_was(self, one: dict | None) -> None:
+        if one is None:
+            raise Refused("invalid_value", f"the file of write {self._row['id']} is not in "
+                          f"property {self._field.name!r} now, or cannot be told there: "
+                          "nothing to revert")
+        if as_compared(str(one.get("name"))) != as_compared(self._name):
+            raise Refused("version_conflict", f"the file write {self._row['id']} put in property "
+                          f"{self._field.name!r} is named {one.get('name')!r} now, not "
+                          f"{self._name!r}{self._by_hand()}")
+        time_for(self._arrived, write_protocol.call_seconds(gets=1, patches=1),
+                 "take the file off the page")
+
+    def _without_it(self, files: Files) -> Files:
+        one = self._find(files)
+        self.as_it_was(one)
+        left = [other for other in files if other is not one]
+        if (namesakes := named(left, self._name)) != self._namesakes:
+            self._namesakes = namesakes
+            self._journal.sending(namesakes=namesakes)
+        return left
+
+    def send(self) -> None:
+        with self._list.read_anew(self._page, self._again):
+            sent = send_write(self._patch, self._landed, times=2, unavailable_late=True)
+        if isinstance(sent, NotLanded):
+            raise Failed("notion_error", f"{sent.lost}, twice")
+        self._page, self._left = sent
+
+    def _patch(self) -> tuple[dict, Files]:
+        page, files = self._list.patch()
+        if any(path_hash(one) == self._kept["path_hash"] for one in files):
+            raise WriteUncertain("it has the file in the property still")
+        return page, files
+
+    def _landed(self, lost: str) -> tuple[dict, Files] | None:
+        """The page read since, where the file is off it; else the list is made of it anew."""
+        self.lost = lost
+        with once_sent():
+            page = self._again()
+            if self._find(files := self._field.files(page)) is None:
+                return page, files
+            self._list.read(page)
+        return None
+
+    def left(self) -> str:
+        return f"an answer to the list of property {self._field.name!r} was lost ({self.lost})"
+
+    def done(self) -> dict:
+        lost = missing(self._list.sent, self._left)
+        said = self._at.done(self._journal, self._field, self._page,
+                             {**self._kept, **({"not_as_asked": lost} if lost else {})})
+        return {"ok": True, "write_id": self._journal.id, **self.told, **said,
+                "warning": "; ".join([*([said["warning"]] if lost else []), _STORED])}
 
 
 def _left_open(conn: sqlite3.Connection, write_id: int) -> sqlite3.Row | None:

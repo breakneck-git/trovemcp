@@ -23,8 +23,9 @@ from trove.sync import (
     write_place,
     writes_admin,
 )
+from trove.sync.attach_field import Row
 from trove.sync.attach_repeat import Earlier
-from trove.sync.attach_revert import TAKE_OFF
+from trove.sync.attach_revert import TAKE_OFF, TAKE_OUT
 from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
@@ -113,7 +114,10 @@ class PageReverts:
         try:
             row = self._conn.execute(
                 "SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
-            return None if row is None else REVERSE.get(self._done_op(row))
+            if row is None:
+                return None
+            reverse = REVERSE.get(self._done_op(row))
+            return TAKE_OUT if reverse == TAKE_OFF and "property" in after_of(row) else reverse
         except Exception:
             log.warning("which turns the revert of write %d takes is not known: it takes both",
                         write_id, exc_info=True)
@@ -262,8 +266,11 @@ class PageReverts:
             dry_run = bool(request.get("dry_run"))
             if reverse == TAKE_OFF:
                 return attach_revert.take_off(self._conn, self._client, self._files, journal,
-                                              page_id, row, live, arrived=arrived,
-                                              dry_run=dry_run)
+                                              Row(self._page_writes, page_id, source, stored),
+                                              row, live, arrived=arrived, dry_run=dry_run,
+                                              again=partial(self._places.at_place, profile,
+                                                            REVERSE_LEVEL[reverse], page_id,
+                                                            source))
             progress = after_of(row)
             made: list[str] | None = progress.get("made")
             # A revert of a part of its revert wrote the body anew: the blocks it

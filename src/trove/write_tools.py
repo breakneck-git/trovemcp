@@ -658,7 +658,10 @@ def register(tool: Register, tools: Tools) -> None:
             "only for a block of type file), last edited by someone else (a move in the page "
             "counts too), or moved to another page is version_conflict, and one already "
             "off the page is invalid_value: nothing to revert. Comments on the block are not "
-            "looked at: one with comments goes all the same. Notion's API deletes no file from "
+            "looked at: one with comments goes all the same. A file put in a property leaves it, "
+            "and the others there stay ('not_as_asked' names those that did not): it is known "
+            "by its link, never by its name alone. Renamed since, or not to be told from one of "
+            "its name, it is version_conflict. Notion's API deletes no file from "
             "its storage. The revert has no revert of its own: attach_file puts the file "
             "there again. Of an attach_file whose outcome is unknown, call attach_file "
             "again with the same file and revert the write it answers with; a revert of an "
@@ -686,7 +689,8 @@ def register(tool: Register, tools: Tools) -> None:
             "upload_from. A write "
             "already reverted, or one whose outcome is unknown, is refused. "
             "'dry_run' checks everything and returns the request it would send (for an "
-            "attach_file, the block and the name of the file it would take off)."
+            "attach_file, the name of the file it would take off and its block, or its "
+            "property and in 'beside' the files that stay)."
         ),
         annotations=WRITES,
     )
