@@ -75,8 +75,9 @@ BLOCKS: Mapping[str, str] = MappingProxyType({
 
 @dataclass(frozen=True)
 class Upload:
-    """A file as it was read: `name` without its folder, as the disk has it but
-    composed (NFC), the kind of block that shows it, the bytes and their sha256."""
+    """A file as it was read: `name` without its folder, as the system knows the open file
+    but composed (NFC), the kind of block that shows it, the bytes and their sha256. On
+    ExFAT and FAT32 macOS may know it by the case it was asked for in, not the disk's."""
 
     name: str
     block: str

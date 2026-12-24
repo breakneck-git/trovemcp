@@ -417,6 +417,17 @@ def test_a_file_is_judged_by_the_name_the_system_knows_it_by(
     assert (reports / real).exists()
 
 
+def test_the_name_the_system_knows_is_judged_before_a_byte_is_read(
+    home: Path, once_open: Callable[..., None]
+) -> None:
+    """The file is hidden by its real name and too large to send: what is said first is
+    the name, for the size is looked at only as the file is about to be read."""
+    reports = home / "reports"
+    (reports / "sub" / "b.pdf").write_bytes(bytes(LIMIT + 1))
+    once_open("b.pdf", lambda: (reports / "sub/b.pdf").rename(reports / "sub/.b.pdf"))
+    _refused("forbidden", "~/reports/sub/b.pdf")
+
+
 def test_the_name_sent_is_the_one_the_system_knows_the_file_by(
     home: Path, once_open: Callable[..., None]
 ) -> None:
