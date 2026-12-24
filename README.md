@@ -493,7 +493,15 @@ then after twice as long each time, up to 6 hours, and the others are read meanw
 is one it answers with a 5xx, with no JSON or not in time (10 s with no byte of it, or
 30 s in all, three times), while the passes go through, but after 30 minutes at most,
 for that may pass; where no pass of the last tick went through, or on a second page in a
-row, that is taken for Notion being down, and the bodies wait for the next stretch. A
+row, that is taken for Notion being down, and the bodies wait for the next stretch. If
+Notion then answers for another body, or none is left to ask for while the passes go
+through, each of those pages is one it does not serve, and waits as such; not so where no
+pass went through meanwhile. After a read that failed no failed body is tried again for
+three times as long as its requests took, or as `rpm` earns them in where that is longer:
+all the tries again take a quarter of the time at most, and the rest is for the other
+bodies. A sleep of the host, or hours with no network, are not counted. So where many
+pages are not served each is tried less often, 70 of them about every three hours; a page
+edited since is read without that wait. A
 page that does not answer in time may hold the next pass by about half a minute (a
 minute and a half where its answers come bit by bit), one page a pass at most. When the
 passes themselves take longer than the interval, the bodies go slower than `rpm`: about
@@ -1863,12 +1871,13 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   minute, even when a pass takes longer than the interval (see
   `trove.example.toml`). A body is read again when its page is
   edited or its body written through the daemon, once more after the minute
-  of an edit (Notion stamps edits to the minute), and a week after its last
-  read in any case: an edit deep inside a body may not mark the page edited.
+  of an edit (Notion stamps edits to the minute), and in any case a week after
+  its last read, or up to an hour later (those due are looked for once an hour):
+  an edit deep inside a body may not mark the page edited.
   So too a copy of a synced block: an edit of its original marks only the
   original's page edited, so the copy in another page's body, as `read_body`
-  answers it from the database and as `search` finds it, may be up to that week
-  behind; read live (a page edited since, or `with_ids`), it is current.
+  answers it from the database and as `search` finds it, may be that week or a
+  little more behind; read live (a page edited since, or `with_ids`), it is current.
   `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
   reads live otherwise; with the daemon down, or with no `[write]`, a copy that

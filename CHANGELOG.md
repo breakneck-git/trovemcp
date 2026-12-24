@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The bodies not read for a week are looked for at the start and then once an hour, not
+  between any two passes: one is read again up to an hour after its week is over. Each look
+  reads every body kept and holds up the writes through the daemon meanwhile, on 100,000
+  pages for about half a second.
+- After a read of a body that failed, no failed body is tried again for three times as long
+  as its requests took, or as `rpm` earns them in where that is longer, so all the tries
+  again take a quarter of the time at most. Where many pages are not served, each is tried
+  less often than every 30 minutes: 70 of them about every three hours. A page edited since
+  is read without that wait.
+
+### Fixed
+
+- Pages whose body Notion does not serve no longer keep the others from being read. With 57
+  of them or more, the first read of the bodies of a large base, or its weekly one, all but
+  stood still: each was asked again and again before its failure was counted, and their
+  tries again took all the time there was. In a model of the queue, of 1,000 bodies behind
+  70 such pages 240 were read in 6 hours; now all are in one hour.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
