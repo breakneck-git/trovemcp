@@ -7,6 +7,7 @@ write   = [...]
 delete  = [...]
 admin   = [...]
 create_options = ["<collection>.<field>"]
+upload_from = ["~/reports"]
 roots   = ["/path/to/project", "~/project-clone"]
 ```
 
@@ -16,12 +17,15 @@ comments too; `delete` moves pages to the trash and back, and nothing else;
 fields where a page write may make an option the schema lacks, as Notion does
 with a new name; it is no level and gives no write of its own: the write still
 needs `write` on the collection. Empty by default: a name the schema lacks is
-refused. `roots` are the directories whose sessions write by
-the profile when the launcher names none (`write_access.choose`); the file
-checks only how they are written. One directory belongs to one profile: named
-in two, it gives no session a profile by its roots (`twice_named`). Which levels include which is `INCLUDED_BY`; the
-level each operation needs is `OP_LEVEL`, read by the daemon to decide and by
-the MCP server to offer its tools.
+refused. `upload_from` names the folders of the user's disk a file may be sent to
+Notion from (`attach_file`), and gives no write of its own either; empty by default:
+no file is read. `roots` are the directories whose sessions write by the profile when
+the launcher names none (`write_access.choose`). Of both the file checks only how they
+are written: whose `~` it is, the server alone knows. One directory of `roots` belongs
+to one profile: named in two, it gives no session a profile by its roots
+(`twice_named`). Which levels include which is `INCLUDED_BY`; the level each operation
+needs is `OP_LEVEL`, read by the daemon to decide and by the MCP server to offer its
+tools.
 
 Every key is checked: a key, a level or a collection the file does not know is
 an error, and so is a file that does not parse. Read only by permission: a
@@ -65,7 +69,7 @@ OP_LEVEL: Mapping[str, str] = MappingProxyType({
     "add_comment": "comment",
     "update_page": "write", "update_page_destructive": "write", "create_page": "write", "append_body": "write",
     "replace_body": "write", "update_block": "write", "delete_blocks": "write",
-    "apply_template": "write", "apply_template_destructive": "write",
+    "apply_template": "write", "apply_template_destructive": "write", "attach_file": "write",
     "trash_page": "delete", "restore_page": "delete",
     **{op: "admin" for op in (
         "update_schema", "update_schema_destructive", "update_database", "create_database",
@@ -86,9 +90,10 @@ ALL = "*"
 PAGE_PREFIX = "page:"
 ROOTS = "roots"
 CREATE_OPTIONS = "create_options"
+UPLOAD_FROM = "upload_from"
 # The one table of the file, and the keys of each profile in it.
 TABLE = "profiles"
-PROFILE_KEYS = (*LEVELS, CREATE_OPTIONS, ROOTS)
+PROFILE_KEYS = (*LEVELS, CREATE_OPTIONS, UPLOAD_FROM, ROOTS)
 
 
 def trash_level(kinds: Collection[str]) -> str:
@@ -108,6 +113,8 @@ class Profile:
     roots: tuple[str, ...] = ()
     # (collection, field) pairs of `create_options`.
     create_options: tuple[tuple[str, str], ...] = ()
+    # As written, as `roots` are: the MCP server resolves them (`upload_files`).
+    upload_from: tuple[str, ...] = ()
 
     def option_fields(self, collection: str) -> frozenset[str]:
         """The fields of `collection` where a write may make a new option."""
@@ -154,8 +161,10 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
         levels = {level: _scopes(entry.get(level, []), label, level, known, where)
                   for level in LEVELS}
         options = _option_fields(entry.get(CREATE_OPTIONS, []), label, known, where)
-        roots = _roots(entry.get(ROOTS, []), label, where)
-        profiles[name] = Profile(name=name, **levels, create_options=options, roots=roots)
+        roots, upload_from = (_directories(entry.get(key, []), label, key, where)
+                              for key in (ROOTS, UPLOAD_FROM))
+        profiles[name] = Profile(name=name, **levels, create_options=options, roots=roots,
+                                 upload_from=upload_from)
     return MappingProxyType(profiles)
 
 
@@ -262,13 +271,13 @@ def twice_named(profiles: Mapping[str, Profile]) -> tuple[tuple[str, str], tuple
     return None
 
 
-def _roots(value: Any, label: str, where: str) -> tuple[str, ...]:
+def _directories(value: Any, label: str, key: str, where: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ConfigInvalid(where, f"{label} roots must be a list of strings")
-    for root in value:
-        if not (root == "~" or root.startswith(("/", "~/"))):
+        raise ConfigInvalid(where, f"{label} {key} must be a list of strings")
+    for path in value:
+        if not (path == "~" or path.startswith(("/", "~/"))):
             raise ConfigInvalid(
-                where, f"{label} roots {root!r} is not an absolute path (nor one under ~)"
+                where, f"{label} {key} {path!r} is not an absolute path (nor one under ~)"
             )
     return tuple(value)
 

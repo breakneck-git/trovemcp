@@ -136,6 +136,7 @@ from trove.settings import (
     canonical_id,
 )
 from trove.sync import (
+    attach,
     body_read,
     body_write,
     comments,
@@ -199,6 +200,7 @@ KEYS: Mapping[str, frozenset[str]] = {
     "delete_blocks": frozenset(COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
     "add_comment": frozenset(COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor",
                                              "idempotency_key"}),
+    "attach_file": frozenset(COMMON_KEYS | {"page_id", "name", "size", "sha256"}),
     "apply_template": frozenset(COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
         COMMON_KEYS | {"page_id", "template", "expected_body_version"}
@@ -589,6 +591,8 @@ class WriteService:
                 return self._admin.call(journal, profile, op, request)
             if op == "move_page":
                 return self._move_page(journal, profile, call)
+            if op == "attach_file":
+                return attach.attach_file(self._places, journal, profile, call.page(), request)
             page_id = call.page()
             source, stored = self._places.stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",

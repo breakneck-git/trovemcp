@@ -70,13 +70,14 @@ def own_environment(**given: str) -> dict[str, str]:
 
 def listed_tools(folder: Path, *, everything: bool) -> list[Tool]:
     """What `tools/list` gives a client: of a config with nothing added, or with
-    [write], [bodies] and a profile that holds every level."""
+    [write], [bodies] and a profile that holds every level and may send files."""
     build(folder / "t.db")
     text = settings_toml(folder / "t.db")
     environ: dict[str, str] = {}
     if everything:
         profile_file = folder / "profiles.toml"
-        profile_file.write_text('[profiles.example-admin]\nadmin = ["*"]\n')
+        profile_file.write_text('[profiles.example-admin]\nadmin = ["*"]\n'
+                                'upload_from = ["~/reports"]\n')
         # A listing opens no socket; the path only has to fit one.
         text += write_toml("/nonexistent/w.sock", profile_file) + "[bodies]\nenabled = true\n"
         environ["TROVE_PROFILE"] = "example-admin"

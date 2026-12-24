@@ -99,7 +99,7 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
         raise Refused("forbidden", f"{path!r} is in none of the folders the profile's "
                                    "upload_from names")
     parts = asked.path.parts
-    block = _block(path, parts[depth:])
+    block = block_of(path, parts[depth:])
     try:
         fd = _opened(path, folder, Path(*parts[:depth]), parts[depth:])
         try:
@@ -160,7 +160,7 @@ def _hidden(name: str) -> bool:
     return next((c for c in name if unicodedata.category(c) != "Cf"), "") == "."
 
 
-def _block(path: str, names: Sequence[str]) -> str:
+def block_of(path: str, names: Sequence[str]) -> str:
     """The kind of block that shows the file, by its name, the last of `names` below
     the folder; Refused where one of them is hidden or the file's is none that may be sent."""
     if not names:

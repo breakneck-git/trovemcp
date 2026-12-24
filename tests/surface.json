@@ -37,6 +37,7 @@
       "create_options": {"default": [], "required": false},
       "delete": {"default": [], "required": false},
       "roots": {"default": [], "required": false},
+      "upload_from": {"default": [], "required": false},
       "write": {"default": [], "required": false}
     },
     "tables": ["profiles"]
@@ -84,6 +85,11 @@
       "expected_body_version": {"required": true, "types": ["string"]},
       "page_id": {"required": true, "types": ["string"]},
       "template": {"required": true, "types": ["string"]}
+    },
+    "attach_file": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "path": {"required": true, "types": ["string"]}
     },
     "comments": {
       "after": {"default": null, "required": false, "types": ["null", "string"]},

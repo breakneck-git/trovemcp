@@ -1146,6 +1146,7 @@ tools; the rest appear only when you allow them.
 | `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown, and reads the body before the write only; a block inside a copy of a synced block belongs to the original's page and is refused, by `delete_blocks` too | profile: `write` |
 | `delete_blocks` | sends blocks of a page's body, named as `update_block` names one, to Notion's trash with their children | profile: `write`, and `delete` where a block is or holds a page, `admin` where a block is or holds a database |
 | `apply_template`, `apply_template_destructive` | adds a template's content to a page of a collection; the second erases the body first | profile: `write` |
+| `attach_file` | puts a file of this machine at the end of a page's body | profile: `write`, with `upload_from` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
 | `trash_page`, `restore_page` | moves a page to Notion's trash and back | profile: `delete` |
 | `revert` | undoes one write from the journal | profile: `write`, `delete` or `admin` |

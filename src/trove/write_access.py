@@ -14,6 +14,9 @@ profiles with roots allow at most; the call learns its own. The caller is
 `TROVE_CALLER` as it is, or else the profile's name, `@`, and the call's
 directory. No profile is read only: a write is refused here, before the socket.
 
+`attach_file` sends a file of the user's disk: the server, which runs as the user, reads
+it, out of a folder `upload_from` of the call's profile names (`send_file`).
+
 A read of Notion live — `read_body`, `comments`, `list_templates`, level read —
 goes through the same socket, profile or not: the daemon holds the token. It
 needs only `[write]` in trove.toml, which names the socket.
@@ -49,6 +52,7 @@ from trove.profiles import (
     twice_named,
 )
 from trove.settings import Settings
+from trove.upload_files import read_upload
 from trove.write_base import (
     Refused,
 )
@@ -58,6 +62,7 @@ from trove.write_protocol import (
     MAX_REQUEST,
     READ_OPS,
     SECOND_PAGE,
+    UPLOAD_MAX,
     json_line,
 )
 
@@ -355,10 +360,7 @@ class Access:
             if self._env_profile is not None:
                 return self._last or frozenset()
             profiles = []
-        self._last = frozenset(
-            name for level, names in LEVEL_TOOLS.items()
-            if any(p.scopes(level) for p in profiles) for name in names
-        )
+        self._last = frozenset(name for p in profiles for name in _tools_of(p))
         return self._last
 
     @property
@@ -371,10 +373,39 @@ class Access:
         when it refuses; `sync_down` when the call never reached it, and when a
         read gets no answer; `outcome_unknown` when a write was sent and its
         answer is lost (`_lost`)."""
-        reading = op in READ_OPS
+        return self._sent(self._chosen(op), op, arguments)
+
+    def send_file(self, op: str, path: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """The daemon's answer to a write of the file at `path` of the user's disk, out of
+        a folder the call's profile names: refused before the daemon hears of it where it
+        may not be sent (`read_upload`). The daemon is told its name, its size and its
+        sha256, never where it lies."""
+        choice = self._chosen(op)
+        file = read_upload(path, self._folders(choice), UPLOAD_MAX)
+        return self._sent(choice, op, {**arguments, "name": file.name, "size": file.size,
+                                       "sha256": file.sha256})
+
+    def _folders(self, choice: Choice) -> tuple[str, ...]:
+        """The folders the chosen profile names in `upload_from`, as written."""
+        if self._store is None or choice.profile is None:
+            return ()
+        try:
+            return self._store.load().profile(choice.profile).upload_from
+        except ConfigInvalid as exc:
+            raise Refused("config_invalid", str(exc)) from None
+
+    def _chosen(self, op: str) -> Choice:
+        """The profile of the call being made (`choice`); Refused where there is none and
+        `op` writes, or no socket to send it to."""
         choice = self.choice()
-        if self._socket is None or (choice.profile is None and not reading):
+        if self._socket is None or (choice.profile is None and op not in READ_OPS):
             raise Refused("forbidden", _why_no_profile(choice, _CALL_ROOTS.get()))
+        return choice
+
+    def _sent(self, choice: Choice, op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """`send`, by the profile chosen."""
+        assert self._socket is not None  # `_chosen`
+        reading = op in READ_OPS
         request = {k: v for k, v in arguments.items() if v is not None}
         request["op"] = op
         if choice.profile is not None:
@@ -389,6 +420,14 @@ class Access:
         if not isinstance(code, str) or not isinstance(error, str):
             raise _lost(reading, f"the daemon answered with no code: {answer!r}", op)
         raise Refused(code, error.removeprefix(f"{code}: "))
+
+
+def _tools_of(profile: Profile) -> Iterator[str]:
+    """The tools the profile offers: those of each level it holds somewhere, but
+    `attach_file` without a folder to send files from."""
+    for level, names in LEVEL_TOOLS.items():
+        if profile.scopes(level):
+            yield from (n for n in names if n != "attach_file" or profile.upload_from)
 
 
 def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:

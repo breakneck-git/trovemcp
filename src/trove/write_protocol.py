@@ -80,6 +80,8 @@ MAX_ANSWER = 16 << 20
 # The most characters of JSON a `before` or `after` takes in the list of writes;
 # a longer one is left out and named, and comes whole with the row's `id`.
 WRITE_VALUE_CHARS_MAX = 2000
+# The largest file an upload takes: Notion takes one past 20 MiB only in parts.
+UPLOAD_MAX = 20 << 20
 # The longest line the daemon reads as a request, its newline counted.
 MAX_REQUEST = 1 << 20
 

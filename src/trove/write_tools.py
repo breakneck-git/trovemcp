@@ -518,6 +518,23 @@ def register(tool: Register, tools: Tools) -> None:
         return answers.as_json(tools.add_comment(**arguments))
 
     @tool(
+        name="attach_file",
+        description=(
+            "Put a file of this machine at the end of the body of one page, as the profile "
+            "allows (level write, and a folder in the profile's upload_from the file lies "
+            "in). 'path' is absolute or begins with ~/. A path outside those folders is "
+            "refused (forbidden), and so are a hidden name, a link that leads out of them and "
+            "one of several hard links to a file; a name with an extension Notion does not list is "
+            "invalid_value. 'dry_run' checks the file, the profile and the page, sends "
+            "nothing to Notion, and says what would be put there. A refusal starts with "
+            "its code."
+        ),
+        annotations=WRITES,
+    )
+    def attach_file(path: str, page_id: str, dry_run: bool = False) -> str:
+        return answers.as_json(tools.attach_file(path, page_id=page_id, dry_run=dry_run))
+
+    @tool(
         name="trash_page",
         description=(
             "Move one page to Notion's trash through the sync daemon, as the "

@@ -365,6 +365,10 @@ class Tools:
         """A comment added to a page, by the daemon."""
         return self.access.send("add_comment", arguments)
 
+    def attach_file(self, path: str, **arguments: Any) -> dict[str, Any]:
+        """A file of the user's disk, read here and put on a page by the daemon."""
+        return self.access.send_file("attach_file", path, arguments)
+
     def trash_page(self, **arguments: Any) -> dict[str, Any]:
         """A page moved to the trash, by the daemon."""
         return self.access.send("trash_page", arguments)
