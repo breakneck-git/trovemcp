@@ -3,9 +3,11 @@
 The write kept no version of the body, and none is compared: the blocks around the file are
 no part of it. Its own block is read instead, and goes only as the write left it
 (`_as_it_was`). A caption, a note under it, another file in it are of a person's hand, and a
-DELETE would take them along. Comments on the block are not looked at: one with comments goes
-all the same. Notion takes no condition on a request: what a person changes after that read
-goes with the block, which the page history of Notion still holds.
+DELETE would take them along. A block a person only moved stays too: Notion names them as its
+last editor, as after an edit, and of most kinds nothing else tells another file put in it.
+Comments on the block are not looked at: one with comments goes all the same. Notion takes no
+condition on a request: what a person changes after that read goes with the block, which the
+page history of Notion still holds.
 
 The DELETE sent again does no harm, so its lost answer is looked into and it is sent once
 more (`Writer.trash`). Where that second one fails too, or a look stops it, the first may
@@ -121,9 +123,10 @@ def _left_open(conn: sqlite3.Connection, write_id: int) -> sqlite3.Row | None:
 def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, arrived: float, *,
                none_landed: str | None) -> None:
     """`version_conflict` unless the block is as the attach_file of the file `name` left it,
-    in the body of the page, though maybe moved there. The name tells a file from another
-    only in a `file` block: Notion gives none for the other kinds. `none_landed`: the words
-    that no request landed, None where one may have; the way on is then the call's."""
+    in the body of the page, and last edited by the token's user: a person who moved it
+    within the page is its last editor too. The name tells a file from another only in a
+    `file` block: Notion gives none for the other kinds. `none_landed`: the words that no
+    request landed, None where one may have; the way on is then the call's."""
     kind, now = block_of(name, (name,)), block.get("type")
     where = ""
     if now != kind:
@@ -137,7 +140,7 @@ def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, arrived: fl
     elif not files.in_page(page_id, block, arrived):
         why, where = f"is not in the body of page {page_id} now", " on the page that holds it"
     elif (block.get("last_edited_by") or {}).get("id") != files.me(arrived):
-        why = "was edited by someone else since"
+        why = "was edited or moved by someone else since"
     else:
         return
     said = f"block {block['id']}, which the write put on the page, {why}"

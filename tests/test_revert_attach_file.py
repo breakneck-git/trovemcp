@@ -108,21 +108,24 @@ def test_a_file_of_any_kind_goes_whether_or_not_notion_gives_its_name(
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
 
-def test_a_file_moved_inside_the_page_goes_too(
+def test_a_file_a_person_moved_inside_the_page_stays(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
+    """Notion tells a move from an edit by nothing, and of most kinds of block it does not
+    give the name of the file: another file put in it by hand would look the same."""
     toggle = block("toggle", "attachments")
     _put(fake, P1, [toggle])
     made = _sent(sender)
     _moved(fake, made["block_id"], toggle["id"])
 
-    answer = _undo(daemon, made["write_id"])
+    error = _refused(daemon, _undo(daemon, made["write_id"]), "version_conflict")
 
-    _off(daemon, answer, made)
-    assert fake.block_ids(toggle["id"]) == [] and fake.block_ids(P1) == [toggle["id"]]
+    assert "was edited or moved by someone else since" in error
+    assert "nothing was written" in error and made["block_id"] in error
+    assert fake.block_ids(toggle["id"]) == [made["block_id"]]
     # The page, the block, once for the daemon who it is, and the block that holds it.
     assert sorted(_gets(daemon)) == ["block", "block", "me", "page"]
-    assert daemon.sent() == [("DELETE", f"/v1/blocks/{made['block_id']}")]
+    assert daemon.writes()[0]["reverted_by"] is None
 
 
 @pytest.mark.parametrize("known", [True, False])

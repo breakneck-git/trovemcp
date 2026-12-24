@@ -110,12 +110,14 @@ def _block(fake: FakeNotion, block_id: str) -> dict[str, Any]:
 
 
 def _moved(fake: FakeNotion, block_id: str, parent: str) -> None:
-    """A person drags the block under another parent."""
+    """A person drags the block under another parent. Notion names them as the one who edited
+    it last, though what it holds is as it was (probe T3)."""
     found = _block(fake, block_id)
     for blocks in fake._children.values():
         if found in blocks:
             blocks.remove(found)
     fake._children.setdefault(parent, []).append(found)
+    found["last_edited_by"] = {"object": "user", "id": PERSON_ID}
 
 
 # -- the same file, the same page --------------------------------------------------
