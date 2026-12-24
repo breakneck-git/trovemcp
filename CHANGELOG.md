@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stood still: each was asked again and again before its failure was counted, and their
   tries again took all the time there was. In a model of the queue, of 1,000 bodies behind
   70 such pages 240 were read in 6 hours; now all are in one hour.
+- A database that Trove brought back (`restore_database`, or `revert` of its
+  `trash_database`) is no longer said to be in the trash until the next pass reads it.
+  Where a pass had been told so before the restore, `query` refused the database and
+  `problems` named it with "it is in the trash in Notion", for 30 seconds by default and
+  for minutes after a 429. They now say that Trove took it out of the trash and that the
+  next pass reads it; the answers are stale until then, as before.
 
 ## [0.4.0] - 2026-12-25
 

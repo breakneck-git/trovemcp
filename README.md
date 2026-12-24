@@ -1857,9 +1857,11 @@ find it, about 30 minutes, and longer while the search for databases fails. Unti
 answers are stale. Its pages and bodies stay in the database, and it is asked for once a
 full pass and at a start of `trove-sync`, so one taken out of the trash in Notion, or shared
 again, is answered again within `full_interval_s`. One that Trove brings back
-(`restore_database`, or `revert` of its `trash_database`) is read by the next pass. A
-database named in `[[sources]]` is one you asked for: it is never taken for gone so, and
-keeps the answers stale until it is back or out of `trove.toml`.
+(`restore_database`, or `revert` of its `trash_database`) is read by the next pass; where
+it is still refused by its name until then, the refusal and `problems` say that Trove took
+it out of the trash, not that it is there. A database named in `[[sources]]` is one you
+asked for: it is never taken for gone so, and keeps the answers stale until it is back or
+out of `trove.toml`.
 
 **A stale database is not fresh data.** A sync can lag or fail. Every answer from
 the copy states by how much and warns past a threshold you set (`[sync]
