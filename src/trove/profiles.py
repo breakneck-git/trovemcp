@@ -271,11 +271,17 @@ def twice_named(profiles: Mapping[str, Profile]) -> tuple[tuple[str, str], tuple
     return None
 
 
+def absolute(spelling: str) -> bool:
+    """Whether a path is one that means the same wherever it is read from: from the
+    root, or from the reader's own `~`."""
+    return spelling == "~" or spelling.startswith(("/", "~/"))
+
+
 def _directories(value: Any, label: str, key: str, where: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ConfigInvalid(where, f"{label} {key} must be a list of strings")
     for path in value:
-        if not (path == "~" or path.startswith(("/", "~/"))):
+        if not absolute(path):
             raise ConfigInvalid(
                 where, f"{label} {key} {path!r} is not an absolute path (nor one under ~)"
             )

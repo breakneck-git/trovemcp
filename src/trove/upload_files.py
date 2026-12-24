@@ -5,8 +5,10 @@ agent names a file. The agent may have been told what to ask for by a text it
 read, so nothing here trusts the path. What is checked is what is read: the
 folder is opened and known by its device and inode, each name below it is opened
 from the one above and never through a symbolic link, and the file is looked at
-and read by that one descriptor. A link that stands in the path when the call
-comes is resolved first, and what it leads to must lie in a folder named.
+and read by that one descriptor. Its name is asked for twice: as written, before
+anything is opened, and as the system knows the open file, for a file system may
+find a file by a name that is not its own. A link that stands in the path when the
+call comes is resolved first, and what it leads to must lie in a folder named.
 
 A path outside is refused in the same words whatever is there. Knows neither the
 network nor MCP; runs as the user, in the MCP server: the daemon may read none
@@ -16,6 +18,7 @@ of their files.
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import os
 import pwd
@@ -27,11 +30,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from trove.profiles import Directory
+from trove.profiles import Directory, absolute
 from trove.write_base import Refused
 
 # The longest name of a file Notion takes, its extension included.
 NAME_MAX_BYTES = 900
+# The longest path asked about: Linux takes none longer, and macOS none of a quarter
+# of it. The time it takes to resolve one grows with the square of its length.
+_PATH_MAX_BYTES = 4096
+# What `F_GETPATH` of macOS fills: `MAXPATHLEN`.
+_GETPATH_BYTES = 1024
 # `SF_DATALESS` of macOS' sys/stat.h, which Python's `stat` lacks: the file is
 # listed, and its bytes are still in iCloud.
 _DATALESS = 0x40000000
@@ -67,8 +75,8 @@ BLOCKS: Mapping[str, str] = MappingProxyType({
 
 @dataclass(frozen=True)
 class Upload:
-    """A file as it was read: `name` without its folder, the kind of block that
-    shows it, the bytes and their sha256."""
+    """A file as it was read: `name` without its folder, as the disk has it but
+    composed (NFC), the kind of block that shows it, the bytes and their sha256."""
 
     name: str
     block: str
@@ -85,11 +93,14 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
     `folders`, as the user wrote them. Refused `forbidden` where it may not be read for
     an upload, `invalid_value` where it is no path or no file that can be sent."""
     allowed = _allowed(folders)
-    if not _absolute(path):
+    if path == "~" or not _askable(path):
         raise Refused("invalid_value", f"path {path!r} is no absolute path (nor one under ~/)")
     if ".." in path.split("/"):
         # Resolved, it would tell of the links outside the folders.
         raise Refused("invalid_value", f"path {path!r} goes up by '..': give it without")
+    if (length := len(path.encode())) > _PATH_MAX_BYTES:
+        raise Refused("invalid_value", f"the path is {length} bytes; at most {_PATH_MAX_BYTES} "
+                                       "are taken")
     asked = Directory.of(path)
     depth, folder = max(
         ((depth, folder) for folder in allowed if (depth := folder.holds(asked)) is not None),
@@ -99,10 +110,13 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
         raise Refused("forbidden", f"{path!r} is in none of the folders the profile's "
                                    "upload_from names")
     parts = asked.path.parts
-    block = block_of(path, parts[depth:])
+    names = parts[depth:]
+    block_of(path, names)
     try:
-        fd = _opened(path, folder, Path(*parts[:depth]), parts[depth:])
+        fd = _opened(path, folder, Path(*parts[:depth]), names)
         try:
+            names = _known(path, fd, names)
+            block = block_of(path, names)
             data = _bytes(path, fd, limit)
         finally:
             os.close(fd)
@@ -111,17 +125,17 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
             raise Refused("forbidden", f"{path!r}: a name on the way to it is a symbolic link "
                                        "or no folder") from None
         raise Refused("invalid_value", f"{path!r} cannot be read: {exc.strerror}") from None
-    return Upload(parts[-1], block, hashlib.sha256(data).hexdigest(), data)
+    return Upload(names[-1], block, hashlib.sha256(data).hexdigest(), data)
 
 
-def _absolute(spelled: str) -> bool:
-    """Whether it is an absolute path or one under the caller's own `~`, and one the
-    system can be asked for: no NUL in it, nor half a character."""
+def _askable(spelled: str) -> bool:
+    """Whether it is an absolute path, and one the system can be asked for: no NUL in
+    it, nor half a character."""
     try:
         spelled.encode()
     except UnicodeEncodeError:
         return False
-    return spelled.startswith(("/", "~/")) and "\0" not in spelled
+    return absolute(spelled) and "\0" not in spelled
 
 
 def _allowed(folders: Sequence[str]) -> list[Directory]:
@@ -133,7 +147,7 @@ def _allowed(folders: Sequence[str]) -> list[Directory]:
     homes = list(_homes())
     allowed = []
     for spelled in folders:
-        if spelled != "~" and not _absolute(spelled):
+        if not _askable(spelled):
             raise Refused("forbidden", f"upload_from names {spelled!r}, no absolute path (nor "
                                        "one under ~/)")
         folder = Directory.of(spelled)
@@ -156,8 +170,8 @@ def _homes() -> Iterator[Directory]:
 
 def _hidden(name: str) -> bool:
     """Whether the name begins with a dot. HFS+ takes a name for the one without its
-    invisible characters, so they are passed over."""
-    return next((c for c in name if unicodedata.category(c) != "Cf"), "") == "."
+    invisible characters, so they are passed over; on ExFAT macOS takes U+F029 for a dot."""
+    return next((c for c in name if unicodedata.category(c) != "Cf"), "") in (".", "\uf029")
 
 
 def block_of(path: str, names: Sequence[str]) -> str:
@@ -201,6 +215,25 @@ def _opened(path: str, folder: Directory, at: Path, names: Sequence[str]) -> int
         os.close(fd)
         raise
     return fd
+
+
+def _known(path: str, fd: int, names: Sequence[str]) -> tuple[str, ...]:
+    """The names the system knows the open file by, composed (NFC): as many, from the
+    last, as the `names` it was opened by. Those themselves where the system has no way
+    to tell; Refused where it has one and does not tell."""
+    getpath = getattr(fcntl, "F_GETPATH", None)  # macOS alone has it
+    known = tuple(names)
+    try:
+        if getpath is not None:
+            real = os.fsdecode(fcntl.fcntl(fd, getpath, bytes(_GETPATH_BYTES)).split(b"\0")[0])
+            known = Path(real).parts[-len(names):]
+        else:
+            with suppress(FileNotFoundError):  # no /proc
+                known = Path(os.readlink(f"/proc/self/fd/{fd}")).parts[-len(names):]
+    except OSError:
+        raise Refused("invalid_value", f"{path!r}: the system does not tell the name of the "
+                                       "file, as where its path is too long") from None
+    return tuple(unicodedata.normalize("NFC", name) for name in known)
 
 
 def _bytes(path: str, fd: int, limit: int) -> bytes:

@@ -58,6 +58,22 @@ def at_open() -> Iterator[Callable[[str, Callable[[], object]], None]]:
 
 
 @pytest.fixture
+def once_open(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, Callable[[], object]], None]:
+    """`once_open(name, do)`: `do` runs once, right after `name` was opened."""
+    real = os.open
+
+    def plan(name: str, do: Callable[[], object]) -> None:
+        def opened(path: str, flags: int, *, dir_fd: int | None = None) -> int:
+            fd = real(path, flags, dir_fd=dir_fd)
+            if path == name:
+                monkeypatch.setattr(os, "open", real)
+                do()
+            return fd
+        monkeypatch.setattr(os, "open", opened)
+    return plan
+
+
+@pytest.fixture
 def at_look(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[], object]], None]:
     """`at_look(do)`: `do` runs once, right after the open file was looked at."""
     real = os.fstat
@@ -233,6 +249,34 @@ def test_the_file_is_known_in_any_spelling_the_file_system_takes(home: Path) -> 
     assert _read("~/reports/cafe\u0301.txt").data == b"cafe"
 
 
+def test_the_name_is_the_one_on_the_disk(home: Path) -> None:
+    if not (home / "REPORTS").exists():
+        pytest.skip("the file system tells the cases apart")
+    assert _read("~/reports/A.TXT").name == "a.txt"
+    assert _read("~/reports/SUB/B.pdf").name == "b.pdf"
+
+
+def test_the_name_is_composed_however_the_disk_keeps_it(home: Path) -> None:
+    (home / "reports" / "cafe\u0301.txt").write_bytes(b"cafe")
+    assert _read("~/reports/cafe\u0301.txt").name == "caf\u00e9.txt"
+
+
+@pytest.mark.parametrize("path", ["~/reports/{0}a.txt", "~/private/{0}a.txt"])
+def test_a_path_longer_than_any_system_takes_is_refused_wherever_it_leads(
+    home: Path, path: str
+) -> None:
+    said = _refused("invalid_value", path.format("x/" * 2100))
+    assert "4096" in said and "x/x/" not in said
+
+
+def test_a_path_is_measured_in_bytes(home: Path) -> None:
+    longest = "~/reports" + "/" * (4096 - len("~/reportsa.txt")) + "a.txt"
+    assert len(longest) == 4096
+    assert _read(longest).data == b"hello"
+    _refused("invalid_value", longest.replace("//", "///", 1))
+    assert "4096" in _refused("invalid_value", "~/private/" + "\u00e9/" * 1400)
+
+
 def test_a_path_outside_is_refused_alike_whatever_is_there(home: Path) -> None:
     private = home / "private"
     (private / "sub").mkdir()
@@ -329,6 +373,8 @@ def test_a_second_hard_link_is_refused(home: Path) -> None:
     ".env", ".env.txt", ".ssh/a.txt", "sub/.git/a.txt",
     # A name HFS+ takes for the one without the character no one sees.
     "\u200c.ssh/a.txt", "\ufeff.env.txt", "\u202e\u200d.env.txt",
+    # The character macOS takes for a dot on ExFAT.
+    "\uf029env.txt", "\uf029git/a.txt", "sub/\u200d\uf029git/a.txt",
 ])
 def test_a_hidden_name_is_refused(home: Path, name: str) -> None:
     said = _refused("forbidden", f"~/reports/{name}").replace(repr(name)[1:-1], "NAME")
@@ -340,7 +386,7 @@ def test_a_hidden_name_is_refused(home: Path, name: str) -> None:
 
 
 @pytest.mark.parametrize("name", [
-    "id_rsa", "txt", "a.", "a.txt ", "a.pem", "prod.env", "a.exe",
+    "id_rsa", "txt", "a.", "a.txt ", "a.pem", "a.pdf.pem", "prod.env", "a.exe",
     # Notion takes this one, for a Keynote deck, and its page does not name it: a private
     # key goes by the same name.
     "a.key", "a.KEY",
@@ -353,6 +399,55 @@ def test_a_name_with_no_extension_of_notions_page_is_refused_unopened(
     at_open(name, lambda: opened.append(name))
     _refused("invalid_value", f"~/reports/{name}")
     assert not opened
+
+
+@pytest.mark.parametrize(("code", "opened", "real"), [
+    ("forbidden", "sub/b.pdf", "sub/.b.pdf"),
+    ("forbidden", "sub", ".sub"),
+    ("invalid_value", "sub/b.pdf", "sub/b.pem"),
+])
+def test_a_file_is_judged_by_the_name_the_system_knows_it_by(
+    home: Path, once_open: Callable[..., None], code: str, opened: str, real: str
+) -> None:
+    """A file system may find a file by a name that is not its own. Here the two differ
+    because the file, or its folder, is renamed once it is open."""
+    reports = home / "reports"
+    once_open("b.pdf", lambda: (reports / opened).rename(reports / real))
+    _refused(code, "~/reports/sub/b.pdf")
+    assert (reports / real).exists()
+
+
+def test_the_name_sent_is_the_one_the_system_knows_the_file_by(
+    home: Path, once_open: Callable[..., None]
+) -> None:
+    reports = home / "reports"
+    once_open("a.txt", lambda: (reports / "a.txt").rename(reports / "c.csv"))
+    found = _read("~/reports/a.txt")
+    assert (found.name, found.data) == ("c.csv", b"hello")
+
+
+@macos
+def test_a_file_whose_name_the_system_does_not_tell_is_refused(home: Path) -> None:
+    # Past the 1024 bytes macOS tells of a path; no call takes one so long at once.
+    fd = os.open(home / "reports", os.O_RDONLY)
+    for _ in range(6):
+        os.mkdir("x" * 200, dir_fd=fd)
+        below = os.open("x" * 200, os.O_RDONLY, dir_fd=fd)
+        os.close(fd)
+        fd = below
+    os.close(os.open("a.txt", os.O_WRONLY | os.O_CREAT, dir_fd=fd))
+    os.close(fd)
+    said = _refused("invalid_value", f"~/reports/{'x' * 200}" + f"/{'x' * 200}" * 5 + "/a.txt")
+    assert "does not tell the name" in said
+
+
+@macos
+def test_where_the_system_has_no_way_to_tell_the_name_is_the_one_asked_for(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr("fcntl.F_GETPATH")
+    assert _read("~/reports/sub/b.pdf").name == "b.pdf"
+    _refused("forbidden", "~/reports/.b.pdf")
 
 
 def test_a_name_longer_than_notion_takes_is_refused(home: Path) -> None:
