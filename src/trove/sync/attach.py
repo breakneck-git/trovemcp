@@ -24,8 +24,10 @@ The same file sent to the page again is answered the block it has there, its byt
 asked for. An earlier write whose outcome nobody knows is taken up again, its row with it:
 its block found, it is `done`; its upload on no page, that upload is put there, and no
 second one. Until one or the other is so its row stays `unknown`, whatever stops the call:
-its request may still land, and a later call must ask of that upload. One risk is left: a
-request that lands after Notion said it had not, when the file was put there again.
+its request may still land, and a later call must ask of that upload. It may land while
+this call waits too, for its turn or after a 429: Notion is asked again right before each
+time the upload is put there. One risk is left: a request that lands between the last such
+answer and the one that puts the file there again.
 """
 
 from __future__ import annotations
@@ -159,7 +161,7 @@ class Attachments:
             self._within_plan(file)
         if dry_run:
             return would(created=True)
-        in_time = partial(_in_time, arrived)
+        in_time = partial(_in_time, arrived, gets=0 if waiting is None else 1)
         if waiting is not None:
             kept = after_of(waiting)
         else:
@@ -171,7 +173,8 @@ class Attachments:
             kept["upload_id"] = self._uploaded(file, data, partial(in_time, UPLOAD_S))
         with ExitStack() as until_done:
             with _not_put():
-                until_done.enter_context(self._body_turn(arrived, wait_s))
+                until_done.enter_context(
+                    self._body_turn(arrived, wait_s, gets=1 if waiting is None else 2))
                 profile = allowed()
                 _sends_files(profile)
                 until_done.enter_context(self._places.held(profile, _LEVEL, source, page_id))
@@ -179,7 +182,34 @@ class Attachments:
                 in_time()
                 if waiting is None:
                     journal.sending(upload_id=kept["upload_id"])
-            return self._put(journal, asked, kept, in_time, arrived, waiting=waiting)
+            try:
+                if waiting is not None:
+                    self._waits_still(waiting, asked, arrived)
+                return self._put(journal, asked, kept, in_time, arrived, waiting=waiting)
+            except _Settled as exc:
+                return self._settled(journal, page_id, exc.now)
+
+    def _waits_still(self, waiting: sqlite3.Row, asked: Asked, arrived: float) -> None:
+        """Notion asked again of the upload of `waiting`, right before it is put on the
+        page: `_Settled` where it may be on one now, or can be put on none."""
+        now = self._earlier.settled(waiting, asked, arrived)
+        if not isinstance(now, Waiting):
+            raise _Settled(now)
+
+    def _settled(self, journal: Journal, page_id: str, now: There | Lapsed | Unclear) -> dict:
+        """The end of a call that was to put an earlier upload on the page again and found
+        what became of it meanwhile (`_waits_still`), no request of its own taken by Notion.
+        The row of that write is left `unknown` but where its block is found."""
+        if isinstance(now, There):
+            return self._there(journal, page_id, now)
+        if isinstance(now, Unclear):
+            journal.take(now.row)
+            raise Unknown(now.why)
+        why = f"the upload of write {now.row['id']} expired before it was put on the page"
+        if journal.id is None:
+            raise Refused("busy", f"{why}; nothing was put there by this call: call again")
+        journal.take(now.row)
+        raise Unknown(f"{why}: call again")
 
     def _within_plan(self, file: Described) -> None:
         """Refused where the plan of the workspace takes no file so large. Notion is asked
@@ -223,10 +253,10 @@ class Attachments:
             raise Failed("notion_error", f"{lost}, and Notion does not have the whole file")
 
     @contextmanager
-    def _body_turn(self, arrived: float, wait_s: float) -> Iterator[None]:
-        """The turn of bodies held, waited for no longer than leaves the time to read the
-        page and put the file there."""
-        rest = write_protocol.call_seconds(gets=1, patches=1)
+    def _body_turn(self, arrived: float, wait_s: float, *, gets: int) -> Iterator[None]:
+        """The turn of bodies held, waited for no longer than leaves the time for the `gets`
+        that come after it, of the page and of an earlier upload, and to put the file there."""
+        rest = write_protocol.call_seconds(gets=gets, patches=1)
         wait_s = max(0.0, min(wait_s, write_protocol.answer_left(time.monotonic() - arrived)
                               - rest))
         turn = self._client.body_turn
@@ -248,10 +278,16 @@ class Attachments:
         if waiting is not None:
             journal.take(waiting)
             journal.send_again()
+
+        def look() -> None:
+            in_time()
+            if waiting is not None:
+                self._waits_still(waiting, asked, arrived)
+
         shown = {"type": asked.block, asked.block: {
             "type": "file_upload", "file_upload": {"id": kept["upload_id"]}}}
         try:
-            with before_repeat(self._client, in_time, also=True):
+            with before_repeat(self._client, look, also=True):
                 answer = self._client.append_block_children(asked.page_id, {"children": [shown]})
         except WriteUncertain as exc:
             return self._lost(journal, asked, kept, exc.reason, arrived)
@@ -302,6 +338,16 @@ class Attachments:
         return {"ok": True, "write_id": journal.id, "created": created, "block_id": block_id}
 
 
+class _Settled(Unknown):
+    """What became `now` of the earlier upload a call was to put on the page again: it is
+    not put there. It stops the look before a request goes again as an outcome that is not
+    known does (`once_sent`)."""
+
+    def __init__(self, now: There | Lapsed | Unclear) -> None:
+        super().__init__("the upload to be put on the page again waits no more")
+        self.now = now
+
+
 def _upload_lost(exc: WriteUncertain) -> str:
     return f"the answer to the upload of the file was lost ({exc.reason})"
 
@@ -334,11 +380,11 @@ def _block_made(answer: Mapping[str, Any]) -> str | None:
     return block_id if is_id(block_id) else None
 
 
-def _in_time(arrived: float, upload_s: float = 0.0) -> None:
+def _in_time(arrived: float, upload_s: float = 0.0, *, gets: int = 0) -> None:
     """Refused `busy` where the request that puts the file on the page, after an upload of
-    `upload_s`, would end past the caller's wait for its answer."""
+    `upload_s` and `gets` reads, would end past the caller's wait for its answer."""
     spent = time.monotonic() - arrived
-    left = upload_s + write_protocol.call_seconds(gets=0, patches=1)
+    left = upload_s + write_protocol.call_seconds(gets=gets, patches=1)
     if write_protocol.past_answer(spent, left, 1.0):
         raise Refused("busy", f"the call has taken {spent:.0f} s, and the rest of it would end "
                       "past the wait for its answer: call again")
