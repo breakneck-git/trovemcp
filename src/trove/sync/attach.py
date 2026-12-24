@@ -80,6 +80,10 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # A content type, parameters and all: printable ASCII, so that a header can carry it.
 _CONTENT_TYPE = re.compile(r"[!-.0-~]+/[ -~]+")
 
+_NOT_PUT = "nothing was put on the page"
+# Where the request of an earlier write may have put the file there.
+_NOT_BY_THIS_CALL = f"{_NOT_PUT} by this call"
+
 
 class Described(NamedTuple):
     """The file as the server describes it, and the kind of block that shows it."""
@@ -149,8 +153,7 @@ class Attachments:
         if isinstance(before, Unclear):
             if dry_run:
                 raise Failed("outcome_unknown", f"{before.why}; nothing was written")
-            journal.take(before.row)
-            raise Unknown(before.why)
+            return self._settled(journal, page_id, before)
         would = partial(journal.dry_run, page_id=page_id, name=file.name, size=file.size,
                         block=file.block)
         if isinstance(before, There):
@@ -197,17 +200,19 @@ class Attachments:
             raise _Settled(now)
 
     def _settled(self, journal: Journal, page_id: str, now: There | Lapsed | Unclear) -> dict:
-        """The end of a call that was to put an earlier upload on the page again and found
-        what became of it meanwhile (`_waits_still`), no request of its own taken by Notion.
-        The row of that write is left `unknown` but where its block is found."""
+        """The end of a call that found what became of an earlier upload, as it began or
+        right before it was to put it on the page again (`_waits_still`), no request of its
+        own taken by Notion: it says so. The row of that write is left `unknown` but where
+        its block is found."""
         if isinstance(now, There):
             return self._there(journal, page_id, now)
         if isinstance(now, Unclear):
             journal.take(now.row)
-            raise Unknown(now.why)
-        why = f"the upload of write {now.row['id']} expired before it was put on the page"
+            raise Unknown(f"{now.why}; {_NOT_BY_THIS_CALL}")
+        why = (f"the upload of write {now.row['id']} expired before it was put on the page; "
+               f"{_NOT_BY_THIS_CALL}")
         if journal.id is None:
-            raise Refused("busy", f"{why}; nothing was put there by this call: call again")
+            raise Refused("busy", f"{why}: call again")
         journal.take(now.row)
         raise Unknown(f"{why}: call again")
 
@@ -390,12 +395,12 @@ def _in_time(arrived: float, upload_s: float = 0.0, *, gets: int = 0) -> None:
                       "past the wait for its answer: call again")
 
 
-def _said_not_put(exc: Failed, by: str = "") -> Failed:
+def _said_not_put(exc: Failed, said: str = _NOT_PUT) -> Failed:
     """`exc`, saying that the page has nothing of the call; one of a bug of ours is told so
-    where every such one is (`WriteService._journaled`). `by`: whom that is said of alone."""
+    where every such one is (`WriteService._journaled`). `said`: the words of it."""
     if isinstance(exc, LookBroke):
         return exc
-    return Failed(exc.code, f"{exc.message}; nothing was put on the page{by}", exc.status,
+    return Failed(exc.code, f"{exc.message}; {said}", exc.status,
                   answered=exc.answered, reached=exc.reached)
 
 
@@ -408,4 +413,4 @@ def _not_put(*, again: bool = False) -> Iterator[None]:
         with once_sent():
             yield
     except Failed as exc:
-        raise _said_not_put(exc, " by this call" if again else "") from None
+        raise _said_not_put(exc, _NOT_BY_THIS_CALL if again else _NOT_PUT) from None

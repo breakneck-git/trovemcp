@@ -39,6 +39,7 @@ from test_server_write import _payload, _refusal
 from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixture
 
 from trove import write_protocol
+from trove.notion import Stopped
 from trove.sync import attach
 from trove.sync.write_journal import Journal, trim_past_keep
 
@@ -852,6 +853,35 @@ def test_an_upload_not_told_of_right_before_it_is_put_again_is_not_put(
     fake.clear_failures()
     assert _again(daemon, sender)[0]["created"] is True
     assert len(fake.block_ids(P1)) == 1
+
+
+@pytest.mark.parametrize("fails", ["503", "429", "stopped", "no time"])
+def test_a_look_right_before_the_file_is_put_again_that_fails_says_nothing_was_put(
+    daemon: Daemon, fake: FakeNotion, sender: Any, meanwhile: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    row = _lost(daemon, fake, sender, landed=False)
+
+    def stopped(_id: str) -> Any:
+        raise Stopped
+
+    with monkeypatch.context() as patch:
+        def happens() -> None:
+            if fails == "stopped":
+                patch.setattr(daemon.client, "get_file_upload", stopped)
+            elif fails == "no time":  # there was some to begin the look, and it is gone
+                one_read = write_protocol.call_seconds(gets=1)
+                patch.setattr(write_protocol, "past_answer",
+                              lambda _spent, left, _slowed: left == one_read)
+            else:
+                fake.fail("/file_uploads/[^/]+$", int(fails), times=99, method="GET",
+                          retry_after="1" if fails == "429" else None)
+        answer = meanwhile(happens)
+
+    assert (answer["code"], answer["write_id"]) == ("outcome_unknown", row["id"]), answer
+    assert "nothing was put on the page by this call" in answer["error"], answer
+    [after] = daemon.writes()
+    assert {**after, "reason": None} == {**row, "reason": None} and fake.block_ids(P1) == []
 
 
 def test_an_upload_that_runs_out_before_it_is_put_again_is_not_put_and_the_next_call_begins_anew(
