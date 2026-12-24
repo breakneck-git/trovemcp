@@ -1,4 +1,5 @@
-"""`attach_file`: a file of the user's disk put at the end of a page.
+"""`attach_file`: a file of the user's disk put at the end of a page, or of a files property
+of it (`attach_field`).
 
 The daemon may read none of the user's files and asks for no path: the MCP server reads
 the file (`upload_files`) and describes it by its name, its size and its sha256. Here
@@ -8,7 +9,8 @@ folder it was, only the server knows. A call goes:
     the turn of files → the place and the rights → what became of the same file sent there
     before (`attach_repeat`) → the limit of the plan → the bytes, held to their description
     → journal `pending`, `unsent` → upload created → bytes sent → the turn of bodies → the
-    rights and the place again → journal, `unsent` off → the block → `done`
+    rights and the place again → journal, `unsent` off → the block, or the list of the
+    property → `done`
 
 The bytes are asked for only once nothing refuses the call, and are kept nowhere but in
 memory: one file at a time (`Attachments.turn`). An upload takes as long as the network
@@ -54,8 +56,10 @@ from trove.notion import (
 )
 from trove.profiles import OP_LEVEL, UPLOAD_FROM, Profile
 from trove.settings import is_id
+from trove.sync.attach_field import Field, InField, Row
 from trove.sync.attach_repeat import Asked, Earlier, Lapsed, There, Unclear, Waiting
 from trove.sync.body_write import then_queued
+from trove.sync.page_write import PageWrites
 from trove.sync.write_journal import (
     Failed,
     Journal,
@@ -175,10 +179,11 @@ class Attachments:
     """The files put on pages, one at a time: `turn` is that of the call under way."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, places: Places,
-                 bot: Callable[[], str]) -> None:
+                 page_writes: PageWrites, bot: Callable[[], str]) -> None:
         self._conn = conn
         self._client = client
         self._places = places
+        self._page_writes = page_writes
         self._earlier = Earlier(conn, client, bot)
         self.turn = WriteTurn()
         # The largest file the plan of the workspace takes, once Notion was asked.
@@ -188,7 +193,7 @@ class Attachments:
                request: Mapping[str, Any], *, allowed: Callable[[], Profile],
                receive: Receive, arrived: float, wait_s: float) -> dict:
         """The file described by `request`, its bytes from `receive`, put at the end of the
-        body of the page. `allowed`: the profile as its file gives it now, Refused where it
+        body of the page, or of the files property the request names. `allowed`: the profile as its file gives it now, Refused where it
         no longer lets the caller write; asked once the file is uploaded, for that takes a
         minute and more, and the right may be taken back meanwhile. `arrived`: when the
         caller's wait began (`time.monotonic`); `wait_s`: the longest wait for the turn of
@@ -197,12 +202,24 @@ class Attachments:
         file = Described.of(request)
         asked = Asked(page_id, file.name, file.sha256, file.block)
         kept: dict[str, Any] = {"name": file.name, "size": file.size}
-        journal.note(after_json=canonical_json(kept), request_hash=asked.request_hash())
-        source, _stored = self._places.stored(page_id)
+        journal.note(after_json=canonical_json(kept))
+        if (key := request.get("property")) is None:
+            journal.note(request_hash=asked.request_hash())
+        source, stored = self._places.stored(page_id)
         journal.note(collection=source.name)
-        self._places.allow_held(profile, _LEVEL, source, page_id)
-        to = InBody(self._conn, self._client, journal, asked)
-        before = self._earlier.of(asked, arrived)
+        live = self._places.allow_held(profile, _LEVEL, source, page_id)
+        to: InBody | InField = InBody(self._conn, self._client, journal, asked)
+        if key is not None:
+            if self._places.outside_rows(source, page_id):
+                raise Refused("invalid_value", f"page {page_id} is outside databases and has no "
+                              "files property: without property the file goes in its body")
+            field = Field.asked(stored, key)
+            to = InField(self._client, journal, Row(self._page_writes, page_id, source, stored),
+                         field, file.name, live)
+            asked = asked._replace(field=field)
+            kept["property"] = field.pid
+            journal.note(after_json=canonical_json(kept), request_hash=asked.request_hash())
+        before = None if key is not None else self._earlier.of(asked, arrived)
         dry_run = bool(request.get("dry_run"))
         if isinstance(before, Unclear):
             if dry_run:
@@ -259,7 +276,7 @@ class Attachments:
             raise _Settled(now)
         _in_time(arrived)
 
-    def _settled(self, journal: Journal, to: InBody,
+    def _settled(self, journal: Journal, to: InBody | InField,
                  now: There | Lapsed | Unclear) -> dict:
         """The end of a call that found what became of an earlier upload, as it began or
         right before it was to put it on the page again (`_waits_still`), no request of its
@@ -317,7 +334,7 @@ class Attachments:
             raise Failed("notion_error", f"{lost}, and Notion does not have the whole file")
 
     @contextmanager
-    def _turn(self, to: InBody, arrived: float, wait_s: float, *,
+    def _turn(self, to: InBody | InField, arrived: float, wait_s: float, *,
               gets: int) -> Iterator[None]:
         """The turn of the place held, waited for no longer than leaves the time for the
         `gets` that come after it, of the page and of an earlier upload, and to put the file
@@ -334,7 +351,7 @@ class Attachments:
         finally:
             turn.release()
 
-    def _put(self, journal: Journal, to: InBody, asked: Asked, kept: dict[str, Any],
+    def _put(self, journal: Journal, to: InBody | InField, asked: Asked, kept: dict[str, Any],
              in_time: Callable[[], None], arrived: float, *, waiting: sqlite3.Row | None) -> dict:
         """The uploaded file put `to` its place, by one request, and the row
         `done` with what it `kept` and what was made there. `waiting`: the row of an earlier write
@@ -366,7 +383,7 @@ class Attachments:
         raise Unknown("the answer to putting the file on the page was lost before, and it could "
                       f"not be put there now ({stop.message}); {_NOT_BY_THIS_CALL}")
 
-    def _lost(self, journal: Journal, to: InBody, asked: Asked, kept: dict[str, Any],
+    def _lost(self, journal: Journal, to: InBody | InField, asked: Asked, kept: dict[str, Any],
               reason: str, arrived: float) -> dict:
         """The answer of a call whose request to the page lost its own, or was given one
         that does not say what was made (`reason`): the block where it is found there, else
@@ -381,7 +398,7 @@ class Attachments:
         return then_queued(self._conn, journal, asked.page_id,
                            lambda: outcome_unknown(journal, lost))
 
-    def _there(self, journal: Journal, to: InBody, found: There) -> dict:
+    def _there(self, journal: Journal, to: InBody | InField, found: There) -> dict:
         """The answer of a call whose file the page has: the write that put it there and what
         that made; that write is `done` now, where nobody knew its outcome."""
         if found.row["state"] == "done":
@@ -390,7 +407,7 @@ class Attachments:
         journal.take(found.row)
         return self._done(journal, to, after_of(found.row), found.made, created=False)
 
-    def _done(self, journal: Journal, to: InBody, kept: dict[str, Any],
+    def _done(self, journal: Journal, to: InBody | InField, kept: dict[str, Any],
               made: Mapping[str, Any], *, created: bool) -> dict:
         """The row `done` with what it `kept` and what was `made`, and the answer."""
         said = to.done(kept, made)

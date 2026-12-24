@@ -208,7 +208,7 @@ KEYS: Mapping[str, frozenset[str]] = {
     "delete_blocks": frozenset(COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
     "add_comment": frozenset(COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor",
                                              "idempotency_key"}),
-    "attach_file": frozenset(COMMON_KEYS | {"page_id", "name", "size", "sha256"}),
+    "attach_file": frozenset(COMMON_KEYS | {"page_id", "name", "size", "sha256", "property"}),
     "apply_template": frozenset(COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
         COMMON_KEYS | {"page_id", "template", "expected_body_version"}
@@ -420,7 +420,7 @@ class WriteService:
         self._page_creates = PageCreates(conn, client, settings, self._places,
                                          self._page_writes)
         self._admin = writes_admin.AdminWrites(conn, client, settings)
-        self._attachments = attach.Attachments(conn, client, self._places,
+        self._attachments = attach.Attachments(conn, client, self._places, self._page_writes,
                                                self._page_creates.bot)
         self._page_reverts = PageReverts(conn, client, self._places, self._page_writes,
                                          self._page_moves, self._admin,

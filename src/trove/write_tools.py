@@ -521,7 +521,8 @@ def register(tool: Register, tools: Tools) -> None:
     @tool(
         name="attach_file",
         description=(
-            "Put a file of this machine at the end of the body of one page, as the profile "
+            "Put a file of this machine at the end of the body of one page, or with 'property' "
+            "into a files property of it, named by name or id, as the profile "
             "allows (level write, and a folder in the profile's upload_from the file lies "
             "in). 'path' is absolute or begins with ~/. A path outside those folders is "
             "refused (forbidden), and so are a hidden name, a link that leads out of them and "
@@ -534,16 +535,23 @@ def register(tool: Register, tools: Tools) -> None:
             "content, is not put there twice: 'created' is false, with the 'block_id' it has "
             "and the 'write_id' of the write that put it there. One taken off the page since, "
             "or whose write was reverted, is put there anew; for a second copy send it under another name. "
+            "In a property the file goes last, and the files there stay, one of the same name "
+            "too; it holds at most 100. The answer then has 'property', the 'version' of the "
+            "page after the write, and 'not_as_asked' with the names of the files the property "
+            "does not hold as sent. "
             "'dry_run' checks the file, the profile and the page, changes nothing in Notion, "
-            "and says by 'created' whether the file would be put there. outcome_unknown: the "
+            "and says by 'created' whether the file would be put there and by 'beside' which "
+            "files the property holds. outcome_unknown: the "
             "answer from Notion was lost and the call could not tell whether the file is on "
             "the page. Call again: it is looked for before it is put there, and only one that "
             "gets there after that look is there twice. A refusal starts with its code."
         ),
         annotations=WRITES,
     )
-    def attach_file(path: str, page_id: str, dry_run: bool = False) -> str:
-        return answers.as_json(tools.attach_file(path, page_id=page_id, dry_run=dry_run))
+    def attach_file(path: str, page_id: str, property: str | None = None,
+                    dry_run: bool = False) -> str:
+        return answers.as_json(tools.attach_file(path, page_id=page_id, property=property,
+                                                 dry_run=dry_run))
 
     @tool(
         name="trash_page",

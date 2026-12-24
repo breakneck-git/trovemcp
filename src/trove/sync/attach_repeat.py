@@ -27,6 +27,7 @@ from typing import Any, NamedTuple
 from trove import db, write_protocol
 from trove.notion import NotionClient
 from trove.sync import body_read, write_area
+from trove.sync.attach_field import Field
 from trove.sync.write_journal import (
     WITHOUT_OUTCOME,
     Ambiguous,
@@ -44,16 +45,19 @@ from trove.version import canonical_json
 
 
 class Asked(NamedTuple):
-    """The file a call puts on a page, and the kind of block that shows it."""
+    """The file a call puts on a page, and the kind of block that shows it; `field`: the
+    property it goes in, in place of the body."""
 
     page_id: str
     name: str
     sha256: str
     block: str
+    field: Field | None = None
 
     def request_hash(self) -> str:
         return hashlib.sha256(canonical_json({
-            "op": "attach_file", "page_id": self.page_id, "place": "body",
+            "op": "attach_file", "page_id": self.page_id,
+            "place": "body" if self.field is None else f"property:{self.field.pid}",
             "name": self.name, "sha256": self.sha256,
         }).encode()).hexdigest()
 

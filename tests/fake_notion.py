@@ -225,6 +225,11 @@ class FakeNotion:
         # File uploads by id: as an answer gives them, and `data`, `part`, `path`.
         self._uploads: dict[str, dict] = {}
         self._signed_links = 0
+        # The link last given to each uploaded file, by its path; with `last_links_only` a
+        # files property takes a hosted file back by that link alone: one of a read before
+        # was not seen live once it expired.
+        self._links: dict[str, str] = {}
+        self.last_links_only = False
         # The most bytes of one file, by the plan of the workspace, as GET /v1/users/me
         # tells it: by default as live Notion told of a free one; None, it tells none.
         self.upload_limit: int | None = 5 * 1024 * 1024
@@ -1254,6 +1259,9 @@ class FakeNotion:
             elif item.get("type") == "file":
                 if urlsplit(item["file"]["url"]).path not in by_path:
                     raise _invalid(f"{where}: a hosted file is taken only where it is held")
+                if self.last_links_only and item["file"]["url"] != self._links.get(
+                        urlsplit(item["file"]["url"]).path):
+                    raise _invalid(f"{where}: the link is of a read before the last")
             elif item.get("type") != "external" or not str(
                     (item.get("external") or {}).get("url")).startswith("https://"):
                 raise _invalid(f"{where}: a file is expected to be external with an https url")
@@ -1294,7 +1302,8 @@ class FakeNotion:
             with self._lock:
                 self._signed_links += 1
                 n = self._signed_links
-            return {"url": f"{url}?X-Amz-Signature={n:064x}",
+                signed = self._links[urlsplit(url).path] = f"{url}?X-Amz-Signature={n:064x}"
+            return {"url": signed,
                     "expiry_time": _stamp(self._now() + timedelta(hours=1))}
         return {key: self._signed(one) for key, one in value.items()}
 

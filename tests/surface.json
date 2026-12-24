@@ -89,7 +89,8 @@
     "attach_file": {
       "dry_run": {"default": false, "required": false, "types": ["boolean"]},
       "page_id": {"required": true, "types": ["string"]},
-      "path": {"required": true, "types": ["string"]}
+      "path": {"required": true, "types": ["string"]},
+      "property": {"default": null, "required": false, "types": ["null", "string"]}
     },
     "comments": {
       "after": {"default": null, "required": false, "types": ["null", "string"]},
