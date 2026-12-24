@@ -115,8 +115,7 @@ class Earlier:
         `arrived`: when the caller's wait began."""
         row = self._conn.execute(
             "SELECT * FROM writes WHERE target_id = ? AND op = 'attach_file' "
-            f"AND request_hash = ? AND (state = 'done' OR ({WITHOUT_OUTCOME} "
-            "AND json_extract(after_json, '$.upload_id') IS NOT NULL)) "
+            f"AND request_hash = ? AND (state = 'done' OR {_MAY_HAVE_LANDED}) "
             "ORDER BY id DESC LIMIT 1", (asked.page_id, asked.request_hash())).fetchone()
         if row is None:
             return None
@@ -268,8 +267,7 @@ class Earlier:
         outcome, whose file could not be told from the one asked."""
         others = self._conn.execute(
             "SELECT id, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
-            f"AND op = 'attach_file' AND id != ? AND {WITHOUT_OUTCOME} "
-            "AND json_extract(after_json, '$.upload_id') IS NOT NULL ORDER BY id",
+            f"AND op = 'attach_file' AND id != ? AND {_MAY_HAVE_LANDED} ORDER BY id",
             (asked.page_id, row["id"]))
         place = None if asked.field is None else asked.field.pid
         return [other for other in others if (kept := after_of(other)).get("property") == place
@@ -293,6 +291,8 @@ class Earlier:
         return read(call, oid, unreadable_none=unreadable_none)
 
 
+# A row left without an outcome whose request to the page went: its upload is kept with that.
+_MAY_HAVE_LANDED = f"({WITHOUT_OUTCOME} AND json_extract(after_json, '$.upload_id') IS NOT NULL)"
 # What one read takes, and what it is for, as `time_for` says it.
 _READ_S = write_protocol.call_seconds(gets=1)
 _TO_READ = "look for the file"
@@ -302,10 +302,16 @@ _ANYWAY = "to put the file there all the same, send it under another name"
 def time_for(arrived: float, seconds: float, to_do: str) -> None:
     """`Failed` where requests of `seconds` would end past the caller's wait for its answer.
     `to_do`: what they are for, in words."""
+    if (taken := too_late(arrived, seconds)) is not None:
+        raise Failed("busy", f"{taken}, and has no time left to {to_do}: call again")
+
+
+def too_late(arrived: float, seconds: float) -> str | None:
+    """How long the call has taken, in words, where requests of `seconds` would end past the
+    caller's wait for its answer; None where they would not."""
     spent = time.monotonic() - arrived
-    if write_protocol.past_answer(spent, seconds, 1.0):
-        raise Failed("busy", f"the call has taken {spent:.0f} s, and has no time left to "
-                             f"{to_do}: call again")
+    return (f"the call has taken {spent:.0f} s"
+            if write_protocol.past_answer(spent, seconds, 1.0) else None)
 
 
 def _moment(stamp: Any) -> datetime | None:

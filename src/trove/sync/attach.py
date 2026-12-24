@@ -57,7 +57,15 @@ from trove.notion import (
 from trove.profiles import OP_LEVEL, UPLOAD_FROM, Profile
 from trove.settings import is_id
 from trove.sync.attach_field import Field, InField, Row
-from trove.sync.attach_repeat import Asked, Earlier, Lapsed, There, Unclear, Waiting
+from trove.sync.attach_repeat import (
+    Asked,
+    Earlier,
+    Lapsed,
+    There,
+    Unclear,
+    Waiting,
+    too_late,
+)
 from trove.sync.body_write import then_queued
 from trove.sync.page_write import PageWrites
 from trove.sync.write_journal import (
@@ -467,11 +475,10 @@ def _created(answer: Mapping[str, Any]) -> tuple[str, str]:
 def _in_time(arrived: float, upload_s: float = 0.0, *, gets: int = 0) -> None:
     """Refused `busy` where the request that puts the file on the page, after an upload of
     `upload_s` and `gets` reads, would end past the caller's wait for its answer."""
-    spent = time.monotonic() - arrived
     left = upload_s + write_protocol.call_seconds(gets=gets, patches=1)
-    if write_protocol.past_answer(spent, left, 1.0):
-        raise Refused("busy", f"the call has taken {spent:.0f} s, and the rest of it would end "
-                      "past the wait for its answer: call again")
+    if (taken := too_late(arrived, left)) is not None:
+        raise Refused("busy", f"{taken}, and the rest of it would end past the wait for its "
+                      "answer: call again")
 
 
 def _said_not_put(exc: Failed, said: str = _NOT_PUT) -> Failed:
