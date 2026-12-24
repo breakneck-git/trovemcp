@@ -46,7 +46,7 @@ trove-sync = "trove.sync.runner:main"
 [dependency-groups]
 dev = [
     "pytest>=8.0",
-    "mypy>=1.15",
+    "mypy>=1.20",
     "ruff>=0.16",
     "pytest-xdist>=3.9.0",
     "cryptography>=42",
