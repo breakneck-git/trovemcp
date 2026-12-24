@@ -495,6 +495,22 @@ def test_one_restored_and_trashed_again_inside_a_pass_is_in_the_trash(
     _said_in_trash(stand)
 
 
+def test_one_restored_trashed_and_restored_inside_a_pass_is_said_to_be_back(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def thrice(stand: Stand, trashed: dict) -> dict:
+        _restore(stand, trashed)
+        stand.call("trash_database", collection="example_db")
+        return _restore(stand, trashed)
+
+    _restored_inside_a_pass(stand, monkeypatch, thrice)
+    _said_brought_back(stand)
+
+    stand.tick()
+
+    assert stand.query() == ["Item 1", "Item 2"]
+
+
 def test_a_restart_before_the_next_pass_does_not_say_it_is_in_the_trash(
     stand: Stand, monkeypatch: pytest.MonkeyPatch
 ) -> None:
