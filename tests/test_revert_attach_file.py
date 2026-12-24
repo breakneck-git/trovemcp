@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, may_have_landed, text
+from failing_database import FailingDatabase, assert_honest_at_every_step
 from fake_notion import PERSON_ID, FakeNotion
 from mcp import types
 from test_attach_file import _attach, _sent, folder, sender  # noqa: F401 - fixtures
@@ -476,6 +477,24 @@ def test_a_bug_of_ours_as_the_revert_before_is_settled_says_what_may_have_landed
         assert answer["code"] == "internal_error", answer
         assert "nothing was written" in answer["error"]
         assert daemon.writes()[1]["reason"] == "not_landed"
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def test_a_database_that_fails_at_any_step_leaves_an_honest_answer_and_the_way_on(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    said: list[str] = []
+
+    def undo() -> dict[str, Any]:
+        answer = _undo(daemon, made["write_id"])
+        said.append(answer["error"])
+        return answer
+
+    assert_honest_at_every_step(daemon, FailingDatabase(monkeypatch), undo,
+                                lambda: fake.block_ids(P1))
+
+    assert f"revert write {made['write_id']} again" in said[-1]
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
 

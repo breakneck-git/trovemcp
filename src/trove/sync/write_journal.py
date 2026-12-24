@@ -460,6 +460,8 @@ class Journal:
         # The row this call reverts: its own row's `reverts` when it opens, and
         # the reverted row's `reverted_by` when this one is done.
         self.reverts: int | None = None
+        # Whether that row is an attach_file, whose file this call takes off its page.
+        self.takes_file_off = False
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
         self.keeps_lost_at = False
@@ -473,15 +475,14 @@ class Journal:
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
         target, or, for one that makes a database or a view, whether it was made. An
-        attach_file looks itself, and so does the revert of one."""
+        attach_file looks itself, and so does the revert of one. Nothing is read for it: it
+        is said where the database fails too."""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
                     "there only where Notion says it is not")
-        if self._fields.get("op") == "revert" and self.reverts is not None:
-            undone = self._conn.execute(
-                "SELECT op FROM writes WHERE id = ?", (self.reverts,)).fetchone()
-            if undone is not None and undone["op"] == "attach_file":
-                return revert_again(self.reverts)
+        if self.takes_file_off:
+            assert self.reverts is not None
+            return revert_again(self.reverts)
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"

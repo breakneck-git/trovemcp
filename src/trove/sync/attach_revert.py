@@ -50,6 +50,7 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     before the request goes again."""
     if flagged_gone(live):
         raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+    journal.takes_file_off = True
     made = after_of(row)
     block_id, name = made["block_id"], made["name"]
     told = {"page_id": page_id, "block_id": block_id, "name": name, "warning": _STORED}
