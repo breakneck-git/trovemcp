@@ -35,7 +35,7 @@ from typing import Any
 
 from trove.errors import ConfigInvalid, SocketNotTaken
 from trove.sync import db_lock
-from trove.write_base import Refused
+from trove.write_base import Refused, refusal
 from trove.write_protocol import GO, MAX_REQUEST, json_line
 
 log = logging.getLogger("trove.sync.write")
@@ -111,11 +111,6 @@ def kernel_peer(socket_path: Path) -> Peer:
         "answers it): it takes no writes; "
         "without [write] the sync runs alone",
     )
-
-
-def refusal(code: str, message: str, write_id: int | None = None) -> dict[str, Any]:
-    """An answer that refuses: the code first in the text, as the tools show it."""
-    return {"ok": False, "code": code, "error": f"{code}: {message}", "write_id": write_id}
 
 
 def no_file(_size: int) -> bytes:

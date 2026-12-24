@@ -142,10 +142,10 @@ from trove.sync.write_journal import (
     read,
     send_write,
 )
-from trove.sync.write_socket import refusal
 from trove.version import canonical_json
 from trove.write_base import (
     Refused,
+    refusal,
 )
 
 _POSITIONS = ("start", "end")

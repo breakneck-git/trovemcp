@@ -20,7 +20,7 @@ from trove.write_base import CODES
 
 # The exceptions that take a code first, and the daemon's answer that does.
 ROOTS = {"Refused", "Failed"}
-ANSWER = ("refusal", "trove.sync.write_socket")
+ANSWER = ("refusal", "trove.write_base")
 # What ends a write under way, `body_write._closed`: its refusal's code is `code=`.
 CLOSED = "_closed"
 # A parameter given one of the two exceptions to raise.
@@ -155,7 +155,7 @@ def test_the_codes_declared_are_the_codes_in_use() -> None:
                  id="dotted"),
     pytest.param("from trove import write_base\nclass Own(write_base.Refused): pass\n"
                  "raise Own('new', 'x')", id="class-of-it"),
-    pytest.param("from trove.sync import write_socket\nwrite_socket.refusal('new', 'x')",
+    pytest.param("from trove import write_base\nwrite_base.refusal('new', 'x')",
                  id="answer"),
     pytest.param("from trove.sync import body_write\nbody_write._closed(code='new')",
                  id="closed"),

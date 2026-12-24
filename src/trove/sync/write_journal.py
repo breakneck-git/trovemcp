@@ -33,11 +33,11 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same
 from trove.sync import write
 from trove.sync.rewrite import rewrite
-from trove.sync.write_socket import refusal
 from trove.version import canonical_json
 from trove.write_base import (
     Refused,
     cut,
+    refusal,
 )
 
 log = logging.getLogger("trove.sync.write")

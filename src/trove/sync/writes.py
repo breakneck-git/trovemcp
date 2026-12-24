@@ -166,7 +166,7 @@ from trove.sync.write_journal import LookBroke as _LookBroke
 from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import failure as _failure
 from trove.sync.write_place import Places
-from trove.sync.write_socket import Receive, no_file, refusal
+from trove.sync.write_socket import Receive, no_file
 from trove.version import (
     canonical_json,
 )
@@ -174,6 +174,7 @@ from trove.write_base import (
     CALLER_MAX,
     Refused,
     cut,
+    refusal,
 )
 from trove.write_protocol import COMMON_KEYS, READ_KEYS
 from trove.write_values import (

@@ -1,5 +1,6 @@
-"""What the modules of a write share and that imports none of them: the refusal,
-the text of a property or a block, and how a property and an option are named."""
+"""What the modules of a write share and that imports none of them: the refusal and the
+answer that tells one, the text of a property or a block, and how a property and an
+option are named."""
 
 from __future__ import annotations
 
@@ -68,6 +69,11 @@ class Refused(TroveError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+def refusal(code: str, message: str, write_id: int | None = None) -> dict[str, Any]:
+    """An answer that refuses: the code first in the text, as the tools show it."""
+    return {"ok": False, "code": code, "error": f"{code}: {message}", "write_id": write_id}
 
 
 def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str, Any]] | None:
