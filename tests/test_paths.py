@@ -1236,3 +1236,44 @@ def test_a_rollup_with_no_value_and_one_of_an_empty_list_are_told_apart(
     assert found([]) == found({"in": [[]]}) == {listed}
     assert found({"not": []}) == found({"not_in": [[]]}) == both - {listed}
     sync.close()
+
+
+@pytest.mark.parametrize(("collection", "field", "first"), [
+    ("checkins", "Borrower", 41), ("loans", "Checkins.Borrower", 21)])
+def test_a_followed_rollup_with_people_on_one_page_is_still_read_by_title(
+    tmp_path: Path, collection: str, field: str, first: int
+) -> None:
+    """As a page not read since the rollup showed people leaves it: those are pages the
+    database lacks, and the rest have their titles, at the end of a path too."""
+    sync = SyncDb(tmp_path / "trove.db")
+    sync.register()
+    greta, amos = page_id(1), page_id(2)
+    sync.put("members", 1, Name="Greta")
+    sync.put("members", 2, Name="Amos")
+    settings = with_borrowers(sync)
+    person = {"object": "user", "id": page_id(901), "name": "Ada Corran", "type": "person"}
+    people = {**shown_pages(), "rollup": {
+        "type": "array", "function": "show_original",
+        "array": [{"type": "people", "people": [person]}]}}
+    sync.put("checkins", 44, Visit="Of a person", Start="2026-10-17", raw={BORROWER[0]: people})
+    sync.extra["loans"]["Checkins"] = ("p018", "relation")
+    write.store_schema(sync.conn, sync.sources["loans"], schema("loans", sync.extra["loans"]), NOW)
+    for n, checkin in ((21, 41), (22, 42), (23, 43), (24, 44)):
+        sync.put("loans", n, Name=f"Loan {n}", Checkins=[page_id(checkin)])
+    sync.succeed_all()
+    tools = Tools(Catalog(settings, now=lambda: NOW_DT))
+
+    def asked(test: Any) -> tuple[list[int], Any]:
+        """The pages found, counted from the first of the four, and the ones in doubt."""
+        only = [{"id": page_id(first + n)} for n in range(4)]
+        answer = tools.query(collection, where={field: test, "any_of": only}, sort="id")
+        return ([int(item["id"][-3:]) - first for item in answer["items"]],
+                answer.get("undetermined"))
+
+    assert asked("Greta") == ([0, 1], None)
+    assert asked({"contains": "amo"}) == asked(amos) == ([1], None)
+    in_doubt = _undetermined(field, first + 3)
+    assert asked({"not": "Greta"}) == ([2, 3], in_doubt)
+    assert asked({"not": greta.replace("-", "")}) == ([2, 3], in_doubt)
+    assert asked({"not": greta}) == ([2, 3], None)
+    sync.close()

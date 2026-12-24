@@ -792,9 +792,12 @@ class Answer:
                 and field_name in self.load(name).people_fields)
 
     def by_id_alone(self, name: str, field_name: str) -> bool:
-        """Whether the field holds ids that a condition reads by no name: an `unfollowed`
-        one, or a rollup of people."""
-        return self.unfollowed(name, field_name) or self.shows_people(name, field_name)
+        """Whether the field holds ids that a condition reads by no name: of pages, or a
+        rollup of people. Not one followed into a collection, whatever a page of it holds."""
+        return (field_name not in PAGE_KEYS
+                and field_name not in self.collection(name).relations
+                and (self.holds_page_ids(name, field_name)
+                     or self.shows_people(name, field_name)))
 
     def people(self, name: str) -> Mapping[str, Person]:
         """The people the collection names, by id."""
@@ -809,8 +812,7 @@ class Answer:
         """Whether the field is a relation, or a rollup that shows one, whose pages have no
         names here: trove.toml gives it no collection, and the schemas lead to none the sync
         holds (`_targets`, `rollup_targets`)."""
-        return (field_name not in PAGE_KEYS and self.holds_page_ids(name, field_name)
-                and field_name not in self.collection(name).relations)
+        return self.by_id_alone(name, field_name) and self.holds_page_ids(name, field_name)
 
     def declarable(self, name: str, field_name: str) -> bool:
         """Of an `unfollowed` field: whether [sources.relations] may still name a collection
