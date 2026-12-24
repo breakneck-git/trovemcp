@@ -225,4 +225,5 @@ def _shows(asked: Asked, block: Mapping[str, Any]) -> bool:
 
 def _alike(asked: Asked, name: str) -> bool:
     """Whether a block of the file `name` could not be told from one of the file asked."""
-    return block_of(name, (name,)) == asked.block and (asked.block != "file" or name == asked.name)
+    return (block_of(name, (name,)) == asked.block
+            and (asked.block != "file" or as_compared(name) == as_compared(asked.name)))

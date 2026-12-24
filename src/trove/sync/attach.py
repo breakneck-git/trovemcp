@@ -172,7 +172,7 @@ class Attachments:
             journal.open_unsent(**kept)
             kept["upload_id"] = self._uploaded(file, data, partial(in_time, UPLOAD_S))
         with ExitStack() as until_done:
-            with _not_put():
+            with _not_put(again=waiting is not None):
                 until_done.enter_context(
                     self._body_turn(arrived, wait_s, gets=1 if waiting is None else 2))
                 profile = allowed()
@@ -390,21 +390,22 @@ def _in_time(arrived: float, upload_s: float = 0.0, *, gets: int = 0) -> None:
                       "past the wait for its answer: call again")
 
 
-def _said_not_put(exc: Failed) -> Failed:
+def _said_not_put(exc: Failed, by: str = "") -> Failed:
     """`exc`, saying that the page has nothing of the call; one of a bug of ours is told so
-    where every such one is (`WriteService._journaled`)."""
+    where every such one is (`WriteService._journaled`). `by`: whom that is said of alone."""
     if isinstance(exc, LookBroke):
         return exc
-    return Failed(exc.code, f"{exc.message}; nothing was put on the page", exc.status,
+    return Failed(exc.code, f"{exc.message}; nothing was put on the page{by}", exc.status,
                   answered=exc.answered, reached=exc.reached)
 
 
 @contextmanager
-def _not_put() -> Iterator[None]:
+def _not_put(*, again: bool = False) -> Iterator[None]:
     """What comes before the request that puts the file on the page: whatever breaks it, a
-    bug of ours too, the page has nothing (`_said_not_put`)."""
+    bug of ours too, the page has nothing (`_said_not_put`), or, of a file put there
+    `again`, nothing of this call: the request of the first may have landed."""
     try:
         with once_sent():
             yield
     except Failed as exc:
-        raise _said_not_put(exc) from None
+        raise _said_not_put(exc, " by this call" if again else "") from None

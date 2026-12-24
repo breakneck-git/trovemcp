@@ -39,6 +39,7 @@ from test_server_write import _payload, _refusal
 from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixture
 
 from trove import write_protocol
+from trove.sync import attach
 from trove.sync.write_journal import Journal, trim_past_keep
 
 PUT = ("PATCH", "children")
@@ -276,6 +277,46 @@ def test_a_write_past_the_keep_of_the_journal_is_known_by_its_block(
                           "2100-01-01T00:00:00.000Z") == 1
 
     assert _again(daemon, sender) == ({**first, "created": False}, False)
+
+
+def _put_and_not_kept(daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+                      **changed: Any) -> dict[str, Any]:
+    """The row of a call whose file came to the page, and whose journal could not be told:
+    past the keep of the journal since."""
+    def locked(*_args: Any, **_kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(attach, "then_queued", locked)
+        assert _again(daemon, sender, **changed)[0]["code"] == "outcome_unknown"
+    assert trim_past_keep(daemon.conn, "2100-01-01T00:00:00.000Z",
+                          "2100-01-01T00:00:00.000Z") == 1
+    row = daemon.writes()[-1]
+    assert row["state"] == "failed"
+    return row
+
+
+def test_a_file_put_there_and_not_kept_is_found_past_the_keep_of_the_journal(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    row = _put_and_not_kept(daemon, sender, monkeypatch)
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["created"], answer["write_id"], asked) == (False, row["id"], False), answer
+    assert fake.block_ids(P1) == [answer["block_id"]]
+
+
+def test_the_name_of_another_file_is_known_past_the_keep_of_the_journal(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """A write left without an outcome whose file is of another kind made no block of this."""
+    _put_and_not_kept(daemon, sender, monkeypatch, name="other.txt")
+    _lost(daemon, fake, sender)
+
+    answer, _ = _again(daemon, sender)
+
+    assert answer.get("created") is False and answer["block_id"] == fake.block_ids(P1)[-1], answer
 
 
 # -- where a call broke off ------------------------------------------------------------
@@ -690,6 +731,19 @@ def test_a_row_past_its_hour_ended_and_no_other_opened_wrote_nothing(
     assert "nothing was written" in answer["error"] and daemon.sent() == []
 
 
+def test_a_name_is_told_from_another_as_notion_keeps_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Two names Notion shows as one, both answers lost, and one block left of the two."""
+    other = _lost(daemon, fake, sender, name=" notes.txt")
+    _lost(daemon, fake, sender, name="notes.txt")
+    fake._trash_block(fake.block_ids(P1)[1])
+
+    answer, _ = _again(daemon, sender, name="notes.txt")
+
+    assert answer["code"] == "outcome_unknown" and f"write {other['id']}" in answer["error"]
+
+
 def test_with_no_time_left_the_file_put_again_is_not(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -699,7 +753,8 @@ def test_with_no_time_left_the_file_put_again_is_not(
         patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 3)
         answer, _ = _again(daemon, sender)
 
-    assert answer["code"] == "busy" and "nothing was put on the page" in answer["error"]
+    assert answer["code"] == "busy" and "nothing was put on the page by this call" in \
+        answer["error"]
     assert daemon.sent() == [] and daemon.writes()[0] == row
     assert _again(daemon, sender)[0]["created"] is True
 
@@ -848,7 +903,7 @@ def test_a_right_taken_back_before_the_file_is_put_again_stops_it(
         refused_by = daemon.service._profiles.load().sha
 
     assert (answer["code"], asked) == (code, False) and why in answer["error"], answer
-    assert "nothing was put on the page" in answer["error"]
+    assert "nothing was put on the page by this call" in answer["error"]
     assert daemon.sent() == [] and fake.block_ids(P1) == []
     # The write whose answer was lost is as unknown as it was; the refusal has its own row.
     before, refused = daemon.writes()

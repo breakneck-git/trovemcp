@@ -308,6 +308,10 @@ PAST_KEEP = "past_writes_keep_days"
 # Of `after_json`, what a row keeps past the keep: ids, no body, that a call with
 # the key of a done row answers again (`retry_keyed`).
 _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
+# And of an attach_file, what a call with the same file asks Notion by where the row was
+# left without an outcome (`attach_repeat`). Of that write alone: a `name` in the row of
+# another may be what it wrote.
+_KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name")
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500
@@ -319,7 +323,7 @@ _CLOSED = f"state NOT IN ('pending', '{UNKNOWN}')"
 # `after_json` is read only where it is JSON: a row that is not never stops the
 # trim.
 _TRIMMABLE = (
-    "SELECT id, created_at, after_json FROM writes WHERE created_at < ? "
+    "SELECT id, created_at, after_json, op FROM writes WHERE created_at < ? "
     f"AND (created_at, id) > (?, ?) AND {_CLOSED} "
     "AND (idempotency_key IS NULL OR state = 'done') "
     "AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND CASE "
@@ -334,7 +338,7 @@ _TRIM = ("UPDATE writes SET before_json = NULL, after_json = ? WHERE id = ? "
 
 def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
     """Take the bodies out of the closed rows created before `older_than`:
-    `before_json` goes, `after_json` keeps `_KEPT_PAST_KEEP` and says when
+    `before_json` goes, `after_json` keeps the ids of `_kept` and says when
     (`PAST_KEEP`); the rest of the row stands. A row left `pending` or `unknown`
     is never touched, nor one with a key that a call may take up again. The rows are found outside the writer's lock, and written
     in transactions of `TRIM_BATCH` rows; one stopped between them leaves whole
@@ -344,9 +348,9 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
         found = conn.execute(_TRIMMABLE, (older_than, *at, TRIM_BATCH)).fetchall()
         if found:
             with write.transaction(conn):
-                for rid, _created, after in found:
+                for rid, _created, after, op in found:
                     total += conn.execute(
-                        _TRIM, (canonical_json(_kept(after, now)), rid, after)).rowcount
+                        _TRIM, (canonical_json(_kept(op, after, now)), rid, after)).rowcount
         if len(found) < TRIM_BATCH:
             return total
         at = (found[-1][1], found[-1][0])
@@ -362,12 +366,14 @@ def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     return json.loads(row["after_json"] or "null") or {}
 
 
-def _kept(after: str | None, now: str) -> dict[str, Any]:
+def _kept(op: str, after: str | None, now: str) -> dict[str, Any]:
+    """What the `after_json` of a row of `op` is once its bodies are gone."""
     try:
         held = after_of({"after_json": after})
     except ValueError:
         held = None
-    kept = {k: held[k] for k in _KEPT_PAST_KEEP if k in held} if isinstance(held, dict) else {}
+    keys = _KEPT_OF_A_FILE if op == "attach_file" else _KEPT_PAST_KEEP
+    kept = {k: held[k] for k in keys if k in held} if isinstance(held, dict) else {}
     return {**kept, PAST_KEEP: now}
 
 

@@ -128,6 +128,21 @@ def test_rows_left_open_are_not_touched_at_any_age(loans, conn, tmp_path: Path) 
     assert rows(conn) == held
 
 
+def test_a_name_stays_in_the_row_of_a_file_and_of_no_other_write(
+    loans, conn, tmp_path: Path
+) -> None:
+    # Of a file it is what a call with the same one is told by; of a view, what was written.
+    kept = {"name": "q3.pdf", "upload_id": "u1", "block_id": TARGET}
+    file, view = (journal_row(conn, OLD, op=op, before=None,
+                              after=canonical_json({**kept, "size": 7}))
+                  for op in ("attach_file", "create_view"))
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    after = {r["id"]: json.loads(r["after_json"]) for r in rows(conn)}
+    assert after == {file: {**kept, PAST_KEEP: NOW}, view: {"block_id": TARGET, PAST_KEEP: NOW}}
+
+
 def test_the_ids_a_retry_with_a_key_answers_stay(loans, conn, tmp_path: Path) -> None:
     # A done add_comment answers a call with its key again from the row: its ids
     # and what it held not as asked stay; its text goes.
@@ -206,7 +221,7 @@ def test_a_tick_trims_the_journal_once_however_many_collections_it_reads(
     looked: list[str] = []
     conn.set_trace_callback(
         lambda sql: looked.append(sql) if sql.startswith(
-            "SELECT id, created_at, after_json FROM writes") else None)
+            "SELECT id, created_at, after_json, op FROM writes") else None)
 
     full_tick(conn, client_for(loans), settings, NOW)
 
