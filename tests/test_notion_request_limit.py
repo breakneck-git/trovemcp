@@ -433,9 +433,9 @@ def test_a_write_whose_connection_broke_after_it_began_may_have_landed() -> None
 # -- over TLS ----------------------------------------------------------------
 
 
-@pytest.fixture
-def secure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
-    """A server over TLS, of a certificate made for this test, which the client trusts."""
+def trusted_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ssl.SSLContext:
+    """What a server on `localhost` speaks TLS with: a certificate made for this test,
+    which the client trusts."""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "synthetic")])
     now = datetime.now(UTC)
@@ -455,7 +455,13 @@ def secure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(pem)
     monkeypatch.setenv("SSL_CERT_FILE", str(pem))
-    server = Server(context)
+    return context
+
+
+@pytest.fixture
+def secure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
+    """A server over TLS."""
+    server = Server(trusted_tls(tmp_path, monkeypatch))
     server.url = f"https://localhost:{server.port}/v1"
     yield server
     server.close()

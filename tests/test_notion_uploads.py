@@ -7,15 +7,21 @@ Every id, name and value is invented.
 from __future__ import annotations
 
 import logging
+import socket
 import threading
-from collections.abc import Iterator
+import time
+import tracemalloc
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
+from test_notion_request_limit import trusted_tls
 
 from trove.notion import NotionClient, NotionHTTPError, RateLimited, WriteUncertain
 
@@ -218,6 +224,107 @@ def test_neither_the_token_nor_the_file_is_told(
                  repr(unclear.value), str(refused.value), repr(refused.value)):
         assert "private words" not in text
         assert TOKEN not in text
+
+
+# -- how long a file is sent -------------------------------------------------
+
+MIB = 1 << 20
+
+
+class Reader:
+    """A server that reads one request at `rate` bytes a second, and none past
+    `stops_at`, and answers once all of it came."""
+
+    def __init__(self, tls: Any, rate: float, stops_at: float = float("inf")) -> None:
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._tls, self._rate, self._stops_at = tls, rate, stops_at
+        self.got = 0
+        self.over = threading.Event()
+        port = self._listener.getsockname()[1]
+        self.url = f"https://localhost:{port}/v1" if tls else f"http://127.0.0.1:{port}/v1"
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        with suppress(OSError):
+            conn, _ = self._listener.accept()
+            if self._tls is not None:
+                conn = self._tls.wrap_socket(conn, server_side=True)
+            with conn:
+                head, _, body = conn.recv(8192).partition(b"\r\n\r\n")
+                size = int(head.lower().partition(b"content-length: ")[2].split(b"\r\n")[0])
+                self.got, began = len(body), time.monotonic()
+                while self.got < size:
+                    if self.got >= self._stops_at:
+                        self.over.wait(30)
+                        return
+                    data = conn.recv(8192)
+                    if not data:
+                        return
+                    self.got += len(data)
+                    self.over.wait(max(0.0, self.got / self._rate - time.monotonic() + began))
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+    def client(self, *, timeout_s: float = 10, request_s: float = 30, upload_s: float = 60
+               ) -> NotionClient:
+        return NotionClient(TOKEN, version=NOTION_VERSION, base_url=self.url, rps=1000,
+                            timeout_s=timeout_s, request_s=request_s, upload_s=upload_s)
+
+
+@pytest.fixture(params=["http", "tls"])
+def reader(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+           ) -> Iterator[Callable[..., Reader]]:
+    tls = trusted_tls(tmp_path, monkeypatch) if request.param == "tls" else None
+    made: list[Reader] = []
+
+    def make(rate: float, **how: float) -> Reader:
+        made.append(Reader(tls, rate, **how))
+        return made[-1]
+
+    yield make
+    for one in made:
+        one.over.set()
+        one._listener.close()
+
+
+def test_a_file_is_sent_for_as_long_as_its_bytes_move(reader: Callable[..., Reader]) -> None:
+    """Longer than a socket operation may take, and than another request may; what the
+    system took and has not sent yet leaves in time for the answer too."""
+    slow = reader(MIB)
+    client = slow.client(timeout_s=1, request_s=1, upload_s=30)
+    began = time.monotonic()
+
+    assert client.send_file_upload("u", "a.pdf", "application/pdf", bytes(5 * MIB)) == {}
+
+    assert time.monotonic() - began > 4
+    assert slow.got > 5 * MIB
+
+
+def test_a_file_whose_bytes_stop_moving_is_broken_off(reader: Callable[..., Reader]) -> None:
+    client = reader(100 * MIB, stops_at=MIB).client(timeout_s=0.5, upload_s=30)
+    began = time.monotonic()
+
+    with pytest.raises(WriteUncertain, match="network error"):
+        client.send_file_upload("u", "a.pdf", "application/pdf", bytes(8 * MIB))
+
+    assert time.monotonic() - began < 10
+
+
+def test_a_file_is_sent_no_longer_than_its_own_limit(reader: Callable[..., Reader]) -> None:
+    client = reader(MIB).client(timeout_s=5, request_s=30, upload_s=1)
+    with pytest.raises(WriteUncertain, match="no whole answer in 1 s"):
+        client.send_file_upload("u", "a.pdf", "application/pdf", bytes(8 * MIB))
+
+
+def test_a_file_is_not_copied_to_be_sent(reader: Callable[..., Reader]) -> None:
+    client = reader(1000 * MIB).client()
+    data = bytes(8 * MIB)
+    tracemalloc.start()
+    try:
+        client.send_file_upload("u", "a.pdf", "application/pdf", data)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2 * MIB
 
 
 # -- what the fake does, as Notion did ---------------------------------------

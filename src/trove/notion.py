@@ -12,10 +12,11 @@ request without it. The token goes into one header and nowhere else — not into
 an exception, a repr or a log line.
 
 A request is carried out in a thread of its own (`_Exchange`), and the thread that asked
-waits for it no longer than `REQUEST_S`, or than a stop lets it: a socket's timeout is
-between two bytes, and a name being looked up has none at all. A request given up before
-its first byte never goes; a write given up after that is WriteUncertain. A write whose
-connection was not made did not go either: NotionUnavailable, "not sent".
+waits for it no longer than `REQUEST_S` (`UPLOAD_S` where it sends a file), or than a stop
+lets it: a socket's timeout is between two bytes, and a name being looked up has none at
+all. A request given up before its first byte never goes; a write given up after that is
+WriteUncertain. A write whose connection was not made did not go either:
+NotionUnavailable, "not sent".
 """
 
 from __future__ import annotations
@@ -50,6 +51,14 @@ RETRY_AFTER_MAX_S = 300
 
 # The longest one request takes, from its connection to the last byte of its answer.
 REQUEST_S = 30.0
+# The longest the sending of a file takes, its answer too: 20 MiB at 2.8 Mbit/s.
+UPLOAD_S = 60.0
+# A file is sent in pieces of this size: the timeout of a socket is of a whole `sendall`,
+# over TLS too, so one of the whole file would end at it while its bytes still move.
+_PIECE = 16 * 1024
+# The most of a file the system holds unsent. Left to itself it takes megabytes ahead of a
+# slow network, and the wait for the answer would end before they have gone.
+_SEND_BUFFER = 128 * 1024
 # How long a write that has gone is waited for once a stop is asked for: within the 20 s
 # launchd gives a process to end.
 STOP_WRITE_S = 10.0
@@ -366,11 +375,12 @@ class _Exchange:
 
 @dataclass(frozen=True)
 class _Form:
-    """The body of a request that is no JSON: `multipart/form-data` of one file. Its repr
-    has no byte of it."""
+    """The body of a request that is no JSON: `multipart/form-data` of one file, in the
+    pieces it is sent in, those of the file no copy of it. Its repr has no byte of it."""
 
     content_type: str
-    data: bytes = field(repr=False)
+    length: int
+    pieces: list[bytes | memoryview] = field(repr=False)
 
 
 # What may not stand in a quoted string of a header, as it is: its end, its escape and
@@ -391,31 +401,46 @@ def _file_form(name: str, content_type: str, data: bytes) -> _Form:
         boundary = secrets.token_hex(16)
     head = (f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="file"; filename="{quoted}"\r\n'
-            f"Content-Type: {content_type}\r\n\r\n")
-    return _Form(f"multipart/form-data; boundary={boundary}", b"".join(
-        (head.encode(errors="replace"), data, f"\r\n--{boundary}--\r\n".encode())))
+            f"Content-Type: {content_type}\r\n\r\n").encode(errors="replace")
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    whole = memoryview(data)
+    return _Form(
+        f"multipart/form-data; boundary={boundary}", len(head) + len(data) + len(tail),
+        [head, *(whole[at:at + _PIECE] for at in range(0, len(data), _PIECE)), tail])
 
 
 class _Request(urllib.request.Request):
-    """A request that knows its exchange, for the connection made for it to tell."""
+    """A request that knows its exchange, for the connection made for it to tell, how long
+    it may take, and the most of it the system may hold unsent, None for as it likes."""
 
     exchange: _Exchange
+    limit_s: float
+    send_buffer: int | None = None
+
+
+def _connected(conn: _TellsHTTP | _TellsHTTPS) -> None:
+    """Called on a connection made, before the first byte of its request."""
+    if conn.send_buffer is not None:
+        conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, conn.send_buffer)
+    conn.exchange.going(conn.sock)
 
 
 class _TellsHTTP(HTTPConnection):
     exchange: _Exchange
+    send_buffer: int | None
 
     def connect(self) -> None:
         super().connect()
-        self.exchange.going(self.sock)
+        _connected(self)
 
 
 class _TellsHTTPS(HTTPSConnection):
     exchange: _Exchange
+    send_buffer: int | None
 
     def connect(self) -> None:
         super().connect()  # the tunnel of a proxy and the TLS handshake included
-        self.exchange.going(self.sock)
+        _connected(self)
 
 
 def _telling(kind: type[_TellsHTTP | _TellsHTTPS], request: Any) -> Callable[..., Any]:
@@ -423,7 +448,7 @@ def _telling(kind: type[_TellsHTTP | _TellsHTTPS], request: Any) -> Callable[...
 
     def make(*args: Any, **kwargs: Any) -> HTTPConnection:
         conn = kind(*args, **kwargs)
-        conn.exchange = request.exchange
+        conn.exchange, conn.send_buffer = request.exchange, request.send_buffer
         return conn
 
     return make
@@ -589,6 +614,7 @@ class NotionClient:
         clock: Callable[[], float] = time.monotonic,
         timeout_s: float = 10,
         request_s: float = REQUEST_S,
+        upload_s: float = UPLOAD_S,
         stop_write_s: float = STOP_WRITE_S,
         stop: threading.Event | None = None,
     ) -> None:
@@ -596,7 +622,8 @@ class NotionClient:
         attempts short, both with Stopped; by default the pause is its wait.
         A read already out is given up then too; a write already out is waited for
         `stop_write_s` more. `timeout_s` bounds each socket operation of a request,
-        `request_s` the whole of it, by the time as it is, not by `clock`."""
+        `request_s` the whole of it, `upload_s` that of one that sends a file, by the
+        time as it is, not by `clock`."""
         self._token = token
         self._version = version
         self._base_url = base_url.rstrip("/")
@@ -609,6 +636,7 @@ class NotionClient:
         self._clock = clock
         self._timeout_s = timeout_s
         self._request_s = request_s
+        self._upload_s = upload_s
         self._stop_write_s = stop_write_s
         # How many requests were given up and hang still (`_Exchange`).
         self._hanging = 0
@@ -856,7 +884,8 @@ class NotionClient:
 
     def send_file_upload(self, upload_id: str, name: str, content_type: str, data: bytes) -> dict:
         """POST the bytes of a file to the upload created for it; the answer is the
-        upload. Never sent twice on its own."""
+        upload. It may take `upload_s` as long as its bytes move. Never sent twice on its
+        own."""
         return self._call("POST", f"/file_uploads/{quote(upload_id, safe='')}/send",
                           _file_form(name, content_type, data), write=True)
 
@@ -1178,21 +1207,22 @@ class NotionClient:
         self, method: str, path: str, body: dict | _Form | None, attempt: int,
         write: bool = False,
     ) -> dict:
-        data, content_type = None, "application/json"
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Notion-Version": self._version,
+            "Content-Type": "application/json",
+        }
+        data: Any = None
         if isinstance(body, _Form):
-            data, content_type = body.data, body.content_type
+            data = body.pieces
+            headers["Content-Type"] = body.content_type
+            headers["Content-Length"] = str(body.length)  # else it would go chunked
         elif body is not None:
             data = json.dumps(body).encode()
-        request = _Request(
-            self._base_url + path,
-            data=data,
-            method=method,
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "Notion-Version": self._version,
-                "Content-Type": content_type,
-            },
-        )
+        request = _Request(self._base_url + path, data=data, method=method, headers=headers)
+        request.limit_s = self._request_s
+        if isinstance(body, _Form):
+            request.limit_s, request.send_buffer = self._upload_s, _SEND_BUFFER
         with self._turn():
             self._throttle()
             # After the wait: with the stop event's wait it ends at once on a stop.
@@ -1266,9 +1296,9 @@ class NotionClient:
         raise NotionHTTPError(status, code, message)
 
     def _exchanged(self, request: _Request, write: bool, attempt: int) -> _Reply:
-        """The answer to a request, within `request_s` and as the stop lets it."""
+        """The answer to a request, within its `limit_s` and as the stop lets it."""
         exchange = request.exchange = _Exchange(self._left)
-        limit = time.monotonic() + self._request_s
+        limit = time.monotonic() + request.limit_s
         try:
             exchange.start(lambda: self._carried_out(request))
         except RuntimeError as err:  # the system gives no thread
@@ -1290,11 +1320,11 @@ class NotionClient:
                 continue
             sent = exchange.sent
             if write and not sent:
-                not_sent = self._not_sent(f"no connection in {self._request_s:g} s")
+                not_sent = self._not_sent(f"no connection in {request.limit_s:g} s")
                 raise Stopped() if stopped is not None else not_sent
             if stopped is not None and not write:
                 raise Stopped()
-            waited = f"no whole answer in {self._request_s:g} s"
+            waited = f"no whole answer in {request.limit_s:g} s"
             if not write:
                 raise _Retry(f"network error ({waited})", _backoff(attempt), reached=sent)
             if until < limit:
