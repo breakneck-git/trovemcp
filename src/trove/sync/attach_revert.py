@@ -71,13 +71,17 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
 
     block = files.block(block_id, arrived)
     before = _left_open(conn, row["id"])
+    if before is not None and block is None:
+        if dry_run:
+            return journal.dry_run(**{**told, "warning": (
+                f"the file is off the page already, and nothing would be sent: write "
+                f"{before['id']}, a revert whose outcome is not known, would end done; {_STORED}")})
+        journal.take(before)
+        return done()
     if before is not None and not dry_run:
         journal.take(before)
-        if block is None:
-            return done()
         journal.not_landed()
-    if before is None or block is not None:
-        held_as_it_was(block)
+    held_as_it_was(block)
     if dry_run:
         return journal.dry_run(**told)
     journal.open("pending")

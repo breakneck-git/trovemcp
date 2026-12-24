@@ -394,8 +394,12 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
 ) -> None:
     made = _sent(sender)
     lost = _unknown(daemon, fake, made, landed)
-    assert _undo(daemon, made["write_id"], dry_run=True)["ok"] is True
+    tried = _undo(daemon, made["write_id"], dry_run=True)
+    assert tried["ok"] is True and daemon.sent() == []
     assert daemon.writes()[1]["state"] == "unknown"
+    # It does not say that a file off the page would be taken off it.
+    assert ("off the page already" in tried["warning"]) is landed
+    assert (f"write {lost}" in tried["warning"]) is landed
 
     answer = _undo(daemon, made["write_id"])
 
