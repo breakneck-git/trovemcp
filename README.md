@@ -1,3 +1,5 @@
+<img src="https://github.com/breakneck-git/trovemcp/raw/main/assets/mark.png" width="96" height="96" alt="">
+
 # TroveMCP
 
 <!-- mcp-name: io.github.breakneck-git/trovemcp -->

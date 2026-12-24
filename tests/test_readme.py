@@ -132,6 +132,16 @@ def test_the_example_config_loads_with_every_comment_sign_taken_off_and_shows_ev
     assert taken - _keys(tomllib.loads(text)) == set()
 
 
+def test_every_picture_readme_takes_from_this_repository_is_a_file_of_it() -> None:
+    # PyPI shows README too, so a picture is named by its full address.
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    address = re.escape(f"{project['urls']['Repository']}/raw/main/")
+    paths = re.findall(rf'(?:src="|\]\(){address}([^"\s)]+)', README.read_text(encoding="utf-8"))
+
+    assert paths
+    assert [path for path in paths if not (ROOT / path).is_file()] == []
+
+
 def test_readme_says_how_long_the_server_waits_for_the_daemon() -> None:
     text = " ".join(README.read_text(encoding="utf-8").split())
     assert f"waits up to {ANSWER_TIMEOUT_S:g} s for the daemon's answer" in text
