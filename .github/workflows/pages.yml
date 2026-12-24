@@ -1,0 +1,63 @@
+name: Pages
+
+# site/ is the product's web page, served by GitHub Pages. It is deployed after a
+# release has succeeded, from the commit of its tag, and by hand for a fix of the
+# page between releases; a push alone deploys nothing.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # Of the runs of Release only that of a tag pushed to this repository counts:
+    # a pull request can bring a workflow of the same name.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A deployment under way is let finish.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      # The page tells a visitor to install the version it names, so it is
+      # deployed only while that is the latest one on PyPI: not one PyPI lacks,
+      # and not an older one, which a run again of an old release would bring back.
+      # tests/test_site.py reads the versions of the page by the same pattern.
+      - name: The page names the latest release on PyPI
+        run: |
+          set -euo pipefail
+          named="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html | sort -u | paste -sd' ' -)"
+          package="$(jq -e -r '.packages[0].identifier' server.json)"
+          latest="$(curl --fail --silent --show-error --location --retry 3 \
+            "https://pypi.org/pypi/$package/json" | jq -e -r .info.version)"
+          if [ "$named" != "$latest" ]; then
+            echo "::error::site/index.html names version $named, the latest on PyPI is $latest"
+            exit 1
+          fi
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/
+      - id: deployment
+        uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0

@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TroveMCP: find the gaps in your Notion</title>
+<meta name="description" content="TroveMCP is an open-source MCP server. It keeps a local copy of the Notion databases you share with it. Every count covers Trove’s whole copy of a database, not a page of results.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#DCE7E3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B2B2F" media="(prefers-color-scheme: dark)">
+
+<link rel="canonical" href="https://trove.breakneck.su/">
+<meta property="og:url" content="https://trove.breakneck.su/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TroveMCP">
+<meta property="og:title" content="Find the gaps in your Notion">
+<meta property="og:description" content="An open-source MCP server that keeps a local copy of the Notion databases you share with it.">
+<meta property="og:image" content="https://trove.breakneck.su/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Find the gaps in your Notion. A shelf of coloured books with an empty place marked in pink.">
+<meta name="twitter:card" content="summary_large_image">
+
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="script.js"></script>
+</head>
+<body>
+
+<header class="bar">
+  <div class="in">
+    <a class="mark" href="#top">TroveMCP</a>
+    <nav aria-label="Page">
+      <a class="far" href="#why">Why</a>
+      <a class="far" href="#how">How it works</a>
+      <a class="far" href="#tools">Tools</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/breakneck-git/trovemcp">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- First screen. Every book is a manuscript of the demo that is in the works.
+       w = thickness, h = height, t = shade, big = a wide spine that keeps its title on small screens. -->
+  <section class="hero">
+    <h1>Find the gaps<br>in your Notion</h1>
+    <div class="say">
+      <p>TroveMCP is an open-source MCP server. It keeps a local copy of the Notion databases you share with it. Every count covers Trove’s whole copy of a database, not a page of results.</p>
+      <p class="acts"><a class="btn main" href="#install">Try the demo</a><a class="btn" href="https://github.com/breakneck-git/trovemcp">GitHub</a></p>
+    </div>
+    <p class="q">Which imprints sign authors but have nothing in the works?</p>
+    <p class="lead">Ask your assistant. Here is its answer for the demo, an invented publishing house, drawn as&nbsp;shelves.</p>
+
+    <div class="wall" role="img" aria-label="Harbour Light has 59 manuscripts in the works, Copperleaf 16, Greywether 14 and Small Hours 14. Lantern Books and Quayside Press have none, with 6 authors each.">
+      <div class="shelf" aria-hidden="true">
+        <div class="bay i0">
+          <div class="books">
+            <i class="w23 h5 t1">The Lantern Year</i><i class="w12 h10 t2">A Lighthouse in Winter</i><i class="w15 h9 t2">The Atlas Year</i><i class="w23 h6 t0">A Lantern in Winter</i>
+            <i class="w23 h7 t0 big">Tide and Salt</i><i class="w28 h3 t1">The Kitchen Year</i><i class="w21 h5 t2">A Tide in Winter</i><i class="w15 h8 t1">Notes on the Almanac</i>
+            <i class="w12 h8 t2 big">The Atlas Year</i><i class="w12 h3 t0">Almanac and Salt</i><i class="w24 h6 t1">A Lantern in Winter</i><i class="w20 h4 t0">Almanac and Salt</i>
+            <i class="w20 h10 t2">The Cipher Year</i><i class="w26 h8 t1">The Lantern Year</i><i class="w24 h2 t2">Cipher and Salt</i><i class="w17 h7 t0">Notes on the Tide</i>
+            <i class="w13 h10 t1">An Orchard in Winter</i><i class="w18 h8 t0">The Margin Year</i><i class="w22 h6 t1">Notes on the Margin</i><i class="w13 h10 t0">A Lighthouse in Winter</i>
+            <i class="w22 h9 t1">An Almanac in Winter</i><i class="w21 h6 t0">A Lantern in Winter</i><i class="w13 h6 t1">The Lantern Year</i><i class="w19 h10 t2">Lantern and Salt</i>
+            <i class="w12 h7 t0">Notes on the Kitchen</i><i class="w12 h8 t1">Notes on the Orchard</i><i class="w14 h2 t2">Cipher and Salt</i><i class="w25 h7 t0">Notes on the Kitchen</i>
+            <i class="w26 h3 t2">Notes on the Atlas</i><i class="w24 h10 t1 big">The Fog Year</i><i class="w12 h5 t2">Notes on the Tide</i><i class="w12 h9 t0">Notes on the Orchard</i>
+            <i class="w15 h6 t2">The Kitchen Year</i><i class="w13 h6 t1">An Errata in Winter</i><i class="w22 h7 t1">The Lighthouse Year</i><i class="w26 h7 t0">Notes on the Lantern</i>
+            <i class="w18 h6 t1">A Wharf in Winter</i><i class="w19 h9 t2">The Cipher Year</i><i class="w20 h7 t1">A Tide in Winter</i><i class="w18 h4 t0 big">Wharf and Salt</i>
+            <i class="w15 h10 t2">The Margin Year</i><i class="w21 h10 t0">A Cipher in Winter</i><i class="w20 h8 t1">Notes on the Almanac</i><i class="w14 h6 t1">Almanac and Salt</i>
+            <i class="w12 h9 t2">Notes on the Atlas</i><i class="w13 h8 t0">An Orchard in Winter</i><i class="w26 h8 t1">A Kitchen in Winter</i><i class="w12 h10 t1">An Atlas in Winter</i>
+            <i class="w17 h5 t2">The Fog Year</i><i class="w21 h6 t2">Kitchen and Salt</i><i class="w23 h6 t1">A Kitchen in Winter</i><i class="w16 h7 t1">A Fog in Winter</i>
+            <i class="w20 h7 t0">Notes on the Lantern</i><i class="w13 h8 t2">Notes on the Lantern</i><i class="w26 h10 t0">Notes on the Lighthouse</i><i class="w15 h7 t2">Notes on the Kitchen</i>
+            <i class="w15 h6 t2">A Kitchen in Winter</i><i class="w22 h10 t1">An Almanac in Winter</i><i class="w13 h9 t0">An Atlas in Winter</i>
+          </div>
+          <p class="edge"><span>Harbour Light</span><span>59 in the works</span></p>
+        </div>
+      </div>
+      <div class="shelf second" aria-hidden="true">
+        <div class="bay i3">
+          <div class="books">
+            <i class="w24 h5 t1">Wharf and Salt</i><i class="w16 h4 t2">The Cipher Year</i><i class="w12 h5 t2">The Kitchen Year</i><i class="w19 h5 t1">Lighthouse and Salt</i>
+            <i class="w22 h7 t0">Notes on the Lantern</i><i class="w23 h2 t2">A Fog in Winter</i><i class="w13 h9 t1">A Wharf in Winter</i><i class="w12 h5 t1 big">The Fog Year</i>
+            <i class="w21 h8 t0">Notes on the Almanac</i><i class="w24 h7 t1">Tide and Salt</i><i class="w12 h6 t0">The Almanac Year</i><i class="w12 h9 t2">A Tide in Winter</i>
+            <i class="w13 h10 t2">Atlas and Salt</i><i class="w18 h5 t2">Margin and Salt</i><i class="w18 h8 t2">The Margin Year</i><i class="w25 h7 t1">The Lighthouse Year</i>
+          </div>
+          <p class="edge"><span>Copperleaf</span><span class="far">16 in the works</span></p>
+        </div>
+        <div class="bay i1">
+          <div class="books">
+            <i class="w16 h6 t0">The Fog Year</i><i class="w12 h10 t1">An Orchard in Winter</i><i class="w19 h10 t2">Notes on the Lighthouse</i><i class="w12 h10 t0">A Kitchen in Winter</i>
+            <i class="w18 h4 t0">A Wharf in Winter</i><i class="w12 h5 t2">A Margin in Winter</i><i class="w14 h2 t1 big">Tide and Salt</i><i class="w14 h3 t1">The Lantern Year</i>
+            <i class="w24 h6 t2">Almanac and Salt</i><i class="w27 h7 t2">The Lighthouse Year</i><i class="w27 h3 t1">Orchard and Salt</i><i class="w12 h9 t2">An Atlas in Winter</i>
+            <i class="w17 h10 t2">A Lighthouse in Winter</i><i class="w13 h8 t0">Notes on the Orchard</i>
+          </div>
+          <p class="edge"><span>Greywether</span><span class="far">14 in the works</span></p>
+        </div>
+        <div class="bay i2">
+          <div class="books">
+            <i class="w12 h5 t2">Notes on the Cipher</i><i class="w27 h5 t0">Notes on the Atlas</i><i class="w13 h6 t0 big">The Tide Year</i><i class="w14 h7 t2">The Lantern Year</i>
+            <i class="w16 h4 t2">Margin and Salt</i><i class="w18 h7 t0">Notes on the Lantern</i><i class="w12 h9 t0">The Lighthouse Year</i><i class="w12 h3 t0">Notes on the Atlas</i>
+            <i class="w15 h10 t0">Almanac and Salt</i><i class="w20 h5 t1">Notes on the Cipher</i><i class="w14 h8 t1">Kitchen and Salt</i><i class="w26 h10 t1">Lantern and Salt</i>
+            <i class="w25 h8 t1">Notes on the Almanac</i><i class="w21 h7 t2">The Wharf Year</i>
+          </div>
+          <p class="edge"><span>Small Hours</span><span class="far">14 in the works</span></p>
+        </div>
+        <div class="bay empty">
+          <p class="zero"><strong>0</strong><span>in the works, 6&nbsp;authors</span></p>
+          <p class="edge"><span>Lantern Books</span></p>
+        </div>
+        <div class="bay empty">
+          <p class="zero"><strong>0</strong><span>in the works, 6&nbsp;authors</span></p>
+          <p class="edge"><span>Quayside Press</span></p>
+        </div>
+      </div>
+    </div>
+
+    <p class="count">Counted over 40 authors and 103 manuscripts in the works, out of 320. Synced 4&nbsp;minutes&nbsp;ago.</p>
+    <p class="note">Long lists come in parts, always with the full&nbsp;count.</p>
+  </section>
+
+  <!-- The main point: 10 books came back out of 103, then all 103 counted. Books with class "out" were left out. -->
+  <section class="why" id="why">
+    <div class="head">
+      <h2>It tells you how&nbsp;much it&nbsp;left&nbsp;out</h2>
+      <p>The demo has 40 authors, 320 manuscripts and six imprints. Every book here is a manuscript in the works. The faded ones matched the question but did not come back in the&nbsp;answer.</p>
+    </div>
+    <div class="pair">
+      <div class="side">
+        <h3>Ask for ten titles</h3>
+        <p>10 returned, 103 matched.</p>
+        <div class="case" role="img" aria-label="Ten books in full colour, 93 faded. Lantern Books and Quayside Press have no books.">
+          <div class="row i0" aria-hidden="true">
+            <div class="books">
+              <i class="w23 h5 t1"></i><i class="w12 h10 t2"></i><i class="w15 h9 t2"></i><i class="w23 h6 t0"></i><i class="w23 h7 t0"></i><i class="w28 h3 t1"></i>
+              <i class="w21 h5 t2"></i><i class="w15 h8 t1"></i><i class="w12 h8 t2"></i><i class="w12 h3 t0"></i><i class="w24 h6 t1 out"></i><i class="w20 h4 t0 out"></i>
+              <i class="w20 h10 t2 out"></i><i class="w26 h8 t1 out"></i><i class="w24 h2 t2 out"></i><i class="w17 h7 t0 out"></i><i class="w13 h10 t1 out"></i><i class="w18 h8 t0 out"></i>
+              <i class="w22 h6 t1 out"></i><i class="w13 h10 t0 out"></i><i class="w22 h9 t1 out"></i><i class="w21 h6 t0 out"></i><i class="w13 h6 t1 out"></i><i class="w19 h10 t2 out"></i>
+              <i class="w12 h7 t0 out"></i><i class="w12 h8 t1 out"></i><i class="w14 h2 t2 out"></i><i class="w25 h7 t0 out"></i><i class="w26 h3 t2 out"></i><i class="w24 h10 t1 out"></i>
+              <i class="w12 h5 t2 out"></i><i class="w12 h9 t0 out"></i><i class="w15 h6 t2 out"></i><i class="w13 h6 t1 out"></i><i class="w22 h7 t1 out"></i><i class="w26 h7 t0 out"></i>
+              <i class="w18 h6 t1 out"></i><i class="w19 h9 t2 out"></i><i class="w20 h7 t1 out"></i><i class="w18 h4 t0 out"></i><i class="w15 h10 t2 out"></i><i class="w21 h10 t0 out"></i>
+              <i class="w20 h8 t1 out"></i><i class="w14 h6 t1 out"></i><i class="w12 h9 t2 out"></i><i class="w13 h8 t0 out"></i><i class="w26 h8 t1 out"></i><i class="w12 h10 t1 out"></i>
+              <i class="w17 h5 t2 out"></i><i class="w21 h6 t2 out"></i><i class="w23 h6 t1 out"></i><i class="w16 h7 t1 out"></i><i class="w20 h7 t0 out"></i><i class="w13 h8 t2 out"></i>
+              <i class="w26 h10 t0 out"></i><i class="w15 h7 t2 out"></i><i class="w15 h6 t2 out"></i><i class="w22 h10 t1 out"></i><i class="w13 h9 t0 out"></i>
+            </div>
+            <p class="edge"><span>Harbour Light</span></p>
+          </div>
+          <div class="row i1" aria-hidden="true">
+            <div class="books">
+              <i class="w16 h6 t0 out"></i><i class="w12 h10 t1 out"></i><i class="w19 h10 t2 out"></i><i class="w12 h10 t0 out"></i><i class="w18 h4 t0 out"></i><i class="w12 h5 t2 out"></i>
+              <i class="w14 h2 t1 out"></i><i class="w14 h3 t1 out"></i><i class="w24 h6 t2 out"></i><i class="w27 h7 t2 out"></i><i class="w27 h3 t1 out"></i><i class="w12 h9 t2 out"></i>
+              <i class="w17 h10 t2 out"></i><i class="w13 h8 t0 out"></i>
+            </div>
+            <p class="edge"><span>Greywether</span></p>
+          </div>
+          <div class="row i2" aria-hidden="true">
+            <div class="books">
+              <i class="w12 h5 t2 out"></i><i class="w27 h5 t0 out"></i><i class="w13 h6 t0 out"></i><i class="w14 h7 t2 out"></i><i class="w16 h4 t2 out"></i><i class="w18 h7 t0 out"></i>
+              <i class="w12 h9 t0 out"></i><i class="w12 h3 t0 out"></i><i class="w15 h10 t0 out"></i><i class="w20 h5 t1 out"></i><i class="w14 h8 t1 out"></i><i class="w26 h10 t1 out"></i>
+              <i class="w25 h8 t1 out"></i><i class="w21 h7 t2 out"></i>
+            </div>
+            <p class="edge"><span>Small Hours</span></p>
+          </div>
+          <div class="row i3" aria-hidden="true">
+            <div class="books">
+              <i class="w24 h5 t1 out"></i><i class="w16 h4 t2 out"></i><i class="w12 h5 t2 out"></i><i class="w19 h5 t1 out"></i><i class="w22 h7 t0 out"></i><i class="w23 h2 t2 out"></i>
+              <i class="w13 h9 t1 out"></i><i class="w12 h5 t1 out"></i><i class="w21 h8 t0 out"></i><i class="w24 h7 t1 out"></i><i class="w12 h6 t0 out"></i><i class="w12 h9 t2 out"></i>
+              <i class="w13 h10 t2 out"></i><i class="w18 h5 t2 out"></i><i class="w18 h8 t2 out"></i><i class="w25 h7 t1 out"></i>
+            </div>
+            <p class="edge"><span>Copperleaf</span></p>
+          </div>
+          <div class="row" aria-hidden="true"><div class="books"></div><p class="edge"><span>Lantern Books</span></p></div>
+          <div class="row" aria-hidden="true"><div class="books"></div><p class="edge"><span>Quayside Press</span></p></div>
+        </div>
+      </div>
+      <div class="side">
+        <h3>Ask for a count</h3>
+        <p>All 103 counted, so the two empty shelves really are&nbsp;empty.</p>
+        <div class="case" role="img" aria-label="All 103 books in full colour: Harbour Light 59, Greywether 14, Small Hours 14, Copperleaf 16, Lantern Books none, Quayside Press none.">
+          <div class="row i0" aria-hidden="true">
+            <div class="books">
+              <i class="w23 h5 t1"></i><i class="w12 h10 t2"></i><i class="w15 h9 t2"></i><i class="w23 h6 t0"></i><i class="w23 h7 t0"></i><i class="w28 h3 t1"></i>
+              <i class="w21 h5 t2"></i><i class="w15 h8 t1"></i><i class="w12 h8 t2"></i><i class="w12 h3 t0"></i><i class="w24 h6 t1"></i><i class="w20 h4 t0"></i>
+              <i class="w20 h10 t2"></i><i class="w26 h8 t1"></i><i class="w24 h2 t2"></i><i class="w17 h7 t0"></i><i class="w13 h10 t1"></i><i class="w18 h8 t0"></i>
+              <i class="w22 h6 t1"></i><i class="w13 h10 t0"></i><i class="w22 h9 t1"></i><i class="w21 h6 t0"></i><i class="w13 h6 t1"></i><i class="w19 h10 t2"></i>
+              <i class="w12 h7 t0"></i><i class="w12 h8 t1"></i><i class="w14 h2 t2"></i><i class="w25 h7 t0"></i><i class="w26 h3 t2"></i><i class="w24 h10 t1"></i>
+              <i class="w12 h5 t2"></i><i class="w12 h9 t0"></i><i class="w15 h6 t2"></i><i class="w13 h6 t1"></i><i class="w22 h7 t1"></i><i class="w26 h7 t0"></i>
+              <i class="w18 h6 t1"></i><i class="w19 h9 t2"></i><i class="w20 h7 t1"></i><i class="w18 h4 t0"></i><i class="w15 h10 t2"></i><i class="w21 h10 t0"></i>
+              <i class="w20 h8 t1"></i><i class="w14 h6 t1"></i><i class="w12 h9 t2"></i><i class="w13 h8 t0"></i><i class="w26 h8 t1"></i><i class="w12 h10 t1"></i>
+              <i class="w17 h5 t2"></i><i class="w21 h6 t2"></i><i class="w23 h6 t1"></i><i class="w16 h7 t1"></i><i class="w20 h7 t0"></i><i class="w13 h8 t2"></i>
+              <i class="w26 h10 t0"></i><i class="w15 h7 t2"></i><i class="w15 h6 t2"></i><i class="w22 h10 t1"></i><i class="w13 h9 t0"></i>
+            </div>
+            <p class="edge"><span>Harbour Light</span><span>59</span></p>
+          </div>
+          <div class="row i1" aria-hidden="true">
+            <div class="books">
+              <i class="w16 h6 t0"></i><i class="w12 h10 t1"></i><i class="w19 h10 t2"></i><i class="w12 h10 t0"></i><i class="w18 h4 t0"></i><i class="w12 h5 t2"></i>
+              <i class="w14 h2 t1"></i><i class="w14 h3 t1"></i><i class="w24 h6 t2"></i><i class="w27 h7 t2"></i><i class="w27 h3 t1"></i><i class="w12 h9 t2"></i>
+              <i class="w17 h10 t2"></i><i class="w13 h8 t0"></i>
+            </div>
+            <p class="edge"><span>Greywether</span><span>14</span></p>
+          </div>
+          <div class="row i2" aria-hidden="true">
+            <div class="books">
+              <i class="w12 h5 t2"></i><i class="w27 h5 t0"></i><i class="w13 h6 t0"></i><i class="w14 h7 t2"></i><i class="w16 h4 t2"></i><i class="w18 h7 t0"></i>
+              <i class="w12 h9 t0"></i><i class="w12 h3 t0"></i><i class="w15 h10 t0"></i><i class="w20 h5 t1"></i><i class="w14 h8 t1"></i><i class="w26 h10 t1"></i>
+              <i class="w25 h8 t1"></i><i class="w21 h7 t2"></i>
+            </div>
+            <p class="edge"><span>Small Hours</span><span>14</span></p>
+          </div>
+          <div class="row i3" aria-hidden="true">
+            <div class="books">
+              <i class="w24 h5 t1"></i><i class="w16 h4 t2"></i><i class="w12 h5 t2"></i><i class="w19 h5 t1"></i><i class="w22 h7 t0"></i><i class="w23 h2 t2"></i>
+              <i class="w13 h9 t1"></i><i class="w12 h5 t1"></i><i class="w21 h8 t0"></i><i class="w24 h7 t1"></i><i class="w12 h6 t0"></i><i class="w12 h9 t2"></i>
+              <i class="w13 h10 t2"></i><i class="w18 h5 t2"></i><i class="w18 h8 t2"></i><i class="w25 h7 t1"></i>
+            </div>
+            <p class="edge"><span>Copperleaf</span><span>16</span></p>
+          </div>
+          <div class="row none" aria-hidden="true"><div class="books"></div><p class="edge"><span>Lantern Books</span><span>none</span></p></div>
+          <div class="row none" aria-hidden="true"><div class="books"></div><p class="edge"><span>Quayside Press</span><span>none</span></p></div>
+        </div>
+      </div>
+    </div>
+    <p class="fresh"><strong>Synced 4&nbsp;minutes&nbsp;ago.</strong> Every answer from the copy says how fresh it is. By default, after 20 minutes without a successful sync, the answers carry a&nbsp;warning.</p>
+  </section>
+
+  <!-- Six imprints as six books: height is the rating, thickness the number of reviews. -->
+  <section class="ask">
+    <div class="asktext">
+      <h2>Best reviews, empty&nbsp;shelf</h2>
+      <p class="q">Which imprint’s books get the best reviews?</p>
+      <p class="find"><strong>Quayside Press gets the best reviews and has nothing in the&nbsp;works.</strong> No single page says that. It takes two&nbsp;questions.</p>
+    </div>
+    <div class="rate">
+      <ol class="vols" role="list">
+        <li class="v1 i5"><strong>3.57</strong><span>Quayside Press<br>7&nbsp;reviews</span></li>
+        <li class="v2 i1"><strong>3.29</strong><span>Greywether<br>7&nbsp;reviews</span></li>
+        <li class="v3 i3"><strong>3.20</strong><span>Copperleaf<br>5&nbsp;reviews</span></li>
+        <li class="v4 i0"><strong>2.84</strong><span>Harbour Light<br>19&nbsp;reviews</span></li>
+        <li class="v5 i2"><strong>2.50</strong><span>Small Hours<br>4&nbsp;reviews</span></li>
+        <li class="v6 i5"><strong>2.17</strong><span>Lantern Books<br>6&nbsp;reviews</span></li>
+      </ol>
+      <p class="small">Average rating out of 5, counted over all 48&nbsp;reviews. Synced 4&nbsp;minutes&nbsp;ago.</p>
+    </div>
+    <div class="more">
+      <div>
+        <p class="q2">How many reviews still have no reply?</p>
+        <p class="a2">36 of 48</p>
+        <p>18 came in the week of 16 February 2026, and 14 of those are unanswered. The next week brought 30, with 22&nbsp;unanswered.</p>
+      </div>
+      <div>
+        <p class="q2">Which titles with “lighthouse” in them are still not finished?</p>
+        <p class="a2">10 manuscripts</p>
+        <p>6 are submitted, 3 are in editing and 1&nbsp;is&nbsp;in&nbsp;copyedit.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="how" id="how">
+    <h2>Your copy sits on&nbsp;your&nbsp;own&nbsp;shelf</h2>
+    <div class="boards">
+      <div class="online">
+        <ol role="list">
+          <li class="part p0"><h3>Notion</h3><p>You choose which databases to share, through an integration of your own.</p></li>
+        </ol>
+        <p class="edge">Online</p>
+      </div>
+      <div class="local">
+        <ol role="list" start="2">
+          <li class="part p1"><h3>trove-sync</h3><p>The only part that holds the key and talks to Notion. It reads new edits every 30&nbsp;seconds by default.</p></li>
+          <li class="part p2"><h3>trove.db</h3><p>Trove’s copy of your databases, in an ordinary SQLite&nbsp;database.</p></li>
+          <li class="part p3"><h3>trove</h3><p>The MCP server. It reads that database, never goes online and never holds the&nbsp;key.</p></li>
+          <li class="part p4"><h3>Claude Code</h3><p>Asks the questions. Any MCP client that can start a stdio server should work&nbsp;too.</p></li>
+        </ol>
+        <p class="edge">On your machine</p>
+      </div>
+    </div>
+    <p class="offline"><strong>Queries, counts and searches never call the Notion&nbsp;API.</strong> With writing turned on, comments, templates, views and pages without a fresh copy are read&nbsp;live.</p>
+    <p class="small speed">On a synthetic copy of 10,000 pages, a query or an aggregate over one 7,000-page database answers in under 30 ms (median, Apple M1, no page bodies).</p>
+  </section>
+
+  <section class="tools" id="tools">
+    <div class="head">
+      <h2>Six tools to&nbsp;start, 33&nbsp;in&nbsp;all</h2>
+      <p>Setting up writing adds three more read tools. Page texts alone add one of them, <span class="nb">read_body</span>. The other 24 need a write&nbsp;profile.</p>
+    </div>
+    <div class="kit">
+      <div class="set on">
+        <p class="edge">6 from the start</p>
+        <ul role="list">
+          <li><span>describe</span></li>
+          <li><span>query</span></li>
+          <li><span>aggregate</span></li>
+          <li><span>search</span></li>
+          <li><span>status</span></li>
+          <li><span>writes</span></li>
+        </ul>
+      </div>
+      <div class="set mid">
+        <p class="edge">3 with writing</p>
+        <ul role="list">
+          <li><span>read_body</span></li>
+          <li><span>comments</span></li>
+          <li><span>list_templates</span></li>
+        </ul>
+      </div>
+      <div class="set off">
+        <p class="edge">Up to 24 with a write profile</p>
+        <ul role="list">
+          <li><span>add_comment</span></li>
+          <li><span>create_page</span></li>
+          <li><span>update_page</span></li>
+          <li><span>update_page_destructive</span></li>
+          <li><span>append_body</span></li>
+          <li><span>replace_body</span></li>
+          <li><span>update_block</span></li>
+          <li><span>delete_blocks</span></li>
+          <li><span>apply_template</span></li>
+          <li><span>apply_template_destructive</span></li>
+          <li><span>trash_page</span></li>
+          <li><span>restore_page</span></li>
+          <li><span>revert</span></li>
+          <li><span>update_schema</span></li>
+          <li><span>update_schema_destructive</span></li>
+          <li><span>create_database</span></li>
+          <li><span>update_database</span></li>
+          <li><span>trash_database</span></li>
+          <li><span>restore_database</span></li>
+          <li><span>move_page</span></li>
+          <li><span>list_views</span></li>
+          <li><span>create_view</span></li>
+          <li><span>update_view</span></li>
+          <li><span>delete_view</span></li>
+        </ul>
+      </div>
+    </div>
+    <dl class="six">
+      <div><dt>describe</dt><dd>See which databases Trove holds and what fields they&nbsp;have.</dd></div>
+      <div><dt>query</dt><dd>Filter, sort and list items from one&nbsp;database.</dd></div>
+      <div><dt>aggregate</dt><dd>Count, sum and group a whole&nbsp;database.</dd></div>
+      <div><dt>search</dt><dd>Find pages by words in their title or text. Needs page texts turned&nbsp;on.</dd></div>
+      <div><dt>status</dt><dd>Check how fresh the copy is and how the last syncs&nbsp;went.</dd></div>
+      <div><dt>writes</dt><dd>Read the journal of every change made through&nbsp;Trove.</dd></div>
+    </dl>
+    <div class="writing">
+      <div>
+        <h3>Read-only until you&nbsp;say&nbsp;otherwise.</h3>
+        <p>Give it a profile, and every change can be previewed, is written to a journal, and most can be&nbsp;undone.</p>
+      </div>
+      <div>
+        <p>A profile names the databases Trove may change, and how far it may&nbsp;go.</p>
+        <dl class="levels">
+          <div><dt>comment</dt><dd>Comment on a page or reply in a thread.</dd></div>
+          <div><dt>write</dt><dd>Create pages, change their properties and text, apply&nbsp;templates.</dd></div>
+          <div><dt>delete</dt><dd>Move pages to the trash and bring them&nbsp;back.</dd></div>
+          <div><dt>admin</dt><dd>Everything above, plus databases, their fields and&nbsp;views.</dd></div>
+        </dl>
+        <p class="small">Some changes have no undo, among them comments, applied templates, deleted views and every tool with “destructive” in its name. Undo also refuses if the properties or text it checks were edited after the change. Trove never deletes a page for good. It goes to Notion’s trash, which keeps it for 30&nbsp;days.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- The Copy buttons take the text of the block next to them. Keep the line breaks inside the spans. -->
+  <section class="install" id="install">
+    <h2>Set it up</h2>
+    <div class="ways">
+      <div class="demo">
+        <h3>Try the demo</h3>
+        <p>An invented publishing house in a local database, so you need no Notion key. It takes Linux or macOS, git, uv and Claude&nbsp;Code.</p>
+        <div class="code bare">
+          <button type="button" data-copy><span>Copy all</span></button>
+          <pre><code><span>git clone https://github.com/<wbr>breakneck-git/<wbr>trovemcp.git
+</span><span>cd trovemcp
+</span><span>git checkout v0.4.0
+</span><span>uv sync
+</span><span>uv run python examples/make_demo_db.py
+</span><span>
+</span><span>claude mcp add <span class="nb">trove-demo \</span>
+</span><span>  -e TROVE_CONFIG=<wbr><span class="nb">"$PWD/examples/demo.toml" \</span>
+</span><span>  -- uv run --directory "$PWD" trove</span></code></pre>
+        </div>
+        <p class="next">Then start Claude Code in the same folder and ask it a&nbsp;question.</p>
+        <p class="small">After 20 minutes the demo’s answers are marked as stale. Run <span class="nb">make_demo_db.py</span> again to reset the clock. The demo has no page texts, so search does not work&nbsp;there.</p>
+      </div>
+      <div class="own">
+        <h3>Use your own Notion</h3>
+        <ol role="list">
+          <li>
+            <p><a href="https://github.com/breakneck-git/trovemcp#pointing-it-at-your-own-workspace">Create an integration in Notion</a> and connect your databases to&nbsp;it.</p>
+          </li>
+          <li>
+            <p>Make two files, then paste in the lines below. In env, replace <span class="nb">your_token_here</span> with your integration’s&nbsp;secret.</p>
+            <div class="code bare">
+              <button type="button" data-copy aria-label="Copy the command that makes the files"><span>Copy</span></button>
+              <pre><code><span>(umask 077 &amp;&amp; mkdir -p ~/.config/trove &amp;&amp; touch <span class="nb">~/.config/trove/trove.toml</span> ~/.config/trove/env)</span></code></pre>
+            </div>
+            <div class="code">
+              <div class="codehead"><span>trove.toml</span><button type="button" data-copy aria-label="Copy trove.toml"><span>Copy</span></button></div>
+              <pre><code><span>[sync]
+</span><span>db_path = "trove.db"             <span class="nb"># beside this file</span></span></code></pre>
+            </div>
+            <div class="code">
+              <div class="codehead"><span>env</span><button type="button" data-copy aria-label="Copy env"><span>Copy</span></button></div>
+              <pre><code><span>TROVE_NOTION_TOKEN=your_token_here</span></code></pre>
+            </div>
+          </li>
+          <li>
+            <p>Start the sync and leave it running. The first start downloads packages, so it takes longer than later&nbsp;ones.</p>
+            <div class="code bare">
+              <button type="button" data-copy aria-label="Copy the sync command"><span>Copy</span></button>
+              <pre><code><span>(set -a &amp;&amp; <span class="nb">. ~/.config/trove/env</span> &amp;&amp; uvx --from trovemcp@0.4.0 <span class="nb">trove-sync)</span></span></code></pre>
+            </div>
+          </li>
+          <li>
+            <p>Once the sync log says “full pass done” for each database, add Trove to Claude Code in another terminal. Without <span class="nb">trove.toml</span> and the database the sync creates, the server will not start. Before the first sync is done, answers warn that it&nbsp;is&nbsp;not.</p>
+            <div class="code bare">
+              <button type="button" data-copy aria-label="Copy the Claude Code command"><span>Copy</span></button>
+              <pre><code><span>claude mcp add <span class="nb">--scope user</span> trove <span class="nb">-- uvx</span> trovemcp@0.4.0</span></code></pre>
+            </div>
+          </li>
+          <li>
+            <p>In a new Claude Code session, ask “what does trove&nbsp;hold?”</p>
+          </li>
+        </ol>
+        <details>
+          <summary>Using another MCP client</summary>
+          <p>Finish steps 1 to 3 first. Tested with Claude Code. Any MCP client that can start a stdio server should&nbsp;work.</p>
+          <div class="code bare">
+            <button type="button" data-copy aria-label="Copy the JSON"><span>Copy</span></button>
+            <pre><code><span>{
+</span><span>  "mcpServers": {
+</span><span>    "trove": {
+</span><span>      "command": "uvx",
+</span><span>      "args": ["trovemcp@0.4.0"]
+</span><span>    }
+</span><span>  }
+</span><span>}</span></code></pre>
+          </div>
+        </details>
+      </div>
+    </div>
+    <p class="vh" role="status" id="said"></p>
+  </section>
+
+  <section class="limits" id="limits">
+    <h2>What it needs, and&nbsp;what&nbsp;it&nbsp;skips</h2>
+    <div>
+      <h3>Linux or macOS</h3>
+      <p>There is no Windows support. You also need Python 3.11 or newer, and&nbsp;uv.</p>
+    </div>
+    <div>
+      <h3>Your own integration</h3>
+      <p>You need the right to add one in Notion. Trove sees only what is shared with&nbsp;it.</p>
+    </div>
+    <div>
+      <h3>A process that keeps&nbsp;running</h3>
+      <p>If <span class="nb">trove-sync</span> stops, answers keep coming from the last copy. Stop it yourself and they say so at once. If it crashes, they carry a warning after 20&nbsp;minutes.</p>
+    </div>
+    <div>
+      <h3>A short delay</h3>
+      <p>Edits are read every 30 seconds by default, less often when Notion limits requests. A first sync takes about 2 minutes per 10,000 rows, estimated from one&nbsp;database.</p>
+    </div>
+    <div>
+      <h3>Page texts are off</h3>
+      <p>Trove stores properties until you turn texts on, and only titles for pages outside databases. It then reads up to 60 short pages a&nbsp;minute.</p>
+    </div>
+    <div>
+      <h3>Some things stay unread</h3>
+      <p>Trove reads comments only when writing is set up, and never resolved ones. It does not read the contents of attached&nbsp;files.</p>
+    </div>
+    <div>
+      <h3>The copy is not encrypted</h3>
+      <p>It is a plain file with your data in it, and it keeps the properties of pages you delete in Notion. The journal also keeps what was changed or deleted through&nbsp;Trove. Your assistant sends the answers it reads to its&nbsp;model.</p>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <p class="name">TroveMCP</p>
+  <ul role="list">
+    <li><a href="https://github.com/breakneck-git/trovemcp">GitHub</a></li>
+    <li><a href="https://pypi.org/project/trovemcp/">PyPI</a></li>
+    <li><a href="https://github.com/breakneck-git/trovemcp/blob/main/CHANGELOG.md">Changelog</a></li>
+  </ul>
+  <p>Beta, version 0.4.0. MIT license, ©&nbsp;2026&nbsp;breakneck.<br>TroveMCP is an independent open-source project, not affiliated with&nbsp;Notion.</p>
+</footer>
+
+</body>
+</html>

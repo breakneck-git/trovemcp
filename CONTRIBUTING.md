@@ -80,20 +80,24 @@ Then for each release:
    and run `uv lock`.
 2. In `README.md` change every `v<old version>` to the new one (the commands that
    install a release and the "Upgrading" section; check that what that section
-   says of the schema still holds). For a new minor version, name it in the table
-   of `SECURITY.md` as the one supported, and the one before as not.
+   says of the schema still holds), and in
+   `site/index.html` every place the version is named. For a new minor version,
+   name it in the table of `SECURITY.md` as the one supported, and the one before
+   as not.
 3. In `CHANGELOG.md` put what is under `[Unreleased]` under
    `[<version>] - <date>`, and at the bottom point `[Unreleased]` at
    `compare/v<version>...HEAD` and add the link of `[<version>]`.
-4. Run `uv run pytest tests/test_packaging.py`: it fails while one of these is
-   behind. Commit and push to `main`.
+4. Run `uv run pytest tests/test_packaging.py tests/test_site.py`: they fail
+   while one of these is behind. Commit and push to `main`.
 5. Push the tag `v<version>` on that commit: `.github/workflows/release.yml` runs
    the tests of CI, checks that the tag, `pyproject.toml` and both versions of
    `server.json` agree, builds from a fresh checkout and publishes to PyPI. Then,
    with no token of the repository, it publishes `server.json` to the MCP Registry
    (`mcp-publisher` signed in by GitHub OIDC) and makes a GitHub Release of the tag
-   with the version's section of `CHANGELOG.md` and the files built. Do not publish
-   a build made in a working clone. If a job failed or the macOS job got no runner
+   with the version's section of `CHANGELOG.md` and the files built. When the
+   release has succeeded, `.github/workflows/pages.yml` deploys `site/`; a change
+   of the page between releases is deployed by running that workflow by hand. Do
+   not publish a build made in a working clone. If a job failed or the macOS job got no runner
    ("The job was not acquired by Runner of type hosted"), re-run the failed jobs of
    that run: what is already published is skipped.
 6. To raise the `mcp-publisher` the workflow uses, set `MCP_PUBLISHER_VERSION` to

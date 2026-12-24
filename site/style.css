@@ -1,0 +1,344 @@
+/* TroveMCP landing. One idea: databases are shelves, an empty shelf is an answer.
+   Pink means "empty" and nothing else. */
+
+@font-face{font-family:Besley;src:url(fonts/besley.woff2) format("woff2");font-weight:400 900;font-display:swap}
+@font-face{font-family:Hanken;src:url(fonts/hanken.woff2) format("woff2");font-weight:100 900;font-display:swap}
+
+/* ---------- colours ---------- */
+:root{
+  color-scheme:light dark;
+  --bg:#DCE7E3; --ink:#0D3236; --paper:#fff;
+  --board:#0D3236; --onboard:#DCE7E3;                       /* the shelf itself */
+  --gap:#F4A9B8; --ongap:#0D3236;                           /* empty */
+  --field:#0D3236; --onfield:#DCE7E3; --fieldlow:#1B474B;   /* the tools section */
+  --main:#0D3236; --onmain:#DCE7E3; --mainhover:#1B5257;    /* main button, Copy */
+  --side:#fff; --sidehover:#F1F6F4;                         /* second button */
+  /* books: three shades and the title */
+  --a0:#0F5A60; --a1:#17747A; --a2:#0A4348; --ta:#fff;      /* Harbour Light */
+  --b0:#8E1F38; --b1:#A93450; --b2:#6E1529; --tb:#fff;      /* Greywether */
+  --c0:#26356E; --c1:#3A4C92; --c2:#1A2550; --tc:#fff;      /* Small Hours */
+  --d0:#E3A72F; --d1:#F0BF55; --d2:#CF9220; --td:#231703;   /* Copperleaf */
+  --fade:36%;                                               /* how much colour a left-out book keeps */
+
+  --m:clamp(16px,3.34vw,48px);                    /* side margin */
+  --edge:max(var(--m),calc(50vw - 672px));        /* content is never wider than 1344 */
+  --head:60px;                                    /* height of the top bar */
+  --serif:Besley,Georgia,serif;
+  --out:cubic-bezier(.23,1,.32,1);
+}
+@media(prefers-color-scheme:dark){:root{
+  --bg:#0B2B2F; --ink:#E4EFEB; --paper:#154046;
+  --board:#E4EFEB; --onboard:#0B2B2F;
+  --field:#143D42; --onfield:#E4EFEB; --fieldlow:#205156;
+  --main:#E4EFEB; --onmain:#0B2B2F; --mainhover:#fff;
+  --side:#154046; --sidehover:#1D4F56;
+  --a0:#6FB7B4; --a1:#8FCBC7; --a2:#539E9C; --ta:#08292C;
+  --b0:#C23A56; --b1:#CC4661; --b2:#A92A46;
+  --c0:#8FA5EC; --c1:#AFC0F5; --c2:#7189DA; --tc:#0B1430;
+  --fade:40%;
+}}
+
+/* ---------- base ---------- */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth;scroll-padding-top:var(--head)}
+body,h1,h2,h3,p,ul,ol,dl,dd,pre{margin:0;padding:0}
+ul,ol{list-style:none}
+body{background:var(--bg);color:var(--ink);font:400 18px/1.5 Hanken,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+a{color:inherit}
+button{font:inherit;color:inherit;border:0;border-radius:0;cursor:pointer}
+h1,h2,h3,dt,.mark,.q,.edge,.count,.a2,.name,.books,.vols,.zero strong,.kit li,.own li::before,.fresh strong,.offline strong,.find strong{font-family:var(--serif)}
+h2{font-weight:800;font-size:clamp(30px,4.6vw,70px);line-height:1.03;letter-spacing:-.022em}
+h3{font-weight:800;font-size:28px;line-height:1.12}
+section{padding:clamp(72px,8vw,124px) var(--edge)}
+.nb{white-space:nowrap}
+.small{font-size:16px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+::selection{background:#E3A72F;color:#231703}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+
+.bar{position:sticky;top:0;z-index:2;background:var(--bg);padding-inline:var(--edge)}
+.bar .in{display:flex;align-items:center;justify-content:space-between;height:var(--head)}
+.bar nav{display:flex;gap:22px;font-size:17px}
+.bar a{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;text-decoration:none}
+.mark{font-weight:800;font-size:22px}
+
+.btn,.code button{display:inline-flex;align-items:center;justify-content:center;font-weight:600;text-decoration:none;transition:transform .14s var(--out),background-color .14s ease}
+.btn{min-height:56px;padding:0 26px;background:var(--side)}
+.btn.main,.code button{background:var(--main);color:var(--onmain)}
+.btn:active,.code button:active{transform:scale(.97)}
+@media(hover:hover) and (pointer:fine){
+  .bar a:hover{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:.3em}
+  .foot a:hover,.own li a:hover,summary:hover{text-decoration-thickness:3px}
+  .btn:hover{background:var(--sidehover)}
+  .btn.main:hover,.code button:hover{background:var(--mainhover)}
+}
+
+/* ---------- books ----------
+   w12-w28 thickness, h0-h10 height, t0-t2 shade and binding, i0-i3 and i5 imprint.
+   --sum is the total thickness of the books of one imprint. */
+.w12{--w:12}.w13{--w:13}.w14{--w:14}.w15{--w:15}.w16{--w:16}.w17{--w:17}.w18{--w:18}.w19{--w:19}.w20{--w:20}
+.w21{--w:21}.w22{--w:22}.w23{--w:23}.w24{--w:24}.w25{--w:25}.w26{--w:26}.w27{--w:27}.w28{--w:28}
+.h0{height:70%}.h1{height:73%}.h2{height:76%}.h3{height:79%}.h4{height:82%}.h5{height:85%}
+.h6{height:88%}.h7{height:91%}.h8{height:94%}.h9{height:97%}.h10{height:100%}
+.i0{--x0:var(--a0);--x1:var(--a1);--x2:var(--a2);--t:var(--ta);--sum:1078}
+.i1{--x0:var(--b0);--x1:var(--b1);--x2:var(--b2);--t:var(--tb);--sum:237}
+.i2{--x0:var(--c0);--x1:var(--c1);--x2:var(--c2);--t:var(--tc);--sum:245}
+.i3{--x0:var(--d0);--x1:var(--d1);--x2:var(--d2);--t:var(--td);--sum:284}
+.i5{--x0:var(--gap);--t:var(--ongap)}   /* Lantern Books and Quayside Press: nothing in the works */
+.t0{--x:var(--x0)}.t1{--x:var(--x1)}.t2{--x:var(--x2)}
+.books{display:flex;align-items:flex-end;overflow:clip}
+.books i{flex:var(--w) 1 0;min-width:0;display:flex;align-items:center;overflow:hidden;padding-top:16px;writing-mode:vertical-rl;white-space:nowrap;font-style:normal;font-weight:600;font-size:11.5px;line-height:1;background:var(--x);color:var(--t)}
+/* bindings: thin bands at the head of the spine */
+.wall .t0{background:linear-gradient(var(--t),var(--t)) 0 6px/100% 1px no-repeat,linear-gradient(var(--t),var(--t)) 0 9px/100% 1px no-repeat,var(--x)}
+.wall .t2{background:linear-gradient(var(--x1),var(--x1)) 0 5px/100% 5px no-repeat,var(--x)}
+.edge{display:flex;justify-content:space-between;gap:12px;background:var(--board);color:var(--onboard);font-weight:600;font-size:16px;line-height:1;padding:11px 14px;white-space:nowrap}
+.empty .edge,.none .edge{background:var(--gap);color:var(--ongap)}
+
+/* ---------- first screen ---------- */
+.hero{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);column-gap:56px;padding-top:12px;padding-bottom:24px;align-items:end}
+h1{font-weight:800;font-size:clamp(35px,6.7vw,98px);line-height:1.05;letter-spacing:-.025em;white-space:nowrap}
+.say p{line-height:1.42}
+.say .acts{display:flex;gap:10px;margin-top:16px}
+.hero .q,.hero .lead{margin:22px 0 14px}
+.hero .q{font-weight:500;font-size:clamp(20px,1.83vw,26px);line-height:1.25}
+.hero .lead{font-size:17px;line-height:1.35}
+.wall,.count,.hero .note{grid-column:1/-1}
+.shelf{display:flex}
+.second{margin-top:16px}
+.bay{flex:var(--sum) 1 0;min-width:0}
+.bay .books{height:172px}
+.bay.empty{flex:0 0 13.4%;margin-left:10px;display:flex;flex-direction:column;justify-content:flex-end}
+.zero{padding:0 14px 12px;font-size:17px;line-height:1.2;font-weight:600}
+.zero strong{display:block;font-weight:800;font-size:clamp(72px,7.4vw,106px);line-height:.8;letter-spacing:-.04em;margin-bottom:12px}
+.zero span{display:block;max-width:7em}
+.count{font-weight:600;font-size:clamp(19px,1.95vw,28px);line-height:1.25;letter-spacing:-.01em;margin-top:18px}
+.hero .note{margin-top:4px}
+
+/* ---------- it tells you how much it left out ---------- */
+.head{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);gap:56px;align-items:end}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:56px;margin-top:64px}
+.side h3{margin-bottom:8px}
+.side>p{font-weight:600;font-size:19px;line-height:1.35}
+.case{margin-top:20px}
+.row{padding-top:10px}
+.row .books{height:54px}
+.row i{flex:0 0 calc(var(--w)/1078*100%);padding:0}
+.row .out{background:color-mix(in srgb,var(--x) var(--fade),var(--bg))}
+.fresh{margin-top:48px;max-width:46em}
+.fresh strong,.offline strong,.find strong{display:block;font-weight:800;font-size:clamp(26px,3.2vw,48px);line-height:1.1;letter-spacing:-.022em;margin-bottom:10px}
+
+/* ---------- six imprints as six books ---------- */
+.ask{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.72fr);gap:64px 56px;align-items:end;background:var(--paper)}
+.ask .q{font-weight:500;font-size:24px;line-height:1.3;margin:28px 0}
+.ask .find strong{font-size:clamp(24px,2vw,30px);line-height:1.2;letter-spacing:-.015em}
+/* --r rating, --n number of reviews */
+.v1{--r:3.57;--n:7}.v2{--r:3.29;--n:7}.v3{--r:3.2;--n:5}.v4{--r:2.84;--n:19}.v5{--r:2.5;--n:4}.v6{--r:2.17;--n:6}
+.vols{display:flex;align-items:flex-end;height:clamp(400px,36vw,540px);border-bottom:14px solid var(--board)}
+.vols li{flex:calc(var(--n) + 9) 1 0;min-width:0;height:calc(var(--r)/3.7*100%);display:flex;flex-direction:column;justify-content:space-between;padding:18px 14px 20px;background:var(--x0);color:var(--t)}
+.vols strong{font-weight:800;font-size:clamp(26px,2.75vw,40px);line-height:1;letter-spacing:-.03em}
+.vols span{font-weight:600;font-size:15.5px;line-height:1.25}
+.rate .small{margin-top:14px}
+.more{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:56px}
+.a2{font-weight:800;font-size:clamp(36px,4.6vw,68px);line-height:1.05;letter-spacing:-.025em;margin:10px 0 12px}
+.q2{font-weight:600;font-size:20px;line-height:1.35}
+
+/* ---------- how it works ---------- */
+.boards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,4.1fr);gap:32px;margin-top:64px;align-items:end}
+.boards .edge{font-size:20px;padding:14px 18px}
+.boards ol{display:flex;align-items:flex-end}
+.part{flex:1 1 0;min-width:0;padding:26px 22px 28px}
+.part h3{margin-bottom:14px;white-space:nowrap}
+.part p{font-size:17px;line-height:1.42}
+.p0{background:var(--paper);min-height:270px}
+.p1{background:var(--b0);color:var(--tb);min-height:360px}
+.p2{background:var(--d0);color:var(--td);min-height:310px}
+.p3{background:var(--a0);color:var(--ta);min-height:400px}
+.p4{background:var(--c0);color:var(--tc);min-height:330px}
+.offline{margin-top:56px;max-width:50em}
+.speed{margin-top:16px;max-width:46em}
+
+/* ---------- tools ---------- */
+.tools{background:var(--field);color:var(--onfield)}
+.kit{display:flex;align-items:flex-end;gap:10px;margin-top:56px}
+.set{min-width:0;display:flex;flex-direction:column}
+.set.on{flex:6.4 1 0}.set.mid{flex:3.7 1 0}.set.off{flex:23.5 1 0}
+.kit .edge{order:1;background:var(--onfield);color:var(--field);padding-inline:10px}
+.kit ul{display:flex;align-items:flex-end;gap:3px}
+.kit li{flex:1 1 0;min-width:0;height:270px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:17px;line-height:1;white-space:nowrap}
+.kit li:nth-child(3n){height:290px}.kit li:nth-child(5n+1){height:258px}.kit li:nth-child(7n+2){height:300px}
+.kit li span{writing-mode:vertical-rl}
+.on li{background:var(--d0);color:var(--td)}
+.on li:nth-child(3n+2){background:var(--d1)}.on li:nth-child(3n){background:var(--d2)}
+.mid li{background:var(--onfield);color:var(--field)}
+.off li{background:var(--fieldlow)}
+dt{font-weight:800;font-size:24px;line-height:1.15;margin-bottom:8px}
+.six{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 56px;margin-top:56px}
+.writing{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.72fr);gap:40px 56px;margin-top:88px}
+.writing h3{font-size:clamp(28px,3.2vw,48px);line-height:1.05;letter-spacing:-.02em;margin-bottom:18px}
+.levels{display:grid;grid-template-columns:1fr 1fr;gap:28px 56px;margin-block:28px 40px}
+
+/* ---------- install ---------- */
+.ways{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:56px;align-items:start;margin-top:56px}
+.demo>p{margin-top:12px}
+.demo .next{margin-top:16px}
+.demo .small{margin-top:10px}
+.own ol{counter-reset:step}
+.own li{counter-increment:step;display:grid;grid-template-columns:44px minmax(0,1fr);margin-top:26px}
+.own li::before{content:counter(step);font-weight:800;font-size:24px;line-height:27px}
+.own li>*{grid-column:2}
+.own li a{position:relative;font-weight:600;text-underline-offset:.25em;outline-offset:0}
+.own li a::after{content:"";position:absolute;inset:-12px 0}   /* 44 px to a finger, nothing moves */
+.code{display:flex;flex-direction:column;min-width:0;margin-top:14px;background:var(--paper)}
+.codehead{display:flex;justify-content:space-between;align-items:center;min-height:48px;padding-left:18px;font-weight:600;font-size:16px}
+.code button{display:none;min-width:104px;min-height:48px;padding:0 14px}
+.js .code button{display:inline-flex}   /* without script there is nothing to press */
+.bare{flex-direction:row-reverse;align-items:flex-start}
+pre{flex:1;min-width:0;padding:14px 18px 16px;font:500 15px/1.55 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.codehead+pre{padding-top:4px}
+code{font:inherit}
+/* a line that does not fit goes on with an indent; what gets copied is still the original line */
+pre code>span{display:block;padding-left:2ch;text-indent:-2ch}
+details{margin-top:32px}
+details p{margin-top:4px}
+summary{display:flex;align-items:center;gap:12px;width:max-content;max-width:100%;min-height:44px;font-weight:600;text-decoration:underline;text-underline-offset:.25em;list-style:none;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";width:9px;height:9px;border:solid;border-width:0 2.5px 2.5px 0;transform:rotate(-45deg);transition:transform .16s var(--out)}
+[open]>summary::before{transform:rotate(45deg)}
+@media(min-width:1101px){.demo{position:sticky;top:calc(var(--head) + 24px)}}
+
+/* ---------- what it needs: the heading and seven notes fill a 3 x 3 grid ---------- */
+.limits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:52px 56px;background:var(--paper)}
+.limits h2{grid-column:span 2}
+.limits h3{font-size:22px;margin-bottom:8px}
+
+/* ---------- footer ---------- */
+.foot{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);gap:0 56px;padding:clamp(56px,7vw,112px) var(--edge) 40px}
+.name{grid-column:1/-1;font-weight:800;font-size:min(calc((100vw - 2*var(--m))/5.64),238px);line-height:.9;letter-spacing:-.045em;margin-bottom:32px;padding-bottom:.06em;border-bottom:14px solid var(--board);text-indent:-.04em}
+.foot ul{display:flex;flex-wrap:wrap;gap:28px}
+.foot a{display:inline-flex;align-items:center;min-width:44px;min-height:44px;font-weight:600;text-underline-offset:.25em}
+
+/* ---------- motion: the books stand up on the shelves, the two zeros come last ----------
+   Without script (.js) or with reduced motion everything is in place from the start.
+   --k is the place of a book in the queue. */
+@keyframes rise{from{transform:translateY(102%)}}
+@keyframes show{from{opacity:0;transform:translateY(10px)}}
+.books i{--k:calc(var(--from,0) + var(--ten,0) + var(--one,0))}
+.wall .i3{--from:59}.wall .i1{--from:75}.wall .i2{--from:89}
+.case .i1{--from:59}.case .i2{--from:73}.case .i3{--from:87}
+.books i:nth-child(10n+2){--one:1}.books i:nth-child(10n+3){--one:2}.books i:nth-child(10n+4){--one:3}
+.books i:nth-child(10n+5){--one:4}.books i:nth-child(10n+6){--one:5}.books i:nth-child(10n+7){--one:6}
+.books i:nth-child(10n+8){--one:7}.books i:nth-child(10n+9){--one:8}.books i:nth-child(10n+10){--one:9}
+.books i:nth-child(n+11){--ten:10}.books i:nth-child(n+21){--ten:20}.books i:nth-child(n+31){--ten:30}
+.books i:nth-child(n+41){--ten:40}.books i:nth-child(n+51){--ten:50}
+@media screen and (prefers-reduced-motion:no-preference){
+  .js .wall i{animation:rise .62s var(--out) calc(120ms + var(--k)*13ms) backwards}
+  .js .zero{animation:show .5s var(--out) 1.65s backwards}
+  .js .empty:last-child .zero{animation-delay:1.85s}
+  .wait i{transform:translateY(102%)}
+  .play i{animation:rise .55s var(--out) calc(var(--k)*11ms) backwards}
+}
+@media(prefers-reduced-motion:reduce){
+  /* nothing moves; the change of colour on hover stays */
+  html{scroll-behavior:auto}
+  .btn,.code button{transition:background-color .14s ease}
+  .btn:active,.code button:active{transform:none}
+  summary::before{transition:none}
+}
+
+/* ---------- small laptops: only the wide spines keep their titles ---------- */
+@media(max-width:1279px){
+  .books i{font-size:0}
+  .wall .big{flex:0 0 26px;font-size:12px}
+  .edge{font-size:14px;padding-inline:10px}
+  .vols li{flex-grow:calc(var(--n) + 14);padding-inline:9px}
+  .vols span{font-size:13px}
+  .part{padding-inline:18px}
+  .part h3{font-size:24px}
+  .set.mid{flex-grow:4.6}
+}
+
+/* ---------- tablets and phones ---------- */
+@media(max-width:1100px){
+  .far{display:none!important}
+  .hero,.head,.ask,.boards,.foot{display:block}
+  h1{font-size:min(11.5vw,98px)}
+  .say{margin-top:14px}
+  .say p{font-size:17px;line-height:1.38}
+  .hero .q{margin:18px 0 4px}
+  .hero .lead{margin:0 0 10px;font-size:16px}
+  .shelf{flex-wrap:wrap;gap:10px}
+  .second{margin-top:10px}
+  .bay{flex:1 1 100%}
+  .bay .books{height:106px}
+  .second .books{height:100px}
+  .second .bay{flex:1 1 calc(33.3% - 7px)}
+  .second .bay.empty{flex:1 1 calc(50% - 5px);margin:0}
+  .wall .big{flex-basis:23px;height:100%;padding-top:13px;font-size:11.5px}
+  .wall i:not(.big){background:var(--x)}
+  .edge{font-size:clamp(12.5px,3.7vw,16px);padding:10px clamp(6px,2.4vw,14px)}
+  .zero{display:flex;align-items:flex-end;padding:0 10px 9px;font-size:16px}
+  .zero strong{font-size:54px;margin:0 8px 0 0}
+  .count{margin-top:14px}
+  .head p{margin-top:16px}
+  .pair,.more,.writing{grid-template-columns:minmax(0,1fr);gap:48px;margin-top:40px}
+  .writing{gap:28px;margin-top:56px}
+  .row .books{height:44px}
+  .ask .q{font-size:20px;margin:16px 0}
+  .rate{margin-top:36px}
+  /* the six imprints lie flat: length is the rating, thickness the number of reviews */
+  .vols{display:block;height:auto;border:0}
+  .vols li{flex-direction:row;align-items:center;gap:10px;width:calc(var(--r)/3.57*100%);height:auto;min-height:calc(34px + var(--n)*5px);padding:9px 12px}
+  .vols strong{font-size:22px}
+  .vols span{font-size:14px;line-height:1.15;text-align:right}
+  .boards{margin-top:36px}
+  .online{margin-bottom:28px}
+  .boards ol{display:block}
+  .part{min-height:0;padding:20px 18px 22px}
+  .part h3{font-size:26px}
+  .p1{margin-right:5%}.p2{margin-right:9%}.p3{margin-right:3%}.p4{margin-right:14%}
+  .part h3{margin-bottom:8px}
+  /* the first six tools stand, the other 27 lie in piles, so their names read left to right */
+  .kit{display:block;margin-top:32px}
+  .set+.set{margin-top:40px}
+  /* the label is above its group here: a pile is too tall to wait for a label at the bottom */
+  .kit .edge{order:0;background:none;color:inherit;font-size:18px;padding:0 0 10px}
+  .kit ul{border-bottom:10px solid var(--onfield)}
+  .on li:nth-child(n){height:164px}
+  .mid ul,.off ul{flex-wrap:wrap;padding-bottom:3px}
+  .mid li:nth-child(n),.off li:nth-child(n){flex:1 1 auto;height:38px;padding:0 12px;font-size:15px}
+  .mid li span,.off li span{writing-mode:horizontal-tb}
+  .six,.levels{grid-template-columns:1fr 1fr;gap:28px 40px;margin-top:40px}
+  .levels{margin-block:24px 28px}
+  .ways{grid-template-columns:minmax(0,1fr);gap:64px;margin-top:40px}
+  .limits{grid-template-columns:1fr 1fr;gap:36px 40px}
+  .limits h2{grid-column:auto}
+  .foot ul{margin-bottom:12px}
+}
+@media(max-width:600px){
+  body{font-size:17px}
+  h3{font-size:26px}
+  .hero{padding-top:4px}
+  .say p{font-size:16.5px}
+  .hero .lead{font-size:15.5px}
+  .btn{min-height:50px}
+  .six,.levels,.limits{grid-template-columns:minmax(0,1fr)}
+  .six{gap:24px}
+  .limits{gap:28px}
+  .own li{grid-template-columns:32px minmax(0,1fr)}
+  .own .code{grid-column:1/-1}
+  pre{font-size:14px;padding-inline:14px}
+  .codehead{padding-left:14px}
+  /* the first lines go around the button, the rest take the full width */
+  .bare{display:block}
+  .js .bare button{float:right;margin-left:14px}
+}
+@media(max-width:360px){
+  .btn{padding:0 18px}
+  .on li{font-size:15px}
+  .mid li:nth-child(n),.off li:nth-child(n){font-size:14px;padding:0 9px}
+  .vols strong{font-size:19px}
+  .vols span{font-size:12.5px}
+  .vols li{gap:6px;padding-inline:9px}
+  .edge{font-size:12px}
+  .kit .edge{font-size:17px}
+}
