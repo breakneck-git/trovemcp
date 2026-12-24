@@ -537,6 +537,29 @@ def test_a_daemon_that_stops_does_not_wait_for_a_file_that_does_not_come(
     assert "stopping" in answer["error"] and daemon.sent() == []
 
 
+def test_a_daemon_already_stopping_as_it_comes_to_the_file_does_not_wait_for_it(
+    daemon: Daemon, sender: Any, held: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """There was no connection to end as it began to stop: the call was not there yet."""
+    monkeypatch.setattr(write_socket, "RECEIVE_S", 10.0)
+    release = held(f"/pages/{P1}$")
+    one = sender()
+    _until(lambda: _reached(daemon, "GET", f"/pages/{P1}"), "the page is read")
+    closing = threading.Thread(target=daemon.server.close)
+    closing.start()
+    _until(lambda: daemon.server._server.stopping, "the server stops")
+    began = time.monotonic()
+    release.set()
+
+    assert one.heard() == write_protocol.GO
+    answer = one.heard()
+    closing.join(20)
+
+    assert time.monotonic() - began < write_socket.RECEIVE_S / 2 and not closing.is_alive()
+    _nothing_put(daemon, answer, "sync_down")
+    assert daemon.sent() == []
+
+
 def test_a_sender_told_no_hears_why_before_its_bytes_are_asked_for(sender: Any) -> None:
     one = sender(page_id=O21)
 
@@ -604,6 +627,33 @@ def test_the_file_waits_for_a_write_of_a_body_and_is_not_put_on_the_page_beside_
     again.heard()
     again.send(PDF)
     assert again.heard()["ok"] is True
+
+
+def test_the_file_waits_for_a_write_of_a_body_no_longer_than_its_call_has_time(
+    daemon: Daemon, sender: Any, held: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    daemon.service._write_wait_s = 10.0
+    release = held("/send$")
+    one = sender()
+    one.heard()
+    one.send(PDF)
+    _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+    # What the page and the file need, and half a second to wait in.
+    rest = write_protocol.call_seconds(gets=1, patches=1) + 0.5
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S",
+                        write_protocol.ANSWER_MARGIN_S + rest)
+    assert daemon.client.body_turn.acquire(0, holder="append_body")
+    try:
+        began = time.monotonic()
+        release.set()
+        answer = one.heard()
+        waited = time.monotonic() - began
+    finally:
+        daemon.client.body_turn.release()
+
+    assert waited < daemon.service._write_wait_s / 2
+    _nothing_put(daemon, answer, "busy")
+    assert "append_body" in answer["error"] and _uploads(daemon) == ALL_SENT[:2]
 
 
 def test_a_page_moved_while_its_file_was_uploaded_gets_none(
