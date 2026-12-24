@@ -1563,6 +1563,23 @@ def test_meta_has_no_token(conn, fake, monkeypatch) -> None:
         assert TOKEN not in value
 
 
+def test_status_tells_the_version_the_environment_gives_the_sync(
+    conn, fake, tmp_path: Path, monkeypatch
+) -> None:
+    """The one key of `sync_meta` README promises (What stays stable)."""
+    monkeypatch.setenv("TROVE_SYNC_VERSION", "abc1234")
+    settings = settings_for(LOANS)
+    make_runner(conn, fake, FakeClock(T0), settings).start()
+
+    on_disk = replace(settings, host=replace(settings.host, db_path=tmp_path / "trove.db"))
+    catalog = Catalog(on_disk, now=lambda: T0)
+    try:
+        status = Tools(catalog).status()
+    finally:
+        catalog.close()
+    assert status["sync_meta"]["sync_version"] == "abc1234"
+
+
 def test_what_0_3_2_left_of_what_is_removed_is_taken_out_at_the_start(
     conn, fake, tmp_path: Path
 ) -> None:

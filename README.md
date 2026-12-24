@@ -789,7 +789,8 @@ listed here. Everything else may change in any release.
 - The tables of the database, and what `trove` and `trove-sync` say to each other over the
   socket. Read the data through the tools, and run both programs at one version. The commands
   over the file that this README gives are right for its own version.
-- What `sync_meta` in `status` holds.
+- What `sync_meta` in `status` holds, but for `sync_version`, the version `TROVE_SYNC_VERSION`
+  gives: that key stays.
 - The default of `[sync] notion_version`: it goes with the version of the Notion API that
   Trove is written for.
 - What belongs to Notion: the names of your properties and options, and what its API gives or
