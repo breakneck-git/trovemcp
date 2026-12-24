@@ -225,6 +225,9 @@ class FakeNotion:
         # File uploads by id: as an answer gives them, and `data`, `part`, `path`.
         self._uploads: dict[str, dict] = {}
         self._signed_links = 0
+        # The most bytes of one file, by the plan of the workspace, as GET /v1/users/me
+        # tells it: by default as live Notion told of a free one; None, it tells none.
+        self.upload_limit: int | None = 5 * 1024 * 1024
         self._users: list[dict] = []
         # The body each created page was given: its `children` as sent.
         self.children: dict[str, list[dict]] = {}
@@ -725,7 +728,9 @@ class FakeNotion:
         if method == "GET" and parts == ["users", "me"]:
             self.users_me += 1
             return 200, {"object": "user", "id": BOT_ID, "type": "bot", "name": "Example bot",
-                         "avatar_url": None, "bot": {}}
+                         "avatar_url": None, "bot": {"workspace_limits": (
+                             {} if self.upload_limit is None else
+                             {"max_file_upload_size_in_bytes": self.upload_limit})}}
         if method == "GET" and parts == ["users"]:
             return 200, self._without_cursor(
                 {**_listed(self._users, parse_qs(query)), "type": "user", "user": {}})
@@ -1197,6 +1202,12 @@ class FakeNotion:
         if not isinstance(body, dict) or set(body) != {"file"}:
             raise _invalid("body.file should be defined")
         sent = body["file"]
+        most = min(SEND_MAX, SEND_MAX if self.upload_limit is None else self.upload_limit)
+        if len(sent["data"]) > most:
+            # From the documentation, not seen live: a send past the limit of the plan, or
+            # past 20 MiB in one part, is an HTTP 400 validation error. ASSUMPTION, for it
+            # says neither: the code and the words, and that the upload stays `pending`.
+            raise _invalid(f"a file of {len(sent['data'])} bytes is over the limit of {most}")
         self._uploads[upload_id].update(
             status="uploaded", content_type=sent["content_type"].partition(";")[0],
             content_length=len(sent["data"]), data=sent["data"],
@@ -2072,6 +2083,8 @@ _WRITABLE_BLOCKS = frozenset({
 # The blocks a file upload is put in.
 _FILE_BLOCKS = frozenset({"file", "image", "pdf", "audio", "video"})
 WORKSPACE_ID = "00000000-0000-4000-a200-000000000001"
+# The most bytes sent in one part: past it a file goes in many (the documentation).
+SEND_MAX = 20 * 1024 * 1024
 FILES_HOST = "https://files.example.test"
 # The types live Notion told by the extension; of another, the table of Python has it, not
 # that of the machine.

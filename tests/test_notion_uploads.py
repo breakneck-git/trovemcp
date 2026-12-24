@@ -361,6 +361,42 @@ def test_a_second_send_is_refused(fake: FakeNotion, client: NotionClient) -> Non
     assert fake.upload(upload_id)["data"] == DATA
 
 
+def limits_told(client: NotionClient) -> dict:
+    return client.get_self()["bot"]["workspace_limits"]
+
+
+def test_a_file_past_the_limit_of_the_plan_is_refused_and_may_be_sent_smaller(
+    fake: FakeNotion, client: NotionClient
+) -> None:
+    assert limits_told(client) == {"max_file_upload_size_in_bytes": 5 * MIB}
+    fake.upload_limit = 1000
+    assert limits_told(client) == {"max_file_upload_size_in_bytes": 1000}
+    made = client.create_file_upload("report.pdf")
+
+    with pytest.raises(NotionHTTPError) as refused:
+        client.send_file_upload(made["id"], "report.pdf", "application/pdf", bytes(1001))
+    assert (refused.value.status, refused.value.code) == (400, "validation_error")
+
+    client.send_file_upload(made["id"], "report.pdf", "application/pdf", bytes(1000))
+    assert fake.upload(made["id"])["content_length"] == 1000
+
+
+@pytest.mark.parametrize("limit", [None, 5 << 30], ids=["untold", "paid"])
+def test_no_plan_takes_more_than_20_mib_in_one_send(
+    fake: FakeNotion, client: NotionClient, limit: int | None
+) -> None:
+    fake.upload_limit = limit
+    assert limits_told(client).get("max_file_upload_size_in_bytes") == limit
+    made = client.create_file_upload("report.pdf")
+
+    with pytest.raises(NotionHTTPError) as refused:
+        client.send_file_upload(made["id"], "report.pdf", "application/pdf", bytes(20 * MIB + 1))
+    assert refused.value.status == 400
+
+    client.send_file_upload(made["id"], "report.pdf", "application/pdf", bytes(20 * MIB))
+    assert fake.upload(made["id"])["content_length"] == 20 * MIB
+
+
 def test_a_name_with_no_extension_is_refused(client: NotionClient) -> None:
     with pytest.raises(NotionHTTPError) as refused:
         client.create_file_upload("report")
