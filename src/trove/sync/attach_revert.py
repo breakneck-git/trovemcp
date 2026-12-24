@@ -8,11 +8,11 @@ all the same. Notion takes no condition on a request: what a person changes afte
 goes with the block, which the page history of Notion still holds.
 
 The DELETE sent again does no harm, so its lost answer is looked into and it is sent once
-more (`Writer.trash`). Where a look stops that second one, the first may land yet, and the
-outcome is not known. The row of a revert left so is settled by the next revert of the same
-write, which reads the block anyway: off the page, that revert is done; on it, as the write
-left it, its request never landed. A revert refused settles nothing. The file itself stays
-in the storage of Notion, whose API deletes none.
+more (`Writer.trash`). Where that second one fails too, or a look stops it, the first may
+land yet, and the outcome is not known. The row of a revert left so is settled by the next
+revert of the same write, which reads the block anyway: off the page, that revert is done;
+on it, as the write left it, its request never landed. A revert refused settles nothing. The
+file itself stays in the storage of Notion, whose API deletes none.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from trove.sync.write_journal import (
     Unknown,
     after_of,
     before_repeat,
-    found_changed,
     outcome_unknown,
 )
 from trove.upload_files import block_of
@@ -64,9 +63,10 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
 
     def held_as_it_was(block: dict | None) -> None:
         if block is None:
-            raise Refused("invalid_value", f"the file of write {row['id']} is no longer on the "
-                          f"page: its block {block_id} is in the trash, or cannot be read by "
-                          "the integration; nothing to revert")
+            gone = f"block {block_id} is in the trash, or cannot be read by the integration"
+            raise Refused("invalid_value", gone if writer.lost is not None else
+                          f"the file of write {row['id']} is no longer on the page: its {gone}; "
+                          "nothing to revert")
         _as_it_was(files, page_id, block, name, arrived,
                    none_landed=none_landed if writer.lost is None else None)
         time_for(arrived, write_protocol.call_seconds(gets=0, deletes=1),
@@ -100,10 +100,12 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     except Unknown as exc:
         unknown = exc
     except Failed as exc:
-        if writer.lost is None or not found_changed(exc):
+        if writer.lost is None:
             raise
-        unknown = Unknown(f"the answer to the trash of block {block_id} was lost "
-                          f"({writer.lost}), and it was not sent again: {exc.message}")
+        # The block was read after whatever ended the call: a read that fails is `Unknown`.
+        unknown = Unknown(f"an answer to the trash of block {block_id} was lost "
+                          f"({writer.lost}), and the block was not in the trash when last read; "
+                          f"what ended the call: {exc.message}")
     else:
         return done()
     return then_queued(conn, journal, page_id, lambda: outcome_unknown(journal, unknown))

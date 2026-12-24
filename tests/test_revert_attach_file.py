@@ -364,17 +364,65 @@ def test_a_lost_answer_to_the_delete_is_looked_into(
     assert len(daemon.sent()) == (1 if landed else 2)
 
 
-def test_a_delete_that_does_not_land_twice_is_a_failure_and_may_be_made_again(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+def _settled_by_the_next(daemon: Daemon, fake: FakeNotion, made: dict[str, Any],
+                         answer: dict[str, Any], landed: bool) -> None:
+    """The call whose first DELETE lost its answer says that it may have landed, and the
+    next revert tells whether it did: late, once the call had ended, or never."""
+    may_have_landed(answer)
+    assert f"revert write {made['write_id']} again" in answer["error"]
+    for nothing in ("nothing was written", "nothing to revert"):
+        assert nothing not in answer["error"], answer
+    lost = daemon.writes()[-1]
+    assert (lost["id"], lost["state"]) == (answer["write_id"], "unknown")
+    assert fake.block_ids(P1) == [made["block_id"]]
+
+    if landed:
+        fake._trash_block(made["block_id"])
+    again = _undo(daemon, made["write_id"])
+
+    _off(daemon, again, made)
+    assert (again["write_id"] == lost["id"]) is landed
+    assert len(daemon.sent()) == (0 if landed else 1)
+
+
+@pytest.mark.parametrize("landed", [True, False])
+@pytest.mark.parametrize(("status", "said"), [
+    (503, "twice"), (400, "HTTP 400"), (403, "HTTP 403"), (429, "rate_limited"),
+])
+def test_a_second_delete_that_fails_does_not_say_that_the_first_made_nothing(
+    daemon: Daemon, fake: FakeNotion, sender: Any,  # noqa: F811
+    status: int, said: str, landed: bool
 ) -> None:
     made = _sent(sender)
-    fake.fail("/blocks/", 503, times=2, method="DELETE")
+    fake.fail("/blocks/", 503, times=1, method="DELETE")
+    fake.fail("/blocks/", status, times=99, method="DELETE")
 
     answer = _undo(daemon, made["write_id"])
+    fake.clear_failures()
 
-    assert (answer["code"], daemon.writes()[-1]["state"]) == ("notion_error", "failed"), answer
-    assert fake.block_ids(P1) == [made["block_id"]]
-    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert said in answer["error"] and "not in the trash when last read" in answer["error"]
+    assert len(daemon.sent()) > 1
+    _settled_by_the_next(daemon, fake, made, answer, landed)
+
+
+@pytest.mark.parametrize("landed", [True, False])
+@pytest.mark.parametrize("times", [1, 99], ids=["once", "to the last"])
+def test_a_block_not_to_be_read_before_the_second_delete_is_not_said_to_leave_nothing(
+    daemon: Daemon, fake: FakeNotion, sender: Any, times: int, landed: bool  # noqa: F811
+) -> None:
+    """Read before the first DELETE and after its lost answer, and not before the second."""
+    made = _sent(sender)
+    fake.fail("/blocks/", 503, times=1, method="DELETE")
+    fake.fail("/blocks/", 404, times=times, after=2, method="GET", code="object_not_found")
+
+    answer = _undo(daemon, made["write_id"])
+    fake.clear_failures()
+
+    assert "cannot be read by the integration" in answer["error"]
+    # Said only of a block that was read.
+    assert ("when last read" in answer["error"]) is (times == 1)
+    assert len(daemon.sent()) == 1
+    _settled_by_the_next(daemon, fake, made, answer, landed)
 
 
 def _no_time(patch: pytest.MonkeyPatch) -> None:
@@ -403,22 +451,11 @@ def test_a_look_that_stops_the_second_delete_does_not_say_that_the_first_made_no
         fake.fail("/blocks/", 503, times=1, method="DELETE", then=stops[stop])
         answer = _undo(daemon, made["write_id"])
 
-    may_have_landed(answer)
-    assert said in answer["error"] and "nothing was written" not in answer["error"]
-    assert f"revert write {made['write_id']} again" in answer["error"]
-    assert len(daemon.sent()) == 1 and fake.block_ids(P1) == [made["block_id"]]
-    lost = daemon.writes()[-1]
-    assert (lost["id"], lost["state"]) == (answer["write_id"], "unknown")
-
+    assert said in answer["error"] and "not in the trash when last read" in answer["error"]
+    assert len(daemon.sent()) == 1
     fake.page(P1)["parent"] = parent
     shown[shown["type"]]["caption"] = []
-    if landed:
-        fake._trash_block(made["block_id"])
-    again = _undo(daemon, made["write_id"])
-
-    _off(daemon, again, made)
-    assert (again["write_id"] == lost["id"]) is landed
-    assert len(daemon.sent()) == (0 if landed else 1)
+    _settled_by_the_next(daemon, fake, made, answer, landed)
 
 
 def _unknown(daemon: Daemon, fake: FakeNotion, made: dict[str, Any], landed: bool) -> int:
