@@ -60,6 +60,7 @@ from trove.write_base import (
 from trove.write_protocol import (
     ANSWER_TIMEOUT_S,
     GO,
+    LATE_LIST,
     MAX_ANSWER,
     MAX_REQUEST,
     READ_KEYS,
@@ -480,6 +481,8 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
     if request.get("dry_run"):
         return Refused("sync_down", f"{what}; it was a dry run: nothing was written")
     retry = _RETRY.get(op, "a retry may do it twice")
+    if op == "attach_file" and request.get("property") is not None:
+        retry += f"; {LATE_LIST}"
     return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; {retry}")
 
 

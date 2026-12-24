@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
-from trove import db
+from trove import db, write_protocol
 from trove.flatten import strip_record
 from trove.notion import (
     NOT_SENT,
@@ -483,8 +483,7 @@ class Journal:
         target, or, for one that makes a database or a view, whether it was made. An
         attach_file looks itself, and so does the revert of one. Nothing is read for it: it
         is said where the database fails too."""
-        late = ("; a list of the property that lands late takes out what was added since: see "
-                "that the other files are there") if self.sends_list else ""
+        late = f"; {write_protocol.LATE_LIST}" if self.sends_list else ""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
                     f"there only where Notion says it is not{late}")

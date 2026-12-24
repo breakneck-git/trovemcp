@@ -114,6 +114,9 @@ SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under 
                "parent and in `writes` first")
 # So of an add_comment that was given no key.
 SECOND_COMMENT = "a retry without idempotency_key adds a second one"
+# So of a write of a files property, which goes as a whole list.
+LATE_LIST = ("a list of the property that lands late takes out what was added since: see that "
+             "the other files are there")
 
 
 # The keys of a request the server fills in itself, never a tool's parameter.
