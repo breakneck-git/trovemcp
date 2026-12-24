@@ -299,6 +299,22 @@ def test_two_writes_of_one_name_without_an_outcome_are_not_taken_for_each_other(
     assert f"write {other['id']}" in error and _names(fake) == ["q3.pdf"]
 
 
+def test_the_file_of_a_later_write_is_not_taken_for_one_that_lost_its_answer(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The first landed and a person removed it; the second, of the same name, came after what
+    the row of the first keeps of those beside it."""
+    first = _lost(daemon, fake, sender, True)
+    second, _ = _put(daemon, sender, OTHER)
+    assert second["created"] is True, second
+    del _files(fake)[0]
+
+    answer, asked = _put(daemon, sender)
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", first["id"], False)
+    assert _patched(daemon) == 0 and _names(fake) == ["q3.pdf"]
+
+
 @pytest.mark.parametrize("first", ["body", "property"])
 def test_a_write_of_the_body_and_one_of_the_property_do_not_hide_each_other(
     daemon: Daemon, fake: FakeNotion, sender: Any, first: str  # noqa: F811
