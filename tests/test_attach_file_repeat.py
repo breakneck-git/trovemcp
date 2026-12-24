@@ -760,6 +760,57 @@ def test_with_no_time_left_the_file_put_again_is_not(
     assert _again(daemon, sender)[0]["created"] is True
 
 
+@pytest.mark.parametrize("after_a_429", [False, True])
+def test_a_look_at_the_upload_that_took_the_time_left_puts_no_file_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, folder: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch, after_a_429: bool
+) -> None:
+    """Notion says that the upload waits still, and less of the wait for the answer is left
+    than putting it on the page takes."""
+    row = _lost(daemon, fake, sender, landed=False)
+    asked: list[str] = []
+    ask = daemon.client.get_file_upload
+
+    def slow(upload_id: str) -> dict[str, Any]:
+        asked.append(upload_id)
+        if len(asked) == (3 if after_a_429 else 2):  # the look right before the request
+            patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 2)
+        return ask(upload_id)
+
+    if after_a_429:
+        fake.fail("/children$", 429, times=1, retry_after="1", method="PATCH")
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon.client, "get_file_upload", slow)
+        daemon.mark = len(fake.requests)
+        said = _refusal(_attach(daemon, folder / "q3.pdf"))
+
+    assert said.startswith("outcome_unknown: " if after_a_429 else "busy: "), said
+    assert "nothing was put on the page by this call" in said and "the call has taken" in said
+    assert len(daemon.sent()) == after_a_429 and fake.block_ids(P1) == []
+    first = daemon.writes()[0]
+    assert {**first, "reason": None, "finished_at": None} == {
+        **row, "reason": None, "finished_at": None}
+    assert _again(daemon, sender)[0]["created"] is True and len(fake.block_ids(P1)) == 1
+
+
+def test_a_bug_of_ours_before_the_turn_of_the_file_put_again_speaks_of_its_own_call_alone(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The request of the first call may have come to the page meanwhile."""
+    row = _lost(daemon, fake, sender, landed=False)
+
+    def breaks() -> None:
+        raise KeyError("a bug")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon.client, "look_if_paused", breaks)
+        answer, _ = _again(daemon, sender)
+
+    assert answer["code"] == "internal_error" and daemon.sent() == [], answer
+    assert "nothing was written by this call" in answer["error"]
+    assert daemon.writes()[0] == row
+
+
 def test_the_wait_for_the_turn_leaves_the_time_to_ask_of_the_upload_again(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -891,10 +942,12 @@ def test_an_upload_that_runs_out_before_it_is_put_again_is_not_put_and_the_next_
 
     answer = meanwhile(lambda: _two_hours_on(fake))
 
-    assert answer["ok"] is False and "expired" in answer["error"], answer
-    assert "call again" in answer["error"] and fake.block_ids(P1) == []
+    # The first request made nothing and can make nothing any more: that alone is said.
+    assert answer["code"] == "busy" and "expired" in answer["error"], answer
+    assert "call again" in answer["error"] and "may have landed" not in answer["error"]
+    assert fake.block_ids(P1) == []
     first = daemon.writes()[0]
-    assert {**first, "reason": None} == {**row, "reason": None}
+    assert (first["id"], first["state"], first["reason"]) == (row["id"], "failed", "not_landed")
     again, asked = _again(daemon, sender)
     assert (again["created"], asked) == (True, True) and again["write_id"] != row["id"]
     assert fake.block_ids(P1) == [again["block_id"]]

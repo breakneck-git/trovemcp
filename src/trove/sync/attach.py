@@ -187,34 +187,35 @@ class Attachments:
                     journal.sending(upload_id=kept["upload_id"])
             try:
                 if waiting is not None:
-                    self._waits_still(waiting, asked, arrived)
+                    with _not_put(again=True):
+                        self._waits_still(waiting, asked, arrived)
                 return self._put(journal, asked, kept, in_time, arrived, waiting=waiting)
             except _Settled as exc:
                 return self._settled(journal, page_id, exc.now)
 
     def _waits_still(self, waiting: sqlite3.Row, asked: Asked, arrived: float) -> None:
         """Notion asked again of the upload of `waiting`, right before it is put on the
-        page: `_Settled` where it may be on one now, or can be put on none."""
+        page: `_Settled` where it may be on one now, or can be put on none. Refused `busy`
+        where the read, which may take as long as a request may, left no time to put it there."""
         now = self._earlier.settled(waiting, asked, arrived)
         if not isinstance(now, Waiting):
             raise _Settled(now)
+        _in_time(arrived)
 
     def _settled(self, journal: Journal, page_id: str, now: There | Lapsed | Unclear) -> dict:
         """The end of a call that found what became of an earlier upload, as it began or
         right before it was to put it on the page again (`_waits_still`), no request of its
         own taken by Notion: it says so. The row of that write is left `unknown` but where
-        its block is found."""
+        its block is found, or its upload expired on no page: then it made nothing."""
         if isinstance(now, There):
             return self._there(journal, page_id, now)
         if isinstance(now, Unclear):
             journal.take(now.row)
             raise Unknown(f"{now.why}; {_NOT_BY_THIS_CALL}")
-        why = (f"the upload of write {now.row['id']} expired before it was put on the page; "
-               f"{_NOT_BY_THIS_CALL}")
-        if journal.id is None:
-            raise Refused("busy", f"{why}: call again")
         journal.take(now.row)
-        raise Unknown(f"{why}: call again")
+        journal.not_landed()
+        raise Refused("busy", f"the upload of write {now.row['id']} expired before it was put on "
+                      f"the page; {_NOT_PUT}: call again")
 
     def _within_plan(self, file: Described) -> None:
         """Refused where the plan of the workspace takes no file so large. Notion is asked
@@ -308,7 +309,7 @@ class Attachments:
         if waiting is None:
             raise _said_not_put(stop)
         raise Unknown("the answer to putting the file on the page was lost before, and it could "
-                      f"not be put there now ({stop.message})")
+                      f"not be put there now ({stop.message}); {_NOT_BY_THIS_CALL}")
 
     def _lost(self, journal: Journal, asked: Asked, kept: dict[str, Any], reason: str,
               arrived: float) -> dict:

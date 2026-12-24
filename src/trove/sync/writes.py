@@ -648,8 +648,9 @@ class WriteService:
                 return refusal(exc.code, exc.message)
             if isinstance(exc, Refused):
                 return refusal(exc.code, exc.message, journal.end("refused", reason=exc.code))
-            # Raised to here only where no answer was lost (`look_failed`).
-            said = "; nothing was written" if isinstance(exc, _LookBroke) else ""
+            # Raised to here only where no answer of this call was lost (`look_failed`): that
+            # of an earlier one, which it was to take up, may have been.
+            said = "; nothing was written by this call" if isinstance(exc, _LookBroke) else ""
             return refusal(exc.code, f"{exc.message}{said}",
                            journal.end("failed", reason=exc.reason))
         except _Ambiguous as exc:
