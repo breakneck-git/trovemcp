@@ -761,6 +761,54 @@ the account that runs `trove-sync`.
 6. **Start `trove-sync`** and the clients. Delete the damaged file once you need it
    no more: it holds the same private data.
 
+## What stays stable
+
+From 1.0 on, Trove follows [Semantic Versioning](https://semver.org/) for what is
+listed here. Everything else may change in any release.
+
+**Covered:**
+
+- **Tools**: their names, the names and meaning of their arguments, and the keys of their
+  answers.
+- **Config**: the keys of `trove.toml` and of the profile file, their meaning and defaults,
+  and the environment variables `TROVE_CONFIG`, `TROVE_DB`, `TROVE_NOTION_TOKEN`,
+  `TROVE_PROFILE`, `TROVE_CALLER` and `TROVE_SYNC_VERSION`.
+- **Items**: the keys `query` gives every item beside its properties (`id`, `url`,
+  `created_time`, `last_edited_time`, `archived`, `version`; where `fields` is given, `id`,
+  `version` and those it names, `icon` and `parent` among them), and the form of a value for
+  each type of property.
+- **Refusal codes**: those in [the table](#refusal-codes).
+- **Commands**: `trove`, `trovemcp` and `trove-sync`, their options and exit codes.
+
+**Not covered:**
+
+- Text written for people: `warning`, `degraded`, the message after a refusal code, the
+  descriptions of tools, the log.
+- The tables of the database, and what `trove` and `trove-sync` say to each other over the
+  socket. Read the data through the tools, and run both programs at one version.
+- What belongs to Notion: the names of your properties and options, and what its API gives or
+  refuses.
+- `[hosts.<name>]` and `TROVE_HOST`, the form of 0.3: 1.0 will refuse the table
+  ([above](#the-config)).
+
+**What counts as breaking**: something covered is removed, renamed or given another meaning;
+a value changes its type; a default changes so that the same config or call does something
+else; an optional argument becomes required.
+
+**What does not**: a new tool, optional argument, answer key, config key, option of a command
+or refusal code. So pass over keys you do not know, and treat a code you do not know as a
+refusal. A config with a new key does not start an older version.
+
+**Deprecation.** An old name or setting works beside the new one for at least one minor
+release, and the changelog marks it **Deprecated** there. It is removed only in a major
+release.
+
+**The exception is security.** A fix for a security hole may break any of this at once, in any
+release. The changelog says so, marked **Breaking**.
+
+**The database** only moves forward: a newer `trove-sync` takes the database of any older
+version. The way back is a copy made before the upgrade ([below](#going-back)).
+
 ## Upgrading
 
 A newer `trove-sync` moves the database to its schema when it starts, and

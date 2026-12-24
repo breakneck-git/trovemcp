@@ -1,0 +1,294 @@
+"""What users of Trove hold on to, as the code has it: the tools with their arguments,
+the keys of `trove.toml` and of the profile file with their defaults, the environment
+variables, the keys of an item and the commands (README, What stays stable).
+
+`surface.json` beside this file is the last one agreed on; `test_surface.py` compares.
+When a change is meant, this writes the new one:
+
+    uv run python tests/surface.py
+
+A description of a tool is no part of it: that is text for people. The refusal codes
+have a test of their own (`test_refusal_codes.py`), and so have the exit codes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import asyncio
+import json
+import logging
+import os
+import tempfile
+import tomllib
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
+from dataclasses import MISSING, Field, fields
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from db_fixtures import build, settings_toml, write_toml
+from mcp.client import Client
+from mcp_types import Tool
+
+from trove import flatten, profiles, settings
+from trove.catalog import Catalog
+from trove.db import now_utc
+from trove.server import Tools, build_server
+from trove.write_access import Access
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src" / "trove"
+SNAPSHOT = Path(__file__).with_name("surface.json")
+
+# Read by the code and promised to no one, each with why.
+NOT_PROMISED = {
+    "TROVE_NOTION_URL": "for the tests: it points the sync at a fake Notion",
+    "TROVE_HEARTBEAT_URL": "does nothing but have the log say so",
+}
+
+
+def listed_tools(folder: Path, *, everything: bool) -> list[Tool]:
+    """What `tools/list` gives a client: of a config with nothing added, or with
+    [write], [bodies] and a profile that holds every level."""
+    build(folder / "t.db")
+    text = settings_toml(folder / "t.db")
+    environ: dict[str, str] = {}
+    if everything:
+        profile_file = folder / "profiles.toml"
+        profile_file.write_text('[profiles.example-admin]\nadmin = ["*"]\n')
+        # A listing opens no socket; the path only has to fit one.
+        text += write_toml("/nonexistent/w.sock", profile_file) + "[bodies]\nenabled = true\n"
+        environ["TROVE_PROFILE"] = "example-admin"
+    config = folder / "trove.toml"
+    config.write_text(text)
+    loaded = settings.load_settings(config, "example-host")
+    catalog = Catalog(loaded, now=now_utc)
+    server = build_server(Tools(catalog, Access.from_env(loaded, environ, lambda: catalog.names)))
+
+    async def listed() -> list[Tool]:
+        async with Client(server) as client:
+            return (await client.list_tools()).tools
+
+    return asyncio.run(listed())
+
+
+# -- the parts ----------------------------------------------------------------------
+
+
+def _plain(value: Any) -> Any:
+    """A default as JSON has it. A whole number is one however it is written: 50 and
+    50.0 are one default, and which of them a schema prints is its library's affair."""
+    if isinstance(value, Mapping):
+        return {key: _plain(each) for key, each in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(each) for each in value]
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def types(schema: Mapping[str, Any]) -> list[str]:
+    """The kinds of value a JSON schema takes, each in words of its own. What else the
+    schema demands (an `enum`, a `maximum`) stays in them as it stands."""
+    said = {key: value for key, value in schema.items()
+            if key not in ("title", "description", "examples", "default")}
+    if set(said) == {"anyOf"}:
+        return sorted({kind for each in said["anyOf"] for kind in types(each)})
+    kind = said.pop("type", "any")
+    for key in ("items", "additionalProperties"):
+        # True and {} take anything, as no word of it does.
+        if said.get(key) in (True, {}):
+            del said[key]
+        elif isinstance(said.get(key), dict):
+            kind += f" of {' or '.join(types(said.pop(key)))}"
+    return [f"{kind} {json.dumps(said, sort_keys=True)}" if said else kind]
+
+
+def _arguments(tool: Tool) -> dict[str, Any]:
+    required = tool.input_schema.get("required", [])
+    return {
+        name: {"types": types(schema), "required": name in required,
+               **({"default": _plain(schema["default"])} if "default" in schema else {})}
+        for name, schema in tool.input_schema["properties"].items()
+    }
+
+
+def _key(declared: Field[Any] | None) -> dict[str, Any]:
+    if declared is None:
+        # Still taken, and does nothing (`settings._UNUSED`).
+        return {"required": False}
+    if declared.default_factory is not MISSING:
+        return {"required": False, "default": _plain(declared.default_factory())}
+    if declared.default is MISSING:
+        return {"required": True}
+    return {"required": False, "default": _plain(declared.default)}
+
+
+def _keys(known: Iterable[str], *classes: type[Any]) -> dict[str, Any]:
+    """The keys a table takes, each as the class it is read into declares it."""
+    declared = {each.name: each for one in classes for each in fields(one)}
+    return {key: _key(declared.get(key)) for key in known}
+
+
+def _config() -> dict[str, Any]:
+    return {
+        "tables": sorted(settings._TOP_LEVEL),
+        "[sync]": _keys(
+            [*settings.HOST_KEYS, *(each.name for each in fields(settings.SyncSettings))],
+            settings.Host, settings.SyncSettings),
+        "[hosts.<name>]": _keys(
+            [*settings.HOST_KEYS, *(key for table, key in settings._UNUSED if table == "hosts")],
+            settings.Host),
+        "[[sources]]": _keys(settings._SOURCE_KEYS, settings.Source),
+        '[[sources]] name = "pages"': _keys(settings._PAGES_KEYS, settings.Source),
+        "[write]": _keys(settings._WRITE_KEYS, settings.WriteSettings),
+        "[bodies]": _keys([each.name for each in fields(settings.BodySettings)],
+                          settings.BodySettings),
+    }
+
+
+def trees() -> dict[str, ast.Module]:
+    return {path.relative_to(SRC).as_posix(): ast.parse(path.read_text("utf-8"))
+            for path in sorted(SRC.rglob("*.py"))}
+
+
+def _environment() -> list[str]:
+    """The variables the code asks the environment for by name, spelled there or in a
+    constant of the module, and the one `token_env` names by default."""
+    read = {settings.Host.token_env}
+    for tree in trees().values():
+        constants = {
+            target.id: node.value.value
+            for node in tree.body
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            for target in node.targets if isinstance(target, ast.Name)
+        }
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "get"
+                    and ast.unparse(node.func.value).endswith("environ")):
+                name = node.args[0]
+                if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                    read.add(name.value)
+                elif isinstance(name, ast.Name) and name.id in constants:
+                    read.add(constants[name.id])
+    return sorted(read - NOT_PROMISED.keys())
+
+
+def _options(entry: str) -> list[str]:
+    """The options of the command that starts at `entry` ("module:function"), as it
+    gives them to its parser: it is stopped there."""
+    module, _, function = entry.partition(":")
+    seen: list[str] = []
+
+    def stopped(parser: argparse.ArgumentParser, *_: object, **__: object) -> None:
+        for action in parser._actions:
+            seen.extend(action.option_strings or [action.dest])
+        raise SystemExit
+
+    # A command that asks no parser finds no config either, and ends.
+    with (mock.patch.object(argparse.ArgumentParser, "parse_known_args", stopped),
+          mock.patch.dict(os.environ, {"TROVE_CONFIG": "/nonexistent/trove.toml"}),
+          suppress(SystemExit)):
+        getattr(import_module(module), function)()
+    return sorted(seen)
+
+
+def _tools(folder: Path) -> dict[str, Any]:
+    return {tool.name: _arguments(tool) for tool in listed_tools(folder, everything=True)}
+
+
+def _profile_file() -> dict[str, Any]:
+    return {"tables": [profiles.TABLE],
+            "[profiles.<name>]": _keys(profiles.PROFILE_KEYS, profiles.Profile)}
+
+
+def _item() -> dict[str, Any]:
+    return {"keys": sorted(flatten.PAGE_KEYS), "keys in fields": sorted(flatten.SHOWN_KEYS)}
+
+
+def _commands() -> dict[str, Any]:
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["scripts"]
+    return {name: _options(entry) for name, entry in scripts.items()}
+
+
+# The surface as the code has it now, part by part: each is given an empty folder to work
+# in. The tools are listed by a server that reads a config, so a key taken away may
+# stop it; the other parts are had all the same.
+PARTS: Mapping[str, Callable[[Path], Any]] = {
+    "tools": _tools,
+    "trove.toml": lambda _: _config(),
+    "profile file": lambda _: _profile_file(),
+    "environment": lambda _: _environment(),
+    "item": lambda _: _item(),
+    "commands": lambda _: _commands(),
+}
+
+
+# -- the snapshot -------------------------------------------------------------------
+
+
+def _is_one(value: Any) -> bool:
+    """Whether it is one argument or key, not a table of them: an argument may itself
+    be named `required`."""
+    return isinstance(value, dict) and isinstance(value.get("required"), bool)
+
+
+def rendered(surface: Mapping[str, Any], indent: str = "") -> str:
+    """The text of the snapshot: JSON, an argument or a key a line."""
+    lines = [
+        f"{indent}  {json.dumps(key)}: "
+        + (rendered(value, indent + "  ") if isinstance(value, dict) and value and not _is_one(value)
+           else json.dumps(value, sort_keys=True))
+        for key, value in sorted(surface.items())
+    ]
+    return "{\n" + ",\n".join(lines) + f"\n{indent}}}" + ("" if indent else "\n")
+
+
+def differences(was: Any, now: Any, path: str = "") -> tuple[list[str], list[str]]:
+    """What breaks those who hold on to `was`, and what is only new in `now`."""
+    broken: list[str] = []
+    added: list[str] = []
+    if _is_one(was) and _is_one(now):
+        if now["required"] and not was["required"]:
+            broken.append(f"{path}: required now")
+        elif was["required"] and not now["required"]:
+            added.append(f"{path}: not required any more")
+        elif (old := _said(was)) != (new := _said(now)):
+            broken.append(f"{path}: default {old}, now {new}")
+        was, now = ({"types": each.get("types", [])} for each in (was, now))
+    if isinstance(was, dict) and isinstance(now, dict):
+        for key in sorted(was.keys() | now.keys()):
+            at = f"{path} / {key}" if path else key
+            if key not in now:
+                broken.append(at)
+            elif key in was:
+                for all_of, more in zip((broken, added), differences(was[key], now[key], at),
+                                        strict=True):
+                    all_of.extend(more)
+            elif _is_one(now[key]) and now[key]["required"]:
+                broken.append(f"{at}: new and required")
+            else:
+                added.append(at)
+    else:
+        broken += [f"{path}: {each}" for each in was if each not in now]
+        added += [f"{path}: {each}" for each in now if each not in was]
+    return broken, added
+
+
+def _said(one: Mapping[str, Any]) -> str:
+    """The default in the words of JSON, where `false` is not 0."""
+    return json.dumps(one["default"], sort_keys=True) if "default" in one else "not said"
+
+
+def main() -> None:
+    logging.disable()
+    with tempfile.TemporaryDirectory() as folder:
+        now = {name: part(Path(folder)) for name, part in PARTS.items()}
+    SNAPSHOT.write_text(rendered(now), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

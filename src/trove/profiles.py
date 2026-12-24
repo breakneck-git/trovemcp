@@ -86,6 +86,9 @@ ALL = "*"
 PAGE_PREFIX = "page:"
 ROOTS = "roots"
 CREATE_OPTIONS = "create_options"
+# The one table of the file, and the keys of each profile in it.
+TABLE = "profiles"
+PROFILE_KEYS = (*LEVELS, CREATE_OPTIONS, ROOTS)
 
 
 def trash_level(kinds: Collection[str]) -> str:
@@ -133,9 +136,9 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
     except tomllib.TOMLDecodeError as exc:
         raise ConfigInvalid(where, str(exc)) from None
     for key in raw:
-        if key != "profiles":
-            raise ConfigInvalid(where, f"the file has no table {key!r}; known: profiles")
-    table = raw.get("profiles", {})
+        if key != TABLE:
+            raise ConfigInvalid(where, f"the file has no table {key!r}; known: {TABLE}")
+    table = raw.get(TABLE, {})
     if not isinstance(table, dict):
         raise ConfigInvalid(where, "profiles must be written as [profiles.<name>]")
     profiles: dict[str, Profile] = {}
@@ -143,11 +146,10 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
         label = f"[profiles.{name}]"
         if not isinstance(entry, dict):
             raise ConfigInvalid(where, f"{label} must be a table")
-        keys = (*LEVELS, CREATE_OPTIONS, ROOTS)
         for key in entry:
-            if key not in keys:
+            if key not in PROFILE_KEYS:
                 raise ConfigInvalid(
-                    where, f"{label} has no key {key!r}; known: {', '.join(keys)}"
+                    where, f"{label} has no key {key!r}; known: {', '.join(PROFILE_KEYS)}"
                 )
         levels = {level: _scopes(entry.get(level, []), label, level, known, where)
                   for level in LEVELS}

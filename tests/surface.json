@@ -1,0 +1,279 @@
+{
+  "commands": {
+    "trove": ["--help", "--version", "-h"],
+    "trove-sync": ["--help", "--version", "-h"],
+    "trovemcp": ["--help", "--version", "-h"]
+  },
+  "environment": ["TROVE_CALLER", "TROVE_CONFIG", "TROVE_DB", "TROVE_HOST", "TROVE_NOTION_TOKEN", "TROVE_PROFILE", "TROVE_SYNC_VERSION"],
+  "item": {
+    "keys": ["archived", "created_time", "id", "last_edited_time", "url", "version"],
+    "keys in fields": ["icon", "parent"]
+  },
+  "profile file": {
+    "[profiles.<name>]": {
+      "admin": {"default": [], "required": false},
+      "comment": {"default": [], "required": false},
+      "create_options": {"default": [], "required": false},
+      "delete": {"default": [], "required": false},
+      "roots": {"default": [], "required": false},
+      "write": {"default": [], "required": false}
+    },
+    "tables": ["profiles"]
+  },
+  "tools": {
+    "add_comment": {
+      "anchor": {"default": null, "required": false, "types": ["null", "string"]},
+      "discussion_id": {"default": null, "required": false, "types": ["null", "string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "idempotency_key": {"default": null, "required": false, "types": ["null", "string"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "text": {"required": true, "types": ["string"]}
+    },
+    "aggregate": {
+      "bucket": {"default": null, "required": false, "types": ["null", "string"]},
+      "collection": {"required": true, "types": ["string"]},
+      "group_by": {"required": true, "types": ["array of string", "string"]},
+      "include_empty": {"default": false, "required": false, "types": ["boolean"]},
+      "metric": {"default": "count", "required": false, "types": ["string"]},
+      "value_field": {"default": null, "required": false, "types": ["null", "string"]},
+      "where": {"default": null, "required": false, "types": ["null", "object"]}
+    },
+    "append_body": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_body_version": {"required": true, "types": ["string"]},
+      "markdown": {"required": true, "types": ["string"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "position": {"default": "end", "required": false, "types": ["object of string", "string"]}
+    },
+    "apply_template": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "template": {"required": true, "types": ["string"]}
+    },
+    "apply_template_destructive": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_body_version": {"required": true, "types": ["string"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "template": {"required": true, "types": ["string"]}
+    },
+    "comments": {
+      "after": {"default": null, "required": false, "types": ["null", "string"]},
+      "anchor": {"default": null, "required": false, "types": ["null", "string"]},
+      "page_id": {"required": true, "types": ["string"]}
+    },
+    "create_database": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "parent": {"required": true, "types": ["object"]},
+      "properties": {"required": true, "types": ["object"]},
+      "title": {"required": true, "types": ["string"]}
+    },
+    "create_page": {
+      "body": {"default": null, "required": false, "types": ["null", "string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "icon": {"default": null, "required": false, "types": ["null", "string"]},
+      "idempotency_key": {"default": null, "required": false, "types": ["null", "string"]},
+      "parent": {"required": true, "types": ["object"]},
+      "properties": {"required": true, "types": ["object"]},
+      "template": {"default": null, "required": false, "types": ["null", "string"]}
+    },
+    "create_view": {
+      "collection": {"required": true, "types": ["string"]},
+      "configuration": {"default": null, "required": false, "types": ["null", "object"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "filter": {"default": null, "required": false, "types": ["null", "object"]},
+      "name": {"required": true, "types": ["string"]},
+      "position": {"default": null, "required": false, "types": ["null", "object"]},
+      "quick_filters": {"default": null, "required": false, "types": ["null", "object"]},
+      "sorts": {"default": null, "required": false, "types": ["array of object", "null"]},
+      "type": {"required": true, "types": ["string"]}
+    },
+    "delete_blocks": {
+      "block_ids": {"required": true, "types": ["array of string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_body_version": {"required": true, "types": ["string"]},
+      "page_id": {"required": true, "types": ["string"]}
+    },
+    "delete_view": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "view_id": {"required": true, "types": ["string"]}
+    },
+    "describe": {},
+    "list_templates": {
+      "after": {"default": null, "required": false, "types": ["null", "string"]},
+      "collection": {"required": true, "types": ["string"]}
+    },
+    "list_views": {
+      "collection": {"required": true, "types": ["string"]}
+    },
+    "move_page": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "missing_properties": {"default": null, "required": false, "types": ["null", "string"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "parent": {"required": true, "types": ["object of string"]}
+    },
+    "query": {
+      "collection": {"required": true, "types": ["string"]},
+      "fields": {"default": null, "required": false, "types": ["array of string", "null"]},
+      "limit": {"default": 50, "required": false, "types": ["integer"]},
+      "offset": {"default": 0, "required": false, "types": ["integer"]},
+      "order": {"default": "asc", "required": false, "types": ["string"]},
+      "sort": {"default": null, "required": false, "types": ["null", "string"]},
+      "where": {"default": null, "required": false, "types": ["null", "object"]}
+    },
+    "read_body": {
+      "max_chars": {"default": 40000, "required": false, "types": ["integer"]},
+      "offset": {"default": 0, "required": false, "types": ["integer"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "with_ids": {"default": false, "required": false, "types": ["boolean"]}
+    },
+    "replace_body": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_body_version": {"required": true, "types": ["string"]},
+      "markdown": {"required": true, "types": ["string"]},
+      "page_id": {"required": true, "types": ["string"]}
+    },
+    "restore_database": {
+      "collection": {"required": true, "types": ["string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]}
+    },
+    "restore_page": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "page_id": {"required": true, "types": ["string"]}
+    },
+    "revert": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "write_id": {"required": true, "types": ["integer"]}
+    },
+    "search": {
+      "collections": {"default": null, "required": false, "types": ["array of string", "null"]},
+      "limit": {"default": 20, "required": false, "types": ["integer"]},
+      "text": {"required": true, "types": ["string"]}
+    },
+    "status": {},
+    "trash_database": {
+      "collection": {"required": true, "types": ["string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]}
+    },
+    "trash_page": {
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_version": {"default": null, "required": false, "types": ["null", "string"]},
+      "page_id": {"required": true, "types": ["string"]}
+    },
+    "update_block": {
+      "block_id": {"required": true, "types": ["string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_body_version": {"required": true, "types": ["string"]},
+      "markdown": {"required": true, "types": ["string"]},
+      "page_id": {"required": true, "types": ["string"]}
+    },
+    "update_database": {
+      "clear": {"default": null, "required": false, "types": ["array of string", "null"]},
+      "collection": {"required": true, "types": ["string"]},
+      "cover": {"default": null, "required": false, "types": ["null", "string"]},
+      "description": {"default": null, "required": false, "types": ["null", "string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "icon": {"default": null, "required": false, "types": ["null", "string"]},
+      "is_inline": {"default": null, "required": false, "types": ["boolean", "null"]},
+      "is_locked": {"default": null, "required": false, "types": ["boolean", "null"]},
+      "title": {"default": null, "required": false, "types": ["null", "string"]}
+    },
+    "update_page": {
+      "allow_flatten": {"default": false, "required": false, "types": ["boolean"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_version": {"required": true, "types": ["string"]},
+      "icon": {"default": null, "required": false, "types": ["null", "string"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "properties": {"default": null, "required": false, "types": ["null", "object"]}
+    },
+    "update_page_destructive": {
+      "allow_flatten": {"default": false, "required": false, "types": ["boolean"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_version": {"required": true, "types": ["string"]},
+      "icon": {"default": null, "required": false, "types": ["null", "string"]},
+      "page_id": {"required": true, "types": ["string"]},
+      "properties": {"default": null, "required": false, "types": ["null", "object"]}
+    },
+    "update_schema": {
+      "changes": {"required": true, "types": ["array of object"]},
+      "collection": {"required": true, "types": ["string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_schema_hash": {"required": true, "types": ["string"]}
+    },
+    "update_schema_destructive": {
+      "changes": {"required": true, "types": ["array of object"]},
+      "collection": {"required": true, "types": ["string"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "expected_schema_hash": {"required": true, "types": ["string"]}
+    },
+    "update_view": {
+      "clear": {"default": null, "required": false, "types": ["array of string", "null"]},
+      "configuration": {"default": null, "required": false, "types": ["null", "object"]},
+      "dry_run": {"default": false, "required": false, "types": ["boolean"]},
+      "filter": {"default": null, "required": false, "types": ["null", "object"]},
+      "name": {"default": null, "required": false, "types": ["null", "string"]},
+      "quick_filters": {"default": null, "required": false, "types": ["null", "object"]},
+      "sorts": {"default": null, "required": false, "types": ["array of object", "null"]},
+      "view_id": {"required": true, "types": ["string"]}
+    },
+    "writes": {
+      "before_id": {"default": null, "required": false, "types": ["integer", "null"]},
+      "caller": {"default": null, "required": false, "types": ["null", "string"]},
+      "id": {"default": null, "required": false, "types": ["integer", "null"]},
+      "limit": {"default": 50, "required": false, "types": ["integer"]},
+      "page_id": {"default": null, "required": false, "types": ["null", "string"]},
+      "since": {"default": null, "required": false, "types": ["null", "string"]}
+    }
+  },
+  "trove.toml": {
+    "[[sources]]": {
+      "bodies": {"default": true, "required": false},
+      "data_source_id": {"required": true},
+      "date_fields": {"default": {}, "required": false},
+      "name": {"required": true},
+      "relations": {"default": {}, "required": false},
+      "window_days": {"default": null, "required": false},
+      "window_field": {"default": null, "required": false}
+    },
+    "[[sources]] name = \"pages\"": {
+      "bodies": {"default": true, "required": false},
+      "name": {"required": true}
+    },
+    "[bodies]": {
+      "enabled": {"default": false, "required": false},
+      "rpm": {"default": 60, "required": false}
+    },
+    "[hosts.<name>]": {
+      "db_path": {"required": true},
+      "incremental_interval_s": {"default": 30, "required": false},
+      "integration": {"required": false},
+      "role": {"required": false},
+      "token_env": {"default": "TROVE_NOTION_TOKEN", "required": false}
+    },
+    "[sync]": {
+      "backoff_cap_s": {"default": 480, "required": false},
+      "backoff_floor_s": {"default": 120, "required": false},
+      "backoff_recover_s": {"default": 600, "required": false},
+      "db_path": {"required": true},
+      "exclude": {"default": [], "required": false},
+      "full_interval_s": {"default": 900, "required": false},
+      "gone_check_max": {"default": 25, "required": false},
+      "incremental_interval_s": {"default": 30, "required": false},
+      "notion_version": {"default": "2026-03-11", "required": false},
+      "overlap_s": {"default": 120, "required": false},
+      "relation_page_limit": {"default": 25, "required": false},
+      "reverse_reread_max": {"default": 25, "required": false},
+      "rps": {"default": 3, "required": false},
+      "runs_keep_days": {"default": 7, "required": false},
+      "stale_after_minutes": {"default": 20, "required": false},
+      "timezone": {"default": "+00:00", "required": false},
+      "token_env": {"default": "TROVE_NOTION_TOKEN", "required": false},
+      "writes_keep_days": {"default": null, "required": false}
+    },
+    "[write]": {
+      "accounts": {"default": null, "required": false},
+      "profiles": {"required": true},
+      "socket": {"required": true}
+    },
+    "tables": ["bodies", "hosts", "sources", "sync", "write"]
+  }
+}

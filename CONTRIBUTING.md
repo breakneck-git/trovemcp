@@ -47,6 +47,9 @@ summary: a skipped `host` test checked nothing.
 - A change comes with a test that goes through the same entry a user of the code
   uses (a tool call, the config, the sync) and checks what that user sees. A test
   that passes with empty function bodies does not count.
+- `tests/surface.json` holds what users rely on (README, *What stays stable*): change it, by
+  `uv run python tests/surface.py`, together with an entry in `CHANGELOG.md`; a removal or a
+  renaming is marked **Breaking** there.
 - The repository is in English; `tests/test_english_only.py` checks it.
   `tests/test_synthetic_guard.py` also scans the tracked files for the ids,
   hosts and names of one deployment, which it reads from a file the maintainers

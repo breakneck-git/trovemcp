@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is named in `undetermined`, and where Notion gave the name of no person in the field the
   condition is refused with the right the integration lacks.
 - The package says it supports Python 3.14, and CI tests it.
+- README says what stays the same between versions from 1.0 on, and what may change: *What
+  stays stable*.
 - `create_page`, `update_page` and `update_page_destructive` take a person by name in a
   people property, as `["Ada Corran"]`, beside ids. The name is looked for among the users of
   the workspace and the people and groups in the pages Trove holds. One that no one bears, or

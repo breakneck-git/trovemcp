@@ -325,13 +325,14 @@ _UNUSED = {
     ("hosts", "role"): "every host works alike; 0.3.2 and older ask for it",
     ("hosts", "integration"): "it was a label that nothing read",
 }
+_WRITE_KEYS = {"socket", "profiles", "accounts"}
 # sun_path is 104 bytes on macOS, 108 on Linux, the closing NUL included.
 _SOCKET_PATH_MAX = 103
 
 
 def _write(raw: Any, where: str, config: Path) -> WriteSettings:
     table = as_table(raw, "[write]", where)
-    reject_unknown(table, {"socket", "profiles", "accounts"}, "[write]", where)
+    reject_unknown(table, _WRITE_KEYS, "[write]", where)
     socket = _file_path(text_value(table, "socket", "[write]", where), config)
     if len(str(socket).encode()) > _SOCKET_PATH_MAX:
         raise ConfigInvalid(
@@ -552,7 +553,7 @@ def _in_range(value: Any, label: str, whole: bool, lowest: float | None, where: 
 def _bodies(raw: Any, where: str) -> BodySettings:
     table = as_table(raw, "[bodies]", where)
     reject_unknown(table, {f.name for f in fields(BodySettings)}, "[bodies]", where)
-    enabled = table.get("enabled", False)
+    enabled = table.get("enabled", BodySettings.enabled)
     if not isinstance(enabled, bool):
         raise ConfigInvalid(where, "[bodies] enabled must be true or false")
     rpm = table.get("rpm", BodySettings.rpm)
@@ -889,7 +890,7 @@ def _sources(raw: Any, where: str) -> tuple[Source, ...]:
                 f"letters and digits, of any script, and _ only{_name_like(name)}"
             )
         label = f"source {name!r}"
-        bodies = entry.get("bodies", True)
+        bodies = entry.get("bodies", Source.bodies)
         if not isinstance(bodies, bool):
             raise ConfigInvalid(where, f"{label} bodies must be true or false")
         if name == PAGES:

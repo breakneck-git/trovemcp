@@ -9,21 +9,15 @@ give the settings of a file that sets nothing.
 
 from __future__ import annotations
 
-import asyncio
 import re
 import tomllib
 from dataclasses import fields
 from pathlib import Path
 
-from db_fixtures import build, settings_toml, write_toml
-from mcp.client import Client
+from surface import listed_tools
 
 from trove import settings
-from trove.catalog import Catalog
-from trove.db import now_utc
-from trove.server import Tools, build_server
 from trove.settings import SyncSettings, load_settings
-from trove.write_access import Access
 from trove.write_protocol import ANSWER_TIMEOUT_S
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,29 +46,7 @@ def _rows() -> dict[str, str]:
 
 
 def _listed(tmp_path: Path, *, everything: bool) -> set[str]:
-    """What `tools/list` gives a client: of a config with nothing added, or with
-    [write], [bodies] and a profile that holds every level."""
-    build(tmp_path / "t.db")
-    text = settings_toml(tmp_path / "t.db")
-    environ: dict[str, str] = {}
-    if everything:
-        profiles = tmp_path / "profiles.toml"
-        profiles.write_text('[profiles.example-admin]\nadmin = ["*"]\n')
-        # A listing opens no socket; the path only has to fit one.
-        text += write_toml("/nonexistent/w.sock", profiles) + "[bodies]\nenabled = true\n"
-        environ["TROVE_PROFILE"] = "example-admin"
-    config = tmp_path / "trove.toml"
-    config.write_text(text)
-    settings = load_settings(config, "example-host")
-    catalog = Catalog(settings, now=now_utc)
-    access = Access.from_env(settings, environ, lambda: catalog.names)
-    server = build_server(Tools(catalog, access))
-
-    async def listed() -> set[str]:
-        async with Client(server) as client:
-            return {tool.name for tool in (await client.list_tools()).tools}
-
-    return asyncio.run(listed())
+    return {tool.name for tool in listed_tools(tmp_path, everything=everything)}
 
 
 def test_the_table_names_every_tool_the_server_can_list(tmp_path: Path) -> None:
