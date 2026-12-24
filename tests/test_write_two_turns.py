@@ -74,8 +74,8 @@ def _free(daemon: Daemon) -> bool:
     return True
 
 
-def _until(true: Callable[[], object], what: str) -> None:
-    deadline = time.monotonic() + 10
+def _until(true: Callable[[], object], what: str, within: float = 10) -> None:
+    deadline = time.monotonic() + within
     while not true():
         assert time.monotonic() < deadline, f"never: {what}"
         time.sleep(0.005)

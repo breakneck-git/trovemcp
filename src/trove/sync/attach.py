@@ -152,18 +152,20 @@ class Attachments:
         """Refused where the plan of the workspace takes no file so large. Notion is asked
         once, and again for a file past what it said: the plan may have changed."""
         if self._plan_max is None or file.size > self._plan_max:
-            me = read(lambda _id: self._client.get_self(), "me")
-            limits = (me.get("bot") or {}).get("workspace_limits") or {}
-            said = limits.get("max_file_upload_size_in_bytes")
+            said: Any = read(lambda _id: self._client.get_self(), "me")
+            for key in ("bot", "workspace_limits", "max_file_upload_size_in_bytes"):
+                said = said.get(key) if isinstance(said, dict) else None
             self._plan_max = said if type(said) is int and said > 0 else UPLOAD_MAX
         if file.size > self._plan_max:
             raise Refused("invalid_value", f"the file is {file.size} bytes; the Notion plan of "
                           f"this workspace takes a file of at most {self._plan_max} bytes")
 
     def _uploaded(self, file: Described, data: bytes, in_time: Callable[[], None]) -> str:
-        """The id of the file uploaded, on no page yet. Each request goes again after a 429
-        while the call has time: none of them touches a page, so nothing is looked at."""
+        """The id of the file uploaded, on no page yet. It is begun, and each request goes
+        again after a 429, while the call has time (`in_time`): none of them touches a page,
+        so nothing is looked at."""
         with _not_put(), before_repeat(self._client, in_time):
+            in_time()
             try:
                 upload_id, content_type = _created(self._client.create_file_upload(file.name))
                 self._client.send_file_upload(upload_id, file.name, content_type, data)

@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -138,12 +139,15 @@ class _Handler(socketserver.StreamRequestHandler):
 
     def _received(self, size: int) -> bytes:
         """The `size` bytes the caller sends once told to; what it sends past them is not
-        read. Refused where they do not all come, or not within `RECEIVE_S`."""
+        read. Refused where they do not all come, or not within `RECEIVE_S`, or the server
+        closes meanwhile (`_Server.stop_receiving`)."""
+        server: _Server = self.server  # type: ignore[assignment]
+        server.receiving = self.connection
         data = bytearray()
         until = time.monotonic() + RECEIVE_S
         try:
             self.wfile.write(json_line(GO))
-            while len(data) < size:
+            while len(data) < size and not server.stopping:
                 left = until - time.monotonic()
                 if left <= 0:
                     raise TimeoutError
@@ -153,12 +157,17 @@ class _Handler(socketserver.StreamRequestHandler):
                 if not chunk:
                     raise ConnectionError
                 data += chunk
+            if server.stopping:
+                raise ConnectionError
         except OSError as exc:
+            if server.stopping:
+                raise Refused("sync_down", "the daemon is stopping; nothing was written") from None
             why = (f"came in {RECEIVE_S:g} s" if isinstance(exc, TimeoutError)
                    else "came before the connection was closed")
             raise Refused("invalid_value", f"{len(data)} of {size} bytes of the file {why}; "
                           "nothing was written: call again") from None
         finally:
+            server.receiving = None
             self.connection.settimeout(self.timeout)
         return bytes(data)
 
@@ -174,7 +183,18 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                  peer: Peer) -> None:
         self._handle = handle
         self.peer = peer
+        self.stopping = False
+        # The connection a file comes by: one at a time, for the service takes them so.
+        self.receiving: socket.socket | None = None
         super().__init__(path, _Handler)
+
+    def stop_receiving(self) -> None:
+        """Have the call that waits for the bytes of a file end, and none wait after it:
+        `close` waits for the calls, and a caller may send nothing."""
+        self.stopping = True
+        if (conn := self.receiving) is not None:
+            with suppress(OSError):  # the caller left, or the call ended meanwhile
+                conn.shutdown(socket.SHUT_RD)
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         threading.current_thread().name = CALL_THREAD
@@ -273,6 +293,7 @@ class WriteServer:
         is at the path may be another's: closing again does nothing."""
         if not self._place.held:
             return
+        self._server.stop_receiving()
         if self._thread.is_alive():
             self._server.shutdown()
             self._thread.join()

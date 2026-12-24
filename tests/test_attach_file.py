@@ -420,6 +420,18 @@ def test_a_limit_notion_does_not_say_is_the_one_of_a_file_sent_whole(
     assert daemon.call(**_described())["ok"] is True
 
 
+@pytest.mark.parametrize("bot", ["a bot", [], {"workspace_limits": "5 MiB"},
+                                 {"workspace_limits": [5]}])
+def test_a_limit_notion_tells_in_another_form_is_not_known(
+    daemon: Daemon, fake: FakeNotion, folder: Path, bot: Any
+) -> None:
+    fake.fail("/users/me", 200, times=1, raw=json.dumps({"object": "user", "bot": bot}).encode())
+
+    answer = daemon.call(**_described(size=write_protocol.UPLOAD_MAX))
+
+    assert answer["ok"] is True, answer
+
+
 # -- the bytes ------------------------------------------------------------------------
 
 
@@ -484,6 +496,45 @@ def test_a_file_that_comes_too_slowly_is_given_up_whatever_each_read_takes(
     assert f"of {len(PDF)} bytes" in answer["error"] and "0.3 s" in answer["error"]
     assert time.monotonic() - began < 5
     assert daemon.sent() == []
+
+
+@pytest.mark.parametrize("comes", [PDF, PDF[:9]], ids=["whole", "in part"])
+def test_the_connection_has_its_own_timeout_back_once_the_file_came_or_did_not(
+    daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch, comes: bytes
+) -> None:
+    """The answer is written by it: the rest of the time of the file may be next to none."""
+    monkeypatch.setattr(write_socket, "RECEIVE_S", 1.0)
+    real, left = write_socket._Server.answer, []
+
+    def answer(self: Any, line: bytes, peer: int | None, receive: Any) -> dict[str, Any]:
+        said = real(self, line, peer, receive)
+        left.append(receive.__self__.connection.gettimeout())
+        return said
+
+    monkeypatch.setattr(write_socket._Server, "answer", answer)
+    one = sender()
+    one.heard()
+    one.send(comes)
+
+    assert one.heard()["ok"] is (comes == PDF)
+    assert left == [write_socket.READ_TIMEOUT_S]
+
+
+def test_a_daemon_that_stops_does_not_wait_for_a_file_that_does_not_come(
+    daemon: Daemon, sender: Any
+) -> None:
+    one = sender()
+    one.heard()
+    one.send(PDF[:9])
+    time.sleep(0.5)  # it took them, and waits for the rest
+    began = time.monotonic()
+
+    daemon.server.close()
+
+    assert time.monotonic() - began < write_socket.RECEIVE_S / 4
+    answer = one.heard()
+    _nothing_put(daemon, answer, "sync_down")
+    assert "stopping" in answer["error"] and daemon.sent() == []
 
 
 def test_a_sender_told_no_hears_why_before_its_bytes_are_asked_for(sender: Any) -> None:
@@ -608,7 +659,8 @@ def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
     bodies = daemon.client.body_turn
     with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
         call = pool.submit(_attach, daemon, folder / "q3.pdf")
-        _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+        # A server is started for the call: on a busy machine that takes seconds.
+        _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion", 60)
         if waits == "for the upload":
             take(daemon, folder, patch)
             release.set()
@@ -618,7 +670,7 @@ def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
             _until(bodies.writes_waiting, "the file waiting for the turn of bodies")
             take(daemon, folder, patch)
             bodies.release()
-        said = _refusal(call.result(30))
+        said = _refusal(call.result(60))
         asked_by = daemon.service._profiles.load().sha
 
     assert said.startswith(f"{code}: ") and why in said, said
@@ -653,13 +705,26 @@ def test_a_profile_file_changed_meanwhile_that_still_gives_the_right_stops_nothi
     assert daemon.writes()[-1]["profiles_sha"] == sha != was
 
 
-def test_with_no_time_left_to_put_it_there_the_file_is_not_put(
+def test_an_upload_that_could_outlast_the_wait_for_the_answer_is_not_begun(
     daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 2)
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 50)
+
+    _nothing_put(daemon, _sent(sender), "busy")
+
+    assert daemon.sent() == []
+
+
+def test_with_no_time_left_to_put_it_there_the_file_is_not_put(
+    daemon: Daemon, sender: Any, held: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    release = held("/send$")
     one = sender()
     one.heard()
     one.send(PDF)
+    _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 2)
+    release.set()
 
     _nothing_put(daemon, one.heard(), "busy")
     assert _uploads(daemon) == ALL_SENT[:2]
