@@ -1,6 +1,7 @@
 """What users of Trove hold on to, as the code has it: the tools with their arguments,
 the keys of `trove.toml` and of the profile file with their defaults, the environment
-variables, the keys of an item and the commands (README, What stays stable).
+variables, the keys of an item and of the rows `status` and `writes` give, and the commands (README,
+What stays stable).
 
 `surface.json` beside this file is the last one agreed on; `test_surface.py` compares.
 When a change is meant, this writes the new one:
@@ -23,13 +24,13 @@ import tempfile
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import MISSING, Field, fields
+from dataclasses import MISSING, Field, fields, replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from db_fixtures import build, settings_toml, write_toml
+from db_fixtures import NOW, NOW_DT, build, settings_for, settings_toml, write_toml
 from mcp.client import Client
 from mcp_types import Tool
 
@@ -38,6 +39,7 @@ from trove.catalog import Catalog
 from trove.db import now_utc
 from trove.server import Tools, build_server
 from trove.write_access import Access
+from trove.write_protocol import WRITE_VALUE_CHARS_MAX
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "trove"
@@ -47,6 +49,11 @@ SNAPSHOT = Path(__file__).with_name("surface.json")
 NOT_PROMISED = {
     "TROVE_NOTION_URL": "for the tests: it points the sync at a fake Notion",
     "TROVE_HEARTBEAT_URL": "does nothing but have the log say so",
+}
+# Keys promised without their default, by table, each with why: the snapshot has the key
+# alone, so another default is no break.
+DEFAULT_NOT_PROMISED = {
+    ("[sync]", "notion_version"): "it goes with the version of the API Trove is written for",
 }
 
 
@@ -132,7 +139,7 @@ def _keys(known: Iterable[str], *classes: type[Any]) -> dict[str, Any]:
 
 
 def _config() -> dict[str, Any]:
-    return {
+    tables: dict[str, Any] = {
         "tables": sorted(settings._TOP_LEVEL),
         "[sync]": _keys(
             [*settings.HOST_KEYS, *(each.name for each in fields(settings.SyncSettings))],
@@ -146,6 +153,9 @@ def _config() -> dict[str, Any]:
         "[bodies]": _keys([each.name for each in fields(settings.BodySettings)],
                           settings.BodySettings),
     }
+    for table, key in DEFAULT_NOT_PROMISED:
+        tables[table].get(key, {}).pop("default", None)
+    return tables
 
 
 def trees() -> dict[str, ast.Module]:
@@ -209,6 +219,39 @@ def _item() -> dict[str, Any]:
     return {"keys": sorted(flatten.PAGE_KEYS), "keys in fields": sorted(flatten.SHOWN_KEYS)}
 
 
+def _rows(folder: Path) -> dict[str, Any]:
+    """The keys of the rows `status` and `writes` give, off their answers over a database
+    where each form of a row is found: the keys it always has, and what more it has when."""
+    sync = build(folder / "t.db")
+    try:
+        sync.conn.execute("INSERT INTO sync_runs(kind, started_at) VALUES ('full', ?)", (NOW,))
+        long = json.dumps({"p1": "x" * WRITE_VALUE_CHARS_MAX})
+        sync.conn.execute("INSERT INTO writes(created_at, op, state, before_json, after_json) "
+                          "VALUES (?, 'update_page', 'done', ?, ?)", (NOW, long, long))
+        sync.conn.commit()
+
+        def tools(**given: Any) -> Tools:
+            return Tools(Catalog(replace(settings_for(sync.path), **given), now=lambda: NOW_DT))
+
+        status = tools().status()
+        kept = tools(bodies=settings.BodySettings(enabled=True)).status()
+        ((listed,), (whole,)) = (tools().writes(id=one)["writes"] for one in (None, 1))
+        sync.conn.execute("DELETE FROM sync_state WHERE collection = 'loans'")
+        sync.conn.commit()
+        unread = tools().status()
+    finally:
+        sync.close()
+    state = status["sync_state"]["loans"].keys()
+    return {
+        "status / sync_state": sorted(state),
+        "status / sync_state, with [bodies]": sorted(kept["sync_state"]["loans"].keys() - state),
+        "status / sync_state, not read": sorted(unread["sync_state"]["loans"]),
+        "status / sync_runs": sorted(status["sync_runs"][0]),
+        "writes": sorted(whole),
+        "writes, a long value in the list": sorted(listed.keys() - whole.keys()),
+    }
+
+
 def _commands() -> dict[str, Any]:
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["scripts"]
     return {name: _options(entry) for name, entry in scripts.items()}
@@ -223,6 +266,7 @@ PARTS: Mapping[str, Callable[[Path], Any]] = {
     "profile file": lambda _: _profile_file(),
     "environment": lambda _: _environment(),
     "item": lambda _: _item(),
+    "rows": _rows,
     "commands": lambda _: _commands(),
 }
 

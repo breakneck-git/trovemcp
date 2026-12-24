@@ -20,6 +20,14 @@
     },
     "tables": ["profiles"]
   },
+  "rows": {
+    "status / sync_runs": ["collection", "error", "finished_at", "gone_refuted", "gone_unchecked", "http_429", "id", "kind", "ok", "pages_gone", "pages_pruned", "pages_read", "pages_refused", "pages_upserted", "rel_deferred", "rel_moved", "rel_reread", "rel_seen", "requests", "seen_lag_max_s", "started_at"],
+    "status / sync_state": ["attempt_at", "attempt_error", "attempt_http", "attempt_kind", "behind_schema", "collection", "data_rev", "full_error", "full_error_at", "full_success_at", "gone_at", "gone_unchecked", "pages_live", "schema_at", "success_at", "window_start"],
+    "status / sync_state, not read": ["broken"],
+    "status / sync_state, with [bodies]": ["bodies_first_done_at", "bodies_pending", "bodies_sweep_at"],
+    "writes": ["after", "before", "caller", "collection", "created_at", "finished_at", "id", "idempotency_key", "notion_request_id", "op", "peer_uid", "profile", "profiles_sha", "reason", "request_hash", "reverted_by", "reverts", "state", "target_id", "target_kind", "version_after", "version_before"],
+    "writes, a long value in the list": ["after_chars", "after_cut", "before_chars", "before_cut"]
+  },
   "tools": {
     "add_comment": {
       "anchor": {"default": null, "required": false, "types": ["null", "string"]},
@@ -258,7 +266,7 @@
       "full_interval_s": {"default": 900, "required": false},
       "gone_check_max": {"default": 25, "required": false},
       "incremental_interval_s": {"default": 30, "required": false},
-      "notion_version": {"default": "2026-03-11", "required": false},
+      "notion_version": {"required": false},
       "overlap_s": {"default": 120, "required": false},
       "relation_page_limit": {"default": 25, "required": false},
       "reverse_reread_max": {"default": 25, "required": false},

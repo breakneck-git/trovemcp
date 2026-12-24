@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from db_fixtures import NOW, NOW_DT, SyncDb, build, settings_for
 from surface import (
+    DEFAULT_NOT_PROMISED,
     NOT_PROMISED,
     PARTS,
     ROOT,
@@ -27,8 +29,10 @@ from surface import (
     types,
 )
 
-from trove import profiles, settings
+from trove import db, profiles, settings
+from trove.catalog import Catalog
 from trove.errors import ConfigInvalid
+from trove.server import Tools
 
 COMMAND = "uv run python tests/surface.py"
 # Those README names beside the promised ones: for who works on Trove, and one gone.
@@ -219,9 +223,52 @@ def test_every_key_that_does_something_has_its_default_or_is_required() -> None:
         for table, keys in held[file].items() if table != "tables"
         for key, one in keys.items()
         if not one["required"] and "default" not in one and key not in idle
+        and (table, key) not in DEFAULT_NOT_PROMISED
     ]
     assert unsaid == []
     assert {field.name for field in fields(settings.Source)} == set(held["trove.toml"]["[[sources]]"])
+
+
+# -- the rows of `status` and `writes` --------------------------------------------------
+
+
+def _rows_answered(sync: SyncDb) -> list[Any]:
+    tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
+    status = tools.status()
+    return [status["sync_state"], status["sync_runs"], tools.writes()["writes"]]
+
+
+def test_a_column_a_later_version_adds_is_in_no_answer(sync_db: SyncDb) -> None:
+    """A server reads the database of a newer sync whose schema only adds."""
+    sync_db.conn.execute("INSERT INTO sync_runs(kind, started_at) VALUES ('full', ?)", (NOW,))
+    sync_db.conn.execute(
+        "INSERT INTO writes(created_at, op, state) VALUES (?, 'update_page', 'done')", (NOW,))
+    sync_db.conn.commit()
+    before = _rows_answered(sync_db)
+    assert all(before)
+
+    for table in ("sync_state", "sync_runs", "writes"):
+        sync_db.conn.execute(f"ALTER TABLE {table} ADD COLUMN extra TEXT DEFAULT 'x'")
+    sync_db.conn.commit()
+
+    assert json.dumps(_rows_answered(sync_db)) == json.dumps(before)
+
+
+def test_the_oldest_schema_a_server_reads_has_every_column_it_asks_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A column named in the answers and added by a later migration would have the server
+    fail on a database it says it reads: `MIN_READ_SCHEMA` goes up with it."""
+    with monkeypatch.context() as m:
+        m.setattr(db, "SCHEMA_VERSION", db.MIN_READ_SCHEMA)
+        old = build(tmp_path / "t.db")
+    try:
+        assert old.conn.execute("SELECT value FROM sync_meta WHERE key = 'db_schema'").fetchone()[
+            0] == str(db.MIN_READ_SCHEMA)
+        states, runs, writes = _rows_answered(old)
+    finally:
+        old.close()
+    assert states and (runs, writes) == ([], [])
 
 
 # -- the environment and README ----------------------------------------------------------

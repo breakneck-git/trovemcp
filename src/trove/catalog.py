@@ -162,7 +162,22 @@ _GONE_UNCHECKED = ("COALESCE((SELECT r.gone_unchecked FROM sync_runs r WHERE r.k
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema, {db.GONE_AT} AS gone_at, "
            f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
-_RUNS = "SELECT * FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
+# What `status` and `writes` answer of a row, by name: a column a newer schema adds is no
+# key of the answer. Each is in the file from `db.MIN_READ_SCHEMA` on.
+_RUN_COLUMNS = (
+    "id", "kind", "collection", "started_at", "finished_at", "ok", "error", "requests",
+    "http_429", "pages_read", "pages_upserted", "pages_gone", "gone_refuted", "gone_unchecked",
+    "pages_pruned", "rel_seen", "rel_moved", "rel_reread", "rel_deferred", "seen_lag_max_s",
+    "pages_refused",
+)
+_WRITE_COLUMNS = (
+    "id", "created_at", "finished_at", "profile", "profiles_sha", "caller", "op", "target_kind",
+    "target_id", "collection", "idempotency_key", "request_hash", "state", "reason",
+    "before_json", "after_json", "version_before", "version_after", "notion_request_id",
+    "reverted_by", "reverts", "peer_uid",
+)
+_RUNS = (f"SELECT {', '.join(_RUN_COLUMNS)} FROM sync_runs "
+         "ORDER BY started_at DESC, id DESC LIMIT ?")
 # The last search for databases that ended; `write.prune_runs` keeps it in the journal.
 _SEARCH = (f"SELECT ok, error, started_at FROM sync_runs WHERE {db.SEARCH_ENDED} "
            "ORDER BY id DESC LIMIT 1")
@@ -643,7 +658,8 @@ class Answer:
             clauses.append("id < ?")
             args.append(before_id)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT * FROM writes {where} ORDER BY id DESC LIMIT ?"
+        sql = (f"SELECT {', '.join(_WRITE_COLUMNS)} FROM writes {where} "
+               "ORDER BY id DESC LIMIT ?")
         with self._catalog._lock, self._catalog._reading() as conn:
             rows = conn.execute(sql, (*args, limit)).fetchall()
         out = []

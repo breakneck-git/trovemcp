@@ -769,7 +769,7 @@ listed here. Everything else may change in any release.
 **Covered:**
 
 - **Tools**: their names, the names and meaning of their arguments, and the keys of their
-  answers.
+  answers, those of the rows of `sync_state`, `sync_runs` and `writes` too.
 - **Config**: the keys of `trove.toml` and of the profile file, their meaning and defaults,
   and the environment variables `TROVE_CONFIG`, `TROVE_DB`, `TROVE_NOTION_TOKEN`,
   `TROVE_PROFILE`, `TROVE_CALLER` and `TROVE_SYNC_VERSION`.
@@ -786,6 +786,9 @@ listed here. Everything else may change in any release.
   descriptions of tools, the log.
 - The tables of the database, and what `trove` and `trove-sync` say to each other over the
   socket. Read the data through the tools, and run both programs at one version.
+- What `sync_meta` in `status` holds.
+- The default of `[sync] notion_version`: it goes with the version of the Notion API that
+  Trove is written for.
 - What belongs to Notion: the names of your properties and options, and what its API gives or
   refuses.
 - `[hosts.<name>]` and `TROVE_HOST`, the form of 0.3: 1.0 will refuse the table
