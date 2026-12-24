@@ -16,6 +16,13 @@ land yet, and the outcome is not known. The row of a revert left so is settled b
 revert of the same write, which reads the block anyway: off the page, that revert is done;
 on it, as the write left it, its request never landed. A revert refused settles nothing. The
 file itself stays in the storage of Notion, whose API deletes none.
+
+The list of a property goes once in a call. One that lands late puts the property back as it
+was when the list was made, and takes out of it all that was added since, the same file
+attached anew too: so once its answer is lost the page is read, and with the file there still
+the outcome is not known. After a 429 the list goes again, made of the page read anew: Notion
+took none of the one before. One risk is left: the list of a call left so may land after the
+next revert, too.
 """
 
 from __future__ import annotations
@@ -174,9 +181,9 @@ class _Block:
 
 
 class _Element:
-    """The file the write of `row` put in a files property: as `_Block`, for a list. The
-    PATCH sent again is not the same one: its list is made of the page read anew, for a
-    person may have changed it since."""
+    """The file the write of `row` put in a files property: as `_Block`, for a list, which
+    goes once, and after a 429 again, made of the page read anew: a person may have changed
+    it since."""
 
     def __init__(self, client: NotionClient, files: Earlier, journal: Journal, at: Row,
                  row: sqlite3.Row, live: dict[str, Any], before: sqlite3.Row | None,
@@ -240,9 +247,9 @@ class _Element:
 
     def send(self) -> None:
         with self._list.read_anew(self._page, self._again):
-            sent = send_write(self._patch, self._landed, times=2, unavailable_late=True)
+            sent = send_write(self._patch, self._landed, times=1)
         if isinstance(sent, NotLanded):
-            raise Failed("notion_error", f"{sent.lost}, twice")
+            raise Unknown(f"{self.left()}, and it had the file still when last read")
         self._page, self._left = sent
 
     def _patch(self) -> tuple[dict, Files]:
@@ -252,13 +259,12 @@ class _Element:
         return page, files
 
     def _landed(self, lost: str) -> tuple[dict, Files] | None:
-        """The page read since, where the file is off it; else the list is made of it anew."""
+        """The page read since, where the file is off it."""
         self.lost = lost
         with once_sent():
             page = self._again()
             if self._find(files := self._field.files(page)) is None:
                 return page, files
-            self._list.read(page)
         return None
 
     def left(self) -> str:

@@ -37,7 +37,7 @@ from test_attach_file_property_repeat import (
     _new_format,
     _there,
 )
-from test_attach_file_repeat import _gets, _kept
+from test_attach_file_repeat import _gets, _kept, stopped_at  # noqa: F401 - a fixture
 from test_revert_attach_file import _refused, _revert, _undo
 from test_server_write import _payload
 
@@ -225,10 +225,11 @@ def test_a_file_gone_with_it_is_named(
 
 
 @pytest.mark.parametrize("landed", [True, False])
-def test_a_lost_answer_is_looked_into_and_the_list_made_anew(
+def test_a_list_whose_answer_was_lost_goes_once_and_the_page_tells_what_became_of_it(
     daemon: Daemon, fake: FakeNotion, sender: Any, landed: bool  # noqa: F811
 ) -> None:
-    """What a person adds as the answer is lost is in the list that goes the second time."""
+    """A second one, the first landing after it, would not keep what a person added since:
+    the next revert sends it, of the page as it is then."""
     _files(fake).append(_by_hand("q3.pdf", 5))
     made, _ = _put(daemon, sender)
     fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=landed,
@@ -236,9 +237,33 @@ def test_a_lost_answer_is_looked_into_and_the_list_made_anew(
 
     answer = _undo(daemon, made["write_id"])
 
-    _off(daemon, answer, made)
-    assert _patched(daemon) == (1 if landed else 2)
-    assert _names(fake) == (["q3.pdf"] if landed else ["q3.pdf", "added.pdf"])
+    assert _patched(daemon) == 1
+    if landed:
+        _off(daemon, answer, made)
+        assert _names(fake) == ["q3.pdf"]
+        return
+    assert answer["code"] == "outcome_unknown", answer
+    assert "nothing was written" not in answer["error"]
+    assert "had the file still" in answer["error"]
+    assert f"revert write {made['write_id']} again" in answer["error"]
+    assert _names(fake) == ["q3.pdf", "q3.pdf", "added.pdf"]
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert _patched(daemon) == 1 and _names(fake) == ["q3.pdf", "added.pdf"]
+
+
+def test_a_list_that_goes_again_after_a_429_and_loses_its_answer_goes_no_more(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _put(daemon, sender)
+    fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH", then=lambda: _one_more(fake))
+    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=False)
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert answer["code"] == "outcome_unknown" and _patched(daemon) == 2, answer
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert _files(fake) == [_by_hand("q3.pdf", 6)] or _names(fake) == ["q3.pdf"]
 
 
 def _unknown(daemon: Daemon, fake: FakeNotion, made: dict[str, Any], landed: bool) -> int:
@@ -319,14 +344,47 @@ def test_a_file_of_its_name_added_as_the_answer_is_lost_leaves_the_outcome_unkno
     assert "nothing was written" not in answer["error"] and _patched(daemon) == 1
 
 
+def test_a_file_of_its_name_added_once_the_list_was_answered_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _put(daemon, sender)
+    fake.fail(TO_PAGE, 503, times=1, method="GET", after=1, then=lambda: _one_more(fake))
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert _names(fake) == ["q3.pdf"] and _patched(daemon) == 1
+
+
+def test_a_daemon_stopped_as_the_list_went_leaves_the_files_of_its_name_told_from_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, stopped_at: Any  # noqa: F811
+) -> None:
+    _files(fake).append(_by_hand("q3.pdf", 5))
+    made, _ = _put(daemon, sender)
+    start = stopped_at("PATCH")
+    _undo(daemon, made["write_id"])
+    after = start()
+    left = after.writes()[-1]
+    assert (left["state"], left["reason"]) == ("unknown", "daemon_stopped")
+    assert _kept(left)["namesakes"] == [_hash(_by_hand("q3.pdf", 5))]
+
+    answer = _undo(after, made["write_id"])
+
+    _off(after, answer, made)
+    assert answer["write_id"] == left["id"] and _patched(after) == 0
+    assert set(_kept(after.writes()[-1])) == {"name", "property", "path_hash"}
+    assert _names(fake) == ["q3.pdf"]
+
+
 def test_an_answer_that_has_the_file_still_is_not_taken_for_done(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
     made, _ = _put(daemon, sender)
     fake.fail(TO_PAGE, 200, times=1, method="PATCH", raw=json.dumps(fake.page(P1)).encode())
 
+    answer = _undo(daemon, made["write_id"])
+
+    assert answer["code"] == "outcome_unknown" and _patched(daemon) == 1, answer
     _off(daemon, _undo(daemon, made["write_id"]), made)
-    assert _patched(daemon) == 2 and _files(fake) == []
+    assert _files(fake) == []
 
 
 def test_what_the_row_keeps_for_the_next_revert_is_there_before_the_list_goes(
@@ -397,27 +455,17 @@ def test_the_list_does_not_go_where_the_read_before_it_took_its_time(
     assert "to take the file off the page" in said and _names(fake) == ["q3.pdf"]
 
 
-@pytest.mark.parametrize("ends", ["refused", "unavailable", "lost again", "a file renamed"])
-def test_a_second_request_that_fails_does_not_say_that_the_first_made_nothing(
-    daemon: Daemon, fake: FakeNotion, sender: Any, ends: str  # noqa: F811
+def test_a_file_renamed_as_the_answer_is_lost_leaves_the_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
     made, _ = _put(daemon, sender)
-    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=False,
-              then=(lambda: _renamed(fake)) if ends == "a file renamed" else None)
-    if ends == "refused":
-        fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
-    elif ends == "unavailable":
-        fake.fail(TO_PAGE, 429, times=99, method="PATCH", retry_after="1")
-    elif ends == "lost again":
-        fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=False)
+    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=False, then=lambda: _renamed(fake))
 
     answer = _undo(daemon, made["write_id"])
 
-    assert answer["code"] == "outcome_unknown", answer
-    assert "nothing was written" not in answer["error"] and len(_files(fake)) == 1
-    fake.clear_failures()
-    if ends != "a file renamed":
-        _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert answer["code"] == "outcome_unknown" and _patched(daemon) == 1, answer
+    assert "nothing was written" not in answer["error"]
+    assert _names(fake) == ["third quarter.pdf"]
 
 
 def test_a_revert_refused_leaves_the_one_before_it_unknown(
