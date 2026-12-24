@@ -7,124 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `query` and `aggregate` find a person by name: `{"Owner": "Ada Corran"}` in `where` answers
-  as the id does, on a people property, on who created or last edited a page and at the end of
-  a path, with every operator a relation takes. A group is found by its name too. Before, a
-  condition by name gave an empty answer, or, negated, every item; a lone value on a people
-  property, an id too, was refused. An item a negation keeps though a person in it has no name
-  is named in `undetermined`, and where Notion gave the name of no person in the field the
-  condition is refused with the right the integration lacks.
-- The package says it supports Python 3.14, and CI tests it.
-- README says what stays the same between versions from 1.0 on, and what may change: *What
-  stays stable*.
-- `create_page`, `update_page` and `update_page_destructive` take a person by name in a
-  people property, as `["Ada Corran"]`, beside ids. The name is looked for among the users of
-  the workspace and the people and groups in the pages Trove holds. One that no one bears, or
-  more than one, is refused `invalid_value` before anything is sent, with up to ten who may be
-  meant and their ids. It takes the right *Read user information without email addresses*; a
-  write by ids alone needs none and asks Notion nothing more than before. (#157)
-
-### Changed
-
-- `contains` on who created or last edited a page finds a part of the name or a whole id, as
-  on a relation. Before, it found a part of the id.
-- An id of a person in a condition may be spelled in any way the id of a page may: with no
-  dashes or in capitals too. Before, such a spelling matched no one in most conditions.
-- A rollup of people is compared as one that shows a relation Trove does not follow: by id
-  alone, a lone id too, and a name is refused. Before, a name found nothing or, negated, left
-  every item in, and a lone id was refused. One whose people properties are all empty has no
-  value.
-- A page on the way of a path that was not read since a text of it, empty there, became a
-  relation has no link: `aggregate` counts the item in `without_value`, and `null` finds it.
-  Before, it was a lost link, counted in `unresolved`.
-- The sync writes far less to disk while nothing changes in Notion: what the passes of one
-  round over the collections found is written once for all of them, not once for each, and
-  in a long round once per `incremental_interval_s`. So `success_at` and `attempt_at`
-  of a collection with no edits may move later than its pass ended: by that interval at
-  the most, and the time the pass then under way still takes.
-- A page body read again with the text it had is not written again to disk, and neither is
-  its part of the search index, many times its size.
-- With tens of thousands of page bodies still to read, the sync reads them as fast as
-  `[bodies] rpm` lets it: it no longer puts the whole queue in order before each. A page
-  edited while a round of them is read may wait for the next round, up to
-  `incremental_interval_s`; one whose body was written through Trove is still read next.
-
-### Fixed
-
-- Where `[sources.relations]` names a collection Trove does not have, what is refused for it
-  says so: `trove.toml`, the collection and the field. Before, it was `unknown collection`
-  alone, of a name the question did not have.
-- `aggregate` by a rollup counts an item whose texts there are all empty in `without_value`,
-  as it does one with a single empty text, and no longer gives a group with the key `""`.
-- With `[bodies]` on and a SQLite that cannot build their index (before 3.43), `trove-sync`
-  ends at its start with 2 and one line that says so, not with 1 and a traceback, whether
-  or not a newer SQLite has begun the index.
-- A condition by page id on a relation no longer fails when the schema Trove holds of the
-  database it points at cannot be read, as one Notion gave with no title. Since 0.3.2 it was
-  refused with `collection '…' cannot be read`, and so was grouping by such a relation. It is
-  answered by page id now, as for a database Trove does not sync. A condition by name there
-  is refused with why the collection cannot be read. So is one on a relation into a database
-  in the trash, or no longer shared: before, it said Trove does not sync that database.
-- `status` keeps the failure of the last search for databases in `problems` until a search
-  goes through. Before, it was lost once `runs_keep_days` had passed, where full passes
-  come further apart than that.
-- A page under a row of a wiki database stays in the collection of the wiki. Before, each
-  pass of the wiki put it there and each sweep of the pages outside databases took it to
-  `pages`, without the properties of the wiki and with its body read again. A profile with
-  `pages` or `page:<id>` over it writes it now; before, such a write was refused
-  `version_conflict`, to wait for a sync that changed nothing. The right to the wiki's
-  collection is still one to its rows alone, and the refusal says so. (#149)
-- README says what each scope of a profile covers, `page:<id>` too.
-- README says that a date read by its end (`"end"` in `[sources.date_fields]`) is in no range
-  where it has none.
-- A relation changed on one page is seen at once on the page at its other side when that
-  one is a row of a wiki database, or a page under such a row. Before, it waited for the
-  next full pass of the wiki, as Notion does not name the data source of these pages. A page
-  found gone from the wiki is not brought back by it.
-- A page under a row of a wiki database kept for its last days alone (`window_days`), once it
-  leaves the window, is one of the `pages` at the next sweep of them: 60 seconds later, but
-  no sooner than `full_interval_s` after the last sweep. Before, it was in neither for up to
-  a day.
-- A rollup of relations none of which holds a page has no value to `null`, `{"in": [null]}`,
-  `{"not": null}` and `{"not_in": [null]}`, as it had to `{"exists": false}`: they give the
-  same pages.
-- The refusal of a condition by name on a rollup tells to name its collection in
-  `[sources.relations]` only where that can be done. Where the schemas say which database
-  the rollup leads into, and Trove does not sync it, the refusal says that.
-- `search` finds a collection by either Unicode spelling of its name also where a client
-  sends `collections` as the text of a JSON list.
-- `status` no longer says of a database back from the trash, or shared again, that no full
-  pass has passed because it is in the trash. Its full pass is late once the edits have been
-  read for twice its period since the database answers again; `status` then names what
-  the last full pass failed for.
-- A database Trove brings back from the trash while a full pass is under way is read by the
-  next pass. Before, the full pass, told of the trash ahead of that, could end by taking it
-  for one still in the trash, and `query` refused it until the next full pass.
-- After a time on an older version, a database that had been in the trash and is back is not
-  taken for one still gone, with the date of then, at the first 404 Notion answers for it.
-- After a silence of the sync a little shorter than `stale_after_minutes`, answers from a
-  database whose pass has begun no longer say that no attempt to sync is made while that pass
-  waits for Notion. A wait of more than half of `stale_after_minutes` may still be told so,
-  and so may the databases whose turn comes after it, until their own pass begins.
-- README and what the server tells a client on connecting say that `freshness` is in every
-  answer from the database. They said it of every answer; one read from Notion at the call,
-  as of `comments`, has none.
-- A `create_page` that looks for its page after a lost answer, in a listing of more than 100
-  pages, no longer puts an older state of the page over an edit the sync has read
-  meanwhile. Before, Trove did not show that edit until the sync read the page again.
-  The same holds for a row of a wiki database that is read again by its id: by
-  `restore_page` after a lost answer, and by `create_page` called again with its
-  `idempotency_key` where the sync stopped before the first call ended.
-- A `trash_page` whose answer was lost no longer marks a row of a wiki database as gone where
-  a person took it out of the trash meanwhile and the sync has read that. Before, Trove
-  left the page out until the sync read it again.
-- A `create_page` called again with the `idempotency_key` of a write that is done answers its
-  page also where an option or a property it wrote is gone from the schema since. Before,
-  it was refused `unknown_option` or `unknown_property`, as if no page had been made.
-  Another request with that key is refused `idempotency_mismatch` before its values are read.
-
 ## [0.4.0] - 2026-12-24
 
 ### Added
@@ -143,15 +25,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   created or last edited a page, or in a rollup of these. The fields hold ids as before,
   and an answer with no person in it is what it was. Before, "whose tasks are these" had
   ids for an answer.
+- `query` and `aggregate` find a person by name: `{"Owner": "Ada Corran"}` in `where` answers
+  as the id does, on a people property, on who created or last edited a page and at the end of
+  a path, with every operator a relation takes. A group is found by its name too. Before, a
+  condition by name gave an empty answer, or, negated, every item; a lone value on a people
+  property, an id too, was refused. An item a negation keeps though a person in it has no name
+  is named in `undetermined`, and where Notion gave the name of no person in the field the
+  condition is refused with the right the integration lacks.
+- `create_page`, `update_page` and `update_page_destructive` take a person by name in a
+  people property, as `["Ada Corran"]`, beside ids. The name is looked for among the users of
+  the workspace and the people and groups in the pages Trove holds. One that no one bears, or
+  more than one, is refused `invalid_value` before anything is sent, with up to ten who may be
+  meant and their ids. It takes the right *Read user information without email addresses*; a
+  write by ids alone needs none and asks Notion nothing more than before. (#157)
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README, *Watching the sync*, says where to see that the sync fails or does not run, and
   how old the data of a healthy one may get.
+- README says what stays the same between versions from 1.0 on, and what may change: *What
+  stays stable*.
 - A database whose title is in any script gets a collection name in its own letters: `日本`
   is `日本`, where it was `untitled`. Names already given stay, and so do those a title
   gives whose letters are `a` to `z`, with accents or without, Russian or Ukrainian. `name` in
   `[[sources]]` takes such letters too, and a collection is found however its accents are
   typed.
+- The package says it supports Python 3.14, and CI tests it.
 
 ### Changed
 
@@ -244,10 +142,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages are in: a condition on it takes a title, a path goes on through it, `aggregate` by
   it gives titles as group keys, and `describe` gives its `target`. Before, `aggregate` by
   it was refused, for the value is composite, and at the end of a path it gave page ids.
-  Where the collection of the pages is not known, a condition by title is refused, where
-  `contains` found nothing with no word of why, and `aggregate` gives page ids. What
-  `[sources.relations]` declares still wins, and is needed only there: README, *The roles
-  of fields*, says when that is.
+  Where the collection of the pages is not known, is not synced or cannot be read, a
+  condition by title is refused with the reason, where `contains` found nothing with no
+  word of why, and `aggregate` gives page ids. What `[sources.relations]` declares still
+  wins, and is needed only where the collection is not known: README, *The roles of
+  fields*, says when that is.
+- **Breaking:** `contains` on who created or last edited a page finds a part of the name or
+  a whole id, as on a relation. Before, it found a part of the id.
+- An id of a person in a condition may be spelled in any way the id of a page may: with no
+  dashes or in capitals too. Before, such a spelling matched no one in most conditions.
+- **Breaking:** a rollup of people is compared as one that shows a relation Trove does not
+  follow: by id alone, a lone id too, and a name is refused. Before, a name found nothing
+  or, negated, left every item in, and a lone id was refused. One whose people properties
+  are all empty has no value.
+- A page on the way of a path that was not read since a text of it, empty there, became a
+  relation has no link: `aggregate` counts the item in `without_value`, and `null` finds it.
+  Before, it was a lost link, counted in `unresolved`.
 - A write of properties, a comment or a new row no longer waits for an edit of a body.
   Before, an edit of one block of a large page kept every other write waiting for a
   minute or more, and some were refused `busy`. Writes of bodies still go one at a time,
@@ -269,6 +179,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot
   take, no database, or with `TROVE_PROFILE` a profile file it cannot use. The line on
   stderr is the same.
+- The sync writes far less to disk while nothing changes in Notion: what the passes of one
+  round over the collections found is written once for all of them, not once for each, and
+  in a long round once per `incremental_interval_s`. So `success_at` and `attempt_at`
+  of a collection with no edits may move later than its pass ended: by that interval at
+  the most, and the time the pass then under way still takes. That a pass has begun is
+  written at once only where the last attempt written is older than half of
+  `stale_after_minutes`: while a pass that began sooner waits for Notion for longer than
+  the other half, answers may say that no attempt to sync is made.
+- A page body read again with the text it had is not written again to disk, and neither is
+  its part of the search index, many times its size.
+- With tens of thousands of page bodies still to read, the sync reads them as fast as
+  `[bodies] rpm` lets it: it no longer puts the whole queue in order before each. A page
+  edited while a round of them is read may wait for the next round, up to
+  `incremental_interval_s`; one whose body was written through Trove is still read next.
 
 ### Fixed
 
@@ -296,6 +220,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is: `{"in": [null, "Open"]}` finds the empty ones too, and `{"not_in": [null]}` leaves
   them out. Before, an empty title or text, an empty list, a relation with no page and a
   path that reaches nothing were not found by the first and were kept by the second.
+- A rollup of relations none of which holds a page has no value to every condition: `null`,
+  `{"in": [null]}` and `{"exists": false}` find it, and `{"not": null}` and
+  `{"not_in": [null]}` leave it out. Before, `{"not": null}` kept it, and where
+  `[sources.relations]` did not declare the rollup, `{"exists": false}` did not find it
+  and a lone `null` was refused.
+- `aggregate` by a rollup counts an item whose texts there are all empty in `without_value`,
+  as it does one whose own text is empty, and no longer gives a group with the key `""`.
 - **Breaking:** an empty test of a field, such as `{"Name": {}}`, is refused, as an empty
   alternative of `any_of` is. Before, it matched every item. An empty `where` is every
   item as before.
@@ -320,6 +251,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now as any status is. The refusal names the dates of the collection and, for a text, a
   `contains` that finds a month in it. As before, a title or a text such as `2026-10-21`
   is compared as the date it is, and a field with no value on any page answers 0.
+- Where `[sources.relations]` names a collection Trove does not have, what is refused for it
+  says so: `trove.toml`, the collection and the field. Before, it was `unknown collection`
+  alone, of a name the question did not have.
+- A condition by page id on a relation `[sources.relations]` does not declare no longer
+  fails when the schema Trove holds of the database it points at cannot be read, as one
+  Notion gave with no title. Before, it was refused with `collection '…' cannot be read`,
+  and so was grouping by such a relation. It is answered by page id now, as for a database
+  Trove does not sync. A condition by name there is refused with why the collection cannot
+  be read. So is one on such a relation into a database in the trash, or no longer shared:
+  before, it said Trove does not sync that database.
+- README says that a date read by its end (`"end"` in `[sources.date_fields]`) is in no range
+  where it has none.
 - With `[sync] writes_keep_days`, the `revert` of the revert of an `append_body` whose own
   row is past the keep puts back only the blocks the append made, where they stood, as it
   does with the row kept. Before, it wrote the whole body anew: the blocks around them
@@ -330,6 +273,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bring back is no longer kept. One that has written it back already goes on and trashes
   what is left. Before, it brought back the part of the body the last
   call had found, and answered `ok`.
+- A `create_page` that looks for its page after a lost answer, in a listing of more than 100
+  pages, no longer puts an older state of the page over an edit the sync has read
+  meanwhile. Before, Trove did not show that edit until the sync read the page again.
+  The same holds for a row of a wiki database that is read again by its id: by
+  `restore_page` after a lost answer, and by `create_page` called again with its
+  `idempotency_key` where the sync stopped before the first call ended.
+- A `trash_page` whose answer was lost no longer marks a row of a wiki database as gone where
+  a person took it out of the trash meanwhile and the sync has read that. Before, Trove
+  left the page out until the sync read it again.
+- A `create_page` called again with the `idempotency_key` of a write that is done answers its
+  page also where an option or a property it wrote is gone from the schema since. Before,
+  it was refused `unknown_option` or `unknown_property`, as if no page had been made.
+  Another request with that key is refused `idempotency_mismatch` before its values are read.
 - `read_body` after a write or a `revert` refused `version_conflict` for the body gives
   the body as it is in Notion now. Before, where the sync keeps the body and had not seen
   the edit yet, it went on answering with its old copy, and the write made at that version
@@ -341,6 +297,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was a row of: the next sweep of the pages outside databases, or full pass of the
   collection, marks it gone. Before, it stayed live in its old place for good. Rows of a
   wiki database the sync reads stay as they were. No request to Notion is added. (#143)
+- A page under a row of a wiki database stays in the collection of the wiki. Before, each
+  pass of the wiki put it there and each sweep of the pages outside databases took it to
+  `pages`, without the properties of the wiki and with its body read again. A profile with
+  `pages` or `page:<id>` over it writes it now; before, while the wiki's collection held
+  it, such a write was refused: `forbidden`, or, where the profile named that collection
+  too, `version_conflict`, to wait for a sync that changed nothing. The right to the wiki's
+  collection is still one to its rows alone, and the refusal says so. (#149)
+- A page under a row of a wiki database kept for its last days alone (`window_days`), once it
+  leaves the window, is one of the `pages` at the next sweep of them: 60 seconds later, but
+  no sooner than `full_interval_s` after the last sweep. Before, it was in neither for up to
+  a day.
+- A relation changed on one page is seen at once on the page at its other side when that
+  one is a row of a wiki database, or a page under such a row. Before, it waited for the
+  next full pass of the wiki, as Notion does not name the data source of these pages. A page
+  found gone from the wiki is not brought back by it.
+- README says what each scope of a profile covers, `page:<id>` too.
 - A write under a page turned into a wiki database, its id the same, by a profile with
   `page:<id>` of a page above both goes through. Before, it failed with `notion_error`. A
   write for such a page itself, or of a new page under it, is refused `invalid_value`:
@@ -358,7 +330,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gone_check_max` or refused by Notion, were answered as live with no word of it.
   `degraded` of the collection now counts them, in the answers and `problems`
   of `status`, and `sync_state` in `status` has `gone_unchecked`. The last full pass of each
-  collection that passed stays in `sync_runs` past `runs_keep_days`.
+  collection that passed stays in `sync_runs` past `runs_keep_days`, and so does the last
+  search for databases.
 - Half of an emoji in a text of one page (a text cut in the middle of it) no longer stops
   the sync of its whole database: it is read as U+FFFD, the replacement character.
 - A page outside databases taken out of the trash through the daemon while the daily sweep
@@ -367,6 +340,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A config that names no database is refused with the word to add `[sync] db_path`. Before,
   one with no `[hosts.<name>]` said to set `TROVE_HOST` to one of an empty list.
 - A database `trove-sync` cannot open is told in one line, not in a traceback.
+- With `[bodies]` on and a SQLite that cannot build their index (before 3.43), `trove-sync`
+  ends at its start with 2 and one line that says so, not with 1 and a traceback, whether
+  or not a newer SQLite has begun the index.
 - `trove-sync` refuses the database of another program, in one line, and leaves the file as
   it was. Before, a `db_path` that named one by mistake had the tables of Trove made in it.
 - With no right to read the database the server says so in the answer to each call, and
@@ -402,7 +378,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `[bodies]` on, writing a page no longer takes longer the more bodies are still to
   be read. Before, each page looked through the whole queue of bodies, and the first sync
   of a large workspace, whose queue holds every page, took many times longer than without
-  bodies. The next start of `trove-sync` adds an index to the database; its schema stays
+  bodies. The next start of `trove-sync` adds two indexes to the database; its schema stays
   at 13, and 0.3.2 opens it as before. (#145)
 - With `[bodies]` on, a change of a property other than the title no longer puts the whole
   body of the page into the index of the search again. Before, every changed property did,
@@ -419,6 +395,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`restore_database`, or `revert` of its `trash_database`), by the next pass. A database named in
   `[[sources]]` is told of as before. The schema of the database stays at 13, and 0.3.2
   opens it as before. (#148)
+- `problems` in `status`, and the `warning` of `freshness`, no longer name a refusal that is
+  over for a late full pass, once a database is back from the trash or shared again.
+  Before, one gone for more than twice the period of the full pass was named so until its
+  next one. Its full pass is late now once the edits have been read for twice that period
+  since the database answers again; `status` then names what the last full pass failed
+  for.
 - **Breaking:** of a person Trove keeps and answers `object`, `id`, `name` and `type` alone.
   Before, what else Notion put in the same object was kept too: the avatar and, for an
   integration with the right to read email addresses, the address. `verified_by` of a
@@ -450,6 +432,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed nothing in the database by then. And what an older one writes while the new one
   cleans the rows of the versions before is kept: before, a row written at that moment
   could be put back as it was.
+- README and what the server tells a client on connecting say that `freshness` is in every
+  answer from the database. They said it of every answer; one read from Notion at the call,
+  as of `comments`, has none.
 
 ## [0.3.2] - 2026-12-23
 
