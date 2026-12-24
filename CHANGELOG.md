@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is said as before (`body_version` null and a `warning`).
 - An `update_block` that Notion asks to wait with is not sent again where it would end after
   the answer is no longer waited for: it is refused `busy`, nothing written.
+- A write of a body whose requests take all the time of one call, with none left to read where
+  the page is before them, is refused `body_too_large` and no longer `busy: call again`: made
+  again, it was refused again.
 - The `warning` of a write of a body that is not as the write left it no longer says that the
   body was read after it.
 

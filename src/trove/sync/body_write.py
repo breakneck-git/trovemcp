@@ -644,10 +644,10 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
     goes. A piece is blocks of the top level, each whole with what is under it,
     so the smallest is one of them alone, weighed by all its requests: its
     appends, the reads that find the blocks to write under, and the two reads
-    of the body in a call, the body after one `read_body` reads. Where none of
-    them goes so (`blocks` being one alone, it is the append refused), nothing
-    of them goes by `append_body`, and it says so in the words the way by hand
-    names that end by (`by_hand`)."""
+    of the body in a call, the body after one `read_body` reads, with the read of
+    where the page is before them. Where none of them goes so (`blocks` being one
+    alone, it is the append refused), nothing of them goes by `append_body`, and it
+    says so in the words the way by hand names that end by (`by_hand`)."""
     # Blocks that take the same requests go or do not go together: one is asked.
     asked: set[tuple[tuple[int, int], tuple[int, int]]] = set()
     for block in blocks:
@@ -656,7 +656,8 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
         if takes in asked:
             continue
         asked.add(takes)
-        if fits_one_call(live, [*live, block], patches, 0, 0.0, more=finds):
+        if fits_one_call(live, [*live, block], patches, 0, write_protocol.GET_COST_S,
+                         more=finds):
             return f"{_APPEND_LESS} still fits"
     # Markdown that makes no block is no piece: the two reads alone are too many.
     return _NO_PIECE
@@ -795,8 +796,9 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     besides those of `after`, none for what is under its blocks `known`
     (`body_read.reads`). `waited`: the seconds the call spent before its
     first request; `above`: those `admit` took (`admit_trash`). `pace`: how the read before
-    went, of a write that cannot be left off half way; it is `busy` too where the rest at that pace would end past the wait for the
-    answer (`write_protocol.past_answer`). None, of one that stops by the clock
+    went, of a write that cannot be left off half way; it is `busy` too where the
+    rest at that pace would end past the wait for the answer
+    (`write_protocol.past_answer`). None, of one that stops by the clock
     (`Writer.until`)."""
     gets, seconds = _priced(live, after, patches, trashed, more, known)
     code = write_protocol.over_budget(seconds, waited + above)
@@ -810,14 +812,15 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
             (waited, "waiting for its turn and reading where the page is"),
             (above, "reading the pages above it, for the level the pages and databases in the "
                     + "blocks need")) if took >= 0.05]
-        left = (f"of the call's {whole:.0f} s went {' and '.join(spent)}" if spent
-                else f"less than that is left of the call's {whole:.0f} s")
         raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
-                      f"Notion, and {left}; nothing was written: call again")
+                      f"Notion, and of the call's {whole:.0f} s went {' and '.join(spent)}; "
+                      "nothing was written: call again")
     writing = "writing the markdown, " if patches else ""
     trash = f"trashing {trashed} blocks, " if trashed else ""
     back = "reading it back" if after is not None else ""
     doing = f"{writing}{trash}{back}".rstrip(", ")
+    if seconds <= whole:  # They alone would fit.
+        doing += f", with {write_protocol.GET_COST_S:.1f} s before them to read where the page is"
     raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
                   f"requests to Notion, about {seconds:.0f} s: reading the body, "
                   f"{doing}; one call has {whole:.0f} s; nothing was written")

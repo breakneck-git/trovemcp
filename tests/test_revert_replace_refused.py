@@ -176,15 +176,15 @@ def test_a_body_before_that_append_body_still_writes_is_put_back_by_the_way_name
 def test_a_revert_whose_wait_took_the_seconds_it_needs_is_busy_and_names_no_way_by_hand(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The revert: two reads, an append, two reads. They fill the call; the wait is
-    # past it.
+    # The revert: two reads, an append, two reads. They fill the call with the read of
+    # where the page is before them, 1 s; that one takes 1.5 s now.
     write_id, _before, _after = _replaced(daemon, fake, old=2, new=1)
-    clock = priced(monkeypatch, 5)
+    clock = priced(monkeypatch, 6)
     daemon.mark = len(fake.requests)
 
     def reads() -> None:
         if len(fake.requests) == daemon.mark + 1:
-            clock.now += 0.5
+            clock.now += 1.5
 
     fake.slow("GET", reads)
 

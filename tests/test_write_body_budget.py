@@ -7,6 +7,8 @@ Every id and text is invented.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
@@ -80,29 +82,6 @@ def test_the_requests_reckoned_are_those_sent(
     assert f" takes {requests} requests to Notion, " in answer["error"], answer
 
 
-def test_a_wait_too_short_to_name_leaves_no_gap_in_the_refusal(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """5 requests of 0.2 s fill a call of 1 s; 0.02 s before them is past it."""
-    _put(fake, P1, [block("paragraph", "kept")])
-    version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 1, get=0.2, patch=0.2)
-
-    def reads() -> None:
-        if fake.requests[-1][1] == f"/v1/pages/{P1}":
-            clock.now += 0.02
-
-    fake.slow("GET", reads)
-
-    answer = _append(daemon, "x\n", expected_body_version=version)
-
-    assert answer.get("code") == "busy", answer
-    assert answer["error"] == (
-        "busy: this append takes about 1.0 s of requests to Notion, and less than that is "
-        "left of the call's 1 s; nothing was written: call again")
-    assert fake.appends() == []
-
-
 # -- the piece an append past one call is told to make ---------------------------------
 
 DEEP = "- {0}\n\n  - {0}1\n\n    - {0}2\n\n      - {0}3\n"
@@ -152,3 +131,84 @@ def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
         alone = _append(daemon, DEEP.format(item), expected_body_version=version)
         assert alone["code"] == "body_too_large", alone
     assert fake.appends() == []
+
+
+# -- a call that a wait took the time of, and one that never has it ----------------------
+
+
+def _asked(d: Daemon, what: str) -> Callable[[], dict]:
+    """The page made ready for `what`; the call of it."""
+    line, last = block("paragraph", "line"), block("paragraph", "last")
+    _put(d.fake, P1, [line, last])
+    version = d.read_ok()["body_version"]
+    base = {"profile": "wide", "page_id": P1, "expected_body_version": version}
+    calls: dict[str, Callable[[], dict]] = {
+        "append_body": lambda: d.call(op="append_body", markdown="x", **base),
+        "replace_body": lambda: d.call(op="replace_body", markdown="x", **base),
+        "update_block": lambda: d.call(op="update_block", markdown="x", block_id=line["id"],
+                                       **base),
+        "delete_blocks": lambda: d.call(op="delete_blocks", block_ids=[last["id"]], **base),
+    }
+    if what in calls:
+        return calls[what]
+    done = calls[what.removeprefix("revert of ")]()
+    assert done["ok"] is True, done
+    return lambda: d.revert(done["write_id"], profile="wide")
+
+
+CALLS = ["append_body", "replace_body", "update_block", "delete_blocks"]
+
+
+@pytest.mark.parametrize("what", [*CALLS, *(f"revert of {op}" for op in CALLS)])
+def test_a_call_is_busy_only_where_made_again_it_may_go_through(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """Each request takes 1 s. The read of where the page is comes before those of the
+    body in every call: a call with no second for it never goes through."""
+    send = _asked(daemon, what)
+    daemon.mark = len(fake.requests)
+    assert send()["ok"] is True
+    methods = [m for m, _p in daemon.sent(writes_only=False, prefix="/v1/blocks/")]
+    # The trashes of the revert of a replace are left for a call again.
+    needs = len(methods) - (methods.count("DELETE") if what == "revert of replace_body" else 0)
+    waits = [0.0]
+    clock = priced(monkeypatch, 100)
+
+    def takes() -> None:
+        if fake.requests[-1][1].startswith("/v1/pages/"):
+            clock.now += 1 + waits[0]
+
+    def answer(holds: float, waited: float = 0.0) -> dict:
+        nonlocal clock
+        priced(monkeypatch, 100)
+        ready = _asked(daemon, what)
+        clock = priced(monkeypatch, holds)
+        waits[0] = waited
+        fake.slow("GET", takes)
+        daemon.mark = len(fake.requests)
+        return ready()
+
+    never = answer(needs + 0.9)
+    assert never.get("code") == "body_too_large", never
+    assert "call again" not in never["error"], never
+    assert daemon.sent() == []
+    held_up = answer(needs + 1, 0.5)
+    assert held_up.get("code") == "busy" and "call again" in held_up["error"], held_up
+    assert daemon.sent() == []
+    assert answer(needs + 1)["ok"] is True
+
+
+def test_no_piece_is_said_to_fit_that_leaves_no_time_to_read_where_the_page_is(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One paragraph takes five requests, two of them of the top level."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = daemon.read_ok()["body_version"]
+    clock = priced(monkeypatch, 5.5)
+    fake.slow("GET", lambda: setattr(clock, "now", clock.now + fake.requests[-1][1].startswith(
+        "/v1/pages/")))
+
+    answer = _append(daemon, "x\n", expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert "refuses even the smallest piece" in answer["error"], answer

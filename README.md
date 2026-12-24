@@ -1387,7 +1387,7 @@ restart, and the server tells the client its tools changed.
 | `ambiguous_retry` | a repeat with an `idempotency_key` found a page or comment that may be someone else's; nothing was made |
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with |
-| `body_too_large` | the body takes more blocks, requests or time than one call has |
+| `body_too_large` | the body takes more blocks, requests or time than one call has: made again, the call is refused again |
 | `busy` | the call's time went on waiting for another write, or on what is read before the write, or an `update_block` had to wait too long to be sent again; nothing was written: call again |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |

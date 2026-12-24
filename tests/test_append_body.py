@@ -1542,12 +1542,14 @@ def test_an_append_whose_requests_pass_one_call_is_refused_before_any_write(
 def test_an_append_past_one_call_of_which_a_smaller_piece_fits_says_to_append_less(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Two items with one under each take 7 requests; one block alone, 5.
+    # Three items with one under each take 8 requests; one of them 6, and before them
+    # goes the read of where the page is.
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
-    priced(monkeypatch, 6)
+    priced(monkeypatch, 7)
 
-    answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n", expected_body_version=version)
+    answer = _append(daemon, "- a\n\n  - a1\n- b\n\n  - b1\n- c\n\n  - c1\n",
+                     expected_body_version=version)
 
     assert answer["code"] == "body_too_large", answer
     assert answer["error"].endswith(
@@ -1683,12 +1685,13 @@ def test_an_append_weighs_each_request_at_its_price(
     assert fake.appends() == []
 
 
-@pytest.mark.parametrize(("seconds", "lands"), [(1, False), (5, True)])
+@pytest.mark.parametrize(("seconds", "lands"), [(1.3, False), (5, True)])
 def test_the_wait_for_the_write_under_way_comes_off_the_call(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
-    seconds: int, lands: bool,
+    seconds: float, lands: bool,
 ) -> None:
-    # 5 requests at 0.2 s fit in a call of 1 s alone, not after 0.6 s of waiting
+    # 5 requests at 0.2 s and the read of where the page is before them fit in a call
+    # of 1.3 s alone, not after 0.6 s of waiting
     # for the trash of a page before: the client would stop waiting for the answer first.
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
