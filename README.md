@@ -902,7 +902,16 @@ the `sqlite3` command line tool.
      ([The roles of fields](#the-roles-of-fields));
    - a condition on who created or last edited a page takes a name, and its `contains` a
      part of the name or a whole id, not a part of one. A rollup of people is compared by
-     id alone: a name there is refused, where it found nothing;
+     id alone: a name there is refused, where it found nothing. Give the id, or, where Trove
+     syncs the database the rollup reads, ask the people property there by a path through
+     the relation: `{"Place.Owner": "Ada Corran"}`;
+   - of a person Trove keeps and answers `object`, `id`, `name` and `type` alone: the avatar
+     and the email address are gone from `verified_by` of a verification and from `before`
+     and `after` of `writes`. The first start of `trove-sync` takes them out of the rows
+     already written, which may take a minute on a large database. If you read the address
+     there, take it from a property of the type email, which is kept as it is, or ask the
+     Notion API for the user by the id, with an integration that has the right to read email
+     addresses ([What is kept of a person](#how-writes-behave));
    - the tools `project_dossier` and `briefing` are gone: delete `[dossier]`,
      `[briefing]` and every `[[briefing.sections]]` from `trove.toml` before you start
      the new version, for with any of them neither `trove-sync` nor `trove` starts, and
@@ -987,7 +996,9 @@ the `sqlite3` command line tool.
      beside the database, so its account needs the right to make files there;
    - `trove-sync` ends with 2, not 1, when its database cannot be opened, or when
      `[bodies]` is on and its SQLite is older than 3.43: a service manager told to start
-     it again after 1 alone has to be told 2 as well;
+     it again after 1 alone has to be told 2 as well. For the second, run it on a Python
+     whose `sqlite3.sqlite_version` is 3.43 or newer, or turn `[bodies]` off, which is
+     enough where no newer SQLite has begun the index in this database;
    - `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot take, no
      database, or with `TROVE_PROFILE` a profile file it cannot use.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and

@@ -154,7 +154,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a rollup of people is compared as one that shows a relation Trove does not
   follow: by id alone, a lone id too, and a name is refused. Before, a name found nothing
   or, negated, left every item in, and a lone id was refused. One whose people properties
-  are all empty has no value.
+  are all empty has no value. Instead of a name give the id, which `people` of an answer
+  has beside the name, or, where Trove syncs the database the rollup reads, ask the people
+  property there by a path through the relation: `{"Place.Owner": "Ada Corran"}`.
 - A page on the way of a path that was not read since a text of it, empty there, became a
   relation has no link: `aggregate` counts the item in `without_value`, and `null` finds it.
   Before, it was a lost link, counted in `unresolved`.
@@ -340,9 +342,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A config that names no database is refused with the word to add `[sync] db_path`. Before,
   one with no `[hosts.<name>]` said to set `TROVE_HOST` to one of an empty list.
 - A database `trove-sync` cannot open is told in one line, not in a traceback.
-- With `[bodies]` on and a SQLite that cannot build their index (before 3.43), `trove-sync`
-  ends at its start with 2 and one line that says so, not with 1 and a traceback, whether
-  or not a newer SQLite has begun the index.
+- **Breaking:** with `[bodies]` on and a SQLite that cannot build their index (before 3.43),
+  `trove-sync` ends at its start with 2 and one line that says so, not with 1 and a
+  traceback, whether or not a newer SQLite has begun the index. Run it on a Python whose
+  `sqlite3.sqlite_version` is 3.43 or newer. Or turn `[bodies]` off, and be without
+  `search` and the copies of bodies: that is enough where no newer SQLite has begun the
+  index in this database.
 - `trove-sync` refuses the database of another program, in one line, and leaves the file as
   it was. Before, a `db_path` that named one by mistake had the tables of Trove made in it.
 - With no right to read the database the server says so in the answer to each call, and
