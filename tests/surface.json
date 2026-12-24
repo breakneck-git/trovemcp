@@ -1,8 +1,29 @@
 {
   "commands": {
-    "trove": ["--help", "--version", "-h"],
-    "trove-sync": ["--help", "--version", "-h"],
-    "trovemcp": ["--help", "--version", "-h"]
+    "trove": {
+      "options": {
+        "--help": {"required": false},
+        "--version": {"required": false},
+        "-h": {"required": false}
+      },
+      "starts": ["the MCP server"]
+    },
+    "trove-sync": {
+      "options": {
+        "--help": {"required": false},
+        "--version": {"required": false},
+        "-h": {"required": false}
+      },
+      "starts": ["the sync"]
+    },
+    "trovemcp": {
+      "options": {
+        "--help": {"required": false},
+        "--version": {"required": false},
+        "-h": {"required": false}
+      },
+      "starts": ["the MCP server"]
+    }
   },
   "environment": ["TROVE_CALLER", "TROVE_CONFIG", "TROVE_DB", "TROVE_HOST", "TROVE_NOTION_TOKEN", "TROVE_PROFILE", "TROVE_SYNC_VERSION"],
   "item": {

@@ -11,14 +11,13 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
+from surface import trees
 from test_readme import _table
 
 from trove.write_base import CODES
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "trove"
 # The exceptions that take a code first, and the daemon's answer that does.
 ROOTS = {"Refused", "Failed"}
 ANSWER = ("refusal", "trove.sync.write_socket")
@@ -34,11 +33,6 @@ PASSED_ON = {
     ("sync/body_write.py", "code"),
     ("sync/body_write.py", "reason"),
 }
-
-
-def _trees() -> dict[str, ast.Module]:
-    return {path.relative_to(SRC).as_posix(): ast.parse(path.read_text("utf-8"))
-            for path in sorted(SRC.rglob("*.py"))}
 
 
 def _named(node: ast.expr) -> str:
@@ -150,7 +144,7 @@ def _in_use(trees: dict[str, ast.Module]) -> tuple[set[str], set[tuple[str, str]
 
 
 def test_the_codes_declared_are_the_codes_in_use() -> None:
-    assert _in_use(_trees())[0] == CODES
+    assert _in_use(trees())[0] == CODES
 
 
 @pytest.mark.parametrize("raised", [
@@ -171,7 +165,7 @@ def test_a_code_given_through_a_module_is_seen(raised: str) -> None:
 
 
 def test_a_code_that_is_no_literal_is_one_passed_on() -> None:
-    assert {(name, code) for name, code in _in_use(_trees())[1] if code != "exc.code"} == PASSED_ON
+    assert {(name, code) for name, code in _in_use(trees())[1] if code != "exc.code"} == PASSED_ON
 
 
 def test_readme_has_a_row_for_each_code_and_no_other() -> None:

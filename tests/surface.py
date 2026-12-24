@@ -20,7 +20,10 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
+import sys
 import tempfile
+import threading
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
@@ -57,6 +60,13 @@ DEFAULT_NOT_PROMISED = {
 }
 
 
+def own_environment(**given: str) -> dict[str, str]:
+    """The environment with no `TROVE_*` variable but `given`: one set where the tests are
+    run would have the code read another config or database."""
+    return {name: value for name, value in os.environ.items()
+            if not name.startswith("TROVE_")} | given
+
+
 def listed_tools(folder: Path, *, everything: bool) -> list[Tool]:
     """What `tools/list` gives a client: of a config with nothing added, or with
     [write], [bodies] and a profile that holds every level."""
@@ -71,7 +81,8 @@ def listed_tools(folder: Path, *, everything: bool) -> list[Tool]:
         environ["TROVE_PROFILE"] = "example-admin"
     config = folder / "trove.toml"
     config.write_text(text)
-    loaded = settings.load_settings(config, "example-host")
+    with mock.patch.dict(os.environ, own_environment(), clear=True):
+        loaded = settings.load_settings(config, "example-host")
     catalog = Catalog(loaded, now=now_utc)
     server = build_server(Tools(catalog, Access.from_env(loaded, environ, lambda: catalog.names)))
 
@@ -97,7 +108,12 @@ def _plain(value: Any) -> Any:
 
 def types(schema: Mapping[str, Any]) -> list[str]:
     """The kinds of value a JSON schema takes, each in words of its own. What else the
-    schema demands (an `enum`, a `maximum`) stays in them as it stands."""
+    schema demands (an `enum`, a `maximum`) stays in them as it stands. A model of its own
+    is refused: its fields are not here but in `$defs`, and a change of them would pass."""
+    if "$ref" in schema:
+        raise NotImplementedError(
+            f"an argument is a model of its own, {schema['$ref']}: the snapshot would not hold "
+            "its fields; have `types` read them from $defs first")
     said = {key: value for key, value in schema.items()
             if key not in ("title", "description", "examples", "default")}
     if set(said) == {"anyOf"}:
@@ -187,15 +203,16 @@ def _environment() -> list[str]:
     return sorted(read - NOT_PROMISED.keys())
 
 
-def _options(entry: str) -> list[str]:
-    """The options of the command that starts at `entry` ("module:function"), as it
-    gives them to its parser: it is stopped there."""
+def _options(entry: str) -> dict[str, Any]:
+    """The options and arguments of the command that starts at `entry`
+    ("module:function"), as it gives them to its parser: it is stopped there."""
     module, _, function = entry.partition(":")
-    seen: list[str] = []
+    seen: dict[str, Any] = {}
 
     def stopped(parser: argparse.ArgumentParser, *_: object, **__: object) -> None:
         for action in parser._actions:
-            seen.extend(action.option_strings or [action.dest])
+            for name in action.option_strings or [action.dest]:
+                seen[name] = {"required": action.required}
         raise SystemExit
 
     # A command that asks no parser finds no config either, and ends.
@@ -203,7 +220,37 @@ def _options(entry: str) -> list[str]:
           mock.patch.dict(os.environ, {"TROVE_CONFIG": "/nonexistent/trove.toml"}),
           suppress(SystemExit)):
         getattr(import_module(module), function)()
-    return sorted(seen)
+    return seen
+
+
+_INITIALIZE = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-06-18", "capabilities": {},
+    "clientInfo": {"name": "example", "version": "1"}}})
+
+
+def _starts(entry: str, config: Path) -> str:
+    """What the command that starts at `entry` is, by what it does over a config with no
+    token about: the server answers a client, the sync ends as it has none."""
+    module, _, function = entry.partition(":")
+    with subprocess.Popen(
+        [sys.executable, "-c", f"import {module} as module; module.{function}()"],
+        env=own_environment(TROVE_CONFIG=str(config)), text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None
+        late = threading.Timer(60, process.kill)
+        late.start()
+        with suppress(BrokenPipeError):
+            process.stdin.write(_INITIALIZE + "\n")
+            process.stdin.flush()
+        answer = process.stdout.readline()
+        _, said = process.communicate()
+        late.cancel()
+    if '"serverInfo"' in answer:
+        return "the MCP server"
+    if process.returncode == 2 and settings.Host.token_env in said:
+        return "the sync"
+    return f"neither the server nor the sync: {said}"
 
 
 def _tools(folder: Path) -> dict[str, Any]:
@@ -252,9 +299,13 @@ def _rows(folder: Path) -> dict[str, Any]:
     }
 
 
-def _commands() -> dict[str, Any]:
+def _commands(folder: Path) -> dict[str, Any]:
+    build(folder / "t.db").close()
+    config = folder / "trove.toml"
+    config.write_text('[sync]\ndb_path = "t.db"\n')
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["scripts"]
-    return {name: _options(entry) for name, entry in scripts.items()}
+    return {name: {"starts": [_starts(entry, config)], "options": _options(entry)}
+            for name, entry in scripts.items()}
 
 
 # The surface as the code has it now, part by part: each is given an empty folder to work
@@ -267,7 +318,7 @@ PARTS: Mapping[str, Callable[[Path], Any]] = {
     "environment": lambda _: _environment(),
     "item": lambda _: _item(),
     "rows": _rows,
-    "commands": lambda _: _commands(),
+    "commands": _commands,
 }
 
 

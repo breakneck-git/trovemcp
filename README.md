@@ -771,11 +771,13 @@ listed here. Everything else may change in any release.
 - **Tools**: their names, the names and meaning of their arguments, and the keys of their
   answers, those of the rows of `sync_state`, `sync_runs` and `writes` too.
 - **Config**: the keys of `trove.toml` and of the profile file, their meaning and defaults,
+  the place of `trove.toml` where `TROVE_CONFIG` is not set (`~/.config/trove/trove.toml`),
   and the environment variables `TROVE_CONFIG`, `TROVE_DB`, `TROVE_NOTION_TOKEN`,
   `TROVE_PROFILE`, `TROVE_CALLER` and `TROVE_SYNC_VERSION`.
 - **Items**: the keys `query` gives every item beside its properties (`id`, `url`,
   `created_time`, `last_edited_time`, `archived`, `version`; where `fields` is given, `id`,
-  `version` and those it names, `icon` and `parent` among them), and the form of a value for
+  `version` and, of those it names, `icon` and `parent` among them, the ones Trove has read
+  for the item), and the form of a value for
   each type of property.
 - **Refusal codes**: those in [the table](#refusal-codes).
 - **Commands**: `trove`, `trovemcp` and `trove-sync`, their options and exit codes.
@@ -785,7 +787,8 @@ listed here. Everything else may change in any release.
 - Text written for people: `warning`, `degraded`, the message after a refusal code, the
   descriptions of tools, the log.
 - The tables of the database, and what `trove` and `trove-sync` say to each other over the
-  socket. Read the data through the tools, and run both programs at one version.
+  socket. Read the data through the tools, and run both programs at one version. The commands
+  over the file that this README gives are right for its own version.
 - What `sync_meta` in `status` holds.
 - The default of `[sync] notion_version`: it goes with the version of the Notion API that
   Trove is written for.

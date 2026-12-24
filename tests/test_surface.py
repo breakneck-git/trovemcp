@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from db_fixtures import NOW, NOW_DT, SyncDb, build, settings_for
@@ -24,6 +26,7 @@ from surface import (
     ROOT,
     SNAPSHOT,
     differences,
+    own_environment,
     rendered,
     trees,
     types,
@@ -147,6 +150,12 @@ def test_a_type_is_told_without_the_words_for_people(
     assert types(schema) == said
 
 
+def test_an_argument_that_is_a_model_of_its_own_is_not_passed_by() -> None:
+    model = {"anyOf": [{"$ref": "#/$defs/Place"}, {"type": "null"}]}
+    with pytest.raises(NotImplementedError, match=r"#/\$defs/Place.*would not hold its fields"):
+        types({"type": "array", "items": model})
+
+
 # -- the config as it is read -----------------------------------------------------------
 
 SOURCE = f'[[sources]]\nname = "example_db"\ndata_source_id = "{ID}"\n'
@@ -158,7 +167,8 @@ WRITE = '[write]\nsocket = "/w.sock"\nprofiles = "profiles.toml"\n'
 def _load(folder: Path, text: str) -> settings.Settings:
     config = folder / "trove.toml"
     config.write_text(text)
-    return settings.load_settings(config)
+    with mock.patch.dict(os.environ, own_environment(), clear=True):
+        return settings.load_settings(config)
 
 
 @pytest.mark.parametrize(("table", "text"), [
