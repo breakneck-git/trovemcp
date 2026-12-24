@@ -8,11 +8,6 @@
 [![CI (macOS)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml/badge.svg?branch=main)](https://github.com/breakneck-git/trovemcp/actions/workflows/ci-macos.yml)
 [![trovemcp MCP server](https://glama.ai/mcp/servers/breakneck-git/trovemcp/badges/score.svg)](https://glama.ai/mcp/servers/breakneck-git/trovemcp)
 
-> [!NOTE]
-> This page describes 0.4.0, which is not released yet: the commands below that name it
-> do not work until it is. The README of the released version is
-> [on PyPI](https://pypi.org/project/trovemcp/).
-
 An MCP server that answers questions over a **local SQLite database** that a
 sync keeps in step with a Notion workspace, instead of calling the Notion API for
 every question. It is read-only unless given a write profile.

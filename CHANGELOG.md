@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-24
+## [0.4.0] - 2026-12-25
 
 ### Added
 
@@ -109,15 +109,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes through. The exit codes and what is said with them stay.
   The schema of the database stays 13: 0.3.2 opens it as before. An old
   `heartbeat.withheld_since` goes from `status` once the new `trove-sync` has started.
-- `db_path`, `incremental_interval_s` (30 without it) and `token_env` are keys of `[sync]`,
-  and a `trove.toml` with `[sync] db_path` alone is a whole one. `[hosts.<name>]` is read as
-  before, `TROVE_HOST` with it, and may leave out what `[sync]` or a default says; a key
-  that stands in both is refused with both places. `trove` and `trove-sync` say in one line
-  of the log at each start what to write in place of `[hosts.<name>]`, and 1.0 will refuse
-  the table. **Do not change the file before you are sure that you will not go back to
-  0.3.2**, which does not start with the new form: README, *Upgrading*, shows both. A
-  `TROVE_HOST` left set where the file has no `[hosts.<name>]` is not read, and the log says
-  so.
+- **Deprecated:** `[hosts.<name>]` and `TROVE_HOST`. `db_path`, `incremental_interval_s`
+  (30 without it) and `token_env` are keys of `[sync]`, and a `trove.toml` with
+  `[sync] db_path` alone is a whole one. `[hosts.<name>]` is read as before, `TROVE_HOST`
+  with it, and may leave out what `[sync]` or a default says; a key that stands in both is
+  refused with both places. `trove` and `trove-sync` say in one line of the log at each start
+  what to write in place of `[hosts.<name>]`, and 1.0 will refuse the table. **Do not change
+  the file before you are sure that you will not go back to 0.3.2**, which does not start
+  with the new form: README, *Upgrading*, shows both. A `TROVE_HOST` left set where the file
+  has no `[hosts.<name>]` is not read, and the log says so.
 - `role` and `integration` of a `[hosts.<name>]` do nothing any more, and a config without
   them is right: only the completion dates asked for the first, and the second was a label
   nothing read. The log names them in one line at each start. 0.3.2 does not start without
