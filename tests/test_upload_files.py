@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from trove.upload_files import NAME_MAX_BYTES, TYPES, Upload, read_upload
+from trove.upload_files import BLOCKS, NAME_MAX_BYTES, Upload, read_upload
 from trove.write_base import Refused
 
 LIMIT = 1000
@@ -112,7 +112,7 @@ def test_a_file_of_the_folder_is_read(home: Path) -> None:
     found = _read("~/reports/a.txt")
     assert (found.name, found.data, found.size) == ("a.txt", b"hello", 5)
     assert found.sha256 == hashlib.sha256(b"hello").hexdigest()
-    assert (found.mime, found.block) == ("text/plain", "file")
+    assert found.block == "file"
     assert _read(home / "reports" / "sub" / "b.pdf").block == "pdf"
     assert "hello" not in repr(found)
 
@@ -326,7 +326,7 @@ def test_a_second_hard_link_is_refused(home: Path) -> None:
 
 
 @pytest.mark.parametrize("name", [
-    ".env.txt", ".ssh/a.txt", "sub/.git/a.txt",
+    ".env", ".env.txt", ".ssh/a.txt", "sub/.git/a.txt",
     # A name HFS+ takes for the one without the character no one sees.
     "\u200c.ssh/a.txt", "\ufeff.env.txt", "\u202e\u200d.env.txt",
 ])
@@ -339,10 +339,20 @@ def test_a_hidden_name_is_refused(home: Path, name: str) -> None:
         repr(name)[1:-1], "NAME") == said
 
 
-@pytest.mark.parametrize("name", ["id_rsa", "a.pem", "a.key", "a.exe", "a.", "a.txt ", "txt"])
-def test_a_name_with_no_type_notion_takes_is_refused(home: Path, name: str) -> None:
+@pytest.mark.parametrize("name", [
+    "id_rsa", "txt", "a.", "a.txt ", "a.pem", "prod.env", "a.exe",
+    # Notion takes this one, for a Keynote deck, and its page does not name it: a private
+    # key goes by the same name.
+    "a.key", "a.KEY",
+])
+def test_a_name_with_no_extension_of_notions_page_is_refused_unopened(
+    home: Path, at_open: Callable[..., None], name: str
+) -> None:
     (home / "reports" / name).write_bytes(SECRET)
+    opened: list[str] = []
+    at_open(name, lambda: opened.append(name))
     _refused("invalid_value", f"~/reports/{name}")
+    assert not opened
 
 
 def test_a_name_longer_than_notion_takes_is_refused(home: Path) -> None:
@@ -441,74 +451,31 @@ def test_a_file_replaced_while_it_is_read_is_the_one_that_was_opened(
     assert path.read_bytes() == SECRET
 
 
-# --- the types ---
+# --- the extensions ---
 
 # developers.notion.com/guides/data-apis/working-with-files-and-media, "Supported
-# file types", as read on 2026-12-24: each category's extensions and MIME types.
+# file types", as read on 2026-12-24: the extensions of each category.
 PAGE = {
-    "audio": (
-        "aac adts mid midi mp3 mpga m4a m4b mp4 oga ogg opus wav wma weba flac",
-        """audio/aac audio/midi audio/mpeg audio/mp4 audio/ogg audio/wav audio/x-ms-wma
-        audio/webm audio/x-flac""",
-    ),
-    "document": (
-        """pdf txt csv json js ts tsx py doc dot docx dotx xls xlt xla xlsx xltx ppt pot pps ppa
-        pptx potx rtf md markdown html htm epub xml css odt ods odp ics yaml yml tsv zip gz
+    "audio": "aac adts mid midi mp3 mpga m4a m4b mp4 oga ogg opus wav wma weba flac",
+    "document": """pdf txt csv json js ts tsx py doc dot docx dotx xls xlt xla xlsx xltx ppt pot pps
+        ppa pptx potx rtf md markdown html htm epub xml css odt ods odp ics yaml yml tsv zip gz
         gzip tar 7z bz2 rar""",
-        """application/pdf text/plain text/csv application/csv application/json
-        application/javascript text/javascript application/typescript text/x-python
-        application/msword
-        application/vnd.openxmlformats-officedocument.wordprocessingml.document
-        application/vnd.openxmlformats-officedocument.wordprocessingml.template
-        application/vnd.ms-excel
-        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
-        application/vnd.openxmlformats-officedocument.spreadsheetml.template
-        application/vnd.ms-powerpoint
-        application/vnd.openxmlformats-officedocument.presentationml.presentation
-        application/vnd.openxmlformats-officedocument.presentationml.template application/rtf
-        text/markdown text/html application/epub+zip text/xml application/xml text/css
-        application/vnd.oasis.opendocument.text application/vnd.oasis.opendocument.spreadsheet
-        application/vnd.oasis.opendocument.presentation text/calendar text/yaml
-        text/tab-separated-values application/zip application/gzip application/x-tar
-        application/x-7z-compressed application/x-bzip2 application/vnd.rar""",
-    ),
-    "image": (
-        "gif heic jpeg jpg png svg tif tiff webp ico bmp avif apng",
-        """image/gif image/heic image/jpeg image/png image/svg+xml image/tiff image/webp
-        image/vnd.microsoft.icon image/bmp image/avif image/apng""",
-    ),
-    "video": (
-        "amv asf wmv avi f4v flv gifv m4v mp4 mkv webm mov qt mpeg ogv 3gp 3g2",
-        """video/x-amv video/x-ms-asf video/x-msvideo video/x-f4v video/x-flv video/mp4
-        application/mp4 video/webm video/quicktime video/mpeg video/ogg video/3gpp video/3gpp2""",
-    ),
-    "cad": (
-        "dwg dxf dwf rvt rfa fbx 3dm step stp iges igs stl obj 3mf gltf glb dae usdz",
-        """image/vnd.dwg image/vnd.dxf model/vnd.dwf application/vnd.autodesk.revit
-        application/vnd.autodesk.fbx application/vnd.mcneel.3dm model/step model/iges
-        model/stl model/obj model/3mf model/gltf+json model/gltf-binary model/vnd.collada+xml
-        model/vnd.usdz+zip""",
-    ),
+    "image": "gif heic jpeg jpg png svg tif tiff webp ico bmp avif apng",
+    "video": "amv asf wmv avi f4v flv gifv m4v mp4 mkv webm mov qt mpeg ogv 3gp 3g2",
+    "cad": "dwg dxf dwf rvt rfa fbx 3dm step stp iges igs stl obj 3mf gltf glb dae usdz",
 }
-# The page names no type for these: the general one, by which Notion goes by the name.
-UNTYPED = {".wmv", ".gifv", ".mkv"}
 
 
-def test_the_types_are_those_of_notions_page() -> None:
-    assert set(TYPES) == {f".{ext}" for exts, _ in PAGE.values() for ext in exts.split()}
-    for category, (exts, mimes) in PAGE.items():
-        for ext in (f".{ext}" for ext in exts.split()):
-            if (category, ext) == ("audio", ".mp4"):
-                continue  # of two categories: a video
-            kind = TYPES[ext]
-            assert kind.block == {"document": "file", "cad": "file"}.get(category, category) or (
-                (ext, kind.block) == (".pdf", "pdf")), ext
-            if ext in UNTYPED:
-                assert kind.mime == "application/octet-stream"
-            else:
-                assert kind.mime in mimes.split(), ext
+def test_the_extensions_are_those_of_notions_page_each_with_its_block() -> None:
+    block = {"document": "file", "cad": "file"}
+    page = {f".{ext}": block.get(category, category)
+            for category, extensions in PAGE.items() for ext in extensions.split()}
+    # Of the audio and of the video both: the later, a video.
+    assert page[".mp4"] == "video"
+    assert page | {".pdf": "pdf"} == BLOCKS
 
 
 def test_the_extension_is_read_in_any_case(home: Path) -> None:
-    (home / "reports" / "c.JPG").write_bytes(b"x")
-    assert _read("~/reports/c.JPG").block == "image"
+    for name, block in (("c.JPG", "image"), ("d.PDF", "pdf"), ("e.Mp4", "video")):
+        (home / "reports" / name).write_bytes(b"x")
+        assert _read(f"~/reports/{name}").block == block

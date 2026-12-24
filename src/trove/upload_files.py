@@ -26,7 +26,6 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple
 
 from trove.profiles import Directory
 from trove.write_base import Refused
@@ -43,126 +42,35 @@ _DATA_VOLUME = "/System/Volumes/Data"
 _NOT_IN_A_NAME = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
 
-class Kind(NamedTuple):
-    """The MIME type a file is sent as, and the block that shows it."""
-
-    mime: str
-    block: str
-
-
-# The one table of what Notion takes, by the block that shows it: extensions by MIME
-# type. Both are the page's ("Supported file types" of
-# developers.notion.com/guides/data-apis/working-with-files-and-media); it does not
-# say which goes with which. An extension it names no fitting type for is sent as
-# application/octet-stream: Notion then goes by the name. The page lists .mp4 as audio
-# too: here it is a video.
-_BY_BLOCK: Mapping[str, Mapping[str, str]] = {
-    "audio": {
-        "audio/aac": "aac adts",
-        "audio/midi": "mid midi",
-        "audio/mpeg": "mp3 mpga",
-        "audio/mp4": "m4a m4b",
-        "audio/ogg": "oga ogg opus",
-        "audio/wav": "wav",
-        "audio/x-ms-wma": "wma",
-        "audio/webm": "weba",
-        "audio/x-flac": "flac",
-    },
-    "image": {
-        "image/gif": "gif",
-        "image/heic": "heic",
-        "image/jpeg": "jpeg jpg",
-        "image/png": "png",
-        "image/svg+xml": "svg",
-        "image/tiff": "tif tiff",
-        "image/webp": "webp",
-        "image/vnd.microsoft.icon": "ico",
-        "image/bmp": "bmp",
-        "image/avif": "avif",
-        "image/apng": "apng",
-    },
-    "video": {
-        "video/x-amv": "amv",
-        "video/x-ms-asf": "asf",
-        "video/x-msvideo": "avi",
-        "video/x-f4v": "f4v",
-        "video/x-flv": "flv",
-        "video/mp4": "mp4 m4v",
-        "video/webm": "webm",
-        "video/quicktime": "mov qt",
-        "video/mpeg": "mpeg",
-        "video/ogg": "ogv",
-        "video/3gpp": "3gp",
-        "video/3gpp2": "3g2",
-        "application/octet-stream": "wmv gifv mkv",
-    },
-    "pdf": {"application/pdf": "pdf"},
-    "file": {
-        "text/plain": "txt",
-        "text/csv": "csv",
-        "application/json": "json",
-        "text/javascript": "js",
-        "application/typescript": "ts tsx",
-        "text/x-python": "py",
-        "application/msword": "doc dot",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.template": "dotx",
-        "application/vnd.ms-excel": "xls xlt xla",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.template": "xltx",
-        "application/vnd.ms-powerpoint": "ppt pot pps ppa",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
-        "application/vnd.openxmlformats-officedocument.presentationml.template": "potx",
-        "application/rtf": "rtf",
-        "text/markdown": "md markdown",
-        "text/html": "html htm",
-        "application/epub+zip": "epub",
-        "application/xml": "xml",
-        "text/css": "css",
-        "application/vnd.oasis.opendocument.text": "odt",
-        "application/vnd.oasis.opendocument.spreadsheet": "ods",
-        "application/vnd.oasis.opendocument.presentation": "odp",
-        "text/calendar": "ics",
-        "text/yaml": "yaml yml",
-        "text/tab-separated-values": "tsv",
-        "application/zip": "zip",
-        "application/gzip": "gz gzip",
-        "application/x-tar": "tar",
-        "application/x-7z-compressed": "7z",
-        "application/x-bzip2": "bz2",
-        "application/vnd.rar": "rar",
-        "image/vnd.dwg": "dwg",
-        "image/vnd.dxf": "dxf",
-        "model/vnd.dwf": "dwf",
-        "application/vnd.autodesk.revit": "rvt rfa",
-        "application/vnd.autodesk.fbx": "fbx",
-        "application/vnd.mcneel.3dm": "3dm",
-        "model/step": "step stp",
-        "model/iges": "iges igs",
-        "model/stl": "stl",
-        "model/obj": "obj",
-        "model/3mf": "3mf",
-        "model/gltf+json": "gltf",
-        "model/gltf-binary": "glb",
-        "model/vnd.collada+xml": "dae",
-        "model/vnd.usdz+zip": "usdz",
-    },
+# The one table of what may be sent: the extensions by the block that shows the file.
+# They are those of "Supported file types" on Notion's page
+# (developers.notion.com/guides/data-apis/working-with-files-and-media) and no other,
+# whatever else Notion takes: it takes a private key named `.key` for a Keynote deck.
+# The page lists mp4 as audio too: here it is a video.
+_EXTENSIONS: Mapping[str, str] = {
+    "audio": "aac adts mid midi mp3 mpga m4a m4b oga ogg opus wav wma weba flac",
+    "image": "gif heic jpeg jpg png svg tif tiff webp ico bmp avif apng",
+    "video": "amv asf wmv avi f4v flv gifv m4v mp4 mkv webm mov qt mpeg ogv 3gp 3g2",
+    "pdf": "pdf",
+    "file": """
+        txt csv json js ts tsx py doc dot docx dotx xls xlt xla xlsx xltx ppt pot pps ppa pptx potx
+        rtf md markdown html htm epub xml css odt ods odp ics yaml yml tsv
+        zip gz gzip tar 7z bz2 rar
+        dwg dxf dwf rvt rfa fbx 3dm step stp iges igs stl obj 3mf gltf glb dae usdz
+    """,
 }
-TYPES: Mapping[str, Kind] = MappingProxyType({
-    f".{extension}": Kind(mime, block)
-    for block, by_mime in _BY_BLOCK.items()
-    for mime, extensions in by_mime.items()
-    for extension in extensions.split()
+BLOCKS: Mapping[str, str] = MappingProxyType({
+    f".{extension}": block
+    for block, extensions in _EXTENSIONS.items() for extension in extensions.split()
 })
 
 
 @dataclass(frozen=True)
 class Upload:
-    """A file as it was read: `name` without its folder, the MIME type it is sent as, the
-    kind of block that shows it, the bytes and their sha256."""
+    """A file as it was read: `name` without its folder, the kind of block that
+    shows it, the bytes and their sha256."""
 
     name: str
-    mime: str
     block: str
     sha256: str
     data: bytes = field(repr=False)
@@ -191,7 +99,7 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
         raise Refused("forbidden", f"{path!r} is in none of the folders the profile's "
                                    "upload_from names")
     parts = asked.path.parts
-    kind = _kind(path, parts[depth:])
+    block = _block(path, parts[depth:])
     try:
         fd = _opened(path, folder, Path(*parts[:depth]), parts[depth:])
         try:
@@ -203,7 +111,7 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
             raise Refused("forbidden", f"{path!r}: a name on the way to it is a symbolic link "
                                        "or no folder") from None
         raise Refused("invalid_value", f"{path!r} cannot be read: {exc.strerror}") from None
-    return Upload(parts[-1], *kind, hashlib.sha256(data).hexdigest(), data)
+    return Upload(parts[-1], block, hashlib.sha256(data).hexdigest(), data)
 
 
 def _absolute(spelled: str) -> bool:
@@ -252,9 +160,9 @@ def _hidden(name: str) -> bool:
     return next((c for c in name if unicodedata.category(c) != "Cf"), "") == "."
 
 
-def _kind(path: str, names: Sequence[str]) -> Kind:
-    """What the file is sent as, by its name, the last of `names` below the folder;
-    Refused where one of them is hidden or the file's is none Notion takes."""
+def _block(path: str, names: Sequence[str]) -> str:
+    """The kind of block that shows the file, by its name, the last of `names` below
+    the folder; Refused where one of them is hidden or the file's is none that may be sent."""
     if not names:
         raise Refused("invalid_value", f"{path!r} is a folder")
     if any(map(_hidden, names)):
@@ -267,11 +175,11 @@ def _kind(path: str, names: Sequence[str]) -> Kind:
     if (length := len(name.encode())) > NAME_MAX_BYTES:
         raise Refused("invalid_value", f"{path!r}: the file's name is {length} bytes; Notion "
                                        f"takes at most {NAME_MAX_BYTES} bytes")
-    kind = TYPES.get(os.path.splitext(name)[1].lower())
-    if kind is None:
-        raise Refused("invalid_value", f"{path!r}: the file's name ends in no extension Notion "
-                                       "takes")
-    return kind
+    block = BLOCKS.get(os.path.splitext(name)[1].lower())
+    if block is None:
+        raise Refused("invalid_value", f"{path!r}: the file's name ends in none of the "
+                                       "extensions Notion's documentation lists")
+    return block
 
 
 def _opened(path: str, folder: Directory, at: Path, names: Sequence[str]) -> int:
