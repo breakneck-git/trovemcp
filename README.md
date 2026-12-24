@@ -907,11 +907,14 @@ the `sqlite3` command line tool.
      the relation: `{"Place.Owner": "Ada Corran"}`;
    - of a person Trove keeps and answers `object`, `id`, `name` and `type` alone: the avatar
      and the email address are gone from `verified_by` of a verification and from `before`
-     and `after` of `writes`. The first start of `trove-sync` takes them out of the rows
-     already written, which may take a minute on a large database. If you read the address
-     there, take it from a property of the type email, which is kept as it is, or ask the
-     Notion API for the user by the id, with an integration that has the right to read email
-     addresses ([What is kept of a person](#how-writes-behave));
+     and `after` of `writes`. They are also gone from the `notion_request` that
+     `revert(dry_run=true)` shows where it puts back a text, or the title or the
+     description of a database, with a mention of a person. The first start of
+     `trove-sync` takes them out of the rows already written, which may take a minute on a
+     large database. If you read the address there, take it from a property of the type
+     email, which is kept as it is, or ask the Notion API for the user by the id, with an
+     integration that has the right to read email addresses
+     ([What is kept of a person](#how-writes-behave));
    - the tools `project_dossier` and `briefing` are gone: delete `[dossier]`,
      `[briefing]` and every `[[briefing.sections]]` from `trove.toml` before you start
      the new version, for with any of them neither `trove-sync` nor `trove` starts, and
@@ -1633,16 +1636,16 @@ back. A profile that may write a two-way relation may change its other side
 that way.
 
 The schema is the exception: a two-way relation that `update_schema`,
-`update_schema_destructive`, its `revert` or `create_database` asks for adds the
-property of its other side to the target's schema, so the profile needs the
-level `admin` on the target collection as well, and a target that is not a
-collection Trove syncs is refused (`forbidden`). A change that takes the other
-side of a two-way relation away — pointing it elsewhere, making it one-way,
-deleting it or changing its type — needs `admin` on the collection it leaves,
-on the same terms. A relation is taken for two-way unless its config says
-`single_property`; one into its own collection needs the level on that
-collection only, and a one-way relation, which changes no other schema, needs
-no level on its target.
+`update_schema_destructive`, `create_database` or the `revert` of an
+`update_schema` asks for adds the property of its other side to the target's
+schema, so the profile needs the level `admin` on the target collection as well,
+and a target that is not a collection Trove syncs is refused (`forbidden`). A
+change that takes the other side of a two-way relation away — pointing it
+elsewhere, making it one-way, deleting it or changing its type — needs `admin`
+on the collection it leaves, on the same terms. A relation is taken for two-way
+unless its config says `single_property`; one into its own collection needs the
+level on that collection only, and a one-way relation, which changes no other
+schema, needs no level on its target.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it. The check is the daemon's, so a dry run needs
