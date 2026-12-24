@@ -44,11 +44,12 @@ from trove.notion import Stopped
 from trove.profiles import TRASH_LEVEL
 from trove.server import Tools, build_server
 from trove.settings import load_settings
-from trove.sync import body_read
+from trove.sync import body_read, writes
 from trove.write_access import Access
 from trove.write_base import (
     Refused,
 )
+from trove.write_protocol import json_line
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
 READ_TOOLS = {"describe", "query", "aggregate", "status",
@@ -459,7 +460,7 @@ class Stub:
 
 
 def _stubbed(daemon: Daemon, reply: bytes, tool: str = "update_page",
-             **arguments: Any) -> tuple[str, Stub]:
+             profile: str = "editor", **arguments: Any) -> tuple[str, Stub]:
     stub = Stub(daemon.root / "stub.sock", reply)
     asked = arguments or {"page_id": P1, "expected_version": "v",
                           "properties": {"Done": True}}
@@ -468,7 +469,7 @@ def _stubbed(daemon: Daemon, reply: bytes, tool: str = "update_page",
             return await s.call(tool, **asked)
 
         result = _session(
-            _config(daemon, socket_path=daemon.root / "stub.sock"), body, TROVE_PROFILE="editor"
+            _config(daemon, socket_path=daemon.root / "stub.sock"), body, TROVE_PROFILE=profile
         )
     finally:
         stub.close()
@@ -561,6 +562,80 @@ def test_a_read_the_daemon_gave_no_answer_to_is_sync_down(daemon: Daemon) -> Non
     assert len(stub.requests) == 1
     assert text.startswith("sync_down: "), text
     assert "nothing was read" in text
+
+
+# Two tools of one level, `admin`: the first only reads.
+VIEW_CALLS = [("list_views", {"collection": "example_db"}),
+              ("create_view", {"collection": "example_db", "name": "Open", "type": "table"})]
+
+
+@pytest.mark.parametrize("reply", [b"", b"not json\n", b'{"ok": tr', b'{"ok": false}\n'],
+                         ids=["closed", "not json", "cut short", "no code"])
+@pytest.mark.parametrize(("tool", "arguments"), VIEW_CALLS)
+def test_of_the_tools_of_views_the_one_that_reads_is_lost_as_a_read(
+    daemon: Daemon, tool: str, arguments: dict[str, Any], reply: bytes
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+
+    text, stub = _stubbed(daemon, reply, tool, profile="owner", **arguments)
+
+    (sent,) = stub.requests
+    assert json.loads(sent)["op"] == tool, sent
+    if tool == "list_views":
+        assert text.startswith("sync_down: ") and "nothing was read" in text, text
+        assert "landed" not in text and "`writes`" not in text and "retry" not in text, text
+    else:
+        assert text.startswith("outcome_unknown: ") and "it may have landed" in text, text
+        assert "nothing was" not in text, text
+
+
+@pytest.mark.parametrize(("tool", "arguments"), VIEW_CALLS)
+def test_a_daemon_too_old_for_a_tool_of_views_read_or_wrote_nothing(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, Any]
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+    monkeypatch.setattr(writes, "OPS", tuple(op for op in writes.OPS if op != tool))
+    older = daemon.service.handle({"op": tool}, None)
+
+    text, _stub = _stubbed(daemon, json_line(older), tool, profile="owner", **arguments)
+
+    assert f"older version than this server and has no {tool}" in text, text
+    assert text.endswith("nothing was read" if tool == "list_views" else "nothing was written")
+
+
+@pytest.mark.parametrize(("tool", "arguments"), VIEW_CALLS)
+def test_a_tool_of_views_with_the_daemon_down_says_what_did_not_happen(
+    daemon: Daemon, tool: str, arguments: dict[str, Any]
+) -> None:
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+    config = _config(daemon)
+    daemon.server.close()
+
+    async def body(s: Session) -> str:
+        return _refusal(await s.call(tool, **arguments))
+
+    text = _session(config, body, TROVE_PROFILE="owner")
+
+    assert text.startswith("sync_down: "), text
+    assert text.endswith("nothing was read" if tool == "list_views" else "nothing was sent")
+
+
+@pytest.mark.parametrize(("tool", "arguments"), VIEW_CALLS)
+def test_a_tool_of_views_without_a_profile_is_forbidden_before_the_socket(
+    daemon: Daemon, tool: str, arguments: dict[str, Any]
+) -> None:
+    """A read all the same: list_views needs the level `admin`, as the others do."""
+    stub = Stub(daemon.root / "stub.sock", b'{"ok": true, "views": []}\n')
+    try:
+        access = Access(socket_path=daemon.root / "stub.sock")
+        tools = Tools(Catalog(daemon.settings, now=lambda: datetime.now(UTC)), access)
+        with pytest.raises(Refused) as refused:
+            tools.admin(tool, **arguments)
+    finally:
+        stub.close()
+
+    assert refused.value.code == "forbidden"
+    assert stub.requests == []
 
 
 # -- a page id that is no id ---------------------------------------------------

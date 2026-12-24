@@ -125,5 +125,7 @@ READ_KEYS: Mapping[str, frozenset[str]] = {
     "comments": SERVER_KEYS | {"page_id", "anchor", "after"},
     "list_templates": SERVER_KEYS | {"collection", "after"},
 }
-# The operations that only read: what the server's call waits on is lost as a read.
-READ_OPS = frozenset(READ_KEYS)
+# The operations that only read: one whose answer is lost is lost as a read, and the
+# journal of writes keeps no row of it, refused or not. Those above, and `list_views`,
+# which needs a profile all the same.
+READ_OPS = frozenset({*READ_KEYS, "list_views"})

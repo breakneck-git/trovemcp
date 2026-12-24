@@ -62,6 +62,7 @@ from trove.write_protocol import (
     GO,
     MAX_ANSWER,
     MAX_REQUEST,
+    READ_KEYS,
     READ_OPS,
     SECOND_PAGE,
     UPLOAD_MAX,
@@ -399,9 +400,9 @@ class Access:
 
     def _chosen(self, op: str) -> Choice:
         """The profile of the call being made (`choice`); Refused where there is none and
-        `op` writes, or no socket to send it to."""
+        `op` needs one, or no socket to send it to."""
         choice = self.choice()
-        if self._socket is None or (choice.profile is None and op not in READ_OPS):
+        if self._socket is None or (choice.profile is None and op not in READ_KEYS):
             raise Refused("forbidden", _why_no_profile(choice, _CALL_ROOTS.get()))
         return choice
 

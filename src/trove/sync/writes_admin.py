@@ -130,8 +130,6 @@ KEYS: Mapping[str, frozenset[str]] = {
     "update_view": frozenset(COMMON_KEYS | {"view_id", "clear"} | set(_VIEW_FIELDS)),
     "delete_view": frozenset(COMMON_KEYS | {"view_id"}),
 }
-# The one that only reads: the journal of writes keeps no row of it, refused or not.
-READ_ONLY = "list_views"
 # What undoes each admin operation; one missing has no revert.
 REVERSE: Mapping[str, str] = {
     "update_schema": "update_schema",
@@ -717,7 +715,7 @@ class AdminWrites:
 
     def _list_views(self, journal: Journal, profile: Profile, request: dict) -> dict:
         """Every view of the collection, linked ones elsewhere too: a read, which the
-        journal does not keep, refused or failed either (`READ_ONLY`)."""
+        journal does not keep, refused or failed either (`READ_OPS`)."""
         source = self._collection(journal, profile, "list_views", request.get("collection"))
         ids = _read(self._client.list_views, source.data_source_id)
         views = [_view_shown(_read(self._client.get_view, view_id)) for view_id in ids]

@@ -1,7 +1,7 @@
 """The daemon's writes to Notion.
 
 One call through the write socket is one `writes` row, a refusal and a dry run
-included; `list_views`, which only reads, has none (`writes_admin.READ_ONLY`). `update_page` goes:
+included; `list_views`, which only reads, has none (`write_protocol.READ_OPS`). `update_page` goes:
 
     profile → rights → journal `pending` → GET → `page_version` against
     `expected_version` → the request body → PATCH → GET → upsert → `done`
@@ -178,7 +178,7 @@ from trove.write_base import (
     cut,
     refusal,
 )
-from trove.write_protocol import COMMON_KEYS, READ_KEYS
+from trove.write_protocol import COMMON_KEYS, READ_KEYS, READ_OPS
 from trove.write_values import (
     emoji_icon,
     only,
@@ -644,7 +644,7 @@ class WriteService:
                     dry_run=bool(request.get("dry_run")),
                 )
         except (Refused, _Failed) as exc:
-            if op == writes_admin.READ_ONLY:
+            if op in READ_OPS:
                 return refusal(exc.code, exc.message)
             if isinstance(exc, Refused):
                 return refusal(exc.code, exc.message, journal.end("refused", reason=exc.code))
@@ -674,7 +674,7 @@ class WriteService:
         except Exception as exc:
             # A bug of ours before any request of the write went, in this call or in the
             # one whose row it took up: nothing was written.
-            if (op != writes_admin.READ_ONLY and not isinstance(exc, Stopped)
+            if (op not in READ_OPS and not isinstance(exc, Stopped)
                     and not journal.keeps_lost_at and not went()):
                 return _broke(journal, request, exc)
             _unended(journal, exc, sent=went())
