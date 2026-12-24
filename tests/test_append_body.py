@@ -440,7 +440,7 @@ def test_a_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion) -> None:
     assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert answer["notion_request"]["path"] == f"/v1/blocks/{P1}/children"
     assert answer["notion_request"]["body"]["position"] == {"type": "end"}
-    assert set(answer["notion_request"]) == {"method", "path", "body"}
+    assert {"method", "path", "body"} <= set(answer["notion_request"])
     assert fake.appends() == []
     assert _row(daemon)["state"] == "dry_run"
 

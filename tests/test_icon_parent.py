@@ -21,7 +21,7 @@ from test_icon_parent_sync import (  # noqa: F401 - plain_fixture is the fixture
     stored,
 )
 
-from trove import answers, db
+from trove import db
 from trove.catalog import Catalog
 from trove.errors import BadCondition, BadSort
 from trove.flatten import page_parent
@@ -35,7 +35,7 @@ def ask(sync: SyncDb, collection: str = "loans", **kwargs: Any) -> dict[str, Any
     sync.succeed_all()
     cat = Catalog(settings_for(sync.path), now=lambda: NOW_DT)
     try:
-        return answers.query(cat, collection, **kwargs)
+        return Tools(cat).query(collection, **kwargs)
     finally:
         cat.close()
 

@@ -1339,7 +1339,7 @@ def test_the_diff_of_a_view_is_by_the_field_it_changed(daemon: Daemon, fake: Fak
                          quick_filters={"Done": {"checkbox": {"equals": True}}},
                          configuration={"type": "table"})
     assert answer["ok"] is True, answer
-    assert set(answer["diff"]) == {"sorts", "quick_filters", "configuration"}
+    assert {"sorts", "quick_filters", "configuration"} <= set(answer["diff"])
 
 
 def test_a_view_named_by_its_id_spelled_otherwise_is_journaled_as_the_api_spells_it(

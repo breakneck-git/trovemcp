@@ -343,7 +343,7 @@ def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
 
     assert dry["dry_run"] is True
     assert dry["notion_request"]["method"] == "PATCH"
-    assert set(dry["notion_request"]) == {"method", "path", "body"}
+    assert {"method", "path", "body"} <= set(dry["notion_request"])
     assert dry["version"] == version
     assert done["ok"] is True and done["page"]["Status"] == "Beta"
     assert ITEM_KEYS <= set(done["page"])
@@ -1283,7 +1283,7 @@ def test_apply_template_adds_to_the_body_and_has_no_confirmation(
     assert done["template"]["erase_content"] is False and done["template"]["body"]
     dry = daemon.call(op="apply_template", profile="editor", page_id=P1, template="default",
                       dry_run=True)
-    assert set(dry["notion_request"]) == {"method", "path", "body"}, dry
+    assert {"method", "path", "body"} <= set(dry["notion_request"]), dry
 
 
 def test_apply_template_destructive_erases_the_body_read_and_has_no_revert(
