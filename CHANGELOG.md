@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   condition is refused with the right the integration lacks. A rollup of people is still
   compared by id alone.
 - The package says it supports Python 3.14, and CI tests it.
+- `create_page`, `update_page` and `update_page_destructive` take a person by name in a
+  people property, as `["Ada Corran"]`, beside ids. The name is looked for among the users of
+  the workspace and the people and groups in the pages Trove holds. One that no one bears, or
+  more than one, is refused `invalid_value` before anything is sent, with up to ten who may be
+  meant and their ids. It takes the right *Read user information without email addresses*; a
+  write by ids alone needs none and asks Notion nothing more than before. (#157)
 
 ### Changed
 

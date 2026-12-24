@@ -199,8 +199,9 @@ stale. Generate it again to have it fresh.
    manage integrations → New integration*, internal. To only read, it needs
    *Read content*, and *Read user information without email addresses*:
    without it Notion gives a mention of a person as `@Anonymous`, and the
-   bodies Trove keeps say so, and the people of an answer have no names. With the right to the addresses too it works the
-   same: of a person Trove keeps the id, the name and whether it is a person or a
+   bodies Trove keeps say so, the people of an answer have no names, and a person is
+   written by id alone, not by name. With the right to the addresses too it works
+   the same: of a person Trove keeps the id, the name and whether it is a person or a
    bot, never the email address or the avatar (see *What is kept of a person*).
    Copy its secret. Give each installation an
    integration of its own: to Notion two programs on one token are one and the
@@ -1403,12 +1404,23 @@ which brings them back, needs the same; so does the `revert` of an
 `append_body` whose blocks hold one by then. A `delete_blocks` journaled by a
 version that did not keep what its blocks held is reverted at `admin` alone.
 
+A people property takes ids, names, or both: `{"Owner": ["Ada Corran"]}` in `create_page`,
+`update_page` and `update_page_destructive`. A name is looked for, whatever its case and the
+spaces around it, among the users of the workspace and the people and groups in the pages
+Trove holds, for Notion lists neither guests nor groups among the users. The one who bears it
+goes to Notion as an id, which `dry_run` shows. Where no one does, or more than one, the write
+is refused `invalid_value` before anything is sent, and the refusal lists up to ten who may be
+meant, each with the type and the id. It asks for the id too where the integration has no
+right to read the users, or where the workspace has more than 2,000 of them. A write by ids
+alone does not read the users.
+
 `create_page` (with a collection parent) and `add_comment` take an
 `idempotency_key`: a repeat of the same request with it returns what the first
 made (`created: false`) instead of a second one, even after a lost answer — the
 pages or comments the integration made since that no other write made are
-looked through, by their author. A comment resolved in the meantime is not
-listed by Notion, so it is not found.
+looked through, by their author. A person the first call found by name stays the same in a
+repeat of the request, though the name is another's by then. A comment resolved in the
+meantime is not listed by Notion, so it is not found.
 
 The one page or comment found is then held to what was asked: a page's fields, its
 icon, and the type and plain text of each block of its body; a comment's plain

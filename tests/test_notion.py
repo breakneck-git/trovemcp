@@ -515,6 +515,21 @@ def test_error_text_has_no_token(fake: FakeNotion, time_: FakeTime) -> None:
     assert TOKEN not in repr(client)
 
 
+def test_list_users_goes_through_the_list_by_its_cursor(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    people = [{"object": "user", "id": page_id(n), "type": "person", "name": f"Person {n}"}
+              for n in range(130)]
+    fake.put_users(*people)
+    client = timed_client(fake, time_)
+
+    first = client.list_users()
+    second = client.list_users(first["next_cursor"])
+
+    assert [u["id"] for u in first["results"] + second["results"]] == [p["id"] for p in people]
+    assert len(first["results"]) == 100 and second["has_more"] is False
+
+
 def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     """Writes go through the daemon alone: PATCH and POST of a
     page, POST of its move, PATCH of a data source and a database, POST of a database and
@@ -541,6 +556,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "list_comments",
         "create_comment",
         "get_self",
+        "list_users",
         "writes_sent",
         "get_property_item",
         "get_data_source",

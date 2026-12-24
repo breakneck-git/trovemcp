@@ -28,7 +28,14 @@ from trove.notion import (
 )
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source
-from trove.sync import body_read, body_write, page_values, relations, write_place
+from trove.sync import (
+    body_read,
+    body_write,
+    page_values,
+    people_ids,
+    relations,
+    write_place,
+)
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, props_as_read
 from trove.sync.write_journal import (
@@ -95,6 +102,8 @@ class _Create(_Form):
 
     api: dict
     planned: list[Planned]
+    # The id found for each person asked by name (`people_ids.found`).
+    people: Mapping[str, str]
 
 
 class _Found(NamedTuple):
@@ -165,13 +174,15 @@ class PageCreates:
     def _open_create(self, journal: Journal, create: _Create, key: str | None) -> None:
         """The pending row of a create that makes a page; with a key it keeps what was
         asked, for a retry with the key and another request looks for the page as
-        asked. Its template is looked for in the collection first: a retry that
+        asked, and beside it the ids of the people it names: by the retry a name may be
+        another's. Its template is looked for in the collection first: a retry that
         answers a page made before looks at none."""
         self._places.of_collection(create.source, create.template)
         fields: dict[str, Any] = {"idempotency_key": key}
         if key is not None:
-            fields["after_json"] = canonical_json({"asked": create.asked,
-                                                   "body_plain": _body_plain(create)})
+            fields["after_json"] = canonical_json({
+                "asked": create.asked, "body_plain": _body_plain(create),
+                **({"people": create.people} if create.people else {})})
         journal.open("pending", **fields)
 
     def _form(
@@ -229,11 +240,16 @@ class PageCreates:
             since=since,
         )
 
-    def _valued(self, profile: Profile, form: _Form) -> _Create:
+    def _valued(self, profile: Profile, form: _Form,
+                people: Mapping[str, str] | None = None) -> _Create:
         """The page asked with the values of its properties, checked against the
-        collection's schema, and the request that makes it."""
+        collection's schema, and the request that makes it. `people`: the ids an earlier
+        call of the same request found for the people it names; any other name is looked
+        for now."""
+        asked = form.asked["properties"]
+        people = people_ids.found(self._conn, self._client, asked, form.schema, people)
         planned = page_values.plan_values(
-            form.asked["properties"], form.schema, {}, form.asked,
+            people_ids.put_in(asked, form.schema, people), form.schema, {}, form.asked,
             option_fields=profile.option_fields(form.source.name))
         api: dict[str, Any] = {
             "parent": form.parent,
@@ -254,7 +270,7 @@ class PageCreates:
                 f"the request is {size} bytes; Notion takes at most 500 KB "
                 f"({REQUEST_BYTES_MAX} bytes) in one",
             )
-        return _Create(**vars(form), api=api, planned=planned)
+        return _Create(**vars(form), api=api, planned=planned, people=people)
 
     def _allow_parent(self, profile: Profile, create: _Create) -> None:
         """Refused `forbidden` unless the profile still holds the place the page is
@@ -277,7 +293,8 @@ class PageCreates:
 
         A row that answers by itself (`by_itself`) does so whatever became of the
         schema since. For any other the values are read before the row is taken: a
-        refusal after it would close the row of a page that may have been made."""
+        refusal after it would close the row of a page that may have been made. The same
+        request names the people its row found, whoever bears the names now."""
         request_hash = form.request_hash()
 
         def done() -> dict:
@@ -286,7 +303,8 @@ class PageCreates:
         answered = by_itself(earlier, request_hash, made="page", done=done)
         if answered is not None:
             return answered
-        create = self._valued(profile, form)
+        same = earlier["request_hash"] == request_hash
+        create = self._valued(profile, form, after_of(earlier).get("people") if same else None)
 
         def known() -> dict:
             return self._take_made(journal, create, self._known(earlier), created=False)
@@ -311,13 +329,15 @@ class PageCreates:
         text. The write was left without an outcome (`by_itself` answers for any other):
         it is looked for as it asked, once Notion lists a page that fresh: found, it
         answers that page; none, it did not land, and the key goes to the new request."""
-        asked = after_of(earlier).get("asked")
+        kept = after_of(earlier)
+        asked = kept.get("asked")
         if not isinstance(asked, dict):
             raise key_mismatch(earlier, "page")
         other_listed(journal, earlier, "page")
         try:
             before = self._valued(profile, self._form(None, profile, asked,
-                                                      parse=body_blocks.parsed))
+                                                      parse=body_blocks.parsed),
+                                  kept.get("people"))
         except Refused as exc:
             raise Refused(
                 exc.code,
@@ -331,7 +351,6 @@ class PageCreates:
         else:
             # The earlier request's body, where its row keeps it, not that of this one;
             # a row kept before rows kept it holds the page to no body, nor tells it.
-            kept = after_of(earlier)
             found = self._look(journal, before, lost, kept.get("body_plain"),
                                body_kept="body_plain" in kept)
         if found is not None:

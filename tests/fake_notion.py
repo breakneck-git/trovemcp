@@ -220,6 +220,7 @@ class FakeNotion:
         self.edited_as: str | None = None
         self._created = 0
         self.users_me = 0  # GET /v1/users/me answered
+        self._users: list[dict] = []
         # The body each created page was given: its `children` as sent.
         self.children: dict[str, list[dict]] = {}
         self._lock = threading.Lock()
@@ -710,6 +711,9 @@ class FakeNotion:
             self.users_me += 1
             return 200, {"object": "user", "id": BOT_ID, "type": "bot", "name": "Example bot",
                          "avatar_url": None, "bot": {}}
+        if method == "GET" and parts == ["users"]:
+            return 200, self._without_cursor(
+                {**_listed(self._users, parse_qs(query)), "type": "user", "user": {}})
         if method == "POST" and parts == ["search"]:
             return 200, self._search(body or {})
         if method == "POST" and parts == ["pages"]:
@@ -1317,6 +1321,11 @@ class FakeNotion:
         on = [c for c in self._comments
               if block_id in (c["parent"].get("page_id"), c["parent"].get("block_id"))]
         return self._without_cursor({**_listed(on, query), "type": "comment", "comment": {}})
+
+    def put_users(self, *users: dict) -> None:
+        """The people and bots `GET /v1/users` lists, as given, with the email a token may
+        be let to read: never guests nor groups, as Notion leaves them out."""
+        self._users = list(users)
 
     def comments(self) -> list[dict]:
         """Every comment made, oldest first."""

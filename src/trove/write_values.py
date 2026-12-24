@@ -435,7 +435,7 @@ def _place(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
 def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     _expect(
         isinstance(value, list) and all(isinstance(v, str) and v for v in value),
-        prop, "a list of ids",
+        prop, "a list of ids" if prop["type"] == "relation" else "a list of user ids or names",
     )
     what = "page" if prop["type"] == "relation" else "user"
     ids = [page_id_of(v, f"{prop['name']} ({prop['type']}) takes {what} ids; "

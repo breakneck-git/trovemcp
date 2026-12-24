@@ -432,12 +432,16 @@ def test_another_request_whose_earlier_request_is_refused_now_names_that_write(
                    idempotency_key="k-gone")
     gone_from_schema(daemon, "Amount")
     age(daemon, first["write_id"], 61)
+    (before,) = daemon.writes()
 
     again = create(daemon, properties={"Name": "Draft two"}, idempotency_key="k-gone")
 
     assert again["ok"] is False, again
     assert f"write {first['write_id']}, which holds this idempotency_key" in again["error"]
     assert len(fake.posts()) == 1
+    left, refused = daemon.writes()
+    assert left == before and (left["state"], left["idempotency_key"]) == ("unknown", "k-gone")
+    assert (refused["state"], refused["idempotency_key"]) == ("refused", None)
 
 
 def test_a_post_notion_refused_leaves_the_key_to_another_request(
@@ -2073,19 +2077,19 @@ def test_the_icon_of_a_page_made_from_a_template_is_not_held_to_the_one_asked(
 # -- a page or a user by anything but an id ----------------------------------------
 
 
-@pytest.mark.parametrize("name", ["Owner", "Who"])
 @pytest.mark.parametrize("op", ["create_page", "update_page"])
 def test_a_title_in_place_of_an_id_is_refused_before_it_is_sent(
-    daemon: Daemon, fake: FakeNotion, op: str, name: str
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
+    """A person goes by name too (`test_people_by_name`), a page by its id alone."""
     target = {"parent": MAIN_PARENT} if op == "create_page" else {
         "page_id": P1, "expected_version": daemon.version(P1)}
 
-    answer = daemon.call(op=op, profile="editor", properties={name: [T11, "Some title"]},
+    answer = daemon.call(op=op, profile="editor", properties={"Owner": [T11, "Some title"]},
                          **target)
 
     assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
-    assert name in answer["error"] and "'Some title'" in answer["error"], answer
+    assert "Owner" in answer["error"] and "'Some title'" in answer["error"], answer
     # update_page has read the page by then, as before any refusal of a value.
     assert daemon.sent() == []
     assert op == "update_page" or daemon.requests() == []

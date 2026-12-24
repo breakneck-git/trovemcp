@@ -6,6 +6,10 @@ included; `list_views`, which only reads, has none (`writes_admin.READ_ONLY`). `
     profile → rights → journal `pending` → GET → `page_version` against
     `expected_version` → the request body → PATCH → GET → upsert → `done`
 
+A person may be named in place of an id, in `create_page` too: the names are looked for
+before the row is opened (`people_ids`), and the page is read again after, so that an edit
+made meanwhile is told by its version.
+
 `trash_page` and `restore_page` (level `delete`) PATCH `in_trash` and take
 the page into the database from the PATCH's own answer: the trash is out of
 every listing of the sync. `revert` carries out the reverse of a done
@@ -98,6 +102,7 @@ the next slot before the sync.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
@@ -135,6 +140,7 @@ from trove.sync import (
     body_write,
     comments,
     page_values,
+    people_ids,
     write_place,
     writes_admin,
 )
@@ -686,6 +692,13 @@ class WriteService:
         icon_object = None if icon is None else emoji_icon(icon)
         if not properties and icon is None:
             raise Refused("invalid_value", "nothing to write: give properties or icon")
+        schema = json.loads(stored["schema_json"] or "{}")
+        people = people_ids.found(self._conn, self._client, properties, schema)
+        if people:
+            # The page as it is after the look for the names: an edit made during it is
+            # held to `expected_version` too.
+            page = self._places.at_place(profile, LEVEL[call.op], page_id, source)
+        properties = people_ids.put_in(properties, schema, people)
         journal.open("pending")
         return self._page_writes.carry_out(
             journal, page_id, source, stored, page, expected,

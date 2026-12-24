@@ -755,6 +755,14 @@ class NotionClient:
         """The user the token is: for an integration, its bot."""
         return self._call("GET", "/users/me")
 
+    def list_users(self, start_cursor: str | None = None) -> dict:
+        """One page of the people and bots of the workspace, up to `PAGE_SIZE`; guests and
+        groups are not among them. Each may come with an email: `strip_people`."""
+        query: dict[str, Any] = {"page_size": PAGE_SIZE}
+        if start_cursor is not None:
+            query["start_cursor"] = start_cursor
+        return self._call("GET", "/users?" + urlencode(query))
+
     # -- writes -------------------------------------------------------------
 
     def patch_page(self, page_id: str, body: dict) -> dict:
