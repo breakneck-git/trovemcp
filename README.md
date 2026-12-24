@@ -1031,9 +1031,12 @@ the `sqlite3` command line tool.
 
 1. Stop `trove-sync` and the clients that run the server. The version you go back to may
    know no lock (0.3.2 and older): see that the newer one has ended before you start it.
-2. Make `trove.toml` one the older version reads, or it does not start. To the version
-   you came from, put back the copy you made before you upgraded, and into it what you
-   have changed since:
+2. From 0.5.0 to 0.4.0, leave `trove.toml` and the profile file as they are and go on to
+   step 3: 0.5.0 added no key to either.
+
+   To a version older than 0.4.0, make `trove.toml` one it reads, or it does not start. To
+   the version you came from, put back the copy you made before you upgraded, and into it
+   what you have changed since:
 
    ```bash
    cp -p /path/to/trove-before-upgrade.toml /path/to/trove.toml
@@ -1060,8 +1063,8 @@ the `sqlite3` command line tool.
    = "replica"` into every other. Give every `[[sources]]` entry a `name` of `a-z`,
    `0-9` and `_` alone too, in the relations that point at it and in the profile file as
    well.
-3. **To 0.3.0, 0.3.1 or 0.3.2, leave the database as it is and go on to step 4.** Its
-   schema is 13 there too: they open it, and the journal keeps every write, with its
+3. **To 0.3.0 or any later version, leave the database as it is and go on to step 4.** Its
+   schema is 13 there too: that version opens it, and the journal keeps every write, with its
    `revert`. A copy put back would only lose the writes made after it. The names
    `trove-sync` gave stay in it, `日本` too, and the profile file may go on naming them.
 

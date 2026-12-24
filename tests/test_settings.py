@@ -415,6 +415,15 @@ def test_db_path_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert settings.load_settings(path, host="example-replica").host.db_path == tmp_path / "other.db"
 
 
+def test_a_wrong_db_path_is_refused_though_trove_db_replaces_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TROVE_DB", str(tmp_path / "other.db"))
+
+    with pytest.raises(ConfigInvalid, match=r"\[sync\] db_path must be"):
+        settings.load_settings(write(tmp_path, "[sync]\ndb_path = 5\n"))
+
+
 def test_token_is_read_from_the_named_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
