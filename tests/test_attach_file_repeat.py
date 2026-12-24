@@ -1098,6 +1098,24 @@ def test_a_block_another_lost_write_may_have_made_is_not_taken(
 # -- a dry run --------------------------------------------------------------------------------
 
 
+def test_two_lost_files_of_other_names_each_find_their_own_block(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Notion names the file of a `file` block: the lost write of one could not have made
+    the block of the other, though both are of one kind and made at one time."""
+    names = ("a.txt", "b.txt")
+    lost = [_lost(daemon, fake, sender, name=name) for name in names]
+    blocks = fake.block_ids(P1)
+    assert [_block(fake, block_id)["file"]["name"] for block_id in blocks] == list(names)
+
+    for name, row, block_id in zip(names, lost, blocks, strict=True):
+        answer, asked = _again(daemon, sender, name=name)
+
+        assert (answer["ok"], asked) == (True, False), answer
+        assert (answer["write_id"], answer["block_id"]) == (row["id"], block_id)
+    assert fake.block_ids(P1) == blocks
+
+
 @pytest.mark.parametrize("before", ["nothing", "there", "removed", "landed", "not landed",
                                     "past its hour"])
 def test_a_dry_run_says_whether_the_file_would_be_put_there(
