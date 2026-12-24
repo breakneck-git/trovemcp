@@ -795,6 +795,10 @@ listed here. Everything else may change in any release.
   Trove is written for.
 - What belongs to Notion: the names of your properties and options, and what its API gives or
   refuses.
+- What is inside `notion_request`, the request a `dry_run` shows: it goes with the version of
+  the Notion API.
+- The keys inside `api_limits` of `describe`: each names something the Notion API cannot do,
+  and goes when the API can.
 - `[hosts.<name>]` and `TROVE_HOST`, the form of 0.3: 1.0 will refuse the table
   ([above](#the-config)).
 
