@@ -956,14 +956,23 @@ class BodyChanged(Failed):
 
 class OutOfTime(Failed):
     """The request is not sent: it would end past the seconds of the call (`Writer.until`).
-    No failure of a call that stops by the clock: its blocks from this one on are left. An
-    update_block, of one request, sent before or not yet, is refused so where it would end
-    past the wait for the answer (`Writer.pace`)."""
+    No failure of a call that stops by the clock: its blocks from this one on are left. Its
+    words are told where the answer to the request was lost before, and whether it landed
+    cannot be read (`landed_after`): they say nothing of what was written."""
+
+    def __init__(self, message: str = "the call has no time left for it") -> None:
+        super().__init__("busy", message)
+
+
+class EditOutOfTime(OutOfTime):
+    """The one request of an update_block is not sent, for the first time or after a 429:
+    it would end past the wait for the answer (`Writer.pace`). After an answer lost it is
+    never sent again, so none of it landed."""
 
     def __init__(self) -> None:
-        super().__init__("busy", "Notion asked to wait, failed or did not answer, and with "
-                         "the body read anew the edit would end after the answer is no "
-                         "longer waited for; nothing was written: call again")
+        super().__init__("Notion asked to wait, failed or did not answer, and with the body "
+                         "read anew the edit would end after the answer is no longer waited "
+                         "for; nothing was written: call again")
 
 
 def _at_version(conn: sqlite3.Connection, page_id: str, now: body.Body, expected: str, *,
@@ -1486,10 +1495,12 @@ class Writer:
 
     def repeat_in_time(self, cost: float) -> None:
         """OutOfTime where what is still to do for a request sent again, of price
-        `cost`, would end past `until`, or at its `pace` past the wait for the answer: a
-        pause of a 429 may have taken the rest."""
-        if not self.in_time(cost) or (self.pace is not None and self.pace.past_answer(cost)):
+        `cost`, would end past `until`, EditOutOfTime where at its `pace` past the wait for
+        the answer: a pause of a 429 may have taken the rest."""
+        if not self.in_time(cost):
             raise OutOfTime()
+        if self.pace is not None and self.pace.past_answer(cost):
+            raise EditOutOfTime()
 
     def trash_old(self) -> None:
         self._each_old(self.trash, write_protocol.DELETE_COST_S)

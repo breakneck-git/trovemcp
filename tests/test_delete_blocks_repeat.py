@@ -421,6 +421,31 @@ def test_a_lost_delete_is_not_sent_again_past_the_seconds_of_one_call(
     assert fake.deletes() == named[:2]
 
 
+@pytest.mark.parametrize("what, method", [
+    (_delete_three, "DELETE"), (_revert_an_append, "DELETE"), (_revert_a_delete, "PATCH"),
+], ids=["delete_blocks", "revert of an append_body", "revert of a delete_blocks"])
+def test_a_request_lost_at_the_end_of_the_call_is_not_said_to_have_written_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    what: Callable[[Daemon, FakeNotion], tuple[dict, list[str]]], method: str,
+) -> None:
+    """No time is left to send it again, and whether it landed cannot be read: it may have.
+    It is no edit of a block either."""
+    asked, named = what(daemon, fake)
+    clock = priced(monkeypatch, 30)
+    fake.fail(f"^/v1/blocks/{named[1]}$", 500, 1, method=method,
+              then=lambda: setattr(clock, "now", 29.5))
+    # Read once after the lost answer, as it was; the read past the look fails.
+    fake.fail(f"^/v1/blocks/{named[1]}$", 400, 99, method="GET", after=1)
+
+    answer = daemon.call(profile="editor", **asked)
+
+    assert answer.get("code") == "outcome_unknown", answer
+    assert "nothing was written" not in answer["error"], answer["error"]
+    assert "edit" not in answer["error"], answer["error"]
+    assert "the call has no time left for it" in answer["error"], answer["error"]
+    assert [r[1] for r in fake.requests if r[0] == method][-1].endswith(named[1])
+
+
 def test_a_lost_delete_that_landed_by_the_end_of_the_call_is_counted(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
