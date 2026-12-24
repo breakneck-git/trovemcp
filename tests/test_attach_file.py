@@ -13,6 +13,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from mcp import types
 from test_body import block
 from test_read_body import _put
 from test_server_write import Session, _config, _payload, _refusal, _session
+from test_write_accounts import ME, STRANGER, _accounts, _owned_by
 from test_write_two_turns import _done, _reached, _until, held  # noqa: F401 - a fixture
 
 from trove import write_protocol
@@ -40,12 +42,17 @@ def folder(daemon: Daemon) -> Path:
     folder = daemon.root / "reports"
     folder.mkdir()
     (folder / "q3.pdf").write_bytes(PDF)
-    daemon.profiles_path.write_text(PROFILES + f"""
+    daemon.profiles_path.write_text(PROFILES + _sender(folder))
+    return folder
+
+
+def _sender(folder: Path) -> str:
+    """The profile `sender`, as the file gives it."""
+    return f"""
 [profiles.sender]
 write = ["example_db"]
 upload_from = ["{folder}"]
-""")
-    return folder
+"""
 
 
 def _tools(daemon: Daemon, profile: str = "") -> set[str]:
@@ -561,6 +568,89 @@ def test_a_page_moved_while_its_file_was_uploaded_gets_none(
 
     _nothing_put(daemon, one.heard(), "forbidden")
     assert _uploads(daemon) == ALL_SENT[:2]
+
+
+def _written(change: Callable[[str], str]) -> Callable[..., None]:
+    """The profile file rewritten as `change` makes it of the text of `sender`."""
+    def take(daemon: Daemon, folder: Path, _patch: pytest.MonkeyPatch) -> None:
+        daemon.profiles_path.write_text(PROFILES + change(_sender(folder)))
+    return take
+
+
+def _another_owner(_daemon: Daemon, _folder: Path, patch: pytest.MonkeyPatch) -> None:
+    _owned_by(patch, lambda _st: STRANGER)
+
+
+def _out_of_the_table(daemon: Daemon, _folder: Path, patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(daemon.service, "_accounts", _accounts({ME: ("wide",)}))
+
+
+TAKEN = [
+    pytest.param(_written(lambda text: text.replace('write = ["example_db"]', "")),
+                 "forbidden", "sender", id="write"),
+    pytest.param(_written(lambda text: text[:text.index("upload_from")]),
+                 "forbidden", "upload_from", id="upload_from"),
+    pytest.param(_written(lambda _text: ""), "config_invalid", "no profile", id="the profile"),
+    pytest.param(_written(lambda _text: "[profiles.sender"), "config_invalid", "profiles.toml",
+                 id="the file broken"),
+    pytest.param(_another_owner, "forbidden", "may not write", id="the owner of the file"),
+    pytest.param(_out_of_the_table, "forbidden", "may not write", id="the account"),
+]
+
+
+@pytest.mark.parametrize("waits", ["for the upload", "for the turn of bodies"])
+@pytest.mark.parametrize(("take", "code", "why"), TAKEN)
+def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
+    daemon: Daemon, fake: FakeNotion, folder: Path, held: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str, waits: str
+) -> None:
+    release = held("/send$")
+    bodies = daemon.client.body_turn
+    with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
+        call = pool.submit(_attach, daemon, folder / "q3.pdf")
+        _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+        if waits == "for the upload":
+            take(daemon, folder, patch)
+            release.set()
+        else:
+            assert bodies.acquire(0, holder="append_body")
+            release.set()
+            _until(bodies.writes_waiting, "the file waiting for the turn of bodies")
+            take(daemon, folder, patch)
+            bodies.release()
+        said = _refusal(call.result(30))
+        asked_by = daemon.service._profiles.load().sha
+
+    assert said.startswith(f"{code}: ") and why in said, said
+    assert "nothing was put on the page" in said and "may have landed" not in said
+    assert _uploads(daemon) == ALL_SENT[:2] and fake.block_ids(P1) == []
+    [row] = daemon.writes()
+    assert (row["state"], row["reason"], row["profiles_sha"]) == ("failed", code, asked_by)
+    assert json.loads(row["after_json"])["unsent"] is True
+    # Every turn was given back: the next call goes, the right given again.
+    daemon.profiles_path.write_text(PROFILES + _sender(folder))
+    assert _payload(_attach(daemon, folder / "q3.pdf"))["ok"] is True
+
+
+def test_a_profile_file_changed_meanwhile_that_still_gives_the_right_stops_nothing(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any, held: Any  # noqa: F811
+) -> None:
+    release = held("/send$")
+    one = sender()
+    one.heard()
+    one.send(PDF)
+    _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+    was = daemon.writes()[-1]["profiles_sha"]
+    daemon.profiles_path.write_text(
+        PROFILES + _sender(folder).replace('"example_db"', '"example_db", "other_db"'))
+    release.set()
+
+    answer = one.heard()
+
+    assert answer["ok"] is True and fake.block_ids(P1) == [answer["block_id"]], answer
+    # The row names the file the write was let by.
+    sha = hashlib.sha256(daemon.profiles_path.read_bytes()).hexdigest()
+    assert daemon.writes()[-1]["profiles_sha"] == sha != was
 
 
 def test_with_no_time_left_to_put_it_there_the_file_is_not_put(

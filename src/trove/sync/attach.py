@@ -7,7 +7,8 @@ folder it was, only the server knows. A call goes:
 
     the turn of files → the place and the rights → the limit of the plan → the bytes, held
     to their description → journal `pending`, `unsent` → upload created → bytes sent →
-    the turn of bodies → the place again → journal, `unsent` off → the block → `done`
+    the turn of bodies → the rights and the place again → journal, `unsent` off → the block
+    → `done`
 
 The bytes are asked for only once nothing refuses the call, and are kept nowhere but in
 memory: one file at a time (`Attachments.turn`). An upload takes as long as the network
@@ -113,14 +114,15 @@ class Attachments:
         self._plan_max: int | None = None
 
     def attach(self, journal: Journal, profile: Profile, page_id: str,
-               request: Mapping[str, Any], *, receive: Receive, arrived: float,
-               wait_s: float) -> dict:
+               request: Mapping[str, Any], *, allowed: Callable[[], Profile],
+               receive: Receive, arrived: float, wait_s: float) -> dict:
         """The file described by `request`, its bytes from `receive`, put at the end of the
-        body of the page. `arrived`: when the caller's wait began (`time.monotonic`);
-        `wait_s`: the longest wait for the turn of bodies."""
-        if not profile.upload_from:
-            raise Refused("forbidden", f"profile {profile.name!r} names no folder in "
-                                       f"{UPLOAD_FROM}: it sends no file")
+        body of the page. `allowed`: the profile as its file gives it now, Refused where it
+        no longer lets the caller write; asked once the file is uploaded, for that takes a
+        minute and more, and the right may be taken back meanwhile. `arrived`: when the
+        caller's wait began (`time.monotonic`); `wait_s`: the longest wait for the turn of
+        bodies."""
+        _sends_files(profile)
         file = Described.of(request)
         kept = {"name": file.name, "size": file.size}
         journal.note(after_json=canonical_json(kept))
@@ -138,6 +140,8 @@ class Attachments:
         with ExitStack() as until_done:
             with _not_put():
                 until_done.enter_context(self._body_turn(arrived, wait_s))
+                profile = allowed()
+                _sends_files(profile)
                 until_done.enter_context(self._places.held(profile, _LEVEL, source, page_id))
                 self._client.look_if_paused()
                 in_time()
@@ -207,6 +211,13 @@ class Attachments:
         then_queued(self._conn, journal, page_id, partial(
             journal.end, "done", after_json=canonical_json({**kept, **made})))
         return {"ok": True, "write_id": journal.id, "created": True, **made}
+
+
+def _sends_files(profile: Profile) -> None:
+    """Refused where the profile names no folder to send files from."""
+    if not profile.upload_from:
+        raise Refused("forbidden", f"profile {profile.name!r} names no folder in "
+                                   f"{UPLOAD_FROM}: it sends no file")
 
 
 def _created(answer: Mapping[str, Any]) -> tuple[str, str]:

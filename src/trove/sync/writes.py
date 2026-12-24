@@ -129,6 +129,7 @@ from trove.profiles import (
     OP_LEVEL,
     REVERT_LEVELS,
     TRASH_LEVEL,
+    Loaded,
     Profile,
     ProfileStore,
 )
@@ -544,7 +545,7 @@ class WriteService:
         takes did not come, `kept_by` another (`_in_turn`). `parse`: the markdown of a
         body, parsed before the turns (`body_write.parsed_ahead`); `receive`: the bytes of
         a file, taken off the caller."""
-        op, request, peer_uid = call.op, call.args, call.peer_uid
+        op, request = call.op, call.args
         loaded = self._profiles.load()
         journal.note(profiles_sha=loaded.sha)
         sent = self._client.writes_sent()
@@ -555,26 +556,20 @@ class WriteService:
             this says (`_unended`)."""
             return self._client.writes_sent() != sent
 
+        def allowed() -> Profile:
+            """The profile as its file gives it now, for a call whose row is open: the
+            row names the file it was let by, or refused by, last."""
+            now = self._profiles.load()
+            if now.sha != loaded.sha:
+                journal.update(profiles_sha=now.sha)
+            return self._allowed(call, now)
+
         try:
             if kept_by is not None:
                 raise Refused("busy", f"waited {self._write_wait_s:g} s for the writes before "
                               f"it, the last of them {kept_by}; nothing was written: "
                               "call again")
-            name = call.profile_name
-            # The account is checked first, before the profile file is asked for
-            # the name: one that may not write is `forbidden` whatever the file
-            # holds. An earlier row taken up by its key, a revert, a dry run all
-            # go to the account that connected now. With no table and no file
-            # there is no owner to tell it by: the call goes on, to
-            # `config_invalid`.
-            if self._accounts.table is not None or loaded.owner is not None:
-                refused = self._accounts.refusal(peer_uid, name, loaded.owner)
-                if refused is not None:
-                    raise Refused("forbidden", refused)
-            try:
-                profile = loaded.profile(name)
-            except ConfigInvalid as exc:
-                raise Refused("config_invalid", str(exc)) from None
+            profile = self._allowed(call, loaded)
             only(op, request, KEYS[op])
             for flag in ("dry_run", "allow_flatten"):
                 if not isinstance(request.get(flag, False), bool):
@@ -594,7 +589,8 @@ class WriteService:
                 return self._move_page(journal, profile, call)
             if op == "attach_file":
                 return self._attachments.attach(journal, profile, call.page(), request,
-                                                receive=receive, arrived=arrived,
+                                                allowed=allowed, receive=receive,
+                                                arrived=arrived,
                                                 wait_s=self._write_wait_s)
             page_id = call.page()
             source, stored = self._places.stored(
@@ -677,6 +673,25 @@ class WriteService:
         except BaseException as exc:
             _unended(journal, exc, sent=went())
             raise
+
+    def _allowed(self, call: Call, loaded: Loaded) -> Profile:
+        """The profile the call names, off the file `loaded`; Refused where the account
+        that connected may not write with it, or the file does not give it."""
+        name = call.profile_name
+        # The account is checked first, before the profile file is asked for
+        # the name: one that may not write is `forbidden` whatever the file
+        # holds. An earlier row taken up by its key, a revert, a dry run all
+        # go to the account that connected now. With no table and no file
+        # there is no owner to tell it by: the call goes on, to
+        # `config_invalid`.
+        if self._accounts.table is not None or loaded.owner is not None:
+            refused = self._accounts.refusal(call.peer_uid, name, loaded.owner)
+            if refused is not None:
+                raise Refused("forbidden", refused)
+        try:
+            return loaded.profile(name)
+        except ConfigInvalid as exc:
+            raise Refused("config_invalid", str(exc)) from None
 
     # -- update_page ------------------------------------------------------
 
