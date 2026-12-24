@@ -907,11 +907,12 @@ the `sqlite3` command line tool.
      id alone: a name there is refused, where it found nothing. Give the id, or, where Trove
      syncs the database the rollup reads, ask the people property there by a path through
      the relation: `{"Place.Owner": "Ada Corran"}`;
-   - of a person Trove keeps and answers `object`, `id`, `name` and `type` alone: the avatar
-     and the email address are gone from `verified_by` of a verification and from `before`
-     and `after` of `writes`. They are also gone from the `notion_request` that
-     `revert(dry_run=true)` shows where it puts back a text, or the title or the
-     description of a database, with a mention of a person. The first start of
+   - of a person or a bot Trove keeps and answers `object`, `id`, `name` and `type` alone:
+     the avatar, the email address and what Notion says of a bot's owner, their address
+     too, are gone from `verified_by` of a verification and from `before` and `after` of
+     `writes`. They are also gone from the `notion_request` that `revert(dry_run=true)`
+     shows where it puts back a text, or the title or the description of a database, with a
+     mention of a person or a bot. The first start of
      `trove-sync` takes them out of the rows already written, which may take a minute on a
      large database. If you read the address there, take it from a property of the type
      email, which is kept as it is, or ask the Notion API for the user by the id, with an
