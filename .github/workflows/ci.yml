@@ -46,19 +46,3 @@ jobs:
       - run: uv sync --locked
       # One process for each core of the runner, shared out as tools/full_test_run.py does.
       - run: uv run --locked pytest -n auto
-
-  # The lowest versions pyproject.toml allows of what it names, the dev group too; what
-  # those bring in is the newest there is. uv.lock never has them.
-  lowest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.11"
-      - run: uv sync --resolution lowest-direct
-      # Not --locked: the step above wrote uv.lock of the checkout anew.
-      - run: uv run --no-sync pytest -n auto

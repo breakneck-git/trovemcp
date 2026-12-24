@@ -1,0 +1,34 @@
+name: CI (lowest versions)
+
+# The tests on the lowest versions pyproject.toml allows of what it names, the dev
+# group too; what those bring in is the newest there is. uv.lock never has them.
+# A workflow of its own for that newest: a release of another project may turn this
+# red with no change here, and must not stop a release of Trove. So release.yml does
+# not call it; look at its run on the same commit before a tag is pushed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-lowest-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lowest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv sync --resolution lowest-direct
+      # Not --locked: the step above wrote uv.lock of the checkout anew.
+      - run: uv run --no-sync pytest -n auto
