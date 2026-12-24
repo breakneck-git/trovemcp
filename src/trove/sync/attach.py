@@ -239,7 +239,7 @@ class Attachments:
             return self._settled(journal, to, before)
         would = partial(journal.dry_run, page_id=page_id, name=file.name, size=file.size)
         if isinstance(before, There):
-            return would(**to.would(before.made)) if dry_run \
+            return would(**to.would(before.made), **before.warned()) if dry_run \
                 else self._there(journal, to, before)
         to.takes()
         waiting = before.row if isinstance(before, Waiting) else None
@@ -427,9 +427,10 @@ class Attachments:
         that made; that write is `done` now, where nobody knew its outcome."""
         if found.row["state"] == "done":
             return {"ok": True, "write_id": found.row["id"], "created": False,
-                    **to.there(found.made)}
+                    **to.there(found.made), **found.warned()}
         journal.take(found.row)
-        return self._done(journal, to, after_of(found.row), found.made, created=False)
+        return {**self._done(journal, to, after_of(found.row), found.made, created=False),
+                **found.warned()}
 
     def _done(self, journal: Journal, to: InBody | InField, kept: dict[str, Any],
               made: Mapping[str, Any], *, created: bool) -> dict:

@@ -46,6 +46,15 @@ def _there(answer: dict[str, Any], made: dict[str, Any]) -> bool:
                       "property": FIELD}
 
 
+def _by_its_name(answer: dict[str, Any], write_id: int) -> bool:
+    """Whether the answer is that of a file there that is known by its name alone: a repeat
+    of the write `write_id` found it, and a person may have put it there."""
+    said = answer.get("warning", "")
+    return ((answer["ok"], answer["created"]) == (True, False)
+            and "by its name alone" in said and "a person may have put it there" in said
+            and f"the revert of write {write_id} does not take it out" in said)
+
+
 def _new_format(fake: FakeNotion) -> None:
     """Notion spells the path of each link anew."""
     for one in _files(fake):
@@ -211,6 +220,7 @@ def test_a_lost_answer_and_a_repeat_leave_one_new_file(
     answer, asked = _put(daemon, sender)
 
     *before, ours = _files(fake)
+    found = landed != "never"
     assert before == held and ours["name"] == "q3.pdf" and not asked
     assert (answer["write_id"], answer["created"]) == (row["id"], landed == "never"), answer
     assert answer["version"] == daemon.version(P1) and answer["db_fresh"] is True
@@ -218,8 +228,71 @@ def test_a_lost_answer_and_a_repeat_leave_one_new_file(
     [done] = daemon.writes()
     assert done["state"] == "done" and _kept(done) == {
         "name": "q3.pdf", "size": kept["size"], "property": "efil",
-        "upload_id": kept["upload_id"], "path_hash": _hash(ours)}
-    assert _there(_put(daemon, sender)[0], answer)
+        "upload_id": kept["upload_id"], "path_hash": _hash(ours),
+        **({"by_name": True} if found else {})}
+    assert _by_its_name(answer, row["id"]) is found
+    once_more, _ = _put(daemon, sender)
+    assert _by_its_name(once_more, row["id"]) if found else _there(once_more, answer)
+
+
+def _in_place_of_ours(fake: FakeNotion, ours: str) -> None:
+    """The file of the write is `ours`, and one of its name is there that is a person's."""
+    if ours == "renamed":
+        _files(fake)[-1]["name"] = "final.pdf"
+        _files(fake).append(_by_hand("q3.pdf", 6))
+    elif ours == "removed":
+        _files(fake)[-1] = _by_hand("q3.pdf", 6)
+    else:
+        _files(fake).pop()
+        _new_format(fake)
+
+
+@pytest.mark.parametrize("kept", ["within the keep", "past the keep"])
+@pytest.mark.parametrize("ours", ["renamed", "removed", "removed, the paths spelled anew"])
+def test_a_file_a_person_put_in_place_of_ours_is_said_to_be_known_by_its_name_and_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any, ours: str, kept: str  # noqa: F811
+) -> None:
+    """The answer of the write was lost, and nothing tells its file from the other one."""
+    _files(fake).append(_by_hand("q3.pdf", 5))
+    row = _lost(daemon, fake, sender, landed=True)
+    _in_place_of_ours(fake, ours)
+    held = json.loads(json.dumps(_files(fake)))
+    assert _by_its_name(_put(daemon, sender, dry_run=True)[0], row["id"])
+
+    first, asked = _put(daemon, sender)
+    if kept == "past the keep":
+        assert trim_past_keep(daemon.conn, LATE, LATE) > 0
+    second, _ = _put(daemon, sender)
+    dry, _ = _put(daemon, sender, dry_run=True)
+
+    for answer in (first, second, dry):
+        assert _by_its_name(answer, row["id"]), answer
+    assert first["write_id"] == second["write_id"] == row["id"] and not asked
+    daemon.mark = len(fake.requests)
+    for dry_run in (True, False):
+        undone = daemon.revert(row["id"], profile="sender", dry_run=dry_run)
+        assert undone["ok"] is False and daemon.sent() == [], undone
+        if kept == "within the keep":
+            assert undone["code"] == "version_conflict" and "nothing was written" in undone["error"]
+            assert "by its name alone" in undone["error"] and "by hand" in undone["error"]
+    assert _files(fake) == held and daemon.writes()[0]["reverted_by"] is None
+
+
+def test_a_file_known_by_its_name_is_not_taken_for_that_of_another_write(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Its path is one the journal knows: with the file of the other write gone, that one is
+    put there anew, and is not refused for a namesake it cannot tell."""
+    _lost(daemon, fake, sender, landed=True)
+    _in_place_of_ours(fake, "removed")
+    assert _put(daemon, sender)[0]["created"] is False
+    assert _put(daemon, sender, OTHER)[0]["created"] is True
+    _files(fake).pop()
+
+    answer, _ = _put(daemon, sender, OTHER)
+
+    assert answer["ok"] is True and answer["created"] is True, answer
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
 
 
 def test_the_list_put_there_again_is_of_a_new_read(
@@ -249,6 +322,33 @@ def test_one_that_lands_while_notion_asks_to_wait_is_not_put_there_twice(
 
     assert (answer["write_id"], answer["created"]) == (row["id"], False), answer
     assert _names(fake) == ["notes.pdf", "q3.pdf"]
+    assert _by_its_name(answer, row["id"]) and _by_its_name(_put(daemon, sender)[0], row["id"])
+    daemon.mark = len(fake.requests)
+    assert daemon.revert(row["id"], profile="sender")["code"] == "version_conflict"
+    assert daemon.sent() == [] and _names(fake) == ["notes.pdf", "q3.pdf"]
+
+
+def test_one_that_lands_while_the_repeat_waits_its_turn_is_known_by_its_name(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The writes of properties before it take a while, and a person may act meanwhile."""
+    row = _lost(daemon, fake, sender, landed=False)
+    turn = daemon.client.write_turn
+    real = turn.acquire
+
+    def waited(*args: Any, **holder: Any) -> bool:
+        _late_inside(fake)
+        _in_place_of_ours(fake, "removed")
+        return real(*args, **holder)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(turn, "acquire", waited)
+        answer, _ = _put(daemon, sender)
+
+    assert _by_its_name(answer, row["id"]) and _patched(daemon) == 0, answer
+    daemon.mark = len(fake.requests)
+    assert daemon.revert(row["id"], profile="sender")["code"] == "version_conflict"
+    assert daemon.sent() == [] and _files(fake) == [_by_hand("q3.pdf", 6)]
 
 
 def _late_inside(fake: FakeNotion) -> None:
@@ -362,6 +462,7 @@ def test_a_journal_that_fails_once_the_file_is_there_is_settled_past_its_keep(
 
     assert (answer["write_id"], answer["created"], asked) == (row["id"], False, False), answer
     assert _kept(daemon.writes()[0])["path_hash"] == _hash(_files(fake)[1])
+    assert _by_its_name(answer, row["id"])
 
 
 def test_a_page_not_read_once_the_file_is_there_leaves_the_outcome_to_the_repeat(

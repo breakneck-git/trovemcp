@@ -10,7 +10,10 @@ nothing; nor does it hide the row before it.
 
 In a files property the file is known by the path of its link (`attach_field.path_hash`),
 which the row keeps, and after a lost answer by not being one of those of its name that were
-there before (`namesakes`).
+there before (`namesakes`). That last is no proof but in the call that lost it: by the next
+one a person may have removed the file, or renamed it, and put one of its name there. So the
+row says of a file told then that it is known by its name alone (`BY_NAME`), for good, each
+answer says it (`There.warned`), and no revert takes that file out.
 
 Notion does not say which block shows an upload. So the block of a lost answer is looked
 for among the children of the page (`Earlier.settled`), and where more than one could be
@@ -33,6 +36,7 @@ from trove.notion import NotionClient
 from trove.sync import body_read, write_area
 from trove.sync.attach_field import Field, Files, named, path_hash
 from trove.sync.write_journal import (
+    BY_NAME,
     WITHOUT_OUTCOME,
     Ambiguous,
     Failed,
@@ -74,6 +78,16 @@ class There(NamedTuple):
     row: sqlite3.Row
     made: Mapping[str, Any]
     page: dict[str, Any] | None = None
+
+    def warned(self) -> dict:
+        """What the answer says beside of a file known `BY_NAME`."""
+        if BY_NAME not in self.made:
+            return {}
+        name, write_id = after_of(self.row)["name"], self.row["id"]
+        return {"warning": (
+            f"the file is known by its name alone: {name!r} was not in the property before write "
+            f"{write_id}, but a person may have put it there; the revert of write {write_id} "
+            "does not take it out")}
 
 
 class Waiting(NamedTuple):
@@ -253,7 +267,7 @@ class Earlier:
             which = (f"the {asked.name!r} {there} could be it, or the one of write {other}, "
                      "left without an outcome")
         else:
-            return There(row, {"path_hash": found[0]}, page)
+            return There(row, {"path_hash": found[0], BY_NAME: True}, page)
         return Unclear(row, f"write {row['id']} put the file on the page, and {which}; {_ANYWAY}")
 
     def _open_other(self, row: sqlite3.Row, asked: Asked, block: dict) -> int | None:

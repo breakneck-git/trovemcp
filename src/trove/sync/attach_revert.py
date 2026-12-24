@@ -22,7 +22,8 @@ was when the list was made, and takes out of it all that was added since, the sa
 attached anew too: so once its answer is lost the page is read, and with the file there still
 the outcome is not known. After a 429 the list goes again, made of the page read anew: Notion
 took none of the one before. One risk is left: the list of a call left so may land after the
-next revert, too.
+next revert, too. A file known by its name alone (`BY_NAME`) is not taken out, though it be
+the one the write put there: a person may have put it there.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from trove.sync.attach_repeat import Earlier, shows, time_for
 from trove.sync.body_write import Writer, then_queued
 from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
+    BY_NAME,
     WITHOUT_OUTCOME,
     Failed,
     Journal,
@@ -215,6 +217,10 @@ class _Element:
                                                  "and take the file out by hand if not needed")
 
     def now(self) -> dict | None:
+        if BY_NAME in after_of(self._row):
+            raise Refused("version_conflict", f"the file of write {self._row['id']} was told in "
+                          f"property {self._field.name!r} by its name alone, and a person may "
+                          f"have put it there{self._by_hand()}")
         files = self._field.files(self._page)
         one = self._find(files)
         self.would = {"beside": names([other for other in files if other is not one])}

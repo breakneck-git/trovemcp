@@ -486,9 +486,11 @@ def test_a_revert_refused_leaves_the_one_before_it_unknown(
 
 @pytest.mark.parametrize("beside", BESIDE)
 @pytest.mark.parametrize("landed", ["at once", "never", "late"])
-def test_the_file_of_a_write_that_lost_its_answer_goes_once_it_was_repeated(
+def test_the_file_of_a_write_that_lost_its_answer_goes_where_its_repeat_put_it_there(
     daemon: Daemon, fake: FakeNotion, sender: Any, landed: str, beside: str  # noqa: F811
 ) -> None:
+    """One the repeat found there is known by its name alone, and stays: a person may have
+    put it there."""
     _files(fake).extend(json.loads(json.dumps(BESIDE[beside])))
     held = list(_files(fake))
     row = _lost(daemon, fake, sender, landed == "at once")
@@ -497,6 +499,26 @@ def test_the_file_of_a_write_that_lost_its_answer_goes_once_it_was_repeated(
     error = _refused(daemon, _undo(daemon, row["id"]), "invalid_value")
     assert "attach_file the same file again" in error
     made, _ = _put(daemon, sender)
+
+    answer = _undo(daemon, made["write_id"])
+
+    if landed == "never":
+        _off(daemon, answer, made)
+        assert _files(fake) == held
+    else:
+        assert "by its name alone" in _refused(daemon, answer, "version_conflict")
+        assert len(_files(fake)) == len(held) + 1
+
+
+@pytest.mark.parametrize("beside", BESIDE)
+def test_the_file_of_a_write_that_found_it_itself_once_its_answer_was_lost_goes(
+    daemon: Daemon, fake: FakeNotion, sender: Any, beside: str  # noqa: F811
+) -> None:
+    _files(fake).extend(json.loads(json.dumps(BESIDE[beside])))
+    held = list(_files(fake))
+    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=True)
+    made, _ = _put(daemon, sender)
+    assert made["created"] is True and "warning" not in made
 
     _off(daemon, _undo(daemon, made["write_id"]), made)
     assert _files(fake) == held

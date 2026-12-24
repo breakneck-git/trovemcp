@@ -308,10 +308,14 @@ PAST_KEEP = "past_writes_keep_days"
 # Of `after_json`, what a row keeps past the keep: ids, no body, that a call with
 # the key of a done row answers again (`retry_keyed`).
 _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
+# The key of the row of an attach_file into a files property that says its file was told by
+# its name alone, by a later call: a person may have put it there (`attach_repeat`).
+BY_NAME = "by_name"
 # And of an attach_file, what a call with the same file asks Notion by where the row was
 # left without an outcome (`attach_repeat`). Of that write alone: a `name` in the row of
 # another may be what it wrote.
-_KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash", "namesakes")
+_KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash", "namesakes",
+                   BY_NAME)
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500
