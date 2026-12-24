@@ -393,6 +393,30 @@ def test_a_file_that_is_gone_after_the_write_is_named(
     assert _patched(daemon) == 1
 
 
+def test_one_of_two_equal_files_that_is_gone_after_the_write_is_named(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _files(fake).extend([dict(LINK), dict(LINK)])
+    real = fake._files
+    monkeypatch.setattr(fake, "_files", lambda *a: real(*a)[1:])
+
+    answer, _ = _put(daemon, sender)
+
+    assert answer["ok"] is True and answer["not_as_asked"] == ["Plan"], answer
+
+
+def test_a_file_replaced_by_another_of_its_name_as_the_list_lands_is_named(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _files(fake).append(_by_hand())
+    real = fake._files
+    monkeypatch.setattr(fake, "_files", lambda *a: [_by_hand(n=9), *real(*a)[1:]])
+
+    answer, _ = _put(daemon, sender)
+
+    assert answer["ok"] is True and answer["not_as_asked"] == ["notes.pdf"], answer
+
+
 @pytest.mark.parametrize("ours", [0, 2])
 def test_a_file_not_there_once_after_the_write_is_named(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
@@ -441,6 +465,20 @@ def test_neither_the_link_of_a_file_nor_its_path_is_kept_or_told(
              for part in urlsplit(one["file"]["url"]).path.split("/")[1:3]]
     for part in ("X-Amz", FILES_HOST[8:], *parts):
         assert part.encode() not in disk and part not in said + caplog.text, part
+
+
+def test_a_list_notion_refused_leaves_nothing_of_the_files_beside_it_in_the_journal(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """They tell the file from others while it is not known whether it is there."""
+    _files(fake).append(_by_hand("q3.pdf", 5))
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
+
+    answer, _ = _put(daemon, sender)
+
+    [row] = daemon.writes()
+    assert (answer["code"], row["state"]) == ("notion_error", "failed"), answer
+    assert set(_kept(row)) == {"name", "size", "property", "upload_id"}
 
 
 def test_the_tool_tells_a_refusal_by_its_code(daemon: Daemon, folder: Path) -> None:  # noqa: F811

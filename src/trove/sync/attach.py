@@ -16,20 +16,26 @@ The bytes are asked for only once nothing refuses the call, and are kept nowhere
 memory: one file at a time (`Attachments.turn`). An upload takes as long as the network
 does, and the other writes go on meanwhile: the turn of bodies is taken after it.
 
-Until the request that makes the block the page has nothing of the call, whatever became
-of the upload: Notion drops one put nowhere within its hour. So all that breaks before it
-is an ordinary refusal, a bug of ours too. Only that request, its answer lost, may leave the
-outcome unknown: the call does not send it again, for a second is a second block, but asks
-Notion whether the upload is on a page, and looks for its block there.
+Until the request that makes the block, or sends the list, the page has nothing of the
+call, whatever became of the upload: Notion drops one put nowhere within its hour. So all
+that breaks before it is an ordinary refusal, a bug of ours too. Only that request, its
+answer lost, may leave the outcome unknown: the call does not send it again, for a second
+is a second block, or a second file in the property, but asks Notion whether the upload is
+on a page, and looks for its block there, or for the file in the property.
 
-The same file sent to the page again is answered the block it has there, its bytes not
-asked for. An earlier write whose outcome nobody knows is taken up again, its row with it:
-its block found, it is `done`; its upload on no page, that upload is put there, and no
-second one. Until one or the other is so its row stays `unknown`, whatever stops the call:
-its request may still land, and a later call must ask of that upload. It may land while
-this call waits too, for its turn or after a 429: Notion is asked again right before each
-time the upload is put there. One risk is left: a request that lands between the last such
-answer and the one that puts the file there again.
+The same file sent to the same place again is answered the block it has there, or the
+property, its bytes not asked for. An earlier write whose outcome nobody knows is taken up
+again, its row with it: its file found, it is `done`; its upload on no page, that upload is
+put there, and no second one. Until one or the other is so its row stays `unknown`,
+whatever stops the call: its request may still land, and a later call must ask of that
+upload. It may land while this call waits too, for its turn or after a 429: Notion is asked
+again right before each time the upload is put there. One risk is left: a request that
+lands between the last such answer and the one that puts the file there again. In a body
+the file is there twice then. A property is sent as a whole list, and of one that lands
+late the risk is another, whenever it lands: the property is as it was when that list was
+made, and what was added since, by a person or by a later write, is gone from it. Notion
+takes no condition on a request, so the answer of a write whose outcome is not known says
+to look (`Journal.next_step`).
 """
 
 from __future__ import annotations
@@ -172,8 +178,10 @@ class InBody:
             raise WriteUncertain("it names no block")
         return {"block_id": block_id}
 
-    def found(self, made: Mapping[str, Any], _page: dict | None) -> Mapping[str, Any]:
-        """What the request `made`, its answer lost, as the page read since tells it."""
+    def found(self, made: Mapping[str, Any], _page: dict | None, *, created: bool
+              ) -> Mapping[str, Any]:
+        """What the request `made`, its answer lost, as the page read since tells it;
+        `created`: by the call that sent it."""
         return made
 
     def there(self, made: Mapping[str, Any]) -> dict:
@@ -205,11 +213,11 @@ class Attachments:
                request: Mapping[str, Any], *, allowed: Callable[[], Profile],
                receive: Receive, arrived: float, wait_s: float) -> dict:
         """The file described by `request`, its bytes from `receive`, put at the end of the
-        body of the page, or of the files property the request names. `allowed`: the profile as its file gives it now, Refused where it
-        no longer lets the caller write; asked once the file is uploaded, for that takes a
-        minute and more, and the right may be taken back meanwhile. `arrived`: when the
-        caller's wait began (`time.monotonic`); `wait_s`: the longest wait for the turn of
-        the place."""
+        body of the page, or of the files property the request names. `allowed`: the profile
+        as its file gives it now, Refused where it no longer lets the caller write; asked once
+        the file is uploaded, for that takes a minute and more, and the right may be taken
+        back meanwhile. `arrived`: when the caller's wait began (`time.monotonic`); `wait_s`:
+        the longest wait for the turn of the place."""
         _sends_files(profile)
         file = Described.of(request)
         asked = Asked(page_id, file.name, file.sha256, file.block)
@@ -367,8 +375,9 @@ class Attachments:
 
     def _put(self, journal: Journal, to: InBody | InField, asked: Asked, kept: dict[str, Any],
              in_time: Callable[[], None], arrived: float, *, waiting: sqlite3.Row | None) -> dict:
-        """The uploaded file put `to` its place, by one request, and the row
-        `done` with what it `kept` and what was made there. `waiting`: the row of an earlier write
+        """The uploaded file put `to` its place, by one request, and the row `done` with what
+        it `kept` and what was made there. That request goes again after a 429 alone, what the
+        row keeps of the place written anew before it. `waiting`: the row of an earlier write
         taken up, whose own request lost its answer: only now, for all that may refuse the
         call before would end it as refused, and nothing that stops this request says that
         the page has no file."""
@@ -414,7 +423,8 @@ class Attachments:
         row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (journal.id,)).fetchone()
         now = self._earlier.settled(row, asked, arrived)
         if isinstance(now, There):
-            return self._done(journal, to, kept, to.found(now.made, now.page), created=True)
+            return self._done(journal, to, kept, to.found(now.made, now.page, created=True),
+                              created=True)
         why = now.why if isinstance(now, Unclear) else "Notion did not have it there yet"
         lost = Unknown(f"the answer to putting the file on the page was lost ({reason}); {why}")
         if asked.field is not None:
@@ -429,7 +439,8 @@ class Attachments:
             return {"ok": True, "write_id": found.row["id"], "created": False,
                     **to.there(found.made), **found.warned()}
         journal.take(found.row)
-        return {**self._done(journal, to, after_of(found.row), found.made, created=False),
+        made = to.found(found.made, found.page, created=False)
+        return {**self._done(journal, to, after_of(found.row), made, created=False),
                 **found.warned()}
 
     def _done(self, journal: Journal, to: InBody | InField, kept: dict[str, Any],

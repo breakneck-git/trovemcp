@@ -274,6 +274,7 @@ def _unknown(daemon: Daemon, fake: FakeNotion, made: dict[str, Any], landed: boo
     answer = _undo(daemon, made["write_id"])
     fake.clear_failures()
     assert answer["code"] == "outcome_unknown" and "nothing was written" not in answer["error"]
+    assert "takes out what was added since" in answer["error"]
     assert f"revert write {made['write_id']} again" in answer["error"], answer
     assert daemon.writes()[-1]["state"] == "unknown"
     return answer["write_id"]
@@ -297,8 +298,21 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
     assert (answer["write_id"] == first) is (landed != "never")
     assert _patched(daemon) == (1 if landed == "never" else 0)
     assert _files(fake) == [_by_hand("q3.pdf", 5)] or _names(fake) == ["q3.pdf"]
-    states = {row["id"]: row["state"] for row in daemon.writes() if row["state"] != "dry_run"}
-    assert states[first] == ("failed" if landed == "never" else "done")
+    rows = {row["id"]: row for row in daemon.writes()}
+    assert rows[first]["state"] == ("failed" if landed == "never" else "done")
+    assert "namesakes" not in _kept(rows[first])
+
+
+def test_a_list_notion_refused_leaves_nothing_of_the_files_beside_it_in_the_journal(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _files(fake).append(_by_hand("q3.pdf", 5))
+    made, _ = _put(daemon, sender)
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
+
+    assert _undo(daemon, made["write_id"])["code"] == "notion_error"
+    row = daemon.writes()[-1]
+    assert row["state"] == "failed" and set(_kept(row)) == {"name", "property", "path_hash"}
 
 
 def _one_more(fake: FakeNotion) -> None:

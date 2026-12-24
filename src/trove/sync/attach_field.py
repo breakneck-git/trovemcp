@@ -221,6 +221,7 @@ class InField:
     def __init__(self, client: NotionClient, journal: Journal, row: Row, field: Field, name: str,
                  page: dict) -> None:
         self.turn = client.write_turn
+        journal.sends_list = True
         self._journal, self._row, self._field, self._name = journal, row, field, name
         self._page = page
         self._list = FileList(client, row.page_id, field, self._with_ours)
@@ -254,9 +255,12 @@ class InField:
         return {**({} if ours is None else {"path_hash": ours}),
                 **({"not_as_asked": lost} if lost else {})}
 
-    def found(self, made: Mapping[str, Any], page: dict | None) -> dict:
+    def found(self, made: Mapping[str, Any], page: dict | None, *, created: bool
+              ) -> Mapping[str, Any]:
         assert page is not None  # the file was found in it (`Earlier._put_in`)
         self._page = page
+        if not created:
+            return made
         lost = missing(self._list.held, self._field.files(page))
         # Not `BY_NAME`: found by the call that put it there.
         return {"path_hash": made["path_hash"], **({"not_as_asked": lost} if lost else {})}

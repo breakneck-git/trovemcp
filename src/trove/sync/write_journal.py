@@ -133,7 +133,7 @@ def landed_then_failed(exc: BaseException) -> str:
     return f"{LANDED_THEN_FAILED}: {broke}"
 
 
-def broke_once_sent(row: sqlite3.Row) -> bool:
+def broke_once_sent(row: sqlite3.Row | Mapping[str, Any]) -> bool:
     """Whether the row's reason says that its daemon broke once a request of the
     write was sent (`landed_then_failed`): its `after_json` may say less than
     landed. `WITHOUT_OUTCOME` says it in SQL."""
@@ -466,6 +466,8 @@ class Journal:
         self.reverts: int | None = None
         # Whether that row is an attach_file, whose file this call takes off its page.
         self.takes_file_off = False
+        # Whether the write sends a files property as a whole list (`attach_field.FileList`).
+        self.sends_list = False
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
         self.keeps_lost_at = False
@@ -481,12 +483,14 @@ class Journal:
         target, or, for one that makes a database or a view, whether it was made. An
         attach_file looks itself, and so does the revert of one. Nothing is read for it: it
         is said where the database fails too."""
+        late = ("; a list of the property that lands late takes out what was added since: see "
+                "that the other files are there") if self.sends_list else ""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
-                    "there only where Notion says it is not")
+                    f"there only where Notion says it is not{late}")
         if self.takes_file_off:
             assert self.reverts is not None
-            return revert_again(self.reverts)
+            return revert_again(self.reverts) + late
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"
@@ -613,9 +617,12 @@ class Journal:
         row = {**_spelled(fields), "state": state}
         if not (state == UNKNOWN and self.keeps_lost_at):
             row["finished_at"] = db.utc_now()
+        # What tells a file from those of its name while the outcome is not known, no longer.
+        known = self.sends_list and state == "failed" and not broke_once_sent(row)
         with write.transaction(self._conn):
             self._conn.execute(
-                f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)} WHERE id = ?",
+                f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)}"
+                f"{_NO_NAMESAKES if known else ''} WHERE id = ?",
                 (*row.values(), self.id),
             )
             # A revert that leaves some of what it reverts for the next call
@@ -654,6 +661,9 @@ class Journal:
         except BaseException as exc:
             self.fail(exc, sent=True)
             raise
+
+
+_NO_NAMESAKES = ", after_json = json_remove(after_json, '$.namesakes')"
 
 
 def _spelled(fields: dict[str, Any]) -> dict[str, Any]:

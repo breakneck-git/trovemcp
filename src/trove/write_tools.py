@@ -536,9 +536,10 @@ def register(tool: Register, tools: Tools) -> None:
             "(or the 'property') and the 'write_id' of the write that put it there. One taken off the page since, "
             "or whose write was reverted, is put there anew; for a second copy send it under another name. "
             "In a property the file goes last, and the files there stay, one of the same name "
-            "too; it holds at most 100. The answer then has 'property', the 'version' of the "
-            "page after the write, and 'not_as_asked' with the names of the files the property "
-            "does not hold as sent. A file sent there again is known by its link, also once "
+            "too; it holds at most 100. The answer then has 'property'; that of a call "
+            "that wrote it, or found what an earlier one without an outcome wrote, also the "
+            "'version' of the page after it; and 'not_as_asked', the names of the files the "
+            "property does not hold as sent. A file sent there again is known by its link, also once "
             "renamed; where one of its name is there and cannot be told from it, the call is "
             "version_conflict and writes nothing: look at the property. One found there after "
             "an earlier call lost its answer is known by its name alone, and a person may have "
@@ -548,7 +549,9 @@ def register(tool: Register, tools: Tools) -> None:
             "files the property holds. outcome_unknown: the "
             "answer from Notion was lost and the call could not tell whether the file is on "
             "the page. Call again: it is looked for before it is put there, and only one that "
-            "gets there after that look is there twice. A refusal starts with its code."
+            "gets there after that look is there twice. In a property such a late one takes out "
+            "instead what was added there since: see that the other files are there. "
+            "A refusal starts with its code."
         ),
         annotations=WRITES,
     )

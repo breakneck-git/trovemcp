@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -32,6 +33,7 @@ from test_attach_file_property import (  # noqa: F401 - a fixture
 from test_attach_file_repeat import _again, _gets, _kept
 from test_attach_file_repeat import _lost as _lost_in_body
 
+from trove import write_protocol
 from trove.sync import page_write
 from trove.sync.write_journal import Failed, trim_past_keep
 
@@ -156,6 +158,7 @@ def _lost(daemon: Daemon, fake: FakeNotion, sender: Any, landed: bool,  # noqa: 
     fake.clear_failures()
     row = daemon.writes()[-1]
     assert (answer["code"], row["state"]) == ("outcome_unknown", "unknown"), answer
+    assert "takes out what was added since" in answer["error"], answer
     assert answer["write_id"] == row["id"] and _patched(daemon) == 1
     return row
 
@@ -358,6 +361,86 @@ def _late_inside(fake: FakeNotion) -> None:
     fake.last_links_only = False
     fake._patch_page(P1, body)
     fake.last_links_only = True
+
+
+def test_the_version_told_is_of_the_page_with_the_file_though_it_is_not_read_back(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The lost list lands as the repeat waits, and the last read of the page fails: the next
+    write goes by the version the call answered."""
+    _lost(daemon, fake, sender, landed=False)
+    fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH",
+              then=lambda: _late_inside(fake))
+    fake.fail(TO_PAGE, 404, times=99, method="GET", after=4, code="object_not_found")
+    answer, _ = _put(daemon, sender)
+    fake.clear_failures()
+    assert (answer["ok"], answer["db_fresh"]) == (True, False), answer
+    assert _names(fake) == ["q3.pdf"]
+
+    written = daemon.call(op="update_page", profile="sender", page_id=P1,
+                          expected_version=answer["version"], properties={"Amount": 7})
+
+    assert written["ok"] is True, written
+
+
+@pytest.mark.parametrize("since", ["as Notion asks to wait", "between two calls"])
+def test_a_namesake_put_there_before_the_list_went_last_is_told_from_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any, since: str  # noqa: F811
+) -> None:
+    """The row keeps those of its name as the list that lost its answer was made."""
+    def person() -> None:
+        _files(fake).append(_by_hand("q3.pdf", 5))
+        fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=True)
+
+    if since == "between two calls":
+        _lost(daemon, fake, sender, landed=False)
+        person()
+    else:
+        fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH", then=person)
+
+    answer, _ = _put(daemon, sender)
+
+    assert answer["ok"] is True and answer["created"] is True and "warning" not in answer, answer
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
+    assert _kept(daemon.writes()[0])["path_hash"] == _hash(_files(fake)[-1])
+
+
+def test_a_file_there_before_another_write_that_lost_its_answer_is_not_of_that_one(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    first = _lost(daemon, fake, sender, landed=True)
+    _lost(daemon, fake, sender, landed=False, data=OTHER)
+
+    answer, _ = _put(daemon, sender)
+
+    assert _by_its_name(answer, first["id"]) and answer["write_id"] == first["id"], answer
+
+
+def test_the_list_does_not_go_again_without_the_time_to_read_the_page_after_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """There is time for the request and one read, and two are needed."""
+    _lost(daemon, fake, sender, landed=False)
+    left = write_protocol.call_seconds(gets=1, patches=1) + write_protocol.GET_COST_S / 2
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + left)
+
+    answer, _ = _put(daemon, sender)
+
+    assert (answer["code"], _patched(daemon)) == ("busy", 0), answer
+
+
+def test_the_row_of_an_upload_that_ran_out_keeps_nothing_of_the_files_beside_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _files(fake).append(_by_hand("q3.pdf", 5))
+    assert "namesakes" in _kept(_lost(daemon, fake, sender, landed=False))
+    fake.date = lambda: datetime.now(UTC) + timedelta(hours=2)
+
+    answer, _ = _put(daemon, sender)
+
+    assert answer["created"] is True, answer
+    before = daemon.writes()[0]
+    assert before["reason"] == "not_landed" and "namesakes" not in _kept(before)
 
 
 def _gone(fake: FakeNotion) -> None:
