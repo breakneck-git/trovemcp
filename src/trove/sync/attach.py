@@ -265,6 +265,8 @@ class Attachments:
                     journal.sending(upload_id=kept["upload_id"], **to.learnt())
             try:
                 if waiting is not None:
+                    # After the page was read (`held`): asked before it, and the file landing
+                    # between the two, the list of a property would hold it twice.
                     with _not_put(again=True):
                         self._waits_still(waiting, asked, arrived)
                 return self._put(journal, to, asked, kept, in_time, arrived, waiting=waiting)

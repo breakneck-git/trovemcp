@@ -679,6 +679,22 @@ def test_a_write_with_a_look_declared_is_sent_again_after_it(
     assert 7 in time_.sleeps
 
 
+def test_a_write_sent_again_carries_what_the_look_made_of_its_body(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """The files of a property are sent as a whole list, made anew by the look
+    (`attach_field.FileList`): a body encoded once would undo what a person did meanwhile."""
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    fake.fail("/v1/pages/", 429, times=1, method="PATCH")
+    body = {"in_trash": True}
+
+    with client.before_repeat(lambda: body.update(in_trash=False)):
+        client.patch_page(page_id(1), body)
+
+    assert [sent for _path, sent in fake.patches()] == [{"in_trash": True}, {"in_trash": False}]
+
+
 def test_a_write_is_sent_again_only_after_the_look_declared_last(
     fake: FakeNotion, time_: FakeTime
 ) -> None:

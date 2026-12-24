@@ -299,15 +299,18 @@ def test_two_writes_of_one_name_without_an_outcome_are_not_taken_for_each_other(
     assert f"write {other['id']}" in error and _names(fake) == ["q3.pdf"]
 
 
+@pytest.mark.parametrize("first", ["body", "property"])
 def test_a_write_of_the_body_and_one_of_the_property_do_not_hide_each_other(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any, first: str  # noqa: F811
 ) -> None:
-    body = _lost_in_body(daemon, fake, sender)
-    field = _lost(daemon, fake, sender, landed=True)
+    """Of whichever is looked for `first`, the other is without an outcome still."""
+    rows = {"body": _lost_in_body(daemon, fake, sender),
+            "property": _lost(daemon, fake, sender, landed=True)}
+    again = {"body": _again, "property": _put}
 
-    assert _put(daemon, sender)[0]["write_id"] == field["id"]
-    answer, _ = _again(daemon, sender)
-    assert (answer["write_id"], answer["block_id"]) == (body["id"], fake.block_ids(P1)[0])
+    for place in sorted(rows, key=lambda place: place != first):
+        answer, _ = again[place](daemon, sender)
+        assert (answer.get("write_id"), answer.get("created")) == (rows[place]["id"], False), answer
 
 
 def test_what_the_row_keeps_for_the_look_is_there_before_the_list_goes(

@@ -131,8 +131,8 @@ class FileList:
         self._field = field
         self._make = make
         self.held: Files = []
-        # One object, changed in place: a request sent again after a 429 is written anew
-        # of the same body.
+        # One object, changed in place by the look before a repeat: the client encodes the
+        # body anew each time it sends it, after a 429 too (a test of the client holds it).
         self.sent: Files = []
 
     def read(self, page: Mapping[str, Any]) -> None:
