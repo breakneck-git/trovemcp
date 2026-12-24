@@ -40,7 +40,7 @@ from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixtur
 
 from trove import write_protocol
 from trove.notion import Stopped
-from trove.sync import attach
+from trove.sync import attach, write_socket
 from trove.sync.write_journal import Journal, trim_past_keep
 
 PUT = ("PATCH", "children")
@@ -553,6 +553,30 @@ def test_an_upload_not_told_of_as_it_should_be_settles_nothing(
     assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
     assert daemon.sent() == [] and len(fake.block_ids(P1)) == 1
     assert _again(daemon, sender)[0]["created"] is False
+
+
+def test_a_repeat_that_put_the_file_there_is_not_said_to_have_written_nothing(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upload of the call before is put on the page with no byte asked for, and the
+    answer to this one never comes to the server."""
+    _lost(daemon, fake, sender, landed=False)
+    assert fake.block_ids(P1) == []
+    whole = write_protocol.json_line
+
+    def cut_off(message: dict[str, Any]) -> bytes:
+        if "ok" in message:
+            raise OSError("the connection is gone")
+        return whole(message)
+
+    monkeypatch.setattr(write_socket, "json_line", cut_off)
+
+    said = _refusal(_attach(daemon, folder / "q3.pdf"))
+
+    assert len(fake.block_ids(P1)) == 1 and daemon.writes()[-1]["state"] == "done"
+    assert said.startswith("outcome_unknown: ") and "see `writes`" in said, said
+    assert "nothing was" not in said, said
 
 
 # -- a daemon stopped in the middle --------------------------------------------------------

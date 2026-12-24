@@ -1028,12 +1028,14 @@ def _daemon_that(path: Path, *answers: bytes) -> Iterator[list[bytes]]:
         thread.join(30)
 
 
-def _attach_to(daemon: Daemon, folder: Path, *answers: bytes) -> tuple[str, list[bytes]]:
+def _attach_to(daemon: Daemon, folder: Path, *answers: bytes,
+               **arguments: Any) -> tuple[str, list[bytes]]:
     """What the tool says before a daemon that answers so, and what that daemon was sent."""
     path = daemon.root / "other.sock"
 
     async def body(s: Session) -> types.CallToolResult:
-        return await s.call("attach_file", path=str(folder / "q3.pdf"), page_id=P1)
+        return await s.call("attach_file", path=str(folder / "q3.pdf"), page_id=P1,
+                            **arguments)
 
     with _daemon_that(path, *answers) as got:
         said = _refusal(_session(_config(daemon, socket_path=path), body,
@@ -1054,12 +1056,28 @@ def test_a_daemon_of_an_older_version_gets_no_byte_and_is_told_of(
     assert "older" in said and "update" in said and "nothing was sent" not in said
 
 
-def test_a_daemon_gone_before_it_asks_for_the_file_wrote_nothing(
+def _may_be_there(said: str) -> None:
+    """The tool says that the file may be on the page, and what a call again does."""
+    assert said.startswith("outcome_unknown: ") and "see `writes`" in said, said
+    assert "nothing was" not in said, said
+    assert "idempotency_key" not in said, said  # the tool takes none
+    assert "looked for on the page first" in said and "a second time" in said, said
+
+
+def test_a_daemon_gone_before_it_asks_for_the_file_may_have_put_it_there(
     daemon: Daemon, folder: Path
 ) -> None:
+    """It asks for no bytes where it puts there the upload of an earlier call."""
     said, (_line, after) = _attach_to(daemon, folder)
 
-    assert said.startswith("sync_down: ") and "nothing was written" in said
+    _may_be_there(said)
+    assert after == b""
+
+
+def test_a_daemon_gone_in_a_dry_run_wrote_nothing(daemon: Daemon, folder: Path) -> None:
+    said, (_line, after) = _attach_to(daemon, folder, dry_run=True)
+
+    assert said.startswith("sync_down: ") and "nothing was written" in said, said
     assert after == b""
 
 
@@ -1069,9 +1087,7 @@ def test_a_daemon_gone_once_it_has_the_file_may_have_put_it_there(
     said, (_line, data, _after) = _attach_to(
         daemon, folder, write_protocol.json_line({"go": True}))
 
-    assert said.startswith("outcome_unknown: ") and "see `writes`" in said
-    assert "idempotency_key" not in said  # the tool takes none
-    assert "looked for on the page first" in said and "a second time" in said
+    _may_be_there(said)
     assert data == PDF
 
 

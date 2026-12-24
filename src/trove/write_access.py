@@ -375,7 +375,8 @@ class Access:
         """The daemon's answer to one write or read; Refused with the daemon's code
         when it refuses; `sync_down` when the call never reached it, and when a
         read gets no answer; `outcome_unknown` when a write was sent and its
-        answer is lost (`_lost`)."""
+        answer is lost (`_lost`). So `send_file`, but for a dry run whose answer is lost:
+        `sync_down` (`_ask`)."""
         return self._sent(self._chosen(op), op, arguments)
 
     def send_file(self, op: str, path: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -479,14 +480,14 @@ def _lost(reading: bool, what: str, op: str) -> Refused:
 def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
          data: bytes | None = None) -> dict[str, Any]:
     """The daemon's answer to the request; `data`, the file it describes, goes once the
-    daemon asks for it (`GO`). Until then the daemon writes nothing: an answer lost before
-    is of a call that did nothing (`sync_down`)."""
+    daemon asks for it (`GO`). It asks for none where it puts on the page the upload of an
+    earlier call: an answer lost before it asked is of a write that may have landed too.
+    Only a dry run of a file did nothing (`sync_down`)."""
     line = json_line(request)
     if len(line) > MAX_REQUEST:
         # The daemon would close on it unread: say so before anything goes.
         raise Refused("invalid_value", f"the request is {len(line)} bytes, longer than "
                       f"the {MAX_REQUEST} bytes the daemon takes; nothing was sent")
-    asked = data is None  # whether what makes the write has left for the daemon
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(ANSWER_TIMEOUT_S)
         try:
@@ -502,7 +503,6 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
             with sock.makefile("rb") as stream:
                 said = stream.readline(MAX_ANSWER)
                 if data is not None and said == json_line(GO):
-                    asked = True
                     # It may stop taking them, and says why.
                     with suppress(ConnectionError):
                         sock.sendall(data)
@@ -513,7 +513,7 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
             why = "it closed the connection"
     if not said.endswith(b"\n"):
         what = f"the sync daemon took the call but gave no answer ({why})"
-        if not asked:
+        if data is not None and request.get("dry_run"):
             raise Refused("sync_down", f"{what}; it did not ask for the file: nothing was "
                                        "written")
         raise _lost(reading, what, op)
