@@ -2,7 +2,9 @@
 
 A unix stream socket at `[write].socket`, mode 0660 set explicitly (the
 daemon's umask would leave the group no write). One connection is one call:
-a JSON line in, a JSON line out. Each call is taken in a thread of its own,
+a JSON line in, a JSON line out. The bytes of a file are no JSON: the call that sends one
+describes it in its line, is told to go on (`write_protocol.GO`), and sends them then
+(`_Handler._received`). Each call is taken in a thread of its own,
 beside the sync loop, at once: a read of Notion live takes seconds, and a call
 left in the listen queue while it ran would be turned away once the queue is
 full. The service behind the socket decides and writes, and keeps its writes
@@ -25,18 +27,24 @@ import stat
 import struct
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from trove.errors import ConfigInvalid, SocketNotTaken
 from trove.sync import db_lock
-from trove.write_protocol import MAX_REQUEST, json_line
+from trove.write_base import Refused
+from trove.write_protocol import GO, MAX_REQUEST, json_line
 
 log = logging.getLogger("trove.sync.write")
 
 # How long a connection may take to send its line.
 READ_TIMEOUT_S = 10.0
+# How long all the bytes of a file may take to come, once asked for: the next file waits.
+RECEIVE_S = 20.0
+# The most of them taken at a time.
+_CHUNK = 1 << 20
 _TAKEN = "another process takes writes on it; give each sync a socket of its own"
 # The name of the thread a call is carried out in.
 CALL_THREAD = "trove-sync-call"
@@ -44,6 +52,8 @@ CALL_THREAD = "trove-sync-call"
 # The uid of the account on the other end of a connection; None when the
 # kernel did not say.
 Peer = Callable[[socket.socket], int | None]
+# Asks the caller for the bytes of the file it described, this many, and gives them.
+Receive = Callable[[int], bytes]
 
 # macOS: `struct xucred` at level 0 (SOL_LOCAL, which `socket` does not name).
 _SOL_LOCAL = 0
@@ -107,6 +117,11 @@ def refusal(code: str, message: str, write_id: int | None = None) -> dict[str, A
     return {"ok": False, "code": code, "error": f"{code}: {message}", "write_id": write_id}
 
 
+def no_file(_size: int) -> bytes:
+    """The `Receive` of a call that came with no connection to take a file by."""
+    raise Refused("invalid_value", "the call has no connection to send a file by")
+
+
 class _Handler(socketserver.StreamRequestHandler):
     timeout = READ_TIMEOUT_S
 
@@ -114,12 +129,38 @@ class _Handler(socketserver.StreamRequestHandler):
         server: _Server = self.server  # type: ignore[assignment]
         # Asked before the line is read: nothing the caller sends comes first.
         peer_uid = server.peer(self.request)
-        answer = server.answer(self.rfile.readline(MAX_REQUEST + 1), peer_uid)
+        answer = server.answer(self.rfile.readline(MAX_REQUEST + 1), peer_uid, self._received)
         try:
             self.wfile.write(json_line(answer))
         except OSError:
             # The caller went away: the write stands in the journal either way.
             log.warning("the caller left before its answer")
+
+    def _received(self, size: int) -> bytes:
+        """The `size` bytes the caller sends once told to; what it sends past them is not
+        read. Refused where they do not all come, or not within `RECEIVE_S`."""
+        data = bytearray()
+        until = time.monotonic() + RECEIVE_S
+        try:
+            self.wfile.write(json_line(GO))
+            while len(data) < size:
+                left = until - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError
+                # A timeout of the connection is of one read: a slow sender passes each.
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(min(size - len(data), _CHUNK))
+                if not chunk:
+                    raise ConnectionError
+                data += chunk
+        except OSError as exc:
+            why = (f"came in {RECEIVE_S:g} s" if isinstance(exc, TimeoutError)
+                   else "came before the connection was closed")
+            raise Refused("invalid_value", f"{len(data)} of {size} bytes of the file {why}; "
+                          "nothing was written: call again") from None
+        finally:
+            self.connection.settimeout(self.timeout)
+        return bytes(data)
 
 
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -129,7 +170,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = False
     block_on_close = True
 
-    def __init__(self, path: str, handle: Callable[[dict, int | None], dict],
+    def __init__(self, path: str, handle: Callable[[dict, int | None, Receive], dict],
                  peer: Peer) -> None:
         self._handle = handle
         self.peer = peer
@@ -139,7 +180,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         threading.current_thread().name = CALL_THREAD
         super().process_request_thread(request, client_address)
 
-    def answer(self, line: bytes, peer_uid: int | None) -> dict[str, Any]:
+    def answer(self, line: bytes, peer_uid: int | None, receive: Receive) -> dict[str, Any]:
         if len(line) > MAX_REQUEST:
             return refusal("invalid_value", f"the request is longer than one line of {MAX_REQUEST} bytes")
         try:
@@ -148,7 +189,7 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return refusal("invalid_value", "the request is not one line of JSON")
         if not isinstance(request, dict):
             return refusal("invalid_value", "the request must be a JSON object")
-        return self._handle(request, peer_uid)
+        return self._handle(request, peer_uid, receive)
 
 
 class Place:
@@ -180,7 +221,7 @@ class Place:
 
 
 class WriteServer:
-    """The socket at `path`, served by `service.handle(request, peer_uid)` until
+    """The socket at `path`, served by `service.handle(request, peer_uid, receive)` until
     `close`; `peer` tells the uid of each connection (`kernel_peer` unless given).
     `place` is that of `path`, taken here unless given; `close` releases it, and so does
     a server that could not be made."""

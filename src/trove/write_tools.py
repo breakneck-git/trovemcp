@@ -22,6 +22,7 @@ from trove.write_protocol import (
     DELETE_COST_S,
     GET_COST_S,
     PATCH_COST_S,
+    UPLOAD_MAX,
     trashes_max,
 )
 
@@ -525,9 +526,14 @@ def register(tool: Register, tools: Tools) -> None:
             "in). 'path' is absolute or begins with ~/. A path outside those folders is "
             "refused (forbidden), and so are a hidden name, a link that leads out of them and "
             "one of several hard links to a file; a name with an extension Notion does not list is "
-            "invalid_value. 'dry_run' checks the file, the profile and the page, sends "
-            "nothing to Notion, and says what would be put there. A refusal starts with "
-            "its code."
+            f"invalid_value. A file is at most {UPLOAD_MAX >> 20} MiB, and no larger than the "
+            "Notion plan of the workspace takes (5 MiB on the free one). Whoever can see the "
+            "page can open the file. It has no revert: delete_blocks takes 'block_id' of the "
+            "answer off the page, but Notion's API deletes no file from its storage. "
+            "'dry_run' checks the file, the profile and the page, sends "
+            "nothing to Notion, and says what would be put there. If the answer from Notion "
+            "is lost, the file may or may not be on the page (outcome_unknown): read_body "
+            "with_ids before sending it again. A refusal starts with its code."
         ),
         annotations=WRITES,
     )

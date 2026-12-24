@@ -68,7 +68,7 @@ def test_each_tool_through_the_daemon_sends_it_every_parameter(
 ) -> None:
     got: list[dict[str, Any]] = []
 
-    def record(request: dict[str, Any], peer_uid: int | None) -> dict[str, Any]:
+    def record(request: dict[str, Any], *_: Any) -> dict[str, Any]:
         got.append(request)
         return {"ok": False, "code": "invalid_value", "error": "recorded"}
 

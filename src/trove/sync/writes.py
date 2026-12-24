@@ -37,6 +37,8 @@ none, the row is `failed` `not_landed` and the key goes to the new request.
 
 `append_body` (level `write`) is `body_write`'s: markdown appended to the body
 of a page Trove holds, against the `body_version` the caller read.
+`attach_file` (level `write`, and `upload_from` in the profile) is `attach`'s: a file of
+the caller's machine uploaded, then put at the end of the body by one request.
 `add_comment` (level `comment`, which `write` and `admin` include) is
 `comments`'; it has no revert. `apply_template` (level `write`) PATCHes a
 template of the page's collection onto it, which Notion applies after it
@@ -153,6 +155,7 @@ from trove.sync.page_write import PageWrites
 from trove.sync.write_journal import (
     UNKNOWN,
     close_stopped,
+    outcome_unknown,
 )
 from trove.sync.write_journal import Ambiguous as _Ambiguous
 from trove.sync.write_journal import Failed as _Failed
@@ -161,7 +164,7 @@ from trove.sync.write_journal import LookBroke as _LookBroke
 from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import failure as _failure
 from trove.sync.write_place import Places
-from trove.sync.write_socket import refusal
+from trove.sync.write_socket import Receive, no_file, refusal
 from trove.version import (
     canonical_json,
 )
@@ -297,16 +300,6 @@ class Call:
         return write_place.asked_page_id(self.args.get("page_id"))
 
 
-def _unknown(journal: _Journal, exc: _Unknown) -> dict:
-    """The row of a write whose outcome is not known closed, and its refusal."""
-    write_id = journal.end(UNKNOWN, reason="outcome_unknown")
-    return refusal(
-        "outcome_unknown",
-        f"{exc}; write {write_id} may have landed: {journal.next_step()}",
-        write_id,
-    )
-
-
 def _block_ids(value: Any) -> list[str]:
     """The blocks a delete_blocks names, as the API spells them: at most as
     many as one call can trash, none twice."""
@@ -414,6 +407,7 @@ class WriteService:
         self._page_creates = PageCreates(conn, client, settings, self._places,
                                          self._page_writes)
         self._admin = writes_admin.AdminWrites(conn, client, settings)
+        self._attachments = attach.Attachments(conn, client, self._places)
         self._page_reverts = PageReverts(conn, client, self._places, self._page_writes,
                                          self._page_moves, self._admin)
         # Writes of bodies go one at a time, and so do the others (`WriteTurn`,
@@ -431,19 +425,21 @@ class WriteService:
             log.warning("journal: %d writes an earlier daemon stopped in are unknown",
                         stopped)
 
-    def handle(self, request: dict, peer_uid: int | None) -> dict:
+    def handle(self, request: dict, peer_uid: int | None, receive: Receive = no_file) -> dict:
         """One call; `peer_uid` is the uid the kernel gave for the connection
-        (None when it did not say), journaled in the call's own row."""
+        (None when it did not say), journaled in the call's own row. `receive` takes the
+        bytes of a file off that connection: an attach_file alone is given it."""
         op = request.get("op")
         if op not in OPS:
             return refusal(
-                "invalid_value", f"no operation {op!r}; this daemon carries out: {', '.join(OPS)}"
+                "invalid_value", f"{write_protocol.no_operation(op)}; this daemon carries out: "
+                                 f"{', '.join(OPS)}"
             )
         call = Call.of(op, request, peer_uid)
         with self._client.priority():
             if op in READ_KEYS:
                 return self._level_read(call)
-            return self._call(call)
+            return self._call(call, receive)
 
     def _level_read(self, call: Call) -> dict:
         """A read of level read: no profile, no journal."""
@@ -483,7 +479,7 @@ class WriteService:
         return {"ok": True, "collection": source.name, "templates": templates,
                 **({"next": cursor} if cursor is not None else {})}
 
-    def _call(self, call: Call) -> dict:
+    def _call(self, call: Call, receive: Receive) -> dict:
         """One write, in its turns: the profile is read once they are taken."""
         # The client waits from here: what goes before the write's first request
         # comes off what the call has for them (`write_protocol.over_budget`).
@@ -498,7 +494,7 @@ class WriteService:
             parse = body_write.parsed_ahead(call.op, call.args)
             with self._in_turn(call) as kept_by:
                 return self._journaled(call, journal, kept_by=kept_by, arrived=arrived,
-                                       parse=parse)
+                                       parse=parse, receive=receive)
         except Exception as exc:  # noqa: BLE001 - logged and answered there
             return _unanswered(call, journal, exc,
                                sent=self._client.writes_sent() != sent)
@@ -523,11 +519,15 @@ class WriteService:
 
     def _turns(self, call: Call) -> tuple[WriteTurn, ...]:
         """The turns the call takes, in the one order they are taken in: that of bodies
-        first. A revert takes those of the reverse it carries out, told by its row
-        before the turns are taken: what a row did never changes. Of a row that has no
-        reverse, or that there is none of, both: more than enough is safe."""
+        first. An attach_file takes that of files alone, and holds no other write back
+        while it uploads one: it takes the one of bodies itself, once that is done. A
+        revert takes those of the reverse it carries out, told by its row before the turns
+        are taken: what a row did never changes. Of a row that has no reverse, or that
+        there is none of, both: more than enough is safe."""
         bodies, others = self._client.body_turn, self._client.write_turn
         op: str | None = call.op
+        if op == "attach_file":
+            return (self._attachments.turn,)
         if op == "revert":
             op = self._page_reverts.reverse_asked(call.args.get("write_id"))
         elif op == "create_page":
@@ -539,10 +539,11 @@ class WriteService:
         return (bodies, others) if op is None or op in _BODY_AND_MORE else (others,)
 
     def _journaled(self, call: Call, journal: _Journal, *, kept_by: str | None, arrived: float,
-                   parse: Callable[[str], body_blocks.Parsed]) -> dict:
+                   parse: Callable[[str], body_blocks.Parsed], receive: Receive) -> dict:
         """One call, from the profile to its row's last state (`journal`); `busy` where a turn it
         takes did not come, `kept_by` another (`_in_turn`). `parse`: the markdown of a
-        body, parsed before the turns (`body_write.parsed_ahead`)."""
+        body, parsed before the turns (`body_write.parsed_ahead`); `receive`: the bytes of
+        a file, taken off the caller."""
         op, request, peer_uid = call.op, call.args, call.peer_uid
         loaded = self._profiles.load()
         journal.note(profiles_sha=loaded.sha)
@@ -592,7 +593,9 @@ class WriteService:
             if op == "move_page":
                 return self._move_page(journal, profile, call)
             if op == "attach_file":
-                return attach.attach_file(self._places, journal, profile, call.page(), request)
+                return self._attachments.attach(journal, profile, call.page(), request,
+                                                receive=receive, arrived=arrived,
+                                                wait_s=self._write_wait_s)
             page_id = call.page()
             source, stored = self._places.stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",
@@ -662,7 +665,7 @@ class WriteService:
                        "look at them and keep one")
             return refusal("ambiguous_retry", why, write_id)
         except _Unknown as exc:
-            return _unknown(journal, exc)
+            return outcome_unknown(journal, exc)
         except Exception as exc:
             # A bug of ours before any request of the write went (`writes_sent`), in a
             # call that takes up no row an earlier one left: nothing was written.
@@ -756,7 +759,7 @@ class WriteService:
             # Never sent again: a second template is a second copy of its content.
             lost = _Unknown(f"the answer to the template was lost ({exc.reason})")
             return body_write.then_queued(self._conn, journal, page_id,
-                                          lambda: _unknown(journal, lost),
+                                          lambda: outcome_unknown(journal, lost),
                                           after_s=TEMPLATE_FILL_S)
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
             raise _failure(exc) from None

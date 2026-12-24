@@ -15,7 +15,8 @@ profiles with roots allow at most; the call learns its own. The caller is
 directory. No profile is read only: a write is refused here, before the socket.
 
 `attach_file` sends a file of the user's disk: the server, which runs as the user, reads
-it, out of a folder `upload_from` of the call's profile names (`send_file`).
+it, out of a folder `upload_from` of the call's profile names (`send_file`), and sends its
+bytes once the daemon, told what the file is, asks for them.
 
 A read of Notion live — `read_body`, `comments`, `list_templates`, level read —
 goes through the same socket, profile or not: the daemon holds the token. It
@@ -27,7 +28,7 @@ from __future__ import annotations
 import json
 import socket
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,12 +59,14 @@ from trove.write_base import (
 )
 from trove.write_protocol import (
     ANSWER_TIMEOUT_S,
+    GO,
     MAX_ANSWER,
     MAX_REQUEST,
     READ_OPS,
     SECOND_PAGE,
     UPLOAD_MAX,
     json_line,
+    no_operation,
 )
 
 PROFILE_ENV = "TROVE_PROFILE"
@@ -379,11 +382,11 @@ class Access:
         """The daemon's answer to a write of the file at `path` of the user's disk, out of
         a folder the call's profile names: refused before the daemon hears of it where it
         may not be sent (`read_upload`). The daemon is told its name, its size and its
-        sha256, never where it lies."""
+        sha256, never where it lies, and given its bytes when it asks for them."""
         choice = self._chosen(op)
         file = read_upload(path, self._folders(choice), UPLOAD_MAX)
         return self._sent(choice, op, {**arguments, "name": file.name, "size": file.size,
-                                       "sha256": file.sha256})
+                                       "sha256": file.sha256}, file.data)
 
     def _folders(self, choice: Choice) -> tuple[str, ...]:
         """The folders the chosen profile names in `upload_from`, as written."""
@@ -402,8 +405,9 @@ class Access:
             raise Refused("forbidden", _why_no_profile(choice, _CALL_ROOTS.get()))
         return choice
 
-    def _sent(self, choice: Choice, op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        """`send`, by the profile chosen."""
+    def _sent(self, choice: Choice, op: str, arguments: Mapping[str, Any],
+              data: bytes | None = None) -> dict[str, Any]:
+        """`send`, by the profile chosen; `data`, the bytes of the file it describes."""
         assert self._socket is not None  # `_chosen`
         reading = op in READ_OPS
         request = {k: v for k, v in arguments.items() if v is not None}
@@ -413,13 +417,18 @@ class Access:
         caller = choice.caller(self._caller)
         if caller is not None:
             request["caller"] = caller
-        answer = _ask(self._socket, request, reading=reading, op=op)
+        answer = _ask(self._socket, request, reading=reading, op=op, data=data)
         if answer.get("ok") is True:
             return answer
         code, error = answer.get("code"), answer.get("error")
         if not isinstance(code, str) or not isinstance(error, str):
             raise _lost(reading, f"the daemon answered with no code: {answer!r}", op)
-        raise Refused(code, error.removeprefix(f"{code}: "))
+        said = error.removeprefix(f"{code}: ")
+        if said.startswith(no_operation(op)):
+            raise Refused(code, f"trove-sync is of an older version than this server and has "
+                                f"no {op}: update it and restart it; nothing was "
+                                + ("read" if reading else "written"))
+        raise Refused(code, said)
 
 
 def _tools_of(profile: Profile) -> Iterator[str]:
@@ -451,22 +460,31 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
 
 
 
+# What a repeat of a write whose answer is lost may do, by operation.
+_RETRY = {"create_page": SECOND_PAGE,
+          "attach_file": "a retry may put the file on the page a second time"}
+
+
 def _lost(reading: bool, what: str, op: str) -> Refused:
     """A call that left for the daemon and whose answer is lost: a read is only
     lost (`sync_down`); a write may have landed (`outcome_unknown`)."""
     if reading:
         return Refused("sync_down", f"{what}; nothing was read")
-    retry = SECOND_PAGE if op == "create_page" else \
-        "a retry without idempotency_key may do it twice"
+    retry = _RETRY.get(op, "a retry without idempotency_key may do it twice")
     return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; {retry}")
 
 
-def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str) -> dict[str, Any]:
+def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
+         data: bytes | None = None) -> dict[str, Any]:
+    """The daemon's answer to the request; `data`, the file it describes, goes once the
+    daemon asks for it (`GO`). Until then the daemon writes nothing: an answer lost before
+    is of a call that did nothing (`sync_down`)."""
     line = json_line(request)
     if len(line) > MAX_REQUEST:
         # The daemon would close on it unread: say so before anything goes.
         raise Refused("invalid_value", f"the request is {len(line)} bytes, longer than "
                       f"the {MAX_REQUEST} bytes the daemon takes; nothing was sent")
+    asked = data is None  # whether what makes the write has left for the daemon
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(ANSWER_TIMEOUT_S)
         try:
@@ -480,15 +498,25 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str) -> d
         try:
             sock.sendall(line)
             with sock.makefile("rb") as stream:
-                data = stream.readline(MAX_ANSWER)
+                said = stream.readline(MAX_ANSWER)
+                if data is not None and said == json_line(GO):
+                    asked = True
+                    # It may stop taking them, and says why.
+                    with suppress(ConnectionError):
+                        sock.sendall(data)
+                    said = stream.readline(MAX_ANSWER)
         except OSError as exc:
-            data, why = b"", exc.strerror or type(exc).__name__
+            said, why = b"", exc.strerror or type(exc).__name__
         else:
             why = "it closed the connection"
-    if not data.endswith(b"\n"):
-        raise _lost(reading, f"the sync daemon took the call but gave no answer ({why})", op)
+    if not said.endswith(b"\n"):
+        what = f"the sync daemon took the call but gave no answer ({why})"
+        if not asked:
+            raise Refused("sync_down", f"{what}; it did not ask for the file: nothing was "
+                                       "written")
+        raise _lost(reading, what, op)
     try:
-        answer = json.loads(data)
+        answer = json.loads(said)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):

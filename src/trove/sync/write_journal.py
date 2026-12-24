@@ -33,6 +33,7 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same
 from trove.sync import write
 from trove.sync.rewrite import rewrite
+from trove.sync.write_socket import refusal
 from trove.version import canonical_json
 from trove.write_base import (
     Refused,
@@ -406,6 +407,16 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     return cursor.rowcount
 
 
+def outcome_unknown(journal: Journal, exc: Unknown) -> dict:
+    """The row of a write whose outcome is not known closed, and its refusal."""
+    write_id = journal.end(UNKNOWN, reason="outcome_unknown")
+    return refusal(
+        "outcome_unknown",
+        f"{exc}; write {write_id} may have landed: {journal.next_step()}",
+        write_id,
+    )
+
+
 def target_name(kind: str | None) -> str:
     """The target of a row in words, by its `target_kind`."""
     return (kind or "page").replace("_", " ")
@@ -497,19 +508,20 @@ class Journal:
         self.sent_before = False
         return self.id  # type: ignore[return-value]
 
-    def open_unsent(self) -> int:
+    def open_unsent(self, **kept: Any) -> int:
         """Open the row `pending`, saying that no request of it has gone yet
-        (`UNSENT`)."""
-        return self.open("pending", after_json=canonical_json({UNSENT: True}))
+        (`UNSENT`), beside what else its `after_json` is to keep."""
+        return self.open("pending", after_json=canonical_json({**kept, UNSENT: True}))
 
-    def sending(self) -> None:
+    def sending(self, **learnt: Any) -> None:
         """A request of the write goes now: the row no longer says none has
-        (`UNSENT`), whatever else its `after_json` keeps. Written before the
-        request, so a row that still says so sent none."""
+        (`UNSENT`), whatever else its `after_json` keeps, and keeps `learnt` too.
+        Written before the request, so a row that still says so sent none."""
         with write.transaction(self._conn):
             self._conn.execute(
-                "UPDATE writes SET after_json = json_remove(after_json, ?) "
-                "WHERE id = ? AND after_json IS NOT NULL", (f"$.{UNSENT}", self.id))
+                "UPDATE writes SET after_json = json_patch(json_remove(after_json, ?), ?) "
+                "WHERE id = ? AND after_json IS NOT NULL",
+                (f"$.{UNSENT}", canonical_json(learnt), self.id))
 
     def sent_none(self) -> str | None:
         """The open row's `after_json` saying that no request of it went (`UNSENT`),

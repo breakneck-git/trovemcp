@@ -70,7 +70,13 @@ def past_answer(spent: float, left: float, slowed: float) -> bool:
     Taken as no less than 1, and no more than `SLOWED_MAX`: nor does one slow answer in a
     short read."""
     slowed = min(max(slowed, 1.0), SLOWED_MAX)
-    return spent + left * slowed > ANSWER_TIMEOUT_S - ANSWER_MARGIN_S
+    return left * slowed > answer_left(spent)
+
+
+def answer_left(spent: float) -> float:
+    """How many seconds a call that has spent `spent` still has to answer in, the margin
+    off; below 0 where it has none."""
+    return ANSWER_TIMEOUT_S - ANSWER_MARGIN_S - spent
 
 
 # An answer is one line; the daemon's are far shorter than this.
@@ -82,6 +88,10 @@ MAX_ANSWER = 16 << 20
 WRITE_VALUE_CHARS_MAX = 2000
 # The largest file an upload takes: Notion takes one past 20 MiB only in parts.
 UPLOAD_MAX = 20 << 20
+# What the daemon says when it is ready for the bytes of the file an attach_file described:
+# they come after it as they are, and its answer after them. A call it refuses, or carries
+# out without them (a dry run), is answered at once.
+GO = {"go": True}
 # The longest line the daemon reads as a request, its newline counted.
 MAX_REQUEST = 1 << 20
 
@@ -90,6 +100,12 @@ def json_line(message: Mapping[str, Any]) -> bytes:
     """A message of the write socket as it crosses, either way: one JSON object
     on one line."""
     return json.dumps(message, ensure_ascii=False).encode() + b"\n"
+
+
+def no_operation(op: Any) -> str:
+    """How a daemon refuses an operation it does not know: a server of a later version
+    tells it by these words."""
+    return f"no operation {op!r}"
 
 
 # What a create_page whose answer is lost says when nothing can find its page

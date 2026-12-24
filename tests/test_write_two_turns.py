@@ -40,6 +40,8 @@ TURNS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(("apply_template", "apply_template_destructive", "move_page",
                      "trash_page", "restore_page", "create_database", "trash_database",
                      "restore_database"), BOTH),
+    # A turn of its own, and that of bodies once the file is uploaded (`test_attach_file`).
+    "attach_file": (),
 }
 CASES: list[tuple[dict[str, Any], tuple[str, ...]]] = [
     *(({"op": op}, turns) for op, turns in TURNS.items()),
@@ -55,7 +57,7 @@ REVERTS: dict[str, tuple[str, ...]] = {
     "create_page": BOTH, "trash_page": BOTH, "restore_page": BOTH, "move_page": BOTH,
     "create_database": BOTH, "trash_database": BOTH, "restore_database": BOTH,
     # No revert: refused, whatever it waited for.
-    "apply_template": BOTH, "add_comment": BOTH,
+    "apply_template": BOTH, "add_comment": BOTH, "attach_file": BOTH,
 }
 
 

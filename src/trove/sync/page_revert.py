@@ -209,6 +209,10 @@ class PageReverts:
         if row["target_kind"] != "page":
             return self._admin.revert(journal, profile, row, done,
                                       dry_run=bool(request.get("dry_run")))
+        if done == "attach_file":
+            raise Refused("invalid_value", f"write {write_id} (attach_file) has no revert: to "
+                          "take the file off the page, delete_blocks its block "
+                          f"{after_of(row).get('block_id')}")
         reverse = REVERSE.get(done)
         if reverse is None or row["target_kind"] != "page" or not row["target_id"]:
             raise Refused("invalid_value", f"write {write_id} ({row['op']}) has no revert")
