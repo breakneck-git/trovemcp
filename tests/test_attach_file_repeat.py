@@ -13,18 +13,21 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import DS_OTHER, P1, P2, Daemon
+from daemon import DS_OTHER, P1, P2, PROFILES, Daemon
 from fake_notion import PERSON_ID, FakeNotion
 from test_attach_file import (  # noqa: F401 - fixtures
     ALL_SENT,
     PDF,
+    TAKEN,
     _attach,
     _described,
+    _sender,
     _sent,
     _uploads,
     folder,
@@ -684,6 +687,34 @@ def test_a_page_moved_since_gets_no_file_again(
 
     assert answer["ok"] is False and "nothing was put on the page" in answer["error"]
     assert daemon.sent() == [] and daemon.writes()[0] == row
+
+
+@pytest.mark.parametrize(("take", "code", "why"), TAKEN)
+def test_a_right_taken_back_before_the_file_is_put_again_stops_it(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str
+) -> None:
+    row = _lost(daemon, fake, sender, landed=False)
+    bodies = daemon.client.body_turn
+    with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
+        assert bodies.acquire(0, holder="append_body")
+        call = pool.submit(_again, daemon, sender)
+        _until(bodies.writes_waiting, "the file waiting for the turn of bodies")
+        take(daemon, folder, patch)
+        bodies.release()
+        answer, asked = call.result(30)
+        refused_by = daemon.service._profiles.load().sha
+
+    assert (answer["code"], asked) == (code, False) and why in answer["error"], answer
+    assert "nothing was put on the page" in answer["error"]
+    assert daemon.sent() == [] and fake.block_ids(P1) == []
+    # The write whose answer was lost is as unknown as it was; the refusal has its own row.
+    before, refused = daemon.writes()
+    assert before == row and answer["write_id"] == refused["id"]
+    assert (refused["reason"], refused["profiles_sha"]) == (code, refused_by)
+    daemon.profiles_path.write_text(PROFILES + _sender(folder))
+    again, _ = _again(daemon, sender)
+    assert (again["created"], again["write_id"]) == (True, row["id"])
 
 
 # -- whose block it is -------------------------------------------------------------------

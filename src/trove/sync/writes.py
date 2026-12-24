@@ -559,11 +559,13 @@ class WriteService:
             return self._client.writes_sent() != sent
 
         def allowed() -> Profile:
-            """The profile as its file gives it now, for a call whose row is open: the
-            row names the file it was let by, or refused by, last."""
+            """The profile as its file gives it now: the row of the call, open or still to
+            be opened, names the file it was let by, or refused by, last."""
             now = self._profiles.load()
             if now.sha != loaded.sha:
-                journal.update(profiles_sha=now.sha)
+                journal.note(profiles_sha=now.sha)
+                if journal.id is not None:
+                    journal.update(profiles_sha=now.sha)
             return self._allowed(call, now)
 
         try:
