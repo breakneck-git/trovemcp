@@ -1202,3 +1202,37 @@ def test_rollups_of_the_same_pages_grouped_otherwise_are_told_apart(tmp_path: Pa
     assert found([[greta], [amos]]) == ["Visit 44"]
     assert found([[greta, amos]]) == ["Visit 45"]
     sync.close()
+
+
+_NO_VALUE = {"id": BORROWER[0], "type": "rollup", "rollup": {
+    "type": "incomplete", "function": "show_original", "incomplete": {}}}
+
+
+# Whichever is read first, by the order of the ids.
+@pytest.mark.parametrize(("values", "listed"), [
+    ((_NO_VALUE, shown_pages()), "Visit 45"), ((shown_pages(), _NO_VALUE), "Visit 44")])
+def test_a_rollup_with_no_value_and_one_of_an_empty_list_are_told_apart(
+    tmp_path: Path, values: tuple[dict[str, Any], ...], listed: str
+) -> None:
+    """Neither holds a page, and both are empty; a whole list is compared with the list."""
+    sync = SyncDb(tmp_path / "trove.db")
+    sync.register()
+    settings = with_borrowers(sync)
+    for n, value in zip((44, 45), values, strict=True):
+        sync.put("checkins", n, Visit=f"Visit {n}", Start="2026-10-17",
+                 raw={BORROWER[0]: value})
+    sync.succeed_all()
+    tools = Tools(Catalog(settings, now=lambda: NOW_DT))
+
+    both = {"Visit 44", "Visit 45"}
+
+    def found(test: Any) -> set[str]:
+        items = tools.query("checkins", where={"Borrower": test})["items"]
+        return {item["Visit"] for item in items} & both
+
+    for empty in (None, {"exists": False}, {"in": [None]}):
+        assert found(empty) == both
+    assert found({"exists": True}) == found({"not": None}) == set()
+    assert found([]) == found({"in": [[]]}) == {listed}
+    assert found({"not": []}) == found({"not_in": [[]]}) == both - {listed}
+    sync.close()
