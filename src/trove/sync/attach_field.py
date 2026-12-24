@@ -10,7 +10,6 @@ nor the path, which no answer, row or log says (`_linkless`).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
@@ -18,9 +17,8 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any, NamedTuple
-from urllib.parse import urlsplit
 
-from trove.flatten import file_url, hosted
+from trove.flatten import file_url, hosted, link_path, path_hash
 from trove.notion import NotionClient, NotionHTTPError, WriteUncertain
 from trove.settings import Source
 from trove.sync.page_write import PageWrites
@@ -69,20 +67,6 @@ class Field(NamedTuple):
         if len(files) >= FILES_MAX:
             raise Refused("invalid_value", f"property {self.name!r} holds {len(files)} files, and "
                                            f"a write of it takes at most {FILES_MAX}")
-
-
-def _path(element: Mapping[str, Any]) -> str | None:
-    """The path of the link of a file Notion hosts; None for any other."""
-    kind = element.get("type")
-    held = element.get(kind) if isinstance(kind, str) and hosted(element) else None
-    url = held.get("url") if isinstance(held, Mapping) else None
-    return urlsplit(url).path if isinstance(url, str) else None
-
-
-def path_hash(element: Mapping[str, Any]) -> str | None:
-    """What a file Notion hosts is known by; None for any other, and one without a link."""
-    path = _path(element)
-    return hashlib.sha256(path.encode()).hexdigest() if path else None
 
 
 def _known_by(element: Mapping[str, Any]) -> str:
@@ -171,7 +155,7 @@ _ID_CHARS_MIN = 8
 def _linkless(words: str, files: Files) -> str:
     """Notion's `words` on a list it refused, without a link or a part of one: it may say
     again what it was sent. The last part of a path is the name of the file."""
-    ids = {part for one in files for part in (_path(one) or "").split("/")[:-1]
+    ids = {part for one in files for part in (link_path(one) or "").split("/")[:-1]
            if len(part) >= _ID_CHARS_MIN}
     return " ".join("<link>" if _LINK.search(word) or any(part in word for part in ids) else word
                     for word in words.split())

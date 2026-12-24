@@ -34,6 +34,7 @@ from functools import partial
 from typing import Any
 
 from trove import write_protocol
+from trove.flatten import path_hash
 from trove.notion import NotionClient, WriteUncertain
 from trove.sync.attach_field import (
     Field,
@@ -43,14 +44,12 @@ from trove.sync.attach_field import (
     missing,
     named,
     names,
-    path_hash,
 )
 from trove.sync.attach_repeat import Earlier, shows, time_for
 from trove.sync.body_write import Writer, then_queued
 from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
     BY_NAME,
-    WITHOUT_OUTCOME,
     Failed,
     Journal,
     NotLanded,
@@ -85,7 +84,7 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     if flagged_gone(live):
         raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
     journal.takes_file_off = True
-    before = _left_open(conn, row["id"])
+    before = files.left_open(row["id"])
     none_landed = "nothing was written" + ("" if before is None else " by this call")
     in_field = "property" in after_of(row)
     off: _Block | _Element = (
@@ -283,13 +282,6 @@ class _Element:
                              {**self._kept, **({"not_as_asked": lost} if lost else {})})
         return {"ok": True, "write_id": self._journal.id, **self.told, **said,
                 "warning": "; ".join([*([said["warning"]] if lost else []), _STORED])}
-
-
-def _left_open(conn: sqlite3.Connection, write_id: int) -> sqlite3.Row | None:
-    """The last revert of the write that was left without an outcome."""
-    return conn.execute(
-        f"SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND {WITHOUT_OUTCOME} "
-        "ORDER BY id DESC LIMIT 1", (write_id,)).fetchone()
 
 
 def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, arrived: float, *,

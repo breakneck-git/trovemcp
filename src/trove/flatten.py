@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
+from urllib.parse import urlsplit
 
 from trove.errors import UnknownType
 from trove.settings import bare, canonical_or_same
@@ -75,6 +77,22 @@ def file_url(element: Mapping[str, Any]) -> Any:
     if element.get("type") == "external":
         return (element.get("external") or {}).get("url")
     return element.get("url")
+
+
+def link_path(element: Any) -> str | None:
+    """The path of the link of a file Notion hosts; None for any other. The rest of the
+    link is signed anew in every read, the path is not."""
+    kind = element.get("type") if hosted(element) else None
+    held = element.get(kind) if isinstance(kind, str) else None
+    url = held.get("url") if isinstance(held, Mapping) else None
+    return urlsplit(url).path if isinstance(url, str) else None
+
+
+def path_hash(element: Any) -> str | None:
+    """What a file Notion hosts is known by, in a files property or in a block; None for
+    any other, and one without a link."""
+    path = link_path(element)
+    return hashlib.sha256(path.encode()).hexdigest() if path else None
 
 
 # Keys of the page itself that `query` gives only when `fields` names them, from

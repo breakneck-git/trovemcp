@@ -8,7 +8,7 @@ outcome, by what Notion says of its upload, whose `expiry_time` is null once it 
 and never before. A row whose request to the page never went made nothing, and decides
 nothing; nor does it hide the row before it.
 
-In a files property the file is known by the path of its link (`attach_field.path_hash`),
+In a files property the file is known by the path of its link (`flatten.path_hash`),
 which the row keeps, and after a lost answer by not being one of those of its name that were
 there before (`namesakes`). That last is no proof, not even in the call that lost it: before
 its look a person may have removed the file, or renamed it, and put one of its name there. So
@@ -32,9 +32,10 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from trove import db, write_protocol
+from trove.flatten import path_hash
 from trove.notion import NotionClient
 from trove.sync import body_read, write_area
-from trove.sync.attach_field import Field, Files, named, path_hash
+from trove.sync.attach_field import Field, Files, named
 from trove.sync.write_journal import (
     BY_NAME,
     WITHOUT_OUTCOME,
@@ -172,6 +173,12 @@ class Earlier:
         return {path for (path,) in self._conn.execute(
             "SELECT json_extract(after_json, '$.path_hash') FROM writes "
             "WHERE target_id = ? AND op = 'attach_file'", (page_id,)) if path is not None}
+
+    def left_open(self, write_id: int) -> sqlite3.Row | None:
+        """The last revert of the write that was left without an outcome."""
+        return self._conn.execute(
+            f"SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND {WITHOUT_OUTCOME} "
+            "ORDER BY id DESC LIMIT 1", (write_id,)).fetchone()
 
     def _in_place(self, asked: Asked, block_id: str, arrived: float) -> bool:
         """Whether the block is in the body of the page, at any depth, of its kind still."""
