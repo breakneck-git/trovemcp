@@ -38,15 +38,15 @@ BESIDE = 1 / 3
 
 
 def _timed(monkeypatch: pytest.MonkeyPatch, fake: FakeNotion, *, more: float = 0.0,
-           first: float = 0.0) -> Clock:
-    """Each request takes its price and `more`, the first of all `first` besides."""
+           first: float = 0.0, times: float = 1.0) -> Clock:
+    """Each request takes `times` its price and `more`, the first of all `first` besides."""
     clock = Clock()
     for module in (writes, body_write, body_revert):
         monkeypatch.setattr(module, "time", clock)
     late = [first]
 
     def takes(price: float) -> None:
-        clock.now += price + more + (late.pop() if late else 0.0)
+        clock.now += price * times + more + (late.pop() if late else 0.0)
 
     fake.slow("GET", lambda: takes(GET_COST_S))
     fake.slow("PATCH", lambda: takes(PATCH_COST_S))
@@ -78,6 +78,21 @@ def test_the_largest_edit_passes_alone(
 
     assert answer["ok"] is True, answer
     assert CALL_SECONDS_MAX - 5 < clock.now < CALL_SECONDS_MAX + 5
+
+
+def test_an_edit_of_one_request_more_is_too_large_and_not_busy(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of 126 requests and the PATCH fit in one call by themselves, not after the
+    read of where the page is: called again, the edit would be refused again."""
+    line, version = _body(daemon, fake, 123)
+    _timed(monkeypatch, fake)
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert answer.get("code") == "body_too_large", answer
+    assert "call again" not in answer["error"], answer
+    assert daemon.sent() == []
 
 
 def test_the_largest_edit_beside_a_write_with_no_pause_answers_in_time(
@@ -285,6 +300,59 @@ def test_an_edit_is_sent_again_only_where_it_ends_within_the_wait(
         assert answer.get("code") == "busy", answer
         assert answer["error"].endswith("nothing was written: call again"), answer
         assert daemon.writes()[-1]["state"] == "failed"
+
+
+def test_an_edit_is_not_sent_again_where_at_the_pace_of_its_read_it_would_end_too_late(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """63 requests before the edit, each at twice its price. Read anew at the usual price
+    the body would leave time for it, at this one not: the edit would land after 180 s."""
+    line, version = _body(daemon, fake, 60)
+    clock = _timed(monkeypatch, fake, times=2)
+    _limited(monkeypatch, daemon, fake, clock, 5, path=rf"/blocks/{line}$", method="PATCH")
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert len(fake.block_updates()) == 1  # the one the 429 answered
+    assert fake._children[P1][0]["paragraph"]["rich_text"][0]["plain_text"] == "line"
+    assert daemon.writes()[-1]["state"] == "failed"
+    assert clock.now < ANSWER_TIMEOUT_S
+
+
+def test_an_edit_sent_again_is_reckoned_by_the_price_of_a_patch(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second to either side of the last moment: a DELETE takes 1.65 s less."""
+    def edit(first: float) -> tuple[dict, float]:
+        line, version = _body(daemon, fake, 60)
+        clock = _timed(monkeypatch, fake, first=first)
+        _limited(monkeypatch, daemon, fake, clock, 40, path=rf"/blocks/{line}$",
+                 method="PATCH")
+        return _update(daemon, line, "edited", expected_body_version=version), clock.now
+
+    alone, ends = edit(0)
+    assert alone["ok"] is True, alone
+    spare = ANSWER_TIMEOUT_S - ANSWER_MARGIN_S - ends
+
+    assert edit(spare - 1)[0]["ok"] is True
+    assert edit(spare + 1)[0].get("code") == "busy"
+
+
+def test_an_edit_never_sent_is_not_said_to_be_sent_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 429 in the read of the body: it is read anew before the edit is sent at all."""
+    line, version = _body(daemon, fake, 99)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, 5)
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert daemon.sent() == []
+    assert "sent again" not in answer["error"], answer
+    assert answer["error"].endswith("nothing was written: call again"), answer
 
 
 def test_a_wait_before_the_read_is_not_taken_for_its_pace(

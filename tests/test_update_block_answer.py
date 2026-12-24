@@ -258,6 +258,20 @@ def test_an_edit_the_answer_shows_leaves_no_version(
     assert daemon.sent() == []
 
 
+def test_an_answer_of_another_block_leaves_no_version(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    target = block("paragraph", "old")
+    _put(fake, P1, [target, block("paragraph", "beside")])
+    version = daemon.read_ok()["body_version"]
+    fake.on_update(lambda b: b.update(id=block("paragraph", "")["id"]))
+
+    done = _update(daemon, target["id"], "new", expected_body_version=version)
+
+    assert done["ok"] is True and done["body_version"] is None, done
+    assert done["warning"] == WARNING
+
+
 # -- what one call holds -----------------------------------------------------------
 
 # The most requests of the read before that fit in a call beside the PATCH.

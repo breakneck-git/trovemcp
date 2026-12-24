@@ -84,7 +84,9 @@ of a replace only once the body before stands written: no request is
 sent that would end, at its price, past `CALL_SECONDS_MAX` from the call's
 arrival; the blocks from it on are `left`. Nor is one sent again (after a 429, or an
 answer lost) where the look before the repeat and the request would end past it
-(`Writer.repeat_in_time`). `replace_body` does not: stopped
+(`Writer.repeat_in_time`). An `update_block`, of one request, is not sent where at the
+pace of its read it would end past the wait for the answer
+(`write_protocol.past_answer`). `replace_body` does not stop by the clock: stopped
 in the middle its body is half old, half new; its price before the first
 request keeps it in one call.
 
@@ -195,7 +197,6 @@ def update_block(
     journal.open("pending")
     writer = Writer(client, 1)
     writer.updated = block_id
-    writer.until = arrived + write_protocol.ANSWER_TIMEOUT_S - write_protocol.ANSWER_MARGIN_S
     return guarded(conn, journal, page_id, writer, partial(
         _update_open, conn, client, journal, page_id, block_id, markdown, expected, writer,
         dry_run=bool(request.get("dry_run")), arrived=arrived, back_of=back_of))
@@ -208,6 +209,7 @@ def _update_open(
 ) -> dict:
     waited = time.monotonic() - arrived
     live, pace = read_paced(conn, client, journal, page_id, expected, arrived=arrived)
+    writer.pace = pace
     target, parent = _target(live, page_id, block_id)
     _updatable(target)
     with nullcontext() if back_of is None else kept_before(back_of):
@@ -223,7 +225,9 @@ def _update_open(
         with body_kept(conn, client, page_id, expected, writer, live):
             now = writer.update(target, sent)
     except (Failed, Unknown) as exc:
-        # One request: a failure of it left nothing written, the body as it was read.
+        # One request: a failure of it left nothing written, and the row the version of the
+        # body as it was read. It may not be that now (a 404: the block is gone): the next
+        # write by that version is refused `version_conflict`.
         return ended(conn, client, journal, page_id, exc, writer, {"block_id": target["id"]},
                       told=isinstance(exc, Unknown),
                       version=VERSION_UNKNOWN if isinstance(exc, (Unknown, BodyChanged))
@@ -804,7 +808,7 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     code = write_protocol.over_budget(seconds, waited + above)
     if code is None:
         if pace is not None:
-            _answered_in_time(live, seconds, op, pace)
+            _answered_in_time(seconds, op, pace)
         return
     whole = write_protocol.CALL_SECONDS_MAX
     if code == "busy":
@@ -826,19 +830,17 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
                   f"{doing}; one call has {whole:.0f} s; nothing was written")
 
 
-def _answered_in_time(live: list[dict[str, Any]], seconds: float, op: str,
-                      pace: Pace) -> None:
+def _answered_in_time(seconds: float, op: str, pace: Pace) -> None:
     """Refused `busy` when a write of `seconds` in all would end past the wait for the
-    answer at the `pace` of the read of its body `live`. What that read lost to requests
+    answer at the `pace` of the read of its body. What that read lost to requests
     sent again is in the time since the call came and not in the pace."""
-    spent = time.monotonic() - pace.arrived
-    price = write_protocol.call_seconds(body_read.reads(live)[0])
-    if not write_protocol.past_answer(spent, seconds - price, pace.took / price):
+    if not pace.past_answer(seconds - pace.price):
         return
+    spent = time.monotonic() - pace.arrived
     why = []
-    if pace.took - price >= 0.5:
-        why.append(f"its read of the body took {pace.took:.0f} s where {price:.0f} s is usual, "
-                   "for other calls or the sync send requests to Notion too")
+    if pace.took - pace.price >= 0.5:
+        why.append(f"its read of the body took {pace.took:.0f} s where {pace.price:.0f} s is "
+                   "usual, for other calls or the sync send requests to Notion too")
     if pace.lost >= 0.5:
         why.append(f"{pace.lost:.0f} s went on requests sent again, for Notion asked to wait, "
                    "failed or did not answer")
@@ -904,12 +906,19 @@ def read_before(
 class Pace(NamedTuple):
     """How the read of a body went in a call that came at `arrived` (`time.monotonic`):
     `took`, the seconds of the requests that brought it, their turns among the requests of
-    others with them, and `lost`, those of the requests sent again
-    (`NotionClient.lost_s`)."""
+    others with them, `price`, what they take at their prices, and `lost`, those of the
+    requests sent again (`NotionClient.lost_s`)."""
 
     arrived: float
     took: float
+    price: float
     lost: float
+
+    def past_answer(self, left: float) -> bool:
+        """`write_protocol.past_answer` of this call now, with requests of `left` seconds at
+        their prices still to send."""
+        return write_protocol.past_answer(time.monotonic() - self.arrived, left,
+                                          self.took / self.price)
 
 
 def read_paced(
@@ -920,7 +929,8 @@ def read_paced(
     began, before = time.monotonic(), client.lost_s()
     live = read_before(conn, client, journal, page_id, expected, erased_by=erased_by)
     lost = client.lost_s() - before
-    return live, Pace(arrived, time.monotonic() - began - lost, lost)
+    price = write_protocol.call_seconds(body_read.reads(live)[0])
+    return live, Pace(arrived, time.monotonic() - began - lost, price, lost)
 
 
 def carries_all(before: body.Body, op: str, way: str) -> None:
@@ -945,14 +955,15 @@ class BodyChanged(Failed):
 
 
 class OutOfTime(Failed):
-    """The request is not sent again: it would end past the seconds of the call
-    (`Writer.until`). No failure of a call that stops by the clock: its blocks from this
-    one on are left. An update_block, of one request, is refused so."""
+    """The request is not sent: it would end past the seconds of the call (`Writer.until`).
+    No failure of a call that stops by the clock: its blocks from this one on are left. An
+    update_block, of one request, sent before or not yet, is refused so where it would end
+    past the wait for the answer (`Writer.pace`)."""
 
     def __init__(self) -> None:
-        super().__init__("busy", "Notion asked to wait, failed or did not answer, and the "
-                         "body read anew and the request sent again would end after the "
-                         "answer is no longer waited for; nothing was written: call again")
+        super().__init__("busy", "Notion asked to wait, failed or did not answer, and with "
+                         "the body read anew the edit would end after the answer is no "
+                         "longer waited for; nothing was written: call again")
 
 
 def _at_version(conn: sqlite3.Connection, page_id: str, now: body.Body, expected: str, *,
@@ -1355,10 +1366,11 @@ class Writer:
         # one that would end past it is not sent, the blocks from it on are
         # left for a call again. None for replace_body: stopped in the middle,
         # its body is half old, half new, and nothing takes it up; the price
-        # before its first request keeps it in one call. Of update_block, of one request,
-        # the moment its answer is no longer waited for, the margin off: that is not sent
-        # again where it would end past it.
+        # before its first request keeps it in one call.
         self.until: float | None = None
+        # update_block, of one request: how the read of its body went. It is not sent
+        # where at that pace it would end past the wait for the answer.
+        self.pace: Pace | None = None
 
     def _going(self) -> None:
         """A request is sent now: the row that says none went is told first."""
@@ -1471,8 +1483,9 @@ class Writer:
 
     def repeat_in_time(self, cost: float) -> None:
         """OutOfTime where what is still to do for a request sent again, of price
-        `cost`, would end past `until`: a pause of a 429 may have taken the rest."""
-        if not self.in_time(cost):
+        `cost`, would end past `until`, or at its `pace` past the wait for the answer: a
+        pause of a 429 may have taken the rest."""
+        if not self.in_time(cost) or (self.pace is not None and self.pace.past_answer(cost)):
             raise OutOfTime()
 
     def trash_old(self) -> None:

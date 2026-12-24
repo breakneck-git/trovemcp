@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body is no longer said in the answer: the next write by that `body_version`, or the
   `revert`, is refused `version_conflict`, and the edit stays. One seen in the block itself
   is said as before (`body_version` null and a `warning`).
-- An `update_block` that Notion asks to wait with is not sent again where it would end after
-  the answer is no longer waited for: it is refused `busy`, nothing written.
+- An `update_block` that Notion asks to wait with is not sent where, by how slowly its read of
+  the body went, it would end after the answer is no longer waited for: it is refused `busy`,
+  nothing written.
 - A write of a body whose requests take all the time of one call, with none left to read where
   the page is before them, is refused `body_too_large` and no longer `busy: call again`: made
   again, it was refused again.

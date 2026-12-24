@@ -58,6 +58,9 @@ def test_a_body_edited_in_the_wait_of_a_429_is_not_erased(
     assert "body has changed" in answer["error"], answer
     row = daemon.writes()[-1]
     assert (row["state"], row["reason"]) == ("failed", "version_conflict"), row
+    # A template's row keeps no version of the body.
+    assert row["version_after"] == (
+        None if what == "apply_template_destructive" else "unknown"), row
     assert len(daemon.sent()) == 1  # the request the 429 answered, not again
     edited = _body(fake)
     assert edited[0][edited[0]["type"]]["rich_text"][0]["plain_text"] == (

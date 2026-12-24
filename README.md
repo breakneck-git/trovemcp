@@ -1388,7 +1388,7 @@ restart, and the server tells the client its tools changed.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with |
 | `body_too_large` | the body takes more blocks, requests or time than one call has: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, or on what is read before the write, or an `update_block` had to wait too long to be sent again; nothing was written: call again |
+| `busy` | the call's time went on waiting for another write, or on what is read before the write, or an `update_block` had to wait too long to be sent; nothing was written: call again |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -1801,8 +1801,9 @@ as the write left it, the answer has `body_version` null and the same `warning`,
 in it renamed too, is not in that answer: the next write by the `body_version` given, or
 the `revert`, is refused `version_conflict`, and the edit stays. So one `update_block`
 takes one read of the body, and works on a body of up to about 125 requests to read.
-After a 429 the body is read anew before the edit is sent again; where that would end after
-the answer is no longer waited for, it is not sent, and the call is refused `busy`.
+After a 429, one in that read too, the body is read anew before the edit is sent. Where, by
+how slowly the first read went, that would end after the answer is no longer waited for, the
+edit is not sent, and the call is refused `busy`.
 
 After an `update_schema` or an `update_schema_destructive` the schema is read once more.
 Where it is not, in every property, the one Notion answered the change with — someone
