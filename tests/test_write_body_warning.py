@@ -10,7 +10,7 @@ import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append
-from test_body import block
+from test_body import block, text
 from test_body_after_write import WARNING, _before_the_read_after
 from test_read_body import _put
 from test_replace_body import _replace
@@ -131,14 +131,13 @@ def test_update_block_says_nothing_of_the_number_of_an_item(
         assert answer["ok"] is True and "warning" not in answer, answer
 
 
-def test_update_block_keeps_the_warning_of_an_edit_beside_the_language(
+def test_update_block_keeps_the_warning_of_an_edit_with_that_of_the_language(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     code = block("code", "x", caption=[], language="python")
     _put(fake, P1, [code])
     version = daemon.read_ok()["body_version"]
-    _before_the_read_after(
-        fake, lambda: fake._children[P1].append(block("paragraph", "theirs")))
+    fake.on_update(lambda b: b["code"].update(rich_text=[text("theirs")]))
 
     answer = _update(daemon, code["id"], "```brainfudge\n+\n```", expected_body_version=version)
 

@@ -340,8 +340,14 @@ def register(tool: Register, tools: Tools) -> None:
             + _looked_at("a block", "to the block is written over")
             + "The answer "
             "carries the new 'body_version', to write the next block without "
-            f"reading again. {_not_as_left} A 'warning' also names a language of code Notion "
-            "does not have, written as plain text. 'dry_run' checks everything and returns the request it "
+            "reading again. It is reckoned from the body read before the write and the block "
+            "as Notion answered it: the body is not read after. An edit made in Notion "
+            "meanwhile to another block is not said here: the next write by this version, or "
+            "the revert, is version_conflict, and the edit stays. 'body_version' is null, with a 'warning', "
+            "where the block answered is not as the write left it: someone edited it "
+            "meanwhile, or Notion keeps the text in another form. The write landed, but "
+            "revert does not undo it: read_body before writing again. A 'warning' also names a "
+            "language of code Notion does not have, written as plain text. 'dry_run' checks everything and returns the request it "
             "would send. revert puts the block's markdown before back, if the body "
             "has not changed since. A refusal starts with its code."
         ),

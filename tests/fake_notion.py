@@ -171,6 +171,7 @@ class FakeNotion:
         # Blocks that are not pages, by id: only their parent is kept.
         self._blocks: dict[str, dict] = {}
         self._trashed_blocks: dict[str, dict] = {}
+        self._on_update: list[tuple[Callable[[dict], object], bool]] = []
         # Where each trashed block stood: its parent; restore puts it at the end of it.
         self._trashed_from: dict[str, str] = {}
         # Comments, oldest first: each one's `parent` a page or a block.
@@ -556,6 +557,12 @@ class FakeNotion:
         request takes, on a clock the test keeps."""
         self._slow[method] = passes
 
+    def on_update(self, then: Callable[[dict], object], *, answered: bool = True) -> None:
+        """Once the next PATCH of a block has landed, run `then` with the block as it is
+        listed: the form Notion keeps what it was sent in, or an edit by someone else.
+        The answer holds what it did; with `answered` false it was made before that."""
+        self._on_update.append((then, answered))
+
     def drip(self, method: str) -> threading.Event:
         """Answer the requests of `method` a byte at a time, never to the end; the event
         is set once one is being answered so."""
@@ -757,7 +764,7 @@ class FakeNotion:
                 return 200, self._trash_block(parts[1])
         if method == "PATCH" and len(parts) == 2 and parts[0] == "blocks":
             with self._lock:
-                return 200, self._update_block(parts[1], body)
+                return 200, self._updated_answer(self._update_block(parts[1], body))
         if method == "GET" and len(parts) == 2 and parts[0] == "blocks":
             block = self._blocks.get(parts[1]) or self._block_in_body(parts[1])
             if block is None and parts[1] in self._pages:
@@ -1268,6 +1275,20 @@ class FakeNotion:
                     else value
         block[kind] = payload
         return block
+
+    def _updated_answer(self, block: dict) -> dict:
+        """The answer to a PATCH of a block: the block as a read of it by its id gives it,
+        without its children, as Notion answered live (`on_update`)."""
+        def answer() -> dict:
+            return copy.deepcopy({"parent": self._parent_in_body(block["id"]), **block})
+
+        then, answered = self._on_update.pop(0) if self._on_update else (lambda _b: None, True)
+        if answered:
+            then(block)
+            return answer()
+        before = answer()
+        then(block)
+        return before
 
     def _create_comment(self, body: Any) -> dict:
         """Create a comment: exactly one of `parent.page_id`,

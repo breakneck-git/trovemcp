@@ -106,9 +106,9 @@ def test_a_body_not_edited_in_the_wait_of_a_429_is_written_after_one_more_read_o
     sent = daemon.sent()
     assert sent[0][0] == method and (len(sent) > 1 and sent[1] == sent[0]) is waits
     # Two requests a read of the body: by read_body for its version (a revert takes
-    # it from its row), by the write before, after it but for a template, and once
+    # it from its row), by the write before, after it but for a template and an update, and once
     # more before the repeat.
     reads = {"replace_body": 6, "revert of a replace_body": 4,
-             "apply_template_destructive": 4, "update_block": 6,
-             "revert of an update_block": 4}[what]
+             "apply_template_destructive": 4, "update_block": 4,
+             "revert of an update_block": 2}[what]
     assert _body_gets(daemon, fake) == reads + 2 * waits

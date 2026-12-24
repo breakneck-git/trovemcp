@@ -1,7 +1,7 @@
-"""The body read after `append_body`, `replace_body` and `update_block`: its version
-is the write's own only where the body is the one the write left. An edit made in
-Notion between the last request of a write and that read is not taken for the
-write's: the answer gives no `body_version` and a `warning`, and the `revert` is a
+"""The body read after `append_body` and `replace_body`, and the block Notion answers an
+`update_block` with, which reads no body after: the version is the write's own only
+where that is what the write left. An edit made in Notion between the last request of
+a write and that read, or seen in that answer, is not taken for the write's: the answer gives no `body_version` and a `warning`, and the `revert` is a
 version conflict that erases nothing. The forms Notion itself gives an address and
 a text (a zero-width space dropped) are no edit. Profile `editor` holds `write` on
 `example_db`. Notion is the fake on 127.0.0.1; every id and text is invented.
@@ -24,7 +24,7 @@ from trove import body
 
 OPS = ["append_body", "replace_body", "update_block"]
 WARNING = (
-    "the write landed, but the body read after it is not the one it left: someone edited it "
+    "the write landed, but the body is not the one it left: someone edited it "
     "meanwhile, or Notion keeps the text in another form; read_body before writing again. "
     "revert does not undo this write."
 )
@@ -38,15 +38,24 @@ def _before_the_read_after(fake: FakeNotion, then: Callable[[], object]) -> None
               code="rate_limited", retry_after="1", then=then)
 
 
+def _meanwhile(fake: FakeNotion, op: str, then: Callable[[], object]) -> None:
+    """`then` once the last request of `op` has landed, before the daemon sees what it
+    left: the body read after it, or for update_block the block it is answered with."""
+    if op == "update_block":
+        fake.on_update(lambda _block: then())
+    else:
+        _before_the_read_after(fake, then)
+
+
 def _written(daemon: Daemon, fake: FakeNotion, op: str, markdown: str,
              then: Callable[[dict], object], *, first: dict | None = None) -> dict:
     """The answer to `op` on a body of two blocks, `then` called with the block it
-    wrote before the body after is read. Its row is done."""
+    wrote before what it left is seen (`_meanwhile`). Its row is done."""
     first = first or block("paragraph", "p0")
     _put(fake, P1, [first, block("paragraph", "p1")])
     version = daemon.read_ok()["body_version"]
     at = 0 if op == "update_block" else -1
-    _before_the_read_after(fake, lambda: then(fake._children[P1][at]))
+    _meanwhile(fake, op, lambda: then(fake._children[P1][at]))
     extra = {"block_id": first["id"]} if op == "update_block" else {}
 
     answer = daemon.call(op=op, page_id=P1, profile="editor", markdown=markdown,
@@ -97,9 +106,10 @@ def _text(*runs: dict) -> Callable[[dict], object]:
     ("append_body", "written"), ("append_body", "beside"), ("append_body", "under"),
     ("append_body", "gone"),
     ("replace_body", "written"), ("replace_body", "added"),
-    ("update_block", "written"), ("update_block", "beside"), ("update_block", "under"),
+    # An edit beside the block is in no answer to it: `test_update_block_answer`.
+    ("update_block", "written"), ("update_block", "under"),
 ])
-def test_an_edit_made_before_the_body_after_is_read_is_not_taken_for_the_write(
+def test_an_edit_made_before_what_the_write_left_is_seen_is_not_taken_for_the_write(
     daemon: Daemon, fake: FakeNotion, op: str, where: str
 ) -> None:
     def edit(written: dict) -> None:
@@ -203,7 +213,7 @@ def test_a_block_whose_version_holds_the_form_of_notion(
             _text(text("EDITED"))(now)
 
     if edited:
-        _before_the_read_after(fake, edit)
+        _meanwhile(fake, "update_block", edit)
     answer = daemon.call(op="update_block", page_id=P1, profile="editor", block_id=target["id"],
                          markdown=markdown, expected_body_version=version)
 
@@ -245,7 +255,7 @@ def test_an_edit_only_the_version_sees_is_seen(
         return next(b for blocks in fake._children.values() for b in blocks
                     if b["id"] == target["id"])
 
-    _before_the_read_after(fake, lambda: edit(now()))
+    _meanwhile(fake, op, lambda: edit(now()))
     extra = {"block_id": target["id"]} if op == "update_block" else {}
     answer = daemon.call(op=op, page_id=P1, profile="editor", expected_body_version=version,
                          markdown="| new | d |" if extra and kind == "table_row" else "new",
@@ -317,7 +327,7 @@ def test_the_text_of_a_row_of_a_table_is_compared_so_too(
     def kept() -> None:
         fake._children[table["id"]][1]["table_row"]["cells"][0] = held
 
-    _before_the_read_after(fake, kept)
+    _meanwhile(fake, "update_block", kept)
     answer = daemon.call(op="update_block", page_id=P1, profile="editor", block_id=row["id"],
                          markdown=f"| {sent} | d |",
                          expected_body_version=version)

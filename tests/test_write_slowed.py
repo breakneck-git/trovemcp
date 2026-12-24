@@ -54,10 +54,11 @@ def _timed(monkeypatch: pytest.MonkeyPatch, fake: FakeNotion, *, more: float = 0
     return clock
 
 
-def _body(daemon: Daemon, fake: FakeNotion, many: int = 60) -> tuple[str, str]:
+def _body(daemon: Daemon, fake: FakeNotion, many: int = 122) -> tuple[str, str]:
     """A body of a line and `many` items with one under each, a request for each to read
-    it; the id of the line and the version. With 60 an edit of the line takes all one
-    call has: two reads of 62 requests and a PATCH."""
+    it; the id of the line and the version. With 122 an edit of the line takes all one
+    call has: a read of 125 requests (two of them for the top level), a PATCH, and the
+    read of where the page is."""
     line = block("paragraph", "line")
     _put(fake, P1, [line, *(
         block("bulleted_list_item", f"a{n}", children=[block("paragraph", f"b{n}")])
@@ -95,7 +96,8 @@ def test_the_largest_edit_beside_a_write_with_no_pause_answers_in_time(
 def test_a_write_whose_read_went_too_slowly_is_refused_before_it_begins(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    line, version = _body(daemon, fake, 40 if op == "replace_body" else 57)
+    line, version = _body(
+        daemon, fake, {"update_block": 100, "append_body": 57, "replace_body": 40}[op])
     _timed(monkeypatch, fake, more=1.5)
 
     if op == "update_block":
@@ -131,7 +133,7 @@ def test_a_wait_and_a_price_past_one_call_are_busy_however_fast_the_read(
 ) -> None:
     """55 s before the read and 70 s of requests end within the wait for the answer, but
     not within that of a server of a version before, 120 s."""
-    line, version = _body(daemon, fake, 42)
+    line, version = _body(daemon, fake, 88)
     _timed(monkeypatch, fake, first=55)
 
     answer = _update(daemon, line, "edited", expected_body_version=version)
@@ -151,7 +153,8 @@ def wait(clock: Clock, seconds: float) -> None:
 
 
 def _limited(monkeypatch: pytest.MonkeyPatch, daemon: Daemon, fake: FakeNotion, clock: Clock,
-             pause: int, *, times: int = 1, status: int = 429, path: str = r"/children$") -> None:
+             pause: int, *, times: int = 1, status: int = 429, path: str = r"/children$",
+             method: str = "GET") -> None:
     """The next `times` reads of a list of blocks (of `path`) are answered 429, with `pause` seconds to
     wait, which the client waits on the clock of the test; with another `status` the answer
     asks for no wait and comes after as long."""
@@ -159,9 +162,9 @@ def _limited(monkeypatch: pytest.MonkeyPatch, daemon: Daemon, fake: FakeNotion, 
     monkeypatch.setattr(daemon.client, "_last_sent", None)  # a time of the clock before
     monkeypatch.setattr(daemon.client, "_sleep", partial(wait, clock))
     if status == 429:
-        fake.fail(path, status, times, retry_after=str(pause), method="GET")
+        fake.fail(path, status, times, retry_after=str(pause), method=method)
     else:
-        fake.fail(path, status, times, method="GET", then=lambda: wait(clock, pause))
+        fake.fail(path, status, times, method=method, then=lambda: wait(clock, pause))
 
 
 @pytest.mark.parametrize(("held", "added", "pause"), [
@@ -247,16 +250,41 @@ def test_a_pause_before_the_read_of_the_body_does_not_make_a_slow_read_fast(
 ) -> None:
     """A 429 on the read of where the page is, in the same call: taken off the time of the
     read of the body, its wait would hide how slowly that went."""
-    line, version = _body(daemon, fake, 40)
+    _line, version = _body(daemon, fake, 40)
     clock = _timed(monkeypatch, fake, more=0.8)
     _limited(monkeypatch, daemon, fake, clock, 28, path=rf"/pages/{P1}$")
 
-    answer = _update(daemon, line, "edited", expected_body_version=version)
+    answer = _append(daemon, "x\n", expected_body_version=version)
 
     assert answer.get("code") == "busy", answer
     assert "its read of the body took " in answer["error"], answer
     assert "sent again" not in answer["error"], answer
     assert daemon.sent() == []
+
+
+@pytest.mark.parametrize(("many", "pause", "landed"), [(60, 5, True), (100, 5, False),
+                                                       (0, 150, True), (0, 170, False)])
+def test_an_edit_is_sent_again_only_where_it_ends_within_the_wait(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    many: int, pause: int, landed: bool,
+) -> None:
+    """After a 429 the body is read anew before the PATCH goes again. Where that would end
+    past the wait for the answer nothing is sent, not written with nobody to tell."""
+    line, version = _body(daemon, fake, many)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, pause, path=rf"/blocks/{line}$", method="PATCH")
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert clock.now < ANSWER_TIMEOUT_S
+    assert len(fake.block_updates()) == 1 + landed
+    assert (fake._children[P1][0]["paragraph"]["rich_text"][0]["plain_text"] == "edited") is landed
+    if landed:
+        assert answer["ok"] is True, answer
+    else:
+        assert answer.get("code") == "busy", answer
+        assert answer["error"].endswith("nothing was written: call again"), answer
+        assert daemon.writes()[-1]["state"] == "failed"
 
 
 def test_a_wait_before_the_read_is_not_taken_for_its_pace(
