@@ -3,8 +3,9 @@
 The write kept no version of the body, and none is compared: the blocks around the file are
 no part of it. Its own block is read instead, and goes only as the write left it
 (`_as_it_was`). A caption, a note under it, another file in it are of a person's hand, and a
-DELETE would take them along. Notion takes no condition on a request: what a person changes
-after that read goes with the block, which the page history of Notion still holds.
+DELETE would take them along. Comments on the block are not looked at: one with comments goes
+all the same. Notion takes no condition on a request: what a person changes after that read
+goes with the block, which the page history of Notion still holds.
 
 The DELETE sent again does no harm, so its lost answer is looked into and it is sent once
 more (`Writer.trash`). Where a look stops that second one, the first may land yet, and the
