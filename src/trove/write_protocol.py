@@ -2,7 +2,7 @@
 input or output of its own: what one call may spend on requests to Notion (the
 budget both sides keep), the form of a message on the write socket, its limits,
 the keys each operation the daemon reads takes, and the words both sides say of
-a create whose answer is lost. The server's side is `write_access`, the daemon's
+a create or a comment whose answer is lost. The server's side is `write_access`, the daemon's
 `sync.write_socket` and `sync.writes`.
 """
 
@@ -112,6 +112,8 @@ def no_operation(op: Any) -> str:
 # again: the daemon's, and the server's when the daemon's own answer is lost.
 SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under the "
                "parent and in `writes` first")
+# So of an add_comment that was given no key.
+SECOND_COMMENT = "a retry without idempotency_key adds a second one"
 
 
 # The keys of a request the server fills in itself, never a tool's parameter.

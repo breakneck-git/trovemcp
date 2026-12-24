@@ -27,7 +27,9 @@ from daemon import (
 )
 from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, _config, _session
+from test_write_broken_look import _logged
 
+from trove.notion import Stopped
 from trove.sync import passes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
@@ -1261,6 +1263,43 @@ def test_a_list_views_refused_or_failed_leaves_no_row_either(
 
     assert (answer["code"], answer["write_id"]) == (code, None), answer
     assert daemon.writes() == []
+
+
+@pytest.mark.parametrize(("request_", "code", "said", "rows"), [
+    ({"op": "list_views"}, "sync_down", "nothing was read", []),
+    ({"op": "create_view", "name": "Open", "type": "table"}, "internal_error",
+     "nothing was written", [("create_view", "failed", "RuntimeError")]),
+], ids=["list_views", "create_view"])
+def test_a_bug_in_the_daemon_ends_list_views_as_a_read(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    request_: dict, code: str, said: str, rows: list[tuple[str, str, str]]
+) -> None:
+    """As it ends read_body; the write beside it is still told as a write."""
+    def broken(*_args: object, **_more: object) -> dict:
+        raise RuntimeError("a bug of ours")
+
+    monkeypatch.setattr(daemon.client, "_send", broken)
+
+    answer = daemon.call(profile="owner", collection="example_db", **request_)
+
+    assert answer["code"] == code, answer
+    assert answer["error"] == f"{code}: internal error: RuntimeError; {said}"
+    assert [(r["op"], r["state"], r["reason"]) for r in daemon.writes()] == rows
+    assert _logged(caplog) == 1
+
+
+def test_a_daemon_stopping_in_a_list_views_is_sync_down(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stopped(*_args: object, **_more: object) -> dict:
+        raise Stopped
+
+    monkeypatch.setattr(daemon.client, "_send", stopped)
+
+    answer = daemon.call(op="list_views", profile="owner", collection="example_db")
+
+    assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
+    assert "written" not in answer["error"] and daemon.writes() == [], answer
 
 
 def test_list_views_takes_no_dry_run(daemon: Daemon, fake: FakeNotion) -> None:

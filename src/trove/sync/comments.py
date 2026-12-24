@@ -83,6 +83,7 @@ from trove.version import canonical_json
 from trove.write_base import (
     Refused,
 )
+from trove.write_protocol import SECOND_COMMENT
 
 
 def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
@@ -152,7 +153,7 @@ class _Post(NamedTuple):
                 made = self.client.create_comment(self.payload)
         except WriteUncertain as exc:
             retry = ("a retry with the same idempotency_key looks for it before adding it"
-                     if self.keyed else "a retry without idempotency_key adds a second one")
+                     if self.keyed else SECOND_COMMENT)
             raise Unknown(f"the answer to the comment was lost ({exc.reason}); {retry}") \
                 from None
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped, Failed) as exc:

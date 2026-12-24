@@ -1435,7 +1435,8 @@ says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
 in time or is not one) — or the daemon failed after a request of the write
 was sent, as when its database had no space left to say how it ended; the write may have landed: look at `writes`
-before calling again, as a retry without `idempotency_key` may do it twice. Where
+before calling again, as a retry may do it twice. Only `create_page` and `add_comment` take
+an `idempotency_key`, by which a retry finds what the first call made. Where
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it
 meanwhile, so read it before writing it again.

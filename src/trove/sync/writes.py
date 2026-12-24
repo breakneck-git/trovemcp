@@ -329,6 +329,13 @@ def _in_words(exc: Exception) -> str:
     return f"internal error: {type(exc).__name__}{said}"
 
 
+def _read_failed(exc: Exception) -> dict:
+    """The answer to a read that broke in the daemon, told as one whose answer is lost:
+    of a read_body the server gives the copy it has."""
+    log.error("a read failed in the daemon", exc_info=exc)
+    return refusal("sync_down", f"{_in_words(exc)}; nothing was read")
+
+
 def _nothing_written(journal: _Journal, args: Mapping[str, Any]) -> str:
     """What a call says that ended before any request of it went. One with a key that
     ended with no row of its own, nor an earlier one taken up, may have ended before it
@@ -467,10 +474,8 @@ class WriteService:
                                              with_ids=with_ids)
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
-        except Exception as exc:
-            # As a read whose answer is lost: the server gives the copy it has.
-            log.exception("a read failed in the daemon")
-            return refusal("sync_down", f"{_in_words(exc)}; nothing was read")
+        except Exception as exc:  # noqa: BLE001 - logged and answered there
+            return _read_failed(exc)
 
     def _list_templates(self, name: Any, after: Any) -> dict:
         """One page of the templates of a collection, up to 100; `next` goes on."""
@@ -504,6 +509,8 @@ class WriteService:
                 return self._journaled(call, journal, kept_by=kept_by, arrived=arrived,
                                        parse=parse, receive=receive)
         except Exception as exc:  # noqa: BLE001 - logged and answered there
+            if call.op in READ_OPS:
+                return _read_failed(exc)
             return _unanswered(call, journal, exc,
                                sent=self._client.writes_sent() != sent)
 

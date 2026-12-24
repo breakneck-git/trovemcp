@@ -64,6 +64,7 @@ from trove.write_protocol import (
     MAX_REQUEST,
     READ_KEYS,
     READ_OPS,
+    SECOND_COMMENT,
     SECOND_PAGE,
     UPLOAD_MAX,
     json_line,
@@ -464,6 +465,7 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
 
 # What a repeat of a write whose answer is lost may do, by operation.
 _RETRY = {"create_page": SECOND_PAGE,
+          "add_comment": SECOND_COMMENT,
           "attach_file": "call again with the same file: it is looked for on the page first, "
                          "and put there a second time only if the first call puts it there "
                          "after that look"}
@@ -477,7 +479,7 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
         return Refused("sync_down", f"{what}; nothing was read")
     if request.get("dry_run"):
         return Refused("sync_down", f"{what}; it was a dry run: nothing was written")
-    retry = _RETRY.get(op, "a retry without idempotency_key may do it twice")
+    retry = _RETRY.get(op, "a retry may do it twice")
     return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; {retry}")
 
 
