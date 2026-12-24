@@ -8,6 +8,10 @@ outcome, by what Notion says of its upload, whose `expiry_time` is null once it 
 and never before. A row whose request to the page never went made nothing, and decides
 nothing; nor does it hide the row before it.
 
+In a files property the file is known by the path of its link (`attach_field.path_hash`),
+which the row keeps, and after a lost answer by not being one of those of its name that were
+there before (`namesakes`).
+
 Notion does not say which block shows an upload. So the block of a lost answer is looked
 for among the children of the page (`Earlier.settled`), and where more than one could be
 it, or none is, nothing is guessed: `Unclear`. Nothing here is written, to Notion or to
@@ -27,7 +31,7 @@ from typing import Any, NamedTuple
 from trove import db, write_protocol
 from trove.notion import NotionClient
 from trove.sync import body_read, write_area
-from trove.sync.attach_field import Field
+from trove.sync.attach_field import Field, Files, named, path_hash
 from trove.sync.write_journal import (
     WITHOUT_OUTCOME,
     Ambiguous,
@@ -42,6 +46,7 @@ from trove.sync.write_journal import (
 )
 from trove.upload_files import block_of
 from trove.version import canonical_json
+from trove.write_base import Refused
 
 
 class Asked(NamedTuple):
@@ -63,10 +68,12 @@ class Asked(NamedTuple):
 
 
 class There(NamedTuple):
-    """The file is on the page: what the write of `row` made there, as its row keeps it."""
+    """The file is on the page: what the write of `row` made there, as its row keeps it;
+    `page`: as read to find it, where it was."""
 
     row: sqlite3.Row
     made: Mapping[str, Any]
+    page: dict[str, Any] | None = None
 
 
 class Waiting(NamedTuple):
@@ -98,13 +105,14 @@ class Earlier:
         self._client = client
         self._bot = bot
 
-    def of(self, asked: Asked, arrived: float) -> There | Waiting | Lapsed | Unclear | None:
+    def of(self, asked: Asked, live: Mapping[str, Any],
+           arrived: float) -> There | Waiting | Lapsed | Unclear | None:
         """What became of the last write that may have put the file there; None where there
         is none, or it was reverted, or its block is in the page no more: the file is to be
         put there anew. One reverted has no revert left, so its block, though a person took
         it out of the trash, is none the caller could take off again.
-        `Failed` where that block cannot be read now. `arrived`: when the caller's wait
-        began."""
+        `Failed` where that block cannot be read now. `live`: the page as just read;
+        `arrived`: when the caller's wait began."""
         row = self._conn.execute(
             "SELECT * FROM writes WHERE target_id = ? AND op = 'attach_file' "
             f"AND request_hash = ? AND (state = 'done' OR ({WITHOUT_OUTCOME} "
@@ -116,6 +124,11 @@ class Earlier:
             return self.settled(row, asked, arrived)
         if row["reverted_by"] is not None:
             return None
+        if asked.field is not None:
+            held = self.in_field(row, asked.field, asked.field.files(live), (
+                "; nothing was written: look at the property, and where the file is not there "
+                "send it under another name"))
+            return None if held is None else There(row, after_of(row))
         block_id = after_of(row)["block_id"]
         try:
             return There(row, {"block_id": block_id}) if self._in_place(asked, block_id, arrived) else None
@@ -123,6 +136,27 @@ class Earlier:
             raise Failed(exc.code, f"write {row['id']} put this file on the page, and whether it "
                          f"is still there could not be read ({exc.message}); nothing was written",
                          exc.status, answered=exc.answered, reached=exc.reached) from None
+
+    def in_field(self, row: sqlite3.Row, field: Field, files: Files, then: str) -> dict | None:
+        """The file the write of `row` put in the property, among the `files` it holds now,
+        whatever a person named it since; None where it holds it no more. Were Notion to
+        spell the paths anew, no file would be known by them: so `version_conflict`, ending
+        in `then`, where one of its name is there that no row knows."""
+        made = after_of(row)
+        for one in files:
+            if made.get("path_hash") is not None and path_hash(one) == made["path_hash"]:
+                return one
+        if self._paths(row["target_id"]).issuperset(named(files, made["name"])):
+            return None
+        raise Refused("version_conflict", f"the file of write {row['id']} is not in property "
+                      f"{field.name!r} now, or cannot be told from the {made['name']!r} that is "
+                      f"there{then}")
+
+    def _paths(self, page_id: str) -> set[str]:
+        """The `path_hash` of every file an attach_file put in a property of the page."""
+        return {path for (path,) in self._conn.execute(
+            "SELECT json_extract(after_json, '$.path_hash') FROM writes "
+            "WHERE target_id = ? AND op = 'attach_file'", (page_id,)) if path is not None}
 
     def _in_place(self, asked: Asked, block_id: str, arrived: float) -> bool:
         """Whether the block is in the body of the page, at any depth, of its kind still."""
@@ -177,6 +211,8 @@ class Earlier:
         since = self._attached(row, arrived)
         if not isinstance(since, datetime):
             return since
+        if asked.field is not None:
+            return self._put_in(asked.field, row, asked, arrived)
         # Attached. A block is made no sooner than the upload it shows: both times are
         # Notion's own, cut to the minute alike, whatever the clock of this machine says.
         me = self.me(arrived)
@@ -195,19 +231,47 @@ class Earlier:
                 return There(row, {"block_id": block["id"]})
             which = ("its block is not among those of the top level now: it may have been "
                      "moved or deleted")
-        return Unclear(row, f"write {row['id']} put the file on the page, and {which}; to put "
-                            "the file there all the same, send it under another name")
+        return Unclear(row, f"write {row['id']} put the file on the page, and {which}; {_ANYWAY}")
+
+    def _put_in(self, field: Field, row: sqlite3.Row, asked: Asked,
+                arrived: float) -> There | Unclear:
+        """The one file of the name asked in the property that was not there before the
+        request of `row` and that no other row knows; the page is read after its upload was
+        said to be attached."""
+        page = self._get(arrived, self._client.get_page, asked.page_id)
+        known = {*after_of(row)["namesakes"], *self._paths(asked.page_id)}
+        found = [path for path in named(field.files(page), asked.name) if path not in known]
+        other = next((other["id"] for other in self._open_beside(row, asked)
+                      if not set(found) <= set(after_of(other)["namesakes"])), None)
+        there = f"in property {field.name!r}"
+        if len(found) > 1:
+            which = f"more than one {asked.name!r} {there} could be it"
+        elif not found or not found[0]:
+            which = f"it is not {there} under its name now: it may have been renamed or removed"
+        elif other is not None:
+            which = (f"the {asked.name!r} {there} could be it, or the one of write {other}, "
+                     "left without an outcome")
+        else:
+            return There(row, {"path_hash": found[0]}, page)
+        return Unclear(row, f"write {row['id']} put the file on the page, and {which}; {_ANYWAY}")
 
     def _open_other(self, row: sqlite3.Row, asked: Asked, block: dict) -> int | None:
         """Another attach_file to the page, left without an outcome, that may have made
         `block`: one of a file the same block would show."""
+        return open_before(self._open_beside(row, asked),
+                           datetime.fromisoformat(block["created_time"]))
+
+    def _open_beside(self, row: sqlite3.Row, asked: Asked) -> list[sqlite3.Row]:
+        """The other attach_file writes to the same place of the page, left without an
+        outcome, whose file could not be told from the one asked."""
         others = self._conn.execute(
             "SELECT id, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
             f"AND op = 'attach_file' AND id != ? AND {WITHOUT_OUTCOME} "
             "AND json_extract(after_json, '$.upload_id') IS NOT NULL ORDER BY id",
             (asked.page_id, row["id"]))
-        return open_before((other for other in others if _alike(asked, after_of(other)["name"])),
-                           datetime.fromisoformat(block["created_time"]))
+        place = None if asked.field is None else asked.field.pid
+        return [other for other in others if (kept := after_of(other)).get("property") == place
+                and _alike(asked, kept["name"])]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
         """The blocks of the top level of the page, a page of the listing at a time."""
@@ -230,6 +294,7 @@ class Earlier:
 # What one read takes, and what it is for, as `time_for` says it.
 _READ_S = write_protocol.call_seconds(gets=1)
 _TO_READ = "look for the file"
+_ANYWAY = "to put the file there all the same, send it under another name"
 
 
 def time_for(arrived: float, seconds: float, to_do: str) -> None:
@@ -260,6 +325,8 @@ def shows(block: Mapping[str, Any], kind: str, name: str) -> bool:
 
 
 def _alike(asked: Asked, name: str) -> bool:
-    """Whether a block of the file `name` could not be told from one of the file asked."""
-    return (block_of(name, (name,)) == asked.block
-            and (asked.block != "file" or as_compared(name) == as_compared(asked.name)))
+    """Whether the file `name`, put where the one asked is, could not be told from it."""
+    same = as_compared(name) == as_compared(asked.name)
+    if asked.field is not None:
+        return same
+    return block_of(name, (name,)) == asked.block and (asked.block != "file" or same)

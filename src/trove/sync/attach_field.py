@@ -245,7 +245,8 @@ class InField:
         return self._list.read_anew(page, again)
 
     def learnt(self) -> dict:
-        return {}
+        """What the file is told by where the answer is lost: those of its name before it."""
+        return {"namesakes": named(self._list.held, self._name)}
 
     def put(self) -> dict:
         self._page, now = self._list.patch()
@@ -253,9 +254,16 @@ class InField:
         return {**({} if ours is None else {"path_hash": ours}),
                 **({"not_as_asked": lost} if lost else {})}
 
+    def found(self, made: Mapping[str, Any], page: dict | None) -> dict:
+        assert page is not None  # the file was found in it (`Earlier._put_in`)
+        self._page = page
+        lost = missing(self._list.held, self._field.files(page))
+        return {**made, **({"not_as_asked": lost} if lost else {})}
+
     def there(self, _made: Mapping[str, Any]) -> dict:
         return {"property": self._field.name}
 
     def done(self, kept: Mapping[str, Any], made: Mapping[str, Any]) -> dict:
+        after = {key: held for key, held in {**kept, **made}.items() if key != "namesakes"}
         return {**self.there(made),
-                **self._row.done(self._journal, self._field, self._page, {**kept, **made})}
+                **self._row.done(self._journal, self._field, self._page, after)}

@@ -164,6 +164,10 @@ class InBody:
             raise WriteUncertain("it names no block")
         return {"block_id": block_id}
 
+    def found(self, made: Mapping[str, Any], _page: dict | None) -> Mapping[str, Any]:
+        """What the request `made`, its answer lost, as the page read since tells it."""
+        return made
+
     def there(self, made: Mapping[str, Any]) -> dict:
         """What the answer says of a file that has been there since an earlier write."""
         return {"block_id": made["block_id"]}
@@ -219,7 +223,7 @@ class Attachments:
             asked = asked._replace(field=field)
             kept["property"] = field.pid
             journal.note(after_json=canonical_json(kept), request_hash=asked.request_hash())
-        before = None if key is not None else self._earlier.of(asked, arrived)
+        before = self._earlier.of(asked, live, arrived)
         dry_run = bool(request.get("dry_run"))
         if isinstance(before, Unclear):
             if dry_run:
@@ -362,10 +366,18 @@ class Attachments:
             journal.take(waiting)
             journal.send_again()
 
+        def learnt() -> None:
+            if kept_too := to.learnt():
+                journal.sending(**kept_too)
+
         def look() -> None:
             in_time()
             if waiting is not None:
                 self._waits_still(waiting, asked, arrived)
+            learnt()
+
+        if waiting is not None:
+            learnt()
 
         try:
             with before_repeat(self._client, look, also=True):
@@ -392,9 +404,11 @@ class Attachments:
         row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (journal.id,)).fetchone()
         now = self._earlier.settled(row, asked, arrived)
         if isinstance(now, There):
-            return self._done(journal, to, kept, now.made, created=True)
+            return self._done(journal, to, kept, to.found(now.made, now.page), created=True)
         why = now.why if isinstance(now, Unclear) else "Notion did not have it there yet"
         lost = Unknown(f"the answer to putting the file on the page was lost ({reason}); {why}")
+        if asked.field is not None:
+            return outcome_unknown(journal, lost)
         return then_queued(self._conn, journal, asked.page_id,
                            lambda: outcome_unknown(journal, lost))
 

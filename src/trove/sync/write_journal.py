@@ -311,7 +311,7 @@ _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
 # And of an attach_file, what a call with the same file asks Notion by where the row was
 # left without an outcome (`attach_repeat`). Of that write alone: a `name` in the row of
 # another may be what it wrote.
-_KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name")
+_KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash", "namesakes")
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500
