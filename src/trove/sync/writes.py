@@ -39,7 +39,8 @@ none, the row is `failed` `not_landed` and the key goes to the new request.
 of a page Trove holds, against the `body_version` the caller read.
 `attach_file` (level `write`, and `upload_from` in the profile) is `attach`'s: a file of
 the caller's machine uploaded, then put at the end of the body by one request, and once
-however often the same file is sent there.
+however often the same file is sent there. Its revert is `attach_revert`'s: the block it
+made goes to the trash, where nobody changed it since.
 `add_comment` (level `comment`, which `write` and `admin` include) is
 `comments`'; it has no revert. `apply_template` (level `write`) PATCHes a
 template of the page's collection onto it, which Notion applies after it
@@ -150,9 +151,10 @@ from trove.sync import (
     writes_admin,
 )
 from trove.sync.accounts import Accounts
+from trove.sync.attach_revert import TAKE_OFF
 from trove.sync.page_create import PageCreates
 from trove.sync.page_move import PageMoves
-from trove.sync.page_revert import REVERSE, PageReverts
+from trove.sync.page_revert import REVERSE_LEVEL, PageReverts
 from trove.sync.page_write import PageWrites
 from trove.sync.write_journal import (
     UNKNOWN,
@@ -231,7 +233,7 @@ def _check_tables() -> None:
     ops = set(KEYS) - {"revert"}
     if ops != set(LEVEL):
         raise RuntimeError(f"operations and their levels differ: {sorted(ops ^ set(LEVEL))}")
-    reverted = {LEVEL[op] for op in REVERSE.values()}
+    reverted = set(REVERSE_LEVEL.values())
     if reverted != set(REVERT_LEVELS):
         raise RuntimeError(
             "the levels with a reverse and REVERT_LEVELS differ: "
@@ -245,7 +247,8 @@ def _check_tables() -> None:
 _check_tables()
 # The writes of a body alone: they take the turn of bodies (`NotionClient.body_turn`)
 # and leave the others theirs (`NotionClient.write_turn`).
-_BODY_ALONE = frozenset({"append_body", "replace_body", "update_block", "delete_blocks"})
+_BODY_ALONE = frozenset({
+    "append_body", "replace_body", "update_block", "delete_blocks", TAKE_OFF})
 # Those that change the body of a page and more, or take a page away with its body, or
 # to another place: they take both turns. create_page is one of them under a page, whose
 # body gets a block of it (`_turns`). Every other write takes `write_turn` alone.
@@ -413,7 +416,8 @@ class WriteService:
         self._attachments = attach.Attachments(conn, client, self._places,
                                                self._page_creates.bot)
         self._page_reverts = PageReverts(conn, client, self._places, self._page_writes,
-                                         self._page_moves, self._admin)
+                                         self._page_moves, self._admin,
+                                         self._page_creates.bot)
         # Writes of bodies go one at a time, and so do the others (`WriteTurn`,
         # `_turns`): what one checks (the version, an idempotency key, a row left
         # without an outcome) holds until it is done. Reads take no turn.

@@ -996,23 +996,6 @@ def test_the_copy_of_the_body_is_read_anew_after_a_file_was_put_or_may_have_been
     assert queued.fetchone()[0] == "refresh"
 
 
-def test_a_revert_of_a_file_says_how_to_take_it_off_the_page(
-    daemon: Daemon, fake: FakeNotion, sender: Any
-) -> None:
-    made = _sent(sender)
-
-    answer = daemon.revert(made["write_id"], profile="sender")
-
-    assert (answer["ok"], answer["code"]) == (False, "invalid_value")
-    assert "has no revert" in answer["error"] and made["block_id"] in answer["error"]
-    assert "delete_blocks" in answer["error"]
-    # As it says.
-    gone = daemon.call(op="delete_blocks", profile="sender", page_id=P1,
-                       block_ids=[made["block_id"]],
-                       expected_body_version=daemon.read_ok(P1)["body_version"])
-    assert gone["ok"] is True and fake.block_ids(P1) == []
-
-
 # -- the server before another daemon ---------------------------------------------------
 
 

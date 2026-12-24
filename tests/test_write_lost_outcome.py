@@ -660,8 +660,8 @@ def test_a_late_look_that_tells_nothing_after_the_last_429_stops_no_request_afte
     writer = Writer(client, 0)  # type: ignore[arg-type]
 
     with pytest.raises(Unknown):
-        writer._trash("b1")
-    writer._trash("b2")
+        writer.trash("b1")
+    writer.trash("b2")
 
     assert client.sent == ["b1", "b1", "b2"]
 

@@ -438,6 +438,12 @@ def outcome_unknown(journal: Journal, exc: Unknown) -> dict:
     )
 
 
+def revert_again(write_id: int) -> str:
+    """The way on from a revert of the attach_file `write_id` whose outcome is not known."""
+    return (f"revert write {write_id} again: it looks first whether the file is off the page, "
+            "and takes it off only where it is not")
+
+
 def target_name(kind: str | None) -> str:
     """The target of a row in words, by its `target_kind`."""
     return (kind or "page").replace("_", " ")
@@ -467,10 +473,15 @@ class Journal:
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
         target, or, for one that makes a database or a view, whether it was made. An
-        attach_file looks itself."""
+        attach_file looks itself, and so does the revert of one."""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
                     "there only where Notion says it is not")
+        if self._fields.get("op") == "revert" and self.reverts is not None:
+            undone = self._conn.execute(
+                "SELECT op FROM writes WHERE id = ?", (self.reverts,)).fetchone()
+            if undone is not None and undone["op"] == "attach_file":
+                return revert_again(self.reverts)
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"

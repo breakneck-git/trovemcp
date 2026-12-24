@@ -51,13 +51,13 @@ CASES: list[tuple[dict[str, Any], tuple[str, ...]]] = [
 # What a revert of each does, and so the turns it takes.
 REVERTS: dict[str, tuple[str, ...]] = {
     "append_body": (BODIES,), "replace_body": (BODIES,), "update_block": (BODIES,),
-    "delete_blocks": (BODIES,),
+    "delete_blocks": (BODIES,), "attach_file": (BODIES,),
     "update_page": (OTHERS,), "update_schema": (OTHERS,), "update_database": (OTHERS,),
     "create_view": (OTHERS,), "update_view": (OTHERS,),
     "create_page": BOTH, "trash_page": BOTH, "restore_page": BOTH, "move_page": BOTH,
     "create_database": BOTH, "trash_database": BOTH, "restore_database": BOTH,
     # No revert: refused, whatever it waited for.
-    "apply_template": BOTH, "add_comment": BOTH, "attach_file": BOTH,
+    "apply_template": BOTH, "add_comment": BOTH,
 }
 
 
@@ -191,7 +191,7 @@ def test_a_revert_waits_for_the_turns_of_what_it_does(
         _turn(daemon, taken).release()
 
     # A view deleted does not come back: the revert of that is refused, as one with none.
-    again_turns = BOTH if op == "create_view" else REVERTS[op]
+    again_turns = BOTH if op in ("create_view", "attach_file") else REVERTS[op]
     assert [a["code"] == "busy" for a in answers] == [
         taken in REVERTS[op], taken in again_turns], answers
 

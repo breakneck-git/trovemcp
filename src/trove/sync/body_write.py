@@ -1489,7 +1489,7 @@ class Writer:
             raise OutOfTime()
 
     def trash_old(self) -> None:
-        self._each_old(self._trash, write_protocol.DELETE_COST_S)
+        self._each_old(self.trash, write_protocol.DELETE_COST_S)
 
     def restore_old(self) -> None:
         self._each_old(self.restore, write_protocol.PATCH_COST_S)
@@ -1505,8 +1505,9 @@ class Writer:
         except OutOfTime:
             pass  # this block and those after it are left
 
-    def _trash(self, block_id: str) -> None:
-        """DELETE a block: to the trash with its children (`_twice`)."""
+    def trash(self, block_id: str) -> None:
+        """DELETE a block: to the trash with its children (`_twice`); Failed when it is not
+        there after both answers were lost."""
         lost = self._twice(partial(self._client.delete_block, block_id),
                            lambda lost: self._in_trash(
                                block_id, lost, f"the trash of block {block_id}"))

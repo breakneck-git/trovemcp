@@ -15,7 +15,16 @@ from typing import Any
 from trove.flatten import flatten_value, hosted, strip_file
 from trove.notion import NotionClient
 from trove.profiles import OP_LEVEL, TRASH_LEVEL, Profile, trash_level
-from trove.sync import body_revert, body_write, page_values, write_place, writes_admin
+from trove.sync import (
+    attach_revert,
+    body_revert,
+    body_write,
+    page_values,
+    write_place,
+    writes_admin,
+)
+from trove.sync.attach_repeat import Earlier
+from trove.sync.attach_revert import TAKE_OFF
 from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
@@ -30,6 +39,7 @@ from trove.sync.write_journal import (
     before_of,
     broke_once_sent,
     past_keep,
+    revert_again,
     target_name,
 )
 from trove.sync.write_place import Places
@@ -61,8 +71,15 @@ REVERSE: Mapping[str, str] = {
     "delete_blocks": "delete_blocks",
     # Back to the parent it left.
     "move_page": "move_page",
+    # The block that shows the file goes to the trash. By a name of its own: what is said of
+    # a delete_blocks and taken up from its row is not so of this one, and it has no reverse:
+    # attach_file puts the file there again.
+    "attach_file": TAKE_OFF,
     **writes_admin.REVERSE,
 }
+# The level of each: that of the operation, and to take a file off that to put it there.
+REVERSE_LEVEL: Mapping[str, str] = {
+    op: OP_LEVEL["attach_file" if op == TAKE_OFF else op] for op in REVERSE.values()}
 # The largest id a row can have: SQLite takes no larger number.
 _ROW_ID_MAX = 2**63 - 1
 
@@ -72,13 +89,14 @@ class PageReverts:
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, places: Places,
                  page_writes: PageWrites, moves: PageMoves,
-                 admin: writes_admin.AdminWrites) -> None:
+                 admin: writes_admin.AdminWrites, bot: Callable[[], str]) -> None:
         self._conn = conn
         self._client = client
         self._places = places
         self._page_writes = page_writes
         self._moves = moves
         self._admin = admin
+        self._files = Earlier(conn, client, bot)
 
     @property
     def _reverts(self) -> Reverts:
@@ -123,6 +141,8 @@ class PageReverts:
         if row["state"] == UNKNOWN and row["reason"] == STOPPED \
                 and self._done_op(row) in _BEFORE_SENT:
             self._stopped(profile, row)
+        if row["state"] == UNKNOWN or (broke_once_sent(row) and not past_keep(row)):
+            self._file_unknown(row)
         if row["state"] == UNKNOWN:
             raise Refused(
                 "invalid_value",
@@ -185,9 +205,10 @@ class PageReverts:
                 "saw, or was undone since; nothing to revert",
             )
         if row["reverted_by"] is not None:
-            # The revert of a delete_blocks has no revert of its own (below).
-            again = ("to trash the blocks again, delete_blocks them"
-                     if row["op"] == "delete_blocks" else "revert that one to do it again")
+            # The reverts of these two have no revert of their own (below).
+            again = {"delete_blocks": "to trash the blocks again, delete_blocks them",
+                     "attach_file": "to put the file there again, attach_file it",
+                     }.get(row["op"], "revert that one to do it again")
             raise Refused(
                 "invalid_value",
                 f"write {write_id} is already reverted by write {row['reverted_by']}; {again}",
@@ -209,10 +230,9 @@ class PageReverts:
         if row["target_kind"] != "page":
             return self._admin.revert(journal, profile, row, done,
                                       dry_run=bool(request.get("dry_run")))
-        if done == "attach_file":
-            raise Refused("invalid_value", f"write {write_id} (attach_file) has no revert: to "
-                          "take the file off the page, delete_blocks its block "
-                          f"{after_of(row).get('block_id')}")
+        if done == TAKE_OFF:
+            raise Refused("invalid_value", f"write {write_id} took a file off the page; to put "
+                          "it there again, attach_file the same file")
         reverse = REVERSE.get(done)
         if reverse is None or row["target_kind"] != "page" or not row["target_id"]:
             raise Refused("invalid_value", f"write {write_id} ({row['op']}) has no revert")
@@ -236,9 +256,14 @@ class PageReverts:
                                     dry_run=bool(request.get("dry_run")))
         source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        with self._places.held(profile, OP_LEVEL[reverse], source, page_id) as (live, admit):
+        with self._places.held(profile, REVERSE_LEVEL[reverse], source,
+                               page_id) as (live, admit):
             journal.reverts = write_id
             dry_run = bool(request.get("dry_run"))
+            if reverse == TAKE_OFF:
+                return attach_revert.take_off(self._conn, self._client, self._files, journal,
+                                              page_id, row, live, arrived=arrived,
+                                              dry_run=dry_run)
             progress = after_of(row)
             made: list[str] | None = progress.get("made")
             # A revert of a part of its revert wrote the body anew: the blocks it
@@ -388,7 +413,7 @@ class PageReverts:
                 trash = reverse == "trash_page"
                 return self._page_writes.flip(
                     journal, page_id, source, stored, live, profile=profile,
-                    level=OP_LEVEL[reverse], trash=trash,
+                    level=REVERSE_LEVEL[reverse], trash=trash,
                     expected=row["version_after"], dry_run=dry_run,
                     body_since=(write_id, progress.get("body_version")) if trash else None,
                     reverts=(write_id, progress.get("properties") or {}),
@@ -416,9 +441,24 @@ class PageReverts:
             return self._page_writes.carry_out(
                 journal, page_id, source, stored, live, row["version_after"],
                 lambda schema, live, icon_now: _planned_before(before, schema),
-                profile=profile, level=OP_LEVEL[reverse], icon=icon, dry_run=dry_run,
+                profile=profile, level=REVERSE_LEVEL[reverse], icon=icon, dry_run=dry_run,
                 refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
             )
+
+    def _file_unknown(self, row: sqlite3.Row) -> None:
+        """Refused where the row, its outcome not known, is of an attach_file or of the revert
+        of one: the same call made again tells what became of it."""
+        done = self._done_op(row)
+        if done == "attach_file":
+            then = ("attach_file the same file again: it is looked for on the page first, and "
+                    "put there only where Notion says it is not; then revert the write that "
+                    "call answers with")
+        elif done == TAKE_OFF:
+            then = revert_again(row["reverts"])
+        else:
+            return
+        raise Refused("invalid_value",
+                      f"write {row['id']} is unknown: it may or may not have landed; {then}")
 
     def _stopped(self, profile: Profile, row: sqlite3.Row) -> None:
         """A write of `_BEFORE_SENT` an earlier daemon stopped in (`close_stopped`):
@@ -433,7 +473,7 @@ class PageReverts:
         write_id, page_id = row["id"], row["target_id"]
         done = self._done_op(row)
         source, stored = self._places.stored(page_id, gone_too=True)
-        page = self._places.allow_held(profile, OP_LEVEL[REVERSE[done]], source, page_id)
+        page = self._places.allow_held(profile, REVERSE_LEVEL[REVERSE[done]], source, page_id)
         try:
             as_before = row["version_before"] is None or (
                 not page_values.moved(page, self._page_writes.read_whole(page),

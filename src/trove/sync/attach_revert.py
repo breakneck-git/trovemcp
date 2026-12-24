@@ -1,0 +1,123 @@
+"""The revert of an `attach_file`: the block that shows the file goes to the trash.
+
+The write kept no version of the body, and none is compared: the blocks around the file are
+no part of it. Its own block is read instead, and goes only as the write left it
+(`_as_it_was`). A caption, a note under it, another file in it are of a person's hand, and a
+DELETE would take them along. Notion takes no condition on a request: what a person changes
+after that read goes with the block, which the page history of Notion still holds.
+
+The DELETE sent again does no harm, so its lost answer is looked into and it is sent once
+more (`Writer.trash`). The row of a revert left without an outcome is settled by the next
+revert of the same write, which reads the block anyway: off the page, that revert is done;
+on it, its request never landed. The file itself stays in the storage of Notion, whose API
+deletes none.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from functools import partial
+from typing import Any
+
+from trove import write_protocol
+from trove.notion import NotionClient
+from trove.sync.attach_repeat import Earlier, shows, time_for
+from trove.sync.body_write import Writer, then_queued
+from trove.sync.pages import flagged_gone
+from trove.sync.write_journal import (
+    WITHOUT_OUTCOME,
+    Journal,
+    Unknown,
+    after_of,
+    before_repeat,
+    outcome_unknown,
+)
+from trove.upload_files import block_of
+from trove.version import canonical_json
+from trove.write_base import Refused
+
+# What it does, as the table of reverses names it (`page_revert.REVERSE`).
+TAKE_OFF = "take_file_off"
+_STORED = ("only the page loses the file: Notion's API deletes no file from its storage, so "
+           "Notion keeps it")
+
+
+def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, journal: Journal,
+             page_id: str, row: sqlite3.Row, live: dict[str, Any], *, arrived: float,
+             dry_run: bool) -> dict:
+    """The block the attach_file of `row` made on the page, `live` as just read, sent to the
+    trash. Inside `Places.held`, whose look at the page is followed by one at the block
+    before the request goes again."""
+    if flagged_gone(live):
+        raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+    made = after_of(row)
+    block_id, name = made["block_id"], made["name"]
+    told = {"page_id": page_id, "block_id": block_id, "name": name, "warning": _STORED}
+
+    def held_as_it_was(block: dict | None) -> None:
+        if block is None:
+            raise Refused("invalid_value", f"the file of write {row['id']} is no longer on the "
+                          f"page: its block {block_id} is in the trash, or cannot be read by "
+                          "the integration; nothing to revert")
+        _as_it_was(files, page_id, block, name, arrived)
+        time_for(arrived, write_protocol.call_seconds(gets=0, deletes=1),
+                 "take the file off the page")
+
+    def done() -> dict:
+        then_queued(conn, journal, page_id, partial(
+            journal.end, "done", reason=None,
+            after_json=canonical_json({"block_id": block_id, "name": name})))
+        return {"ok": True, "write_id": journal.id, **told}
+
+    block = files.block(block_id, arrived)
+    before = _left_open(conn, row["id"])
+    if before is not None and not dry_run:
+        journal.take(before)
+        if block is None:
+            return done()
+        journal.not_landed()
+    if before is None or block is not None:
+        held_as_it_was(block)
+    if dry_run:
+        return journal.dry_run(**told)
+    journal.open("pending")
+    try:
+        with before_repeat(client, lambda: held_as_it_was(files.block(block_id, arrived)),
+                           also=True):
+            Writer(client, 0).trash(block_id)
+    except Unknown as exc:
+        lost = exc
+        return then_queued(conn, journal, page_id, lambda: outcome_unknown(journal, lost))
+    return done()
+
+
+def _left_open(conn: sqlite3.Connection, write_id: int) -> sqlite3.Row | None:
+    """The last revert of the write that was left without an outcome."""
+    return conn.execute(
+        f"SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND {WITHOUT_OUTCOME} "
+        "ORDER BY id DESC LIMIT 1", (write_id,)).fetchone()
+
+
+def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, arrived: float) -> None:
+    """`version_conflict` unless the block is as the attach_file of the file `name` left it,
+    in the body of the page, though maybe moved there. The name tells a file from another
+    only in a `file` block: Notion gives none for the other kinds."""
+    kind, now = block_of(name, (name,)), block.get("type")
+    where = ""
+    if now != kind:
+        why = f"is of type {now} now, not {kind}"
+    elif not shows(block, kind, name):
+        why = f"shows another file now, not {name!r}"
+    elif block[kind].get("caption"):
+        why = "has a caption now"
+    elif block.get("has_children"):
+        why = "has blocks under it now"
+    elif not files.in_page(page_id, block, arrived):
+        why, where = f"is not in the body of page {page_id} now", " on the page that holds it"
+    elif (block.get("last_edited_by") or {}).get("id") != files.me(arrived):
+        why = "was edited by someone else since"
+    else:
+        return
+    raise Refused("version_conflict", f"block {block['id']}, which the write put on the page, "
+                  f"{why}; nothing was written: look at it, and where it is not needed "
+                  f"delete_blocks block {block['id']}{where}")

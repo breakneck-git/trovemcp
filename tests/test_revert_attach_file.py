@@ -1,0 +1,561 @@
+"""The revert of an `attach_file`: its block goes to the trash of Notion, and only it.
+
+A person may have taken the block for their own since: written a caption under it, put
+another file in it, moved it. Then nothing is sent, and the refusal says what is not as it
+was. The body around it is not compared. The calls go as in `test_attach_file`: by the tools
+of a real server, or by the socket of the daemon. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, may_have_landed, text
+from fake_notion import PERSON_ID, FakeNotion
+from mcp import types
+from test_attach_file import _attach, _sent, folder, sender  # noqa: F401 - fixtures
+from test_attach_file_repeat import (  # noqa: F401 - a fixture
+    _again,
+    _block,
+    _gets,
+    _lost,
+    _moved,
+    stopped_at,
+)
+from test_body import block
+from test_read_body import _put
+from test_server_write import Session, _config, _payload, _refusal, _session
+
+from trove import write_protocol
+from trove.sync import attach_revert
+from trove.sync.write_journal import trim_past_keep
+
+
+def _revert(daemon: Daemon, write_id: int, profile: str = "sender",
+            **arguments: Any) -> types.CallToolResult:
+    """The call of the tool `revert`, by a server."""
+    async def body(s: Session) -> types.CallToolResult:
+        return await s.call("revert", write_id=write_id, **arguments)
+
+    return _session(_config(daemon), body, TROVE_PROFILE=profile)
+
+
+def _undo(daemon: Daemon, write_id: int, **extra: Any) -> dict[str, Any]:
+    """The same by the socket; the requests of the calls before are counted no more."""
+    daemon.mark = len(daemon.fake.requests)
+    return daemon.revert(write_id, **{"profile": "sender", **extra})
+
+
+def _off(daemon: Daemon, answer: dict[str, Any], made: dict[str, Any]) -> None:
+    """The call took the file of the write `made` off the page, and the journal says so."""
+    assert answer["ok"] is True, answer
+    assert made["block_id"] not in daemon.fake.block_ids(P1)
+    rows = {row["id"]: row for row in daemon.writes()}
+    row = rows[answer["write_id"]]
+    assert (row["op"], row["state"], row["reverts"]) == ("revert", "done", made["write_id"])
+    assert rows[made["write_id"]]["reverted_by"] == row["id"]
+
+
+def _refused(daemon: Daemon, answer: dict[str, Any], code: str) -> str:
+    """The call was refused `code` and sent nothing that writes. What it said."""
+    assert (answer["ok"], answer["code"]) == (False, code), answer
+    assert daemon.sent() == [], answer
+    return answer["error"]
+
+
+# -- the file goes, and nothing else --------------------------------------------------------
+
+
+def test_the_file_goes_off_the_page_and_the_blocks_beside_it_stay(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "above")])
+    [above] = fake.block_ids(P1)
+    made = _payload(_attach(daemon, folder / "q3.pdf"))
+    daemon.client.append_block_children(P1, {"children": [
+        {"type": "paragraph", "paragraph": {"rich_text": text("below")}}]})
+    below = fake.block_ids(P1)[-1]
+    # An edit beside it since: the version of the body is not that of the write.
+    _block(fake, above)["paragraph"]["rich_text"] = text("edited since")
+
+    answer = _payload(_revert(daemon, made["write_id"]))
+
+    _off(daemon, answer, made)
+    assert fake.block_ids(P1) == [above, below]
+    assert fake.deletes() == [made["block_id"]]
+    assert (answer["page_id"], answer["block_id"], answer["name"]) == (
+        P1, made["block_id"], "q3.pdf")
+    # What a revert cannot do is told.
+    assert "storage" in answer["warning"]
+
+
+@pytest.mark.parametrize(("name", "kind"), [
+    ("chart.png", "image"), ("talk.mp3", "audio"), ("demo.mp4", "video"), ("notes.txt", "file"),
+])
+def test_a_file_of_any_kind_goes_whether_or_not_notion_gives_its_name(
+    daemon: Daemon, fake: FakeNotion, sender: Any, name: str, kind: str  # noqa: F811
+) -> None:
+    made, _ = _again(daemon, sender, name=name)
+    shown = _block(fake, made["block_id"])
+    assert shown["type"] == kind and ("name" in shown[kind]) is (kind == "file")
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def test_a_file_moved_inside_the_page_goes_too(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    toggle = block("toggle", "attachments")
+    _put(fake, P1, [toggle])
+    made = _sent(sender)
+    _moved(fake, made["block_id"], toggle["id"])
+
+    answer = _undo(daemon, made["write_id"])
+
+    _off(daemon, answer, made)
+    assert fake.block_ids(toggle["id"]) == [] and fake.block_ids(P1) == [toggle["id"]]
+    # The page, the block, once for the daemon who it is, and the block that holds it.
+    assert sorted(_gets(daemon)) == ["block", "block", "me", "page"]
+    assert daemon.sent() == [("DELETE", f"/v1/blocks/{made['block_id']}")]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_the_copy_of_the_body_is_read_anew_after_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, known: bool  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    with daemon.conn:
+        daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
+                            "VALUES (?, 'sweep', '2026-10-01T00:00:00.000Z')", (P1,))
+
+    if known:
+        _undo(daemon, made["write_id"])
+    else:
+        _unknown(daemon, fake, made, landed=True)
+
+    queued = daemon.conn.execute("SELECT reason FROM body_queue WHERE page_id = ?", (P1,))
+    assert queued.fetchone()[0] == "refresh"
+
+
+def test_a_dry_run_says_what_would_go_and_sends_nothing(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    made = _payload(_attach(daemon, folder / "q3.pdf"))
+    daemon.mark = len(fake.requests)
+
+    answer = _payload(_revert(daemon, made["write_id"], dry_run=True))
+
+    row = daemon.writes()[-1]
+    assert "storage" in answer.pop("warning")
+    assert answer == {"ok": True, "dry_run": True, "write_id": row["id"], "page_id": P1,
+                      "block_id": made["block_id"], "name": "q3.pdf"}
+    assert (row["op"], row["state"]) == ("revert", "dry_run")
+    assert daemon.sent() == [] and fake.block_ids(P1) == [made["block_id"]]
+    assert daemon.writes()[0]["reverted_by"] is None
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+# -- a block that is not as the write left it ------------------------------------------------
+
+
+def _captioned(_fake: FakeNotion, shown: dict[str, Any]) -> None:
+    shown[shown["type"]]["caption"] = text("the figures of the quarter")
+
+
+def _with_children(fake: FakeNotion, shown: dict[str, Any]) -> None:
+    fake._children[shown["id"]] = [block("paragraph", "a note under it")]
+    shown["has_children"] = True
+
+
+def _of_another_type(_fake: FakeNotion, shown: dict[str, Any]) -> None:
+    held = shown.pop(shown["type"])
+    shown["type"], shown["image"] = "image", held
+
+
+def _edited_by_a_person(_fake: FakeNotion, shown: dict[str, Any]) -> None:
+    shown["last_edited_by"] = {"object": "user", "id": PERSON_ID}
+
+
+def _a_link_now(_fake: FakeNotion, shown: dict[str, Any]) -> None:
+    held = shown[shown["type"]]
+    del held["file"]
+    held.update(type="external", external={"url": "https://example.com/q4.pdf"})
+
+
+def _renamed(_fake: FakeNotion, shown: dict[str, Any]) -> None:
+    shown["file"]["name"] = "q4.txt"
+
+
+def _on_another_page(fake: FakeNotion, shown: dict[str, Any]) -> None:
+    _moved(fake, shown["id"], P2)
+
+
+@pytest.mark.parametrize(("change", "name", "said"), [
+    pytest.param(_captioned, "q3.pdf", "caption", id="caption"),
+    pytest.param(_with_children, "q3.pdf", "blocks under it", id="children"),
+    pytest.param(_of_another_type, "q3.pdf", "of type image", id="type"),
+    pytest.param(_edited_by_a_person, "q3.pdf", "edited", id="editor"),
+    pytest.param(_a_link_now, "q3.pdf", "another file", id="link"),
+    pytest.param(_renamed, "notes.txt", "another file", id="name"),
+    pytest.param(_on_another_page, "q3.pdf", "not in the body", id="page"),
+])
+def test_a_block_changed_since_stays_and_the_refusal_says_what_changed(
+    daemon: Daemon, fake: FakeNotion, sender: Any,  # noqa: F811
+    change: Callable[..., None], name: str, said: str
+) -> None:
+    made, _ = _again(daemon, sender, name=name)
+    change(fake, _block(fake, made["block_id"]))
+    before = json.dumps(fake._children, sort_keys=True)
+
+    for dry_run in (True, False):
+        answer = _undo(daemon, made["write_id"], dry_run=dry_run)
+        error = _refused(daemon, answer, "version_conflict")
+        assert said in error and "nothing was written" in error
+        # The way on, where the block is not needed all the same.
+        assert "delete_blocks" in error and made["block_id"] in error
+    assert json.dumps(fake._children, sort_keys=True) == before
+    first, *_, last = daemon.writes()
+    assert first["reverted_by"] is None and last["state"] == "refused"
+
+
+@pytest.mark.parametrize("since", ["in the trash", "not to be read"])
+def test_a_file_taken_off_since_leaves_nothing_to_revert(
+    daemon: Daemon, fake: FakeNotion, folder: Path, since: str  # noqa: F811
+) -> None:
+    made = _payload(_attach(daemon, folder / "q3.pdf"))
+    if since == "in the trash":
+        fake._trash_block(made["block_id"])
+    else:
+        fake.fail(f"/blocks/{made['block_id']}$", 404, times=1, code="object_not_found")
+    daemon.mark = len(fake.requests)
+
+    said = _refusal(_revert(daemon, made["write_id"]))
+
+    assert said.startswith("invalid_value: ") and "nothing to revert" in said
+    assert daemon.sent() == [] and daemon.writes()[0]["reverted_by"] is None
+
+
+def test_a_file_whose_block_cannot_be_read_now_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.fail(f"/blocks/{made['block_id']}$", 503, times=99, method="GET")
+
+    _refused(daemon, _undo(daemon, made["write_id"]), "notion_error")
+    fake.clear_failures()
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def test_a_block_changed_while_notion_asked_to_wait_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    shown = _block(fake, made["block_id"])
+    fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE",
+              then=lambda: _captioned(fake, shown))
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert (answer["code"], len(daemon.sent())) == ("version_conflict", 1), answer
+    assert "caption" in answer["error"] and fake.block_ids(P1) == [made["block_id"]]
+
+
+def test_a_delete_notion_asked_to_wait_with_goes_again(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE")
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def test_with_no_time_left_nothing_is_sent(
+    daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    with monkeypatch.context() as patch:
+        patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 0.5)
+        _refused(daemon, _undo(daemon, made["write_id"]), "busy")
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def test_the_delete_is_not_begun_where_the_reads_before_it_took_its_time(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The page, the block and who the daemon is: 1.8 s of the 2.5 the call has, each begun
+    with the time for it, and less left than a DELETE takes."""
+    made = _sent(sender)
+    fake.slow("GET", lambda: time.sleep(0.6))
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 2.5)
+
+    said = _refused(daemon, _undo(daemon, made["write_id"]), "busy")
+
+    assert "to take the file off the page" in said and fake.block_ids(P1) == [made["block_id"]]
+
+
+# -- who may, and where ----------------------------------------------------------------------
+
+
+def test_a_profile_that_sends_no_file_may_take_one_off(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+
+    _off(daemon, _undo(daemon, made["write_id"], profile="editor"), made)
+
+
+@pytest.mark.parametrize("level", ["comment", "delete"])
+def test_without_the_right_to_write_there_the_file_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any, level: str  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    daemon.profiles_path.write_text(
+        PROFILES + f'\n[profiles.other]\n{level} = ["example_db"]\nwrite = ["other_db"]\n')
+
+    _refused(daemon, _undo(daemon, made["write_id"], profile="other"), "forbidden")
+    assert fake.block_ids(P1) == [made["block_id"]]
+
+
+def test_a_page_moved_out_of_the_profile_keeps_its_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.page(P1)["parent"] = {"type": "data_source_id", "data_source_id": DS_OTHER}
+
+    _refused(daemon, _undo(daemon, made["write_id"]), "forbidden")
+    assert fake.block_ids(P1) == [made["block_id"]]
+
+
+def test_a_page_in_the_trash_is_restored_first(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.trash(P1)
+
+    assert "restore it first" in _refused(daemon, _undo(daemon, made["write_id"]),
+                                          "invalid_value")
+    fake.restore(P1)
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+# -- a lost answer ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_lost_answer_to_the_delete_is_looked_into(
+    daemon: Daemon, fake: FakeNotion, sender: Any, landed: bool  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.fail("/blocks/", 503, times=1, applied=landed, method="DELETE")
+
+    answer = _undo(daemon, made["write_id"])
+
+    _off(daemon, answer, made)
+    assert len(daemon.sent()) == (1 if landed else 2)
+
+
+def test_a_delete_that_does_not_land_twice_is_a_failure_and_may_be_made_again(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.fail("/blocks/", 503, times=2, method="DELETE")
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert (answer["code"], daemon.writes()[-1]["state"]) == ("notion_error", "failed"), answer
+    assert fake.block_ids(P1) == [made["block_id"]]
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def _unknown(daemon: Daemon, fake: FakeNotion, made: dict[str, Any], landed: bool) -> int:
+    """The row of a revert that lost the answer to its DELETE, `landed` or not, and could
+    not read the block after."""
+    fake.fail("/blocks/", 503, times=1, applied=landed, method="DELETE")
+    fake.fail("/blocks/", 503, times=99, after=1, method="GET")
+    answer = _undo(daemon, made["write_id"])
+    fake.clear_failures()
+    may_have_landed(answer)
+    # The way on is the same call.
+    assert f"revert write {made['write_id']} again" in answer["error"], answer
+    row = daemon.writes()[-1]
+    assert (row["id"], row["state"]) == (answer["write_id"], "unknown")
+    return row["id"]
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
+    daemon: Daemon, fake: FakeNotion, sender: Any, landed: bool  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed)
+    assert _undo(daemon, made["write_id"], dry_run=True)["ok"] is True
+    assert daemon.writes()[1]["state"] == "unknown"
+
+    answer = _undo(daemon, made["write_id"])
+
+    _off(daemon, answer, made)
+    if landed:
+        # Its own request had done it: that write is done, and no other is made.
+        assert answer["write_id"] == lost and daemon.sent() == []
+    else:
+        row = daemon.writes()[1]
+        assert (row["id"], row["state"], row["reason"]) == (lost, "failed", "not_landed")
+        assert answer["write_id"] != lost and len(daemon.sent()) == 1
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_daemon_stopped_as_it_took_the_file_off_is_followed_by_one_that_settles_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, stopped_at: Any, landed: bool  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    start = stopped_at("DELETE")
+    if not landed:
+        fake.fail("/blocks/", 400, times=1, method="DELETE")
+    _undo(daemon, made["write_id"])
+    after = start()
+    lost = after.writes()[-1]
+    assert (lost["op"], lost["state"], lost["reason"]) == ("revert", "unknown", "daemon_stopped")
+
+    answer = _undo(after, made["write_id"])
+
+    _off(after, answer, made)
+    assert len(after.sent()) == (0 if landed else 1)
+
+
+def test_a_bug_of_ours_once_the_file_is_off_is_settled_by_the_next(
+    daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    def broken(*_args: Any, **_named: Any) -> None:
+        raise RuntimeError("a bug")
+
+    made = _sent(sender)
+    with monkeypatch.context() as patch:
+        patch.setattr(attach_revert, "then_queued", broken)
+        answer = _undo(daemon, made["write_id"])
+    may_have_landed(answer)
+    assert f"revert write {made['write_id']} again" in answer["error"]
+    lost = daemon.writes()[-1]["id"]
+    # The revert of that revert says the same.
+    said = _refused(daemon, _undo(daemon, lost), "invalid_value")
+    assert f"revert write {made['write_id']} again" in said
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+# -- once and again --------------------------------------------------------------------------
+
+
+def test_a_file_put_there_and_taken_off_again_and_again_is_there_once_or_not_at_all(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    seen = set()
+    for _time in range(2):
+        made = _payload(_attach(daemon, folder / "q3.pdf"))
+        assert made["created"] is True and fake.block_ids(P1) == [made["block_id"]]
+        seen.add(made["write_id"])
+        _off(daemon, _payload(_revert(daemon, made["write_id"])), made)
+        assert fake.block_ids(P1) == []
+    assert len(seen) == 2
+
+
+def test_a_file_whose_write_was_reverted_is_put_there_anew_whatever_became_of_its_block(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """A person took the block out of the trash. Its write is reverted and has no revert
+    any more: to answer it would leave the caller with none."""
+    first = _sent(sender)
+    _undo(daemon, first["write_id"])
+    daemon.client.update_block(first["block_id"], {"in_trash": False})
+
+    second, asked = _again(daemon, sender)
+
+    assert (second["created"], asked) == (True, True)
+    assert second["write_id"] != first["write_id"]
+    _off(daemon, _undo(daemon, second["write_id"]), second)
+    assert fake.block_ids(P1) == [first["block_id"]]
+
+
+def test_a_revert_made_again_is_refused_and_says_how_to_put_the_file_back(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    undone = _undo(daemon, made["write_id"])
+
+    said = _refused(daemon, _undo(daemon, made["write_id"]), "invalid_value")
+
+    assert f"already reverted by write {undone['write_id']}" in said
+    assert "attach_file" in said and "revert that one" not in said
+
+
+def test_the_revert_has_no_revert_and_says_how_to_put_the_file_back(
+    daemon: Daemon, fake: FakeNotion, folder: Path  # noqa: F811
+) -> None:
+    made = _payload(_attach(daemon, folder / "q3.pdf"))
+    undone = _payload(_revert(daemon, made["write_id"]))
+    daemon.mark = len(fake.requests)
+
+    said = _refusal(_revert(daemon, undone["write_id"]))
+
+    assert said.startswith("invalid_value: ") and "attach_file" in said
+    # Nothing of what is said of the reverts of other writes of a body.
+    assert "delete_blocks" not in said and "partly" not in said
+    assert daemon.requests() == []
+
+
+def test_a_revert_that_failed_is_not_reverted_nor_taken_up_by_its_own_id(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.fail("/blocks/", 400, times=1, method="DELETE")
+    failed = _undo(daemon, made["write_id"])
+    assert (failed["code"], daemon.writes()[-1]["state"]) == ("notion_error", "failed")
+
+    said = _refused(daemon, _undo(daemon, failed["write_id"]), "invalid_value")
+
+    assert f"write {failed['write_id']} is failed" in said and "partly" not in said
+    assert fake.block_ids(P1) == [made["block_id"]]
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def test_a_revert_of_a_revert_whose_outcome_is_unknown_says_which_call_settles_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=True)
+
+    said = _refused(daemon, _undo(daemon, lost), "invalid_value")
+
+    assert f"revert write {made['write_id']} again" in said
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_file_whose_write_is_unknown_is_sent_again_and_that_write_reverted(
+    daemon: Daemon, fake: FakeNotion, sender: Any, landed: bool  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender, landed=landed)
+    daemon.mark = len(fake.requests)
+
+    said = _refused(daemon, _undo(daemon, row["id"]), "invalid_value")
+
+    assert "attach_file the same file again" in said and "revert the write" in said
+    # As it says.
+    made, _ = _again(daemon, sender)
+    assert made["ok"] is True and len(fake.block_ids(P1)) == 1
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert fake.block_ids(P1) == []
+
+
+def test_a_write_past_the_keep_of_the_journal_has_no_revert(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    trim_past_keep(daemon.conn, "2100-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z")
+
+    assert "writes_keep_days" in _refused(daemon, _undo(daemon, made["write_id"]),
+                                          "invalid_value")

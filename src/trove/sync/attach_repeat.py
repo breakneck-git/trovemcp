@@ -11,7 +11,7 @@ nothing; nor does it hide the row before it.
 Notion does not say which block shows an upload. So the block of a lost answer is looked
 for among the children of the page (`Earlier.settled`), and where more than one could be
 it, or none is, nothing is guessed: `Unclear`. Nothing here is written, to Notion or to
-the journal.
+the journal. The revert of the write reads its block the same way (`attach_revert`).
 """
 
 from __future__ import annotations
@@ -96,7 +96,9 @@ class Earlier:
 
     def of(self, asked: Asked, arrived: float) -> There | Waiting | Lapsed | Unclear | None:
         """What became of the last write that may have put the file there; None where there
-        is none, or its block is in the page no more: the file is to be put there anew.
+        is none, or it was reverted, or its block is in the page no more: the file is to be
+        put there anew. One reverted has no revert left, so its block, though a person took
+        it out of the trash, is none the caller could take off again.
         `Failed` where that block cannot be read now. `arrived`: when the caller's wait
         began."""
         row = self._conn.execute(
@@ -108,6 +110,8 @@ class Earlier:
             return None
         if row["state"] != "done":
             return self.settled(row, asked, arrived)
+        if row["reverted_by"] is not None:
+            return None
         block_id = after_of(row)["block_id"]
         try:
             return There(row, block_id) if self._in_place(asked, block_id, arrived) else None
@@ -118,12 +122,25 @@ class Earlier:
 
     def _in_place(self, asked: Asked, block_id: str, arrived: float) -> bool:
         """Whether the block is in the body of the page, at any depth, of its kind still."""
-        look = partial(self._get, arrived, self._client.get_block, unreadable_none=True)
-        block = look(block_id)
-        if block is None or block.get("type") != asked.block:
-            return False
-        return write_area.in_body(asked.page_id, block_id,
-                                  lambda oid: block if oid == block_id else look(oid))
+        block = self.block(block_id, arrived)
+        return (block is not None and block.get("type") == asked.block
+                and self.in_page(asked.page_id, block, arrived))
+
+    def block(self, block_id: str, arrived: float) -> dict | None:
+        """The block as Notion has it now; None for one in its trash, or that the
+        integration cannot read."""
+        block = self._get(arrived, self._client.get_block, block_id, unreadable_none=True)
+        return None if block is None or block.get("in_trash") else block
+
+    def in_page(self, page_id: str, block: dict, arrived: float) -> bool:
+        """Whether `block`, as just read, is in the body of the page, at any depth."""
+        return write_area.in_body(
+            page_id, block["id"],
+            lambda oid: block if oid == block["id"] else self.block(oid, arrived))
+
+    def me(self, arrived: float) -> str:
+        """The id of the token's user."""
+        return self._get(arrived, lambda _me: self._bot(), "me")
 
     def settled(self, row: sqlite3.Row, asked: Asked,
                 arrived: float) -> There | Waiting | Lapsed | Unclear:
@@ -150,8 +167,9 @@ class Earlier:
                                 "tell whether it is on the page")
         # Attached. A block is made no sooner than the upload it shows: both times are
         # Notion's own, cut to the minute alike, whatever the clock of this machine says.
-        me = self._get(arrived, lambda _me: self._bot(), "me")
-        listed = (b for b in self._children(asked.page_id, arrived) if _shows(asked, b))
+        me = self.me(arrived)
+        listed = (b for b in self._children(asked.page_id, arrived)
+                  if shows(b, asked.block, asked.name))
         found = made_since(self._conn, row["id"], listed, me, since,
                            op="attach_file", key="block_id")
         try:
@@ -184,7 +202,7 @@ class Earlier:
         reader = body_read.Reader(self._client)
         cursor: str | None = None
         while True:
-            _time_to_read(arrived)
+            time_for(arrived, _READ_S, _TO_READ)
             blocks, cursor = reader.page(page_id, cursor)
             yield from blocks
             if cursor is None:
@@ -193,16 +211,22 @@ class Earlier:
     def _get(self, arrived: float, call: Callable[[str], Any], oid: str, *,
              unreadable_none: bool = False) -> Any:
         """One read of Notion, begun only while the call has time for it."""
-        _time_to_read(arrived)
+        time_for(arrived, _READ_S, _TO_READ)
         return read(call, oid, unreadable_none=unreadable_none)
 
 
-def _time_to_read(arrived: float) -> None:
-    """`Failed` where one more read would end past the caller's wait for its answer."""
+# What one read takes, and what it is for, as `time_for` says it.
+_READ_S = write_protocol.call_seconds(gets=1)
+_TO_READ = "look for the file"
+
+
+def time_for(arrived: float, seconds: float, to_do: str) -> None:
+    """`Failed` where requests of `seconds` would end past the caller's wait for its answer.
+    `to_do`: what they are for, in words."""
     spent = time.monotonic() - arrived
-    if write_protocol.past_answer(spent, write_protocol.call_seconds(gets=1), 1.0):
-        raise Failed("busy", f"the call has taken {spent:.0f} s, and has no time left to look "
-                             "for the file: call again")
+    if write_protocol.past_answer(spent, seconds, 1.0):
+        raise Failed("busy", f"the call has taken {spent:.0f} s, and has no time left to "
+                             f"{to_do}: call again")
 
 
 def _moment(stamp: Any) -> datetime | None:
@@ -214,13 +238,13 @@ def _moment(stamp: Any) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
-def _shows(asked: Asked, block: Mapping[str, Any]) -> bool:
-    """Whether the block could show the file, uploaded: of its kind, the key of what a
-    block holds, and by its name where Notion gives that, which it does of a `file` alone."""
-    shown = block.get(asked.block)
+def shows(block: Mapping[str, Any], kind: str, name: str) -> bool:
+    """Whether the block could show the file `name`, uploaded: of its `kind`, the key of what
+    a block holds, and by its name where Notion gives that, which it does of a `file` alone."""
+    shown = block.get(kind)
     return (isinstance(shown, dict) and shown.get("type") == "file"
-            and (asked.block != "file"
-                 or as_compared(shown.get("name") or "") == as_compared(asked.name)))
+            and (kind != "file"
+                 or as_compared(shown.get("name") or "") == as_compared(name)))
 
 
 def _alike(asked: Asked, name: str) -> bool:
