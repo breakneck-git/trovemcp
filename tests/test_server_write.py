@@ -490,6 +490,42 @@ def test_a_write_the_daemon_took_and_gave_no_answer_to_is_outcome_unknown(
     assert "a retry without idempotency_key may do it twice" in text
 
 
+def _wrote_nothing(text: str) -> None:
+    """The tool says so, and sends nobody to look for a write."""
+    assert text.startswith("sync_down: ") and "nothing was written" in text, text
+    assert "landed" not in text and "`writes`" not in text and "retry" not in text, text
+
+
+@pytest.mark.parametrize("reply", [b"", b"not json\n", b'{"ok": tr', b'{"ok": false}\n'],
+                         ids=["closed", "not json", "cut short", "no code"])
+def test_a_dry_run_whose_answer_is_lost_wrote_nothing(daemon: Daemon, reply: bytes) -> None:
+    text, stub = _stubbed(daemon, reply, page_id=P1, expected_version="v",
+                          properties={"Done": True}, dry_run=True)
+
+    assert len(stub.requests) == 1
+    _wrote_nothing(text)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("create_page", {"parent": {"collection": "example_db"}, "properties": {"Name": "New"}}),
+    ("append_body", {"page_id": P1, "markdown": "a line", "expected_body_version": "v"}),
+    ("revert", {"write_id": 1}),
+])
+def test_only_a_dry_run_whose_answer_is_lost_is_said_to_have_written_nothing(
+    daemon: Daemon, tool: str, arguments: dict[str, Any], dry_run: bool
+) -> None:
+    text, stub = _stubbed(daemon, b"", tool, **arguments, dry_run=dry_run)
+
+    (sent,) = stub.requests
+    assert json.loads(sent)["op"] == tool, sent
+    if dry_run:
+        _wrote_nothing(text)
+    else:
+        assert text.startswith("outcome_unknown: ") and "it may have landed" in text, text
+        assert "nothing was" not in text, text
+
+
 def test_a_page_made_without_a_key_whose_answer_is_lost_warns_of_a_second_page(
     daemon: Daemon,
 ) -> None:

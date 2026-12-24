@@ -374,9 +374,8 @@ class Access:
     def send(self, op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """The daemon's answer to one write or read; Refused with the daemon's code
         when it refuses; `sync_down` when the call never reached it, and when a
-        read gets no answer; `outcome_unknown` when a write was sent and its
-        answer is lost (`_lost`). So `send_file`, but for a dry run whose answer is lost:
-        `sync_down` (`_ask`)."""
+        read or a dry run gets no answer; `outcome_unknown` when a write was sent and
+        its answer is lost (`_lost`). So `send_file`."""
         return self._sent(self._chosen(op), op, arguments)
 
     def send_file(self, op: str, path: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -423,7 +422,8 @@ class Access:
             return answer
         code, error = answer.get("code"), answer.get("error")
         if not isinstance(code, str) or not isinstance(error, str):
-            raise _lost(reading, f"the daemon answered with no code: {answer!r}", op)
+            raise _lost(request, f"the daemon answered with no code: {answer!r}",
+                        reading=reading, op=op)
         said = error.removeprefix(f"{code}: ")
         if said.startswith(no_operation(op)):
             raise Refused(code, f"trove-sync is of an older version than this server and has "
@@ -468,11 +468,14 @@ _RETRY = {"create_page": SECOND_PAGE,
                          "after that look"}
 
 
-def _lost(reading: bool, what: str, op: str) -> Refused:
+def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> Refused:
     """A call that left for the daemon and whose answer is lost: a read is only
-    lost (`sync_down`); a write may have landed (`outcome_unknown`)."""
+    lost, and so is a dry run, of whatever write (`sync_down`); a write may have
+    landed (`outcome_unknown`)."""
     if reading:
         return Refused("sync_down", f"{what}; nothing was read")
+    if request.get("dry_run"):
+        return Refused("sync_down", f"{what}; it was a dry run: nothing was written")
     retry = _RETRY.get(op, "a retry without idempotency_key may do it twice")
     return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; {retry}")
 
@@ -481,8 +484,7 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
          data: bytes | None = None) -> dict[str, Any]:
     """The daemon's answer to the request; `data`, the file it describes, goes once the
     daemon asks for it (`GO`). It asks for none where it puts on the page the upload of an
-    earlier call: an answer lost before it asked is of a write that may have landed too.
-    Only a dry run of a file did nothing (`sync_down`)."""
+    earlier call: an answer lost before it asked is as lost as one after (`_lost`)."""
     line = json_line(request)
     if len(line) > MAX_REQUEST:
         # The daemon would close on it unread: say so before anything goes.
@@ -512,16 +514,13 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
         else:
             why = "it closed the connection"
     if not said.endswith(b"\n"):
-        what = f"the sync daemon took the call but gave no answer ({why})"
-        if data is not None and request.get("dry_run"):
-            raise Refused("sync_down", f"{what}; it did not ask for the file: nothing was "
-                                       "written")
-        raise _lost(reading, what, op)
+        raise _lost(request, f"the sync daemon took the call but gave no answer ({why})",
+                    reading=reading, op=op)
     try:
         answer = json.loads(said)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):
-        raise _lost(reading, "the sync daemon took the call but its answer is no JSON object",
-                    op)
+        raise _lost(request, "the sync daemon took the call but its answer is no JSON object",
+                    reading=reading, op=op)
     return answer

@@ -1074,10 +1074,15 @@ def test_a_daemon_gone_before_it_asks_for_the_file_may_have_put_it_there(
     assert after == b""
 
 
-def test_a_daemon_gone_in_a_dry_run_wrote_nothing(daemon: Daemon, folder: Path) -> None:
-    said, (_line, after) = _attach_to(daemon, folder, dry_run=True)
+@pytest.mark.parametrize("answers", [(), (b"not json\n",), (b'{"ok": false}\n',)],
+                         ids=["closed", "not json", "no code"])
+def test_a_dry_run_whose_answer_is_lost_wrote_nothing(
+    daemon: Daemon, folder: Path, answers: tuple[bytes, ...]
+) -> None:
+    said, (_line, after) = _attach_to(daemon, folder, *answers, dry_run=True)
 
     assert said.startswith("sync_down: ") and "nothing was written" in said, said
+    assert "landed" not in said and "`writes`" not in said, said
     assert after == b""
 
 

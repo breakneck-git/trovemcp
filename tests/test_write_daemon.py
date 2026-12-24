@@ -755,8 +755,11 @@ def test_a_request_of_the_whole_length_the_daemon_takes_goes(daemon: Daemon) -> 
     assert "longer than" not in str(answer.get("error")), answer
 
 
+@pytest.mark.parametrize(("dry_run", "code", "said"), [
+    (False, "outcome_unknown", "may have landed"), (True, "sync_down", "nothing was written"),
+])
 def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_than_the_limit(
-    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool, code: str, said: str
 ) -> None:
     limits: list[float | None] = []
 
@@ -782,12 +785,13 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
         monkeypatch.setattr(socket, "socket", Timed)
         try:
             with pytest.raises(Refused) as lost:
-                _ask(silent, {"op": "update_page"}, reading=False, op="update_page")
+                _ask(silent, {"op": "update_page", "dry_run": dry_run}, reading=False,
+                     op="update_page")
         finally:
             late.cancel()
 
-    assert lost.value.code == "outcome_unknown"
-    assert "gave no answer" in lost.value.message and "may have landed" in lost.value.message
+    assert lost.value.code == code
+    assert "gave no answer" in lost.value.message and said in lost.value.message
     assert limits == [0.2] and not hung.is_set()
 
 
