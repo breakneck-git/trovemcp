@@ -39,7 +39,7 @@ from test_server_write import _payload, _refusal
 from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixture
 
 from trove import write_protocol
-from trove.sync.write_journal import trim_past_keep
+from trove.sync.write_journal import Journal, trim_past_keep
 
 PUT = ("PATCH", "children")
 LOST: dict[str, Any] = {"status": 503, "times": 1, "method": "PATCH"}
@@ -648,6 +648,46 @@ def test_a_put_made_again_that_fails_leaves_the_write_as_unknown_as_it_was(
     fake.clear_failures()
     assert _again(daemon, sender)[0]["created"] is True
     assert len(fake.block_ids(P1)) == 1
+
+
+def test_a_bug_of_ours_before_the_file_is_put_again_leaves_the_write_without_an_outcome(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """No request of this call went, and the first one may still land: the file is looked
+    for by the next call, not uploaded anew."""
+    row = _lost(daemon, fake, sender, landed=False)
+
+    def breaks(*_args: Any) -> Any:
+        raise RuntimeError("a bug")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon.client, "append_block_children", breaks)
+        answer, _ = _again(daemon, sender)
+
+    assert (answer["code"], answer["write_id"]) == ("outcome_unknown", row["id"]), answer
+    assert "may have landed" in answer["error"] and "nothing was" not in answer["error"]
+    _lands(daemon, row)
+    again, asked = _again(daemon, sender)
+    assert (again["created"], again["write_id"], asked) == (False, row["id"], False)
+    assert len(fake.block_ids(P1)) == 1
+
+
+def test_a_row_past_its_hour_ended_and_no_other_opened_wrote_nothing(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The first write is known to have made nothing by then: the answer says so."""
+    _lost(daemon, fake, sender, landed=False)
+    _two_hours_on(fake)
+
+    def breaks(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("a bug")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Journal, "open_unsent", breaks)
+        answer, asked = _again(daemon, sender)
+
+    assert asked and answer["code"] == "internal_error", answer
+    assert "nothing was written" in answer["error"] and daemon.sent() == []
 
 
 def test_with_no_time_left_the_file_put_again_is_not(

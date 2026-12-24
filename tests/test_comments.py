@@ -727,9 +727,10 @@ def test_a_retry_broken_after_a_lost_post_does_not_say_none_went_and_waits(
 
     broken = _broken_comment(daemon, monkeypatch, lands=False)
 
-    assert broken["code"] == "internal_error", broken
+    # Nor does the answer say that nothing was written: the lost POST may have been.
+    assert broken["code"] == "outcome_unknown" and "nothing was" not in broken["error"], broken
     (row,) = _rows(daemon)
-    assert (row["state"], row["idempotency_key"]) == ("failed", "note-bug"), row
+    assert (row["state"], row["idempotency_key"]) == ("unknown", "note-bug"), row
     assert not _sent_none(row)
     soon = _comment(daemon, idempotency_key="note-bug")
     assert soon["code"] == "outcome_unknown" and "retry not before" in soon["error"], soon

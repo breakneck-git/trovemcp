@@ -357,7 +357,7 @@ def _unanswered(call: Call, journal: _Journal, exc: Exception, *, sent: bool) ->
     its row, or kept the row from being ended (no space left for it), or came once a
     request of it was `sent`. The row stays as it is."""
     log.error("a write ended in the daemon with no answer of its own", exc_info=exc)
-    if sent or journal.keeps_lost_at:
+    if sent or journal.keeps_lost_at or journal.sent_before:
         which = "the write" if journal.id is None else f"write {journal.id}"
         then = write_protocol.SECOND_PAGE if call.op == "create_page" else journal.next_step()
         return refusal("outcome_unknown", f"{_in_words(exc)}; {which} may have landed: {then}",
@@ -553,10 +553,9 @@ class WriteService:
         sent = self._client.writes_sent()
 
         def went() -> bool:
-            """Whether a request of the write went in this call. A row taken up from an
-            earlier call holds a key, and ends as a lost answer leaves it whatever
-            this says (`_unended`)."""
-            return self._client.writes_sent() != sent
+            """Whether a request of the write went, in this call or in the earlier one
+            whose row this call took up: that one may land still, whatever breaks here."""
+            return journal.sent_before or self._client.writes_sent() != sent
 
         def allowed() -> Profile:
             """The profile as its file gives it now: the row of the call, open or still to
@@ -667,10 +666,10 @@ class WriteService:
         except _Unknown as exc:
             return outcome_unknown(journal, exc)
         except Exception as exc:
-            # A bug of ours before any request of the write went (`writes_sent`), in a
-            # call that takes up no row an earlier one left: nothing was written.
+            # A bug of ours before any request of the write went, in this call or in the
+            # one whose row it took up: nothing was written.
             if (op != writes_admin.READ_ONLY and not isinstance(exc, Stopped)
-                    and not journal.keeps_lost_at and self._client.writes_sent() == sent):
+                    and not journal.keeps_lost_at and not went()):
                 return _broke(journal, request, exc)
             _unended(journal, exc, sent=went())
             raise

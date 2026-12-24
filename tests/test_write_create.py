@@ -2015,9 +2015,10 @@ def test_a_retry_of_a_lost_post_broken_before_its_own_post_still_looks_next_time
 
     broke = _broken_create(daemon, monkeypatch, lands=False)
 
-    assert broke["code"] == "internal_error", broke
+    # Nor does the answer say that nothing was written: the lost POST may have been.
+    assert broke["code"] == "outcome_unknown" and "nothing was" not in broke["error"], broke
     (row,) = daemon.writes()
-    assert row["state"] == "failed" and not _unsent(daemon, row["id"])
+    assert row["state"] == "unknown" and not _unsent(daemon, row["id"])
     third = create(daemon, properties={"Name": "Draft one"}, idempotency_key="k-bug")
     assert third["code"] == "outcome_unknown" and "retry not before" in third["error"], third
     assert len(fake.posts()) == 1

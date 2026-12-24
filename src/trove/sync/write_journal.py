@@ -512,6 +512,7 @@ class Journal:
         self.id = None
         self.keeps_lost_at = False
         self.lost_at = None
+        self.sent_before = False
 
     def note(self, **fields: Any) -> None:
         """Fields of the row learnt along the way, written with it."""
