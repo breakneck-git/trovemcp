@@ -125,7 +125,8 @@ def _users(client: NotionClient) -> list[dict]:
             raise failure(exc) from None
         listed = strip_people(answer.get("results"))
         if not isinstance(listed, list) or not all(
-                isinstance(user, dict) and isinstance(user.get("id"), str) for user in listed):
+                isinstance(user, dict) and isinstance(user.get("id"), str)
+                and isinstance(user.get("name"), str | None) for user in listed):
             raise Failed("notion_error", "the users answer holds no list of users")
         users += listed
         if cursor is None:

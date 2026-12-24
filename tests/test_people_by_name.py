@@ -337,6 +337,14 @@ def test_a_list_cut_in_the_middle_is_a_failure_of_notion_not_a_missing_person(
     assert (row["state"], row["reason"]) == ("failed", "notion_error")
 
 
+def test_a_user_whose_name_is_no_text_is_a_failure_of_notion(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.put_users(user(ADA, "Ada Corran"), {**user(BEN, None), "name": 5})
+
+    refused(daemon, make(daemon, ["Ada Corran"]), "notion_error")
+
+
 # -- what a write asks of Notion --------------------------------------------------------
 
 
@@ -608,6 +616,41 @@ def test_a_name_of_the_earlier_request_not_found_leaves_the_row_of_the_key(
     assert status is not None or f"write {lost['write_id']}, which holds" in said
     left, _row = daemon.writes()
     assert left == before and (left["state"], left["idempotency_key"]) == ("unknown", "k-earlier")
+
+
+def test_a_person_found_by_a_retry_stays_the_same_in_the_next(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The property holds people only since the first call, whose row keeps no id of the
+    name: the retry that sends the request keeps the one it found."""
+    asked = {"Labels": ["Ada Corran"]}
+    daemon.profiles_path.write_text(
+        '[profiles.editor]\nwrite = ["example_db"]\ncreate_options = ["example_db.Labels"]\n')
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, properties=asked, idempotency_key="k-later")
+    assert first["code"] == "outcome_unknown", first
+    schema = fake.source(DS_MAIN)["properties"]
+    fake.set_schema(DS_MAIN, {**schema, "Labels": {
+        "id": "etag", "name": "Labels", "type": "people", "people": {}}})
+    on_page(daemon, fake, P2)
+    fake.put_users(user(ADA, "Ada Corran"))
+    age(daemon, first["write_id"], 61)
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3, after=1)
+    lost = create(daemon, properties=asked, idempotency_key="k-later")
+    assert lost["code"] == "outcome_unknown", lost
+    (row,), (new,) = daemon.writes(), created_ids(fake)
+    kept = json.loads(row["after_json"])
+    assert kept["asked"]["properties"] == asked and "body_plain" in kept
+    fake.put_users(user(ADA, "Ada Lindqvist"), user(BEN, "Ada Corran"))
+    age(daemon, lost["write_id"], 61)
+    daemon.mark = len(fake.requests)
+
+    again = create(daemon, properties=asked, idempotency_key="k-later")
+
+    assert (again["ok"], again["created"], again["id"]) == (True, False, new), again
+    assert "not_as_asked" not in again and again["page"]["Labels"] == [ADA]
+    assert looked(daemon) == 0
 
 
 def test_another_request_is_held_to_the_people_each_request_found(

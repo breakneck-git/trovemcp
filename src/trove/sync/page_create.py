@@ -304,7 +304,13 @@ class PageCreates:
         if answered is not None:
             return answered
         same = earlier["request_hash"] == request_hash
-        create = self._valued(profile, form, after_of(earlier).get("people") if same else None)
+        people = after_of(earlier).get("people") if same else None
+        create = self._valued(profile, form, people)
+
+        def send() -> dict:
+            if create.people != (people or {}):  # found by this call: kept for the next
+                journal.update(after_json=self._kept_with(journal, people=create.people))
+            return self._post(journal, profile, create)
 
         def known() -> dict:
             return self._take_made(journal, create, self._known(earlier), created=False)
@@ -318,7 +324,7 @@ class PageCreates:
 
         return retry_keyed(
             journal, earlier, request_hash, made="page", made_id=earlier["target_id"] or None,
-            done=done, send=lambda: self._post(journal, profile, create), look=look,
+            done=done, send=send, look=look,
             other=lambda: self._create_instead(journal, profile, earlier, create), known=known,
         )
 
@@ -569,6 +575,12 @@ class PageCreates:
         self._bot_id = bot
         return bot
 
+    def _kept_with(self, journal: Journal, **more: Any) -> str:
+        """The `after_json` of the open row with `more` beside what it keeps."""
+        row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
+                                 (journal.id,)).fetchone()
+        return canonical_json({**after_of(row), **more})
+
     def _take_made(
         self, journal: Journal, create: _Create, found: _Found,
         *, created: bool, differed: bool = False,
@@ -581,12 +593,8 @@ class PageCreates:
         page_id = page["id"]
         # The id and how the page was held, in one UPDATE: a retry that takes the page
         # by its id answers as this call would have (`_known`).
-        kept = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
-                                  (journal.id,)).fetchone()
-        journal.update(target_id=page_id, after_json=canonical_json({
-            **after_of(kept),
-            "held": {"not_as_asked": list(found.not_as_asked), "body_told": found.body_told},
-        }))
+        journal.update(target_id=page_id, after_json=self._kept_with(journal, held={
+            "not_as_asked": list(found.not_as_asked), "body_told": found.body_told}))
         with journal.failed_once_sent():
             schema = self._page_writes.learn(create.source, create.schema, create.planned, page)
             written = self._page_writes.write_through(create.source, schema, page, fetched_at, None)
