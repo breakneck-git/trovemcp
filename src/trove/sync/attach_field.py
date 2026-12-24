@@ -262,8 +262,7 @@ class InField:
         if not created:
             return made
         lost = missing(self._list.held, self._field.files(page))
-        # Not `BY_NAME`: found by the call that put it there.
-        return {"path_hash": made["path_hash"], **({"not_as_asked": lost} if lost else {})}
+        return {**made, **({"not_as_asked": lost} if lost else {})}
 
     def there(self, _made: Mapping[str, Any]) -> dict:
         return {"property": self._field.name}

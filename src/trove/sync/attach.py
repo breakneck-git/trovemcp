@@ -424,7 +424,7 @@ class Attachments:
         now = self._earlier.settled(row, asked, arrived)
         if isinstance(now, There):
             return self._done(journal, to, kept, to.found(now.made, now.page, created=True),
-                              created=True)
+                              created=True, found=now)
         why = now.why if isinstance(now, Unclear) else "Notion did not have it there yet"
         lost = Unknown(f"the answer to putting the file on the page was lost ({reason}); {why}")
         if asked.field is not None:
@@ -440,14 +440,17 @@ class Attachments:
                     **to.there(found.made), **found.warned()}
         journal.take(found.row)
         made = to.found(found.made, found.page, created=False)
-        return {**self._done(journal, to, after_of(found.row), made, created=False),
-                **found.warned()}
+        return self._done(journal, to, after_of(found.row), made, created=False, found=found)
 
     def _done(self, journal: Journal, to: InBody | InField, kept: dict[str, Any],
-              made: Mapping[str, Any], *, created: bool) -> dict:
-        """The row `done` with what it `kept` and what was `made`, and the answer."""
+              made: Mapping[str, Any], *, created: bool, found: There | None = None) -> dict:
+        """The row `done` with what it `kept` and what was `made`, and the answer; `found`:
+        the look that told it, where no answer did."""
         said = to.done(kept, made)
-        return {"ok": True, "write_id": journal.id, "created": created, **said}
+        warned = {} if found is None else found.warned()
+        if "warning" in said and warned:
+            warned = {"warning": f"{said['warning']}; {warned['warning']}"}
+        return {"ok": True, "write_id": journal.id, "created": created, **said, **warned}
 
 
 class _Settled(Unknown):

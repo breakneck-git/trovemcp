@@ -525,17 +525,46 @@ def test_the_file_of_a_write_that_lost_its_answer_goes_where_its_repeat_put_it_t
 
 
 @pytest.mark.parametrize("beside", BESIDE)
-def test_the_file_of_a_write_that_found_it_itself_once_its_answer_was_lost_goes(
+def test_the_file_of_a_write_that_found_it_itself_once_its_answer_was_lost_stays(
     daemon: Daemon, fake: FakeNotion, sender: Any, beside: str  # noqa: F811
 ) -> None:
+    """The look of the call that sent it tells it by its name alone too: a person may have
+    put one of its name in its place before that look."""
     _files(fake).extend(json.loads(json.dumps(BESIDE[beside])))
-    held = list(_files(fake))
     fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=True)
     made, _ = _put(daemon, sender)
-    assert made["created"] is True and "warning" not in made
+    assert made["created"] is True, made
+    held = json.loads(json.dumps(_files(fake)))
 
-    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert "by its name alone" in _refused(daemon, _undo(daemon, made["write_id"]),
+                                           "version_conflict")
     assert _files(fake) == held
+
+
+@pytest.mark.parametrize(("read", "after", "wait"), [
+    ("/file_uploads/[^/]+$", 0, 150), (TO_PAGE, 2, 300)], ids=["the upload", "the page"])
+def test_a_file_a_person_put_in_place_of_ours_as_the_look_for_it_waited_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    read: str, after: int, wait: int
+) -> None:
+    """The list landed and its answer was lost; Notion asks the read that looks for the file
+    to wait for minutes, and a person acts meanwhile."""
+    slept: list[float] = []
+    real = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real() + sum(s for s in slept if s > 1))
+    monkeypatch.setattr(daemon.client, "_sleep", slept.append)
+    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=True)
+    fake.fail(read, 429, times=1, method="GET", retry_after=str(wait), after=after,
+              then=lambda: _replaced(fake))
+
+    _put(daemon, sender)
+
+    assert max(slept) >= wait and _files(fake) == [_by_hand("q3.pdf", 6)]
+    made, _ = _put(daemon, sender)
+    assert made["ok"] is True and made["created"] is False, made
+    assert "by its name alone" in _refused(daemon, _undo(daemon, made["write_id"]),
+                                           "version_conflict")
+    assert _files(fake) == [_by_hand("q3.pdf", 6)]
 
 
 # -- the file there again ------------------------------------------------------------------------------

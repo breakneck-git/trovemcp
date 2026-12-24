@@ -48,12 +48,15 @@ def _there(answer: dict[str, Any], made: dict[str, Any]) -> bool:
                       "property": FIELD}
 
 
-def _by_its_name(answer: dict[str, Any], write_id: int) -> bool:
-    """Whether the answer is that of a file there that is known by its name alone: a repeat
-    of the write `write_id` found it, and a person may have put it there."""
+def _by_its_name(answer: dict[str, Any], write_id: int, *, created: bool = False) -> bool:
+    """Whether the answer is that of a file there that is known by its name alone: the look
+    for that of the write `write_id` found it, and a person may have put it there. `created`:
+    the look of the call that sent it."""
     said = answer.get("warning", "")
-    return ((answer["ok"], answer["created"]) == (True, False)
-            and "by its name alone" in said and "a person may have put it there" in said
+    return ((answer["ok"], answer["created"]) == (True, created)
+            and f"the file of write {write_id} is known by its name alone" in said
+            and "it was not there before that write" in said
+            and "a person may have put it there" in said
             and f"the revert of write {write_id} does not take it out" in said)
 
 
@@ -191,7 +194,9 @@ def test_a_lost_answer_is_looked_into_by_the_call_itself(
     assert _patched(daemon) == 1 and answer["version"] == daemon.version(P1)
     kept = _kept(daemon.writes()[-1])
     assert kept["path_hash"] == _hash(ours) and "namesakes" not in kept
-    assert _there(_put(daemon, sender)[0], answer)
+    assert kept["by_name"] is True and _by_its_name(answer, answer["write_id"], created=True)
+    for dry_run in (True, False):
+        assert _by_its_name(_put(daemon, sender, dry_run=dry_run)[0], answer["write_id"])
 
 
 def test_a_file_gone_after_a_lost_answer_is_named(
@@ -204,7 +209,11 @@ def test_a_file_gone_after_a_lost_answer_is_named(
 
     answer, _ = _put(daemon, sender)
 
-    assert answer["ok"] is True and answer["not_as_asked"] == ["notes.pdf"], answer
+    assert answer["not_as_asked"] == ["notes.pdf"], answer
+    assert _by_its_name(answer, answer["write_id"], created=True), answer
+    assert "is not as asked after the write: notes.pdf. " in answer["warning"], answer
+    kept = _kept(daemon.writes()[-1])
+    assert (kept["not_as_asked"], kept["by_name"]) == (["notes.pdf"], True)
 
 
 @pytest.mark.parametrize("beside", BESIDE)
@@ -400,7 +409,7 @@ def test_a_namesake_put_there_before_the_list_went_last_is_told_from_the_file(
 
     answer, _ = _put(daemon, sender)
 
-    assert answer["ok"] is True and answer["created"] is True and "warning" not in answer, answer
+    assert _by_its_name(answer, answer["write_id"], created=True), answer
     assert _names(fake) == ["q3.pdf", "q3.pdf"]
     assert _kept(daemon.writes()[0])["path_hash"] == _hash(_files(fake)[-1])
 

@@ -10,9 +10,9 @@ nothing; nor does it hide the row before it.
 
 In a files property the file is known by the path of its link (`attach_field.path_hash`),
 which the row keeps, and after a lost answer by not being one of those of its name that were
-there before (`namesakes`). That last is no proof but in the call that lost it: by the next
-one a person may have removed the file, or renamed it, and put one of its name there. So the
-row says of a file told then that it is known by its name alone (`BY_NAME`), for good, each
+there before (`namesakes`). That last is no proof, not even in the call that lost it: before
+its look a person may have removed the file, or renamed it, and put one of its name there. So
+the row says of a file told so that it is known by its name alone (`BY_NAME`), for good, each
 answer says it (`There.warned`), and no revert takes that file out.
 
 Notion does not say which block shows an upload. So the block of a lost answer is looked
@@ -83,10 +83,10 @@ class There(NamedTuple):
         """What the answer says beside of a file known `BY_NAME`."""
         if BY_NAME not in self.made:
             return {}
-        name, write_id = after_of(self.row)["name"], self.row["id"]
+        write_id = self.row["id"]
         return {"warning": (
-            f"the file is known by its name alone: {name!r} was not in the property before write "
-            f"{write_id}, but a person may have put it there; the revert of write {write_id} "
+            f"the file of write {write_id} is known by its name alone: it was not there before "
+            f"that write, but a person may have put it there; the revert of write {write_id} "
             "does not take it out")}
 
 

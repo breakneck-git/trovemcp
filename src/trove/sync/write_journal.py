@@ -309,7 +309,7 @@ PAST_KEEP = "past_writes_keep_days"
 # the key of a done row answers again (`retry_keyed`).
 _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
 # The key of the row of an attach_file into a files property that says its file was told by
-# its name alone, by a later call: a person may have put it there (`attach_repeat`).
+# its name alone, its answer lost: a person may have put it there (`attach_repeat`).
 BY_NAME = "by_name"
 # And of an attach_file, what a call with the same file asks Notion by where the row was
 # left without an outcome (`attach_repeat`). Of that write alone: a `name` in the row of
