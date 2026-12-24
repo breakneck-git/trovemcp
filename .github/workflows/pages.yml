@@ -23,7 +23,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     # A deployment under way is let finish.
     concurrency:
       group: pages
@@ -43,18 +43,21 @@ jobs:
       # The page tells a visitor to install the version it names, so it is
       # deployed only while that is the latest one on PyPI: not one PyPI lacks,
       # and not an older one, which a run again of an old release would bring back.
+      # PyPI serves the latest version from a cache for up to 15 minutes, so just
+      # after a release the step waits for it.
       # tests/test_site.py reads the versions of the page by the same pattern.
-      - name: The page names the latest release on PyPI
+      - name: Wait for the version of the page to be the latest on PyPI
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           named="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html | sort -u | paste -sd' ' -)"
           package="$(jq -e -r '.packages[0].identifier' server.json)"
-          latest="$(curl --fail --silent --show-error --location --retry 3 \
-            "https://pypi.org/pypi/$package/json" | jq -e -r .info.version)"
-          if [ "$named" != "$latest" ]; then
-            echo "::error::site/index.html names version $named, the latest on PyPI is $latest"
-            exit 1
-          fi
+          url="https://pypi.org/pypi/$package/json"
+          until latest="$(curl --fail --silent --show-error --location --max-time 30 "$url" \
+            | jq -e -r .info.version)" && [ "$named" = "$latest" ]; do
+            echo "site/index.html names version $named, the latest on PyPI is ${latest:-not read}"
+            sleep 30
+          done
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

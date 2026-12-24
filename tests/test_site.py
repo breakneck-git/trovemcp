@@ -1,7 +1,7 @@
 """The web page in site/, which GitHub Pages serves as it is.
 
 It names the version of the package, holds every file it loads, takes nothing from
-another host and links to parts of the repository that are there.
+another host, and links to parts of itself and of the repository that are there.
 """
 
 from __future__ import annotations
@@ -26,15 +26,33 @@ class _Tags(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.tags: list[tuple[str, dict[str, str]]] = []
+        # The text of each <code>, which is what its Copy button takes.
+        self.codes: list[str] = []
+        self._in_code = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.tags.append((tag, {name: value or "" for name, value in attrs}))
+        if tag == "code":
+            self.codes.append("")
+            self._in_code = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "code":
+            self._in_code = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_code:
+            self.codes[-1] += data
+
+
+def _read(text: str) -> _Tags:
+    parser = _Tags()
+    parser.feed(text)
+    return parser
 
 
 def _tags() -> list[tuple[str, dict[str, str]]]:
-    parser = _Tags()
-    parser.feed(PAGE)
-    return parser.tags
+    return _read(PAGE).tags
 
 
 def _address() -> str:
@@ -79,6 +97,14 @@ def test_every_version_the_page_names_is_that_of_the_package() -> None:
     assert set(re.findall(r"[0-9]+\.[0-9]+\.[0-9]+", PAGE)) == {PROJECT["version"]}
 
 
+def test_the_commands_of_the_demo_fetch_this_repository_at_this_version() -> None:
+    lines = [line for code in _read(PAGE).codes for line in code.splitlines()]
+    clones = [line for line in lines if line.startswith("git clone")]
+    checkouts = [line for line in lines if line.startswith("git checkout")]
+    assert clones == [f"git clone {REPOSITORY}.git"]
+    assert checkouts == [f"git checkout v{PROJECT['version']}"]
+
+
 def test_the_page_names_its_own_address() -> None:
     """A card of a link finds the picture only by its whole address."""
     address = _address()
@@ -88,6 +114,8 @@ def test_the_page_names_its_own_address() -> None:
 
 
 def test_every_file_of_the_page_is_in_site_and_none_is_of_another_host() -> None:
+    # It would move every address of the page.
+    assert "base" not in {tag for tag, _ in _tags()}
     refs = _file_refs()
     # The reading finds what is there, in the page and in the style.
     assert {"style.css", "script.js", "favicon.svg", "fonts/besley.woff2"} <= set(refs)
@@ -97,7 +125,26 @@ def test_every_file_of_the_page_is_in_site_and_none_is_of_another_host() -> None
     refs.append(_meta()["og:image"].removeprefix(_address()))
     missing = [ref for ref in refs if not (SITE / ref).is_file()]
     assert not missing, f"not in site/: {missing}"
-    assert "://" not in (SITE / "script.js").read_text(encoding="utf-8")
+    script = (SITE / "script.js").read_text(encoding="utf-8")
+    # No address of a host, with a scheme or starting at `//` in a string.
+    assert not re.search(r"""://|["'`]//""", script)
+
+
+def test_the_icon_takes_nothing_from_elsewhere() -> None:
+    icon = (SITE / "favicon.svg").read_text(encoding="utf-8")
+    refs = _css_refs(icon)
+    for _, attrs in _read(icon).tags:
+        refs += [attrs[name] for name in ("href", "xlink:href", "src") if name in attrs]
+    outside = [ref for ref in refs if not ref.startswith("#")]
+    assert not outside, f"loaded from elsewhere: {outside}"
+
+
+def test_every_link_within_the_page_leads_to_a_part_of_it() -> None:
+    ids = {attrs["id"] for _, attrs in _tags() if "id" in attrs}
+    links = [attrs.get("href", "") for tag, attrs in _tags() if tag == "a"]
+    targets = {link.removeprefix("#") for link in links if link.startswith("#")}
+    assert "install" in targets
+    assert targets <= ids, f"no part of the page has this id: {targets - ids}"
 
 
 def _anchors(markdown: str) -> set[str]:

@@ -72,7 +72,9 @@ summary: a skipped `host` test checked nothing.
 Once for the repository, before the first release: on PyPI add a [pending
 publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
 (project `trovemcp`, the repository's owner and name, workflow `release.yml`,
-environment `pypi`), and on GitHub make the environment `pypi`.
+environment `pypi`), and on GitHub make the environment `pypi`. In the GitHub
+settings of the repository turn Pages on with GitHub Actions as its source, and
+set as its custom domain the host of the `canonical` link of `site/index.html`.
 
 Then for each release:
 
@@ -80,10 +82,9 @@ Then for each release:
    and run `uv lock`.
 2. In `README.md` change every `v<old version>` to the new one (the commands that
    install a release and the "Upgrading" section; check that what that section
-   says of the schema still holds), and in
-   `site/index.html` every place the version is named. For a new minor version,
-   name it in the table of `SECURITY.md` as the one supported, and the one before
-   as not.
+   says of the schema still holds), and in `site/index.html` every place the
+   version is named. For a new minor version, name it in the table of
+   `SECURITY.md` as the one supported, and the one before as not.
 3. In `CHANGELOG.md` put what is under `[Unreleased]` under
    `[<version>] - <date>`, and at the bottom point `[Unreleased]` at
    `compare/v<version>...HEAD` and add the link of `[<version>]`.
@@ -97,9 +98,9 @@ Then for each release:
    with the version's section of `CHANGELOG.md` and the files built. When the
    release has succeeded, `.github/workflows/pages.yml` deploys `site/`; a change
    of the page between releases is deployed by running that workflow by hand. Do
-   not publish a build made in a working clone. If a job failed or the macOS job got no runner
-   ("The job was not acquired by Runner of type hosted"), re-run the failed jobs of
-   that run: what is already published is skipped.
+   not publish a build made in a working clone. If a job failed or the macOS job
+   got no runner ("The job was not acquired by Runner of type hosted"), re-run the
+   failed jobs of that run: what is already published is skipped.
 6. To raise the `mcp-publisher` the workflow uses, set `MCP_PUBLISHER_VERSION` to
    its release tag and `MCP_PUBLISHER_SHA256` to the digest of
    `mcp-publisher_linux_amd64.tar.gz` in that release's checksums file.
