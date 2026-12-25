@@ -309,8 +309,10 @@ _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 # What a part of such a time is made of, which `contains` can find in one.
 _TIME_PART = re.compile(r"[0-9TZ:.-]+", re.IGNORECASE)
 _TIME_EXAMPLE = "2026-10-10T09:00:00.000Z"
-# A month, a day or a time, as a text that asks for a date gives one.
-_DATE_TEXT = re.compile(r"\d{4}-\d\d(-\d\d([T ]\d\d.*)?)?")
+# A month, a day or a day with a time, as a text that asks for a date gives one, and no
+# more than that: "2026-10-10 10 boxes" is a text like any other.
+_DATE_TEXT = re.compile(
+    r"\d{4}-\d\d(-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)?)?", re.IGNORECASE)
 _TIMES = ("created_time", "last_edited_time")
 
 # What a field of each of these types is compared with, null aside: Python takes True for

@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a text or a number on a value that is no one text: a place, a verification, a date that a
     formula or a rollup gives. `exists`, null and the whole object as the items give it are taken.
     Where a formula gives a date on some pages and a text or a number on others, these are compared
-    as before, and a month, a day or a time alone is refused;
+    as before, and a month or a day written as `2026-10` or `2026-10-10`, with a time or without,
+    is refused. `"today"`, `"09:00"` and `"2026"` are compared as any other text;
   - a day on `created_time` or `last_edited_time` with `eq`, `in`, `not` or `not_in`, and at the
     end of a path: they equal a whole time alone. For a day use
     `{"on_or_after": "2026-10-10", "on_or_before": "2026-10-10"}`, at the end of a path

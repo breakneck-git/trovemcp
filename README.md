@@ -393,6 +393,9 @@ still read from it. Declare a role only for what the schema does not say:
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
 refused, and so is a day or any other text. Compare the date property it is made from.
+Where a formula gives a date on some pages and a text on others, a text is compared with
+those texts, and only a month or a day, written as `2026-10` or `2026-10-10`, with a time or
+without, is refused; `"today"` is a word there like any other.
 
 A title, a text, a select or a formula that gives a text is compared as a date where it
 is one, such as a title `2026-10-21`; where no page holds one, a range is refused, and

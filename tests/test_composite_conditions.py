@@ -278,16 +278,22 @@ def blended(tmp_path: Path) -> Tools:
         "N": {"Fx mixed": _given("number", 7)},
         "Y": {"Fx mixed": _given("boolean", True)},
         "Z": {},
+        "B": {"Fx mixed": _given("string", "2026-10-10 10 boxes")},
+        "M": {"Fx mixed": _given("string", "2026-10-10 10:30 meeting")},
     })
 
 
 @pytest.mark.parametrize("test, names", [
-    ("no date", "T"), ({"not": "no date"}, "DNYZ"), ({"in": ["no date", None]}, "TZ"),
-    ({"not_in": ["no date"]}, "DNYZ"), ({"contains": "NO"}, "T"), ("soon", ""),
-    (7, "N"), ({"not": 7}, "DTYZ"), ({"in": [7, "no date"]}, "TN"),
-    (True, "Y"), ({"not_in": [True, 7]}, "DTZ"),
-    # A text that a day only begins, or a number that no day is.
+    ("no date", "T"), ({"not": "no date"}, "DNYZBM"), ({"in": ["no date", None]}, "TZ"),
+    ({"not_in": ["no date"]}, "DNYZBM"), ({"contains": "NO"}, "T"), ("soon", ""),
+    (7, "N"), ({"not": 7}, "DTYZBM"), ({"in": [7, "no date"]}, "TN"),
+    (True, "Y"), ({"not_in": [True, 7]}, "DTZBM"),
+    # A text that a day or a time only begins, or a number that no day is.
     ("2026-10-10 or later", ""), ("2026", ""), ("10", ""),
+    ("2026-10-10 10 boxes", "B"), ({"in": ["2026-10-10 10:30 meeting"]}, "M"),
+    ({"contains": "2026-10-10 10 b"}, "B"), ({"not": "2026-10-10 10 boxes"}, "DTNYZM"),
+    # What is written as no month and no day is a text too, and no page holds these.
+    ("today", ""), ("09:00", ""),
 ], ids=str)
 @everywhere
 def test_what_is_no_date_in_such_a_formula_is_compared(
@@ -297,7 +303,8 @@ def test_what_is_no_date_in_such_a_formula_is_compared(
 
 
 @pytest.mark.parametrize("text", [
-    "2026-10-10", "2026-10", "2026-10-10T09:00", "2026-10-10T09:00:00.000+02:00", "2026-10-10 09:00"])
+    "2026-10-10", "2026-10", "2026-10-10T09:00", "2026-10-10T09:00:00.000+02:00", "2026-10-10 09:00",
+    "2026-10-10T09:00:00Z"])
 @pytest.mark.parametrize("operator", ["eq", "not", "in", "not_in", "contains"])
 @everywhere
 def test_a_day_against_such_a_formula_is_refused_as_against_dates_alone(
