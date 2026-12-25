@@ -23,6 +23,7 @@ from daemon import P1, P2, PROFILES, Daemon
 from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
+from test_write_peer import _with_peer
 
 from trove.notion import WriteTurn
 from trove.sync import body_write, writes
@@ -396,6 +397,44 @@ def test_a_list_of_views_refused_busy_says_that_nothing_was_read(daemon: Daemon)
 
     assert answer["error"] == ("busy: waited 0.05 s for the writes before it, the last of "
                                "them update_page; nothing was read: call again"), answer
+
+
+@pytest.mark.parametrize("asked", [
+    {"page_id": P1, "properties": {}},
+    {"op": "list_views", "collection": "example_db"},
+], ids=["write", "list_views"])
+def test_an_account_that_may_not_write_is_forbidden_while_the_line_is_held_too(
+    daemon: Daemon, asked: dict[str, Any]
+) -> None:
+    """It is not told to call again: the next call would be refused all the same."""
+    _with_peer(daemon, lambda _sock: 4242)
+    daemon.service._write_wait_s = 0.05
+    turn = _turn(daemon, OTHERS)
+    assert turn.acquire(0, holder="update_page")
+    try:
+        answer = daemon.call(profile="editor", **asked)
+    finally:
+        turn.release()
+
+    assert answer["code"] == "forbidden", answer
+    assert [(r["state"], r["reason"], r["peer_uid"]) for r in daemon.writes()] == (
+        [] if "op" in asked else [("refused", "forbidden", 4242)])
+    assert daemon.since_mark() == []
+
+
+def test_a_broken_profile_file_is_config_invalid_while_the_line_is_held_too(
+    daemon: Daemon,
+) -> None:
+    daemon.profiles_path.write_text("[profiles.editor\n")
+    daemon.service._write_wait_s = 0.05
+    turn = _turn(daemon, OTHERS)
+    assert turn.acquire(0, holder="update_page")
+    try:
+        answer = daemon.call(profile="editor", page_id=P1, properties={})
+    finally:
+        turn.release()
+
+    assert answer["code"] == "config_invalid", answer
 
 
 def test_a_write_kept_waiting_by_two_in_a_row_does_not_lay_the_whole_wait_on_the_last(

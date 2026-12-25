@@ -612,11 +612,12 @@ class WriteService:
             return self._allowed(call, now)
 
         try:
+            # Before `busy`: one that may not write is not told to call again.
+            profile = self._allowed(call, loaded)
             if kept_by is not None:
                 raise Refused("busy", f"waited {self._write_wait_s:g} s for the writes before "
                               f"it, the last of them {kept_by}; nothing was "
                               f"{'read' if op in READ_OPS else 'written'}: call again")
-            profile = self._allowed(call, loaded)
             only(op, request, KEYS[op])
             for flag in ("dry_run", "allow_flatten"):
                 if not isinstance(request.get(flag, False), bool):
