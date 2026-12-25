@@ -189,13 +189,14 @@ def test_without_the_key_a_question_sends_nothing_and_does_not_wait(started) -> 
 def cadence(conn, fake, *, quiet: float | None, rounds: int,
             during: Callable[[int, FakeClock], None] = lambda n, clock: None,
             asks: Asks | None = None, bodies: BodySettings | None = None,
-            clock: FakeClock | None = None, **sync: Any) -> list[tuple[float, Kind]]:
+            clock: FakeClock | None = None, exclude: tuple[str, ...] = (db.PAGES,),
+            **sync: Any) -> list[tuple[float, Kind]]:
     """The ticks of `rounds` pauses, each by the second it began at and its kind; `during`
     is told of each pause before it is slept."""
     clock = clock or FakeClock(T0, stop_after=rounds)
     settings = host_settings(
         MAIN, PEOPLE, OTHER, interval=60,
-        sync=SyncSettings(quiet_interval_s=quiet, exclude=(db.PAGES,), **sync),
+        sync=SyncSettings(quiet_interval_s=quiet, exclude=exclude, **sync),
         bodies=bodies or BodySettings())
     client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                           sleep=lambda s: None, clock=clock.seconds, rps=1000)
@@ -243,6 +244,21 @@ def test_a_tick_that_notion_did_not_serve_is_not_waited_out_quietly(
                     during=failing(fake, **how))
 
     assert [at for at, _kind in ticks] == [0, 900, again, again + 900]
+
+
+def test_a_sweep_that_failed_keeps_ticks_from_being_quiet_only_till_a_clean_one(
+    conn, fake
+) -> None:
+    """The error of the sweep of the pages stands until the next one, up to a day: the tick
+    after next goes by what its own passes met."""
+    fake.fail("/v1/search", 503, times=1000)
+
+    ticks = cadence(conn, fake, quiet=900, rounds=33, full_interval_s=3600, exclude=(),
+                    during=lambda n, clock: fake.clear_failures())
+
+    assert "HTTP 503" in conn.execute(
+        "SELECT full_error FROM sync_state WHERE collection = ?", (db.PAGES,)).fetchone()[0]
+    assert [at for at, _kind in ticks] == [0, 60, 960, 1860]
 
 
 @pytest.mark.parametrize("status", [400, 403])
