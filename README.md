@@ -475,7 +475,8 @@ reads the page in Notion instead, and gives its copy, with `body_stale: true` an
 reason in `warning`, where that is refused too.
 
 After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
-wait for `quiet_interval_s`: it comes as without the key, until one goes through.
+wait for `quiet_interval_s`: it comes as without the key, until one goes through. So does
+one after page bodies that Notion did not serve, to tell whether it is down.
 
 A question over a field the copy does not know has the schema of that database read first,
 in the same two and a half seconds: a field added or renamed in Notion since the last full

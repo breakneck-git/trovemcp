@@ -263,6 +263,12 @@ class Worker:
         """Whether bodies are kept at all ([bodies] on)."""
         return self._settings.bodies.enabled
 
+    @property
+    def in_doubt(self) -> bool:
+        """Whether Notion may be down since the last tick: it failed to give a body, and
+        none was read since. The passes of the next tick tell (`notion_answers`)."""
+        return bool(self._down) and bool(self._down_in(self._there(self._keeping())))
+
     def _cap(self) -> float:
         """The most requests the bucket holds: those of one interval at rpm, and
         never less than one, so any rpm reads in the end."""

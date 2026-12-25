@@ -43,9 +43,9 @@ a thread of its own, on the same writer connection and the same client
 (`writes.py`).
 
 With `[sync] quiet_interval_s` a tick comes that long after the last one, once a full one
-is due, or in the next round after one that Notion did not serve whole, and the rounds of
-the loop between them only read bodies and wait. What nobody asks for is not asked of
-Notion meanwhile: a question over data older than
+is due, or in the next round after one that Notion did not serve whole or after a body it
+did not serve (`_due`), and the rounds of the loop between them only read bodies and wait.
+What nobody asks for is not asked of Notion meanwhile: a question over data older than
 `incremental_interval_s` has its collections checked first (`asks.py`), by one pass of
 their edits each, made by this same loop: in its pauses, which a question wakes, between
 two requests of the bodies and between two collections of a tick. Not in a pass: a
@@ -817,11 +817,13 @@ class Runner:
 
     def _due(self, now: datetime) -> bool:
         """Whether a round of the loop begun at `now` has a tick: every one, but with
-        `[sync] quiet_interval_s` one that long after the last tick, a full one, or one
-        after a tick that Notion did not serve whole. A clock set back to before the last
-        puts none off."""
+        `[sync] quiet_interval_s` one that long after the last tick, a full one, one
+        after a tick that Notion did not serve whole, or one that tells whether Notion is
+        down where the bodies cannot (`bodies.Worker.in_doubt`). A clock set back to before
+        the last puts none off."""
         quiet = self._settings.sync.quiet_interval_s
-        if quiet is None or self._last_tick is None or self._unserved:
+        if (quiet is None or self._last_tick is None or self._unserved
+                or self._bodies.in_doubt):
             return True
         return (not 0 <= (now - self._last_tick).total_seconds() < quiet
                 or self._choose(now) == "full")

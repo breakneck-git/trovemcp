@@ -1054,6 +1054,61 @@ def _failed_pages(conn: sqlite3.Connection) -> list[str]:
     return sorted(page for page, row in queued(conn).items() if row["attempts"])
 
 
+def _quietly(conn, fake, clock: FakeClock, count: int,
+             *bad: int) -> tuple[Runner, list[datetime]]:
+    """A runner whose ticks come once in 15 minutes, its first two over and the
+    third due, and when each of the rest begins. Pages 1 to `count` were edited since, the
+    first the last; those of `bad` answer a 503 for good."""
+    settings = settings_for()
+    runner = runner_for(conn, fake, clock, replace(
+        settings, sync=replace(settings.sync, quiet_interval_s=900)))
+    ticks: list[datetime] = []
+    tick = runner.tick
+
+    def told() -> object:
+        ticks.append(clock.now)
+        return tick()
+
+    run_rounds(runner, clock, 2)
+    edited = clock.now
+    clock.advance(900)
+    for n in range(1, count + 1):
+        fake.put_page(DS_A, loan(n, db.stamp(edited + timedelta(minutes=count - n))))
+        put_body(fake, page_id(n), [block("paragraph", f"line {n}")])
+        if n in bad:
+            fake.fail(rf"/v1/blocks/{page_id(n)}/children", 503, times=10**6)
+    runner.tick = told  # type: ignore[assignment, method-assign]
+    return runner, ticks
+
+
+def test_an_outage_between_two_rare_ticks_is_no_failure_of_the_bodies(conn, fake) -> None:
+    """Notion goes down once the passes are over; the first body asked for takes the
+    failure as its own, as with the usual ticks, and no other does."""
+    clock = FakeClock(T0, stop_after=1)
+    runner, ticks = _quietly(conn, fake, clock, 5)
+    fake.fail("/v1/blocks/", 503, times=10**6,
+              then=lambda: fake.fail("/v1/(data_sources|search)", 503, times=10**6))
+
+    run_rounds(runner, clock, 12)
+    assert _failed_pages(conn) == [page_id(1)]
+    assert len(ticks) > 1
+
+    fake.clear_failures()
+    run_rounds(runner, clock, 12)
+    assert queued(conn) == {}
+
+
+@pytest.mark.parametrize("count", [1, 5])
+def test_a_body_notion_never_gives_brings_no_tick_sooner(conn, fake, count: int) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner, ticks = _quietly(conn, fake, clock, count, 1)
+
+    run_rounds(runner, clock, 20)
+
+    assert _failed_pages(conn) == [page_id(1)]
+    assert len(ticks) == 1
+
+
 @pytest.mark.parametrize("deep", [False, True])
 def test_a_body_that_always_meets_a_5xx_waits_as_a_refused_one_and_the_rest_are_read(
     conn, fake, deep: bool
@@ -1768,6 +1823,41 @@ def test_with_no_other_body_to_read_the_failed_ones_are_tried_one_after_another(
     worker.drain(80, threading.Event())
 
     assert [page for page, _ in noted] == [page_id(n) for n in (1, 2, 3)]
+
+
+def test_a_body_that_fails_for_the_first_time_gives_no_turn_to_the_others(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 5, 1, 2, 3)
+    _put_off(conn, clock, 3, 2)
+    monkeypatch.setattr(bodies, "RETRY_REST", 0)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(300, threading.Event())
+
+    assert [page for page, _ in noted] == [page_id(n) for n in (2, 1, 3, 4, 5)]
+
+
+def test_a_body_held_for_an_outage_that_was_none_is_not_asked_for_again_in_that_round(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its failure is written down only then, though it is old enough for the next try."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2, 1, 2)
+    worker = worker_for(conn, fake, clock)
+    monkeypatch.setattr(bodies, "RETRY_REST", 0)
+    noted = _reads_noted(monkeypatch, clock)
+    worker.drain(15, threading.Event())
+    assert [page for page, _ in noted] == [page_id(1), page_id(2)]
+    assert _failed_pages(conn) == [page_id(1)]
+
+    after(worker, clock, 120)
+
+    assert noted[2:] == []
+    assert _failed_pages(conn) == [page_id(1), page_id(2)]
+    after(worker, clock, 1)
+    assert sorted(page for page, _ in noted[2:]) == [page_id(1), page_id(2)]
 
 
 def test_a_body_failed_for_the_first_time_is_tried_again_beside_one_that_always_fails(
