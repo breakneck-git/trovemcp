@@ -1831,12 +1831,10 @@ def test_a_long_body_cut_off_further_on_each_time_has_not_failed(
     assert state["answered"] == (3 if stuck else 4)  # no request sent anew
 
 
-@pytest.mark.parametrize("at", [1, 3])
-def test_a_failed_body_cut_off_at_another_place_is_read_on_from_there(
-    conn, fake, monkeypatch: pytest.MonkeyPatch, at: int
-) -> None:
-    """It failed with two of its four requests answered."""
-    clock = FakeClock(T0, stop_after=1)
+def _failed_by_a_cut(conn, fake, monkeypatch: pytest.MonkeyPatch, clock: FakeClock,
+                     ) -> tuple[bodies.Worker, dict[str, int]]:
+    """A body of four requests that failed by a cut with two of them answered, none of the
+    next try yet, and the state of `_cut_after`."""
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", f"line {n}") for n in range(350)])
     worker = worker_for(conn, fake, clock)
@@ -1846,8 +1844,44 @@ def test_a_failed_body_cut_off_at_another_place_is_read_on_from_there(
     worker.notion_answers = True
     after(worker, clock, 15)
     assert queued(conn)[page_id(1)]["attempts"] == 1
+    state["answered"] = 0
+    return worker, state
 
-    state.update(at=at, answered=0)
+
+def test_a_failed_body_cut_off_where_it_failed_before_has_failed_again_at_once(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker, state = _failed_by_a_cut(conn, fake, monkeypatch, clock)
+
+    after(worker, clock, 3600)
+
+    assert queued(conn)[page_id(1)]["attempts"] == 2 and state["answered"] == 2
+
+
+@pytest.mark.parametrize("at", [1, 3])
+def test_a_failed_body_cut_off_twice_at_another_place_has_failed_again(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, at: int
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker, state = _failed_by_a_cut(conn, fake, monkeypatch, clock)
+    state["at"] = at
+
+    after(worker, clock, 3600)
+    assert queued(conn)[page_id(1)]["attempts"] == 1
+    after(worker, clock, 15)
+
+    assert queued(conn)[page_id(1)]["attempts"] == 2 and state["answered"] == at
+
+
+@pytest.mark.parametrize("at", [1, 3])
+def test_a_failed_body_cut_off_at_another_place_is_read_on_from_there(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, at: int
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker, state = _failed_by_a_cut(conn, fake, monkeypatch, clock)
+    state["at"] = at
+
     after(worker, clock, 3600)
     assert queued(conn)[page_id(1)]["attempts"] == 1 and state["answered"] == at
     state["at"] = -1
