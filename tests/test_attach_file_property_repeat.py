@@ -33,7 +33,7 @@ from test_attach_file_property import (  # noqa: F401 - a fixture
 from test_attach_file_repeat import _again, _block, _gets, _kept
 from test_attach_file_repeat import _lost as _lost_in_body
 
-from trove import write_protocol
+from trove import db, write_protocol
 from trove.sync import page_write
 from trove.sync.write_journal import Failed, trim_past_keep
 
@@ -506,6 +506,51 @@ def test_two_writes_of_one_name_without_an_outcome_are_not_taken_for_each_other(
                           "outcome_unknown")
 
     assert f"write {other['id']}" in error and _names(fake) == ["q3.pdf"]
+
+
+def _opened_and_lost(daemon: Daemon, row: dict[str, Any], before: dict[str, Any],
+                     lost_s: float | None) -> None:
+    """The write of `row` lost its answer `lost_s` seconds before that of `before` was
+    opened; None: no time of it is known."""
+    opened = datetime.fromisoformat(before["created_at"])
+    lost = None if lost_s is None else db.stamp(opened - timedelta(seconds=lost_s))
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET created_at = ?, finished_at = ? WHERE id = ?",
+            (db.stamp(opened - timedelta(seconds=(lost_s or 0) + 60)), lost, row["id"]))
+
+
+@pytest.mark.parametrize(("lost_s", "rival"), [(3600, False), (125, False), (60, True),
+                                               (None, True)])
+def test_a_write_that_lost_its_answer_long_before_is_not_the_one_whose_file_is_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, lost_s: float | None, rival: bool  # noqa: F811
+) -> None:
+    """Its request had ended before that of ours began, and the file was not there then."""
+    first = _lost(daemon, fake, sender, landed=False)
+    ours = _lost(daemon, fake, sender, landed=True, data=OTHER)
+    _opened_and_lost(daemon, first, ours, lost_s)
+
+    answer, asked = _put(daemon, sender, data=OTHER)
+
+    if rival:
+        assert answer["code"] == "outcome_unknown" and f"write {first['id']}" in answer["error"]
+    else:
+        assert _by_its_name(answer, ours["id"]) and answer["write_id"] == ours["id"], answer
+    assert not asked and _names(fake) == ["q3.pdf"] and _patched(daemon) == 0
+
+
+def test_a_write_begun_long_after_ours_may_be_the_one_whose_file_is_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Ours landed, a person removed it, and the file there is of the other."""
+    ours = _lost(daemon, fake, sender, landed=True)
+    _files(fake).clear()
+    later = _lost(daemon, fake, sender, landed=True, data=OTHER)
+    _opened_and_lost(daemon, ours, later, 3600)
+
+    error = _nothing_sent(daemon, *_put(daemon, sender), "outcome_unknown")
+
+    assert f"write {later['id']}" in error and _names(fake) == ["q3.pdf"]
 
 
 def test_the_file_of_a_later_write_is_not_taken_for_one_that_lost_its_answer(

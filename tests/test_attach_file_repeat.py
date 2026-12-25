@@ -40,7 +40,7 @@ from test_read_body import _put
 from test_server_write import _payload, _refusal
 from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixture
 
-from trove import write_protocol
+from trove import db, write_protocol
 from trove.notion import Stopped
 from trove.sync import attach, write_socket
 from trove.sync.write_journal import Journal, trim_past_keep
@@ -1366,6 +1366,46 @@ def test_a_block_another_lost_write_may_have_made_is_not_taken(
     else:
         assert answer["code"] == "outcome_unknown" and f"write {other['id']}" in answer["error"]
         assert fake.block_ids(P1) == [of_other]
+
+
+@pytest.mark.parametrize("ours", ["deleted", "there still"])
+def test_a_block_made_long_after_the_answer_was_lost_is_not_taken_for_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any, ours: str  # noqa: F811
+) -> None:
+    """Another program with the same token put it there: the request of ours had long ended."""
+    row = _lost(daemon, fake, sender)
+    [block_id] = fake.block_ids(P1)
+    if ours == "deleted":
+        fake._trash_block(block_id)
+    _two_hours_on(fake)
+    theirs = _others(daemon)
+
+    answer, asked = _again(daemon, sender)
+
+    if ours == "deleted":
+        assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+        assert "moved or deleted" in answer["error"], answer
+        assert daemon.revert(row["id"], profile="sender")["ok"] is False
+    else:
+        assert (answer.get("block_id"), answer.get("created")) == (block_id, False), answer
+        assert daemon.revert(row["id"], profile="sender")["ok"] is True
+    assert fake.block_ids(P1) == [theirs]
+
+
+def test_a_block_made_by_the_file_put_again_long_after_is_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The time the answer was lost is that of the last request, not of the one before."""
+    row = _lost(daemon, fake, sender, landed=False)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET created_at = ?, finished_at = ?", tuple(
+            db.stamp(datetime.now(UTC) - timedelta(minutes=m)) for m in (31, 30)))
+    fake.fail("/children$", applied=True, **LOST)
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer.get("write_id"), answer.get("created"), asked) == (row["id"], True, False), answer
+    assert fake.block_ids(P1) == [answer["block_id"]]
 
 
 # -- a dry run --------------------------------------------------------------------------------

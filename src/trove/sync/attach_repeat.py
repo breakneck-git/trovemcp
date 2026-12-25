@@ -48,6 +48,8 @@ from trove.sync.write_journal import (
     Ambiguous,
     Failed,
     after_of,
+    ended_at,
+    lost_long_before,
     made_since,
     once_sent,
     one_made,
@@ -273,10 +275,14 @@ class Earlier:
         if asked.field is not None:
             return self._put_in(asked.field, row, asked, arrived)
         # Attached. A block is made no sooner than the upload it shows: both times are
-        # Notion's own, cut to the minute alike, whatever the clock of this machine says.
+        # Notion's own, cut to the minute alike, whatever the clock of this machine says. Nor
+        # is it made long after its request lost the answer: such a one is of another program
+        # with the token. A row put again is `pending`, and keeps the end of the request before.
         me = self.me(arrived)
+        lost_at = None if row["state"] == "pending" else ended_at(row)
         listed = (b for b in self._children(asked.page_id, arrived)
-                  if shows(b, asked.block, asked.name))
+                  if shows(b, asked.block, asked.name)
+                  and not lost_long_before(lost_at, datetime.fromisoformat(b["created_time"])))
         found = made_since(self._conn, row["id"], listed, me, since,
                            op="attach_file", key="block_id")
         try:
@@ -326,14 +332,18 @@ class Earlier:
 
     def _open_beside(self, row: sqlite3.Row, asked: Asked) -> list[sqlite3.Row]:
         """The other attach_file writes to the same place of the page, left without an
-        outcome, whose file could not be told from the one asked."""
+        outcome, whose file could not be told from the one asked. In a property, whose files
+        have no time, not one that lost its answer long before that of `row` was opened: the
+        file looked for was not there yet when the list of `row` was made (`namesakes`)."""
         others = self._conn.execute(
             "SELECT id, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
             f"AND op = 'attach_file' AND id != ? AND {_MAY_HAVE_LANDED} ORDER BY id",
             (asked.page_id, row["id"]))
         place = None if asked.field is None else asked.field.pid
+        opened = datetime.fromisoformat(row["created_at"])
         return [other for other in others if (kept := after_of(other)).get("property") == place
-                and _alike(asked, kept["name"])]
+                and _alike(asked, kept["name"])
+                and (place is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
         """The blocks of the top level of the page, a page of the listing at a time."""

@@ -147,6 +147,19 @@ WITHOUT_OUTCOME = (f"(state IN ('pending', '{UNKNOWN}') OR (state = 'failed' "
                    f"AND reason LIKE '{LANDED_THEN_FAILED}%'))")
 
 
+def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
+    """Whether a request that lost its answer at `lost_at` (None: not known, or it is still
+    open) did so too long before `made` to have made what Notion made then: more than
+    `LOOK_BACK`."""
+    return lost_at is not None and lost_at + LOOK_BACK < made
+
+
+def ended_at(row: sqlite3.Row) -> datetime | None:
+    """When the row ended, None for one that has not."""
+    ended = row["finished_at"]
+    return None if ended is None else datetime.fromisoformat(ended)
+
+
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     """The first of `rows` (other writes left without an outcome, each with its
     `id`, `created_at` and `finished_at`) that may have made what Notion made at
@@ -157,8 +170,7 @@ def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     for row in rows:
         if datetime.fromisoformat(row["created_at"]) - LOOK_BACK > made:
             continue
-        lost = row["finished_at"]
-        if lost is not None and datetime.fromisoformat(lost) + LOOK_BACK < made:
+        if lost_long_before(ended_at(row), made):
             continue
         return int(row["id"])
     return None
@@ -203,8 +215,7 @@ def held_to_asked(found: dict, not_as_asked: list[str], lost_at: datetime | None
     its answer (`lost_at`, when its row ended; None, not known) is another's
     of the same token: `Ambiguous`, nothing is taken and nothing made. Notion gives
     its time cut to the minute, down: it was made no sooner."""
-    if not_as_asked and lost_at is not None \
-            and datetime.fromisoformat(found["created_time"]) > lost_at + LOOK_BACK:
+    if not_as_asked and lost_long_before(lost_at, datetime.fromisoformat(found["created_time"])):
         raise Ambiguous([found["id"]], made=made, not_as_asked=not_as_asked)
     return not_as_asked
 
@@ -495,8 +506,7 @@ class Journal:
         self.id, self.created_at = row["id"], row["created_at"]
         self.keeps_lost_at = True
         # Of a row `unknown` or `failed`: no POST of it went after it ended.
-        self.lost_at = (datetime.fromisoformat(row["finished_at"])
-                        if row["finished_at"] else None)
+        self.lost_at = ended_at(row)
         self.sent_before = not _sent_none(row)
 
     def again_unsent(self, row: sqlite3.Row) -> bool:
