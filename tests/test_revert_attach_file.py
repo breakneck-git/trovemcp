@@ -844,6 +844,24 @@ def test_a_file_whose_write_is_unknown_is_sent_again_and_that_write_reverted(
     assert fake.block_ids(P1) == []
 
 
+def test_a_file_that_was_still_on_its_way_put_nothing_there_to_revert(
+    daemon: Daemon, fake: FakeNotion, sender: Any, stopped_at: Any  # noqa: F811
+) -> None:
+    """The daemon stopped as it uploaded the file: no request to the page had gone."""
+    start = stopped_at("POST")
+    fake.fail("/send$", 400, times=1)  # nothing more came of the call that died there
+    _sent(sender)
+    after = start()
+    [row] = after.writes()
+    assert row["state"] == "unknown"
+
+    for dry_run in (True, False):
+        said = _refused(after, _undo(after, row["id"], dry_run=dry_run), "invalid_value")
+
+        assert f"write {row['id']} put nothing on the page" in said and "nothing to revert" in said
+        assert "may have landed" not in said and "attach_file" not in said
+
+
 def test_a_write_past_the_keep_of_the_journal_has_no_revert(
     daemon: Daemon, sender: Any  # noqa: F811
 ) -> None:

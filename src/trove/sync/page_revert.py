@@ -34,6 +34,7 @@ from trove.sync.pages import by_id, flagged_gone
 from trove.sync.write_journal import (
     STOPPED,
     UNKNOWN,
+    UNSENT,
     VERSION_UNKNOWN,
     Failed,
     Journal,
@@ -456,8 +457,12 @@ class PageReverts:
 
     def _file_unknown(self, row: sqlite3.Row) -> None:
         """Refused where the row, its outcome not known, is of an attach_file or of the revert
-        of one: the same call made again tells what became of it."""
+        of one: the same call made again tells what became of it. One whose file was still on
+        its way to Notion (`UNSENT`) put nothing on the page, whatever stopped it."""
         done = self._done_op(row)
+        if done == "attach_file" and after_of(row).get(UNSENT):
+            raise Refused("invalid_value", f"write {row['id']} put nothing on the page: it was "
+                          "stopped before the request that would; nothing to revert")
         if done == "attach_file":
             then = ("attach_file the same file again: it is looked for on the page first, and "
                     "put there only where Notion says it is not; then revert the write that "
