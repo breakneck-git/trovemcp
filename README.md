@@ -1991,9 +1991,10 @@ A write of a body is not a lock either. `delete_blocks`, `replace_body`,
 once, before
 their first request, and again before a request is sent again (after a 429, or a
 lost answer), or sent the first time once a read had to wait (a 429, a 5xx, a network
-error): blocks changed meanwhile are left as they are, and the write stops. Every write
-of a body looks at the place of the page and the rights there at the same moments: a
-page moved meanwhile gets nothing more. A look that had to wait itself is taken anew,
+error) or the answer to the request before it was lost, though that one landed: blocks
+changed meanwhile are left as they are, and the write stops. Every write of a body looks
+at the place of the page and the rights there at the same moments: a page moved
+meanwhile gets nothing more. A look that had to wait itself is taken anew,
 three times in all at most, then the write stops.
 An edit made in Notion while the call runs with no such wait, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.

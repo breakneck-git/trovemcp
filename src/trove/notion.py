@@ -1109,8 +1109,9 @@ class NotionClient:
 
     def pauses(self) -> int:
         """How many times this thread has waited to send a request again, a read or a
-        write, whatever the reason: what it read before such a wait may have changed
-        meanwhile. Counted before the look that follows the wait."""
+        write, whatever the reason, or for the answer to a write in vain (WriteUncertain),
+        whatever the write is found to have done: what it read before such a wait may have
+        changed meanwhile. Counted before the look that follows the wait."""
         return getattr(self._mine, "pauses", 0)
 
     def lost_s(self) -> float:
@@ -1256,6 +1257,9 @@ class NotionClient:
             try:
                 with self._told_of() if write else nullcontext():
                     return self._send(method, path, body, attempt, write)
+            except WriteUncertain:
+                self._mine.pauses = self.pauses() + 1
+                raise
             except _Retry as retry:
                 if attempt + 1 == attempts or (
                     retry.limited and getattr(self._mine, "raising_429", False)

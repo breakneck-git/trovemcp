@@ -34,9 +34,10 @@ The row of a replace stopped so has `version_after` `unknown`: its revert would
 write over the change. What lies deeper than one request carries is appended under a
 block the call made, found by its place under its parent: what stands there must be
 the block that was sent (`Writer._id_of`). After any pause of the client, on a write or
-a read, what was read before it no longer holds: the next request of any write here goes
-only once the place of the page, the blocks still to erase, as before a request sent
-again, and a new block to be written under, which must still be in the body
+a read, and after an answer to a write lost, though it is then found to have landed
+(`NotionClient.pauses`), what was read before it no longer holds: the next request of any
+write here goes only once the place of the page, the blocks still to erase, as before a
+request sent again, and a new block to be written under, which must still be in the body
 (`Writer._in_body`), are looked at again, with no pause inside that look
 (`Writer._look_if_paused`).
 

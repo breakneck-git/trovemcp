@@ -230,9 +230,9 @@ def register(tool: Register, tools: Tools) -> None:
 
     def _looked_at(what: str, lost: str) -> str:
         """When a write that erases `what` reads the body, and what an edit then meets."""
-        return (f"The body is read before the first request, and again before a request is "
-                f"sent again (after a 429, or a lost answer): {what} changed meanwhile is "
-                "left as it is, and the write stops. With no such repeat, or after its last "
+        return ("The body is read before the first request, and again before the request "
+                f"after a wait (a 429, or a lost answer): {what} changed meanwhile is "
+                "left as it is, and the write stops. With no such wait, or after its last "
                 f"look, an edit made in Notion {lost}. ")
 
     @tool(
@@ -386,10 +386,10 @@ def register(tool: Register, tools: Tools) -> None:
             "Send blocks of the body of one page to Notion's trash through the sync "
             f"daemon, as the profile allows (level write, and {_trash_levels}), each "
             "with its children — restorable there, not deleted. What a block holds is "
-            "read before the first request, and again before a request is sent again (after "
+            "read before the first request, and again before the request after a wait ("
             "a 429, or a lost answer): blocks changed meanwhile are left as they are, and "
             "the call stops (version_conflict, or partial_write once a block is in the "
-            "trash). With no such repeat, or after its last look, an edit made in Notion "
+            "trash). With no such wait, or after its last look, an edit made in Notion "
             "goes to the trash with the block, and a page or database put in it goes "
             "with it at the level already held. 'block_ids' are the ids read_body "
             "with_ids names, at any depth, none twice and none inside another named "
