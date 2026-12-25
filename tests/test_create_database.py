@@ -319,6 +319,19 @@ def test_the_rows_of_every_data_source_of_the_database_are_counted(
     assert len(counted(d)) == asked
 
 
+@pytest.mark.parametrize("held", [[], None], ids=["none", "not said"])
+def test_a_database_said_to_hold_no_data_source_is_not_one_of_no_rows(
+    d: Daemon, held: list | None
+) -> None:
+    """Refused by the first look, so `rows` is never a 0 that nobody counted."""
+    made = make(d, "star_admin")
+    d.fake.database(made["database"]["id"])["data_sources"] = held
+
+    for said in both(d, made["write_id"]):
+        assert said.get("code") == "version_conflict" and "rows" not in said, said
+    assert counted(d) == [] and d.fake.patches() == []
+
+
 def test_the_rows_are_counted_once_though_the_revert_is_sent_again(d: Daemon) -> None:
     made = make(d, "star_admin")
     fill(d, made["data_source_id"], 2)
