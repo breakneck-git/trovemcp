@@ -155,14 +155,15 @@ def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
 
 
 def ended_at(row: sqlite3.Row) -> datetime | None:
-    """When the row ended, None for one that has not."""
-    ended = row["finished_at"]
+    """When the row ended, None for one that has not. One sent again is `pending`, and keeps
+    in `finished_at` the end of the request before."""
+    ended = None if row["state"] == "pending" else row["finished_at"]
     return None if ended is None else datetime.fromisoformat(ended)
 
 
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     """The first of `rows` (other writes left without an outcome, each with its
-    `id`, `created_at` and `finished_at`) that may have made what Notion made at
+    `id`, `state`, `created_at` and `finished_at`) that may have made what Notion made at
     `made`, or None: one opened before it and, unless it is still pending, whose
     POST was lost after it (each less or plus `LOOK_BACK`) — a row lost long
     before cannot have made it now. Which rows could have made it at all is the

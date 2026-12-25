@@ -34,6 +34,7 @@ from daemon import (
     main_page,
     may_have_landed,
     page_id,
+    reopen,
     text,
 )
 from db_fixtures import ITEM_KEYS
@@ -583,6 +584,20 @@ def test_a_retry_while_another_write_is_without_an_outcome_is_ambiguous(
     assert created_ids(fake) == [made]
     assert not daemon.conn.execute(
         "SELECT 1 FROM writes WHERE target_id = ?", (made,)).fetchone()
+
+
+def test_a_retry_while_another_write_sent_again_is_open_still_is_ambiguous(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row of the other keeps the end of its request before, of long before the page."""
+    a, _ = _a_landed_b_did_not(daemon, fake, "ka")
+    age(daemon, a["write_id"], 3600)
+    reopen(daemon, a["write_id"])
+
+    b_again = create(daemon, properties={"Name": "B"}, idempotency_key="kb")
+
+    assert b_again["code"] == "ambiguous_retry", b_again
+    assert f"another write {a['write_id']} left without an outcome" in b_again["error"], b_again
 
 
 def test_a_retry_while_a_write_without_a_key_is_without_an_outcome_is_ambiguous(

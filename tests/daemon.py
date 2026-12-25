@@ -311,5 +311,13 @@ def may_have_landed(answer: dict) -> None:
     assert "may have landed" in answer["error"], answer
 
 
+def reopen(d: Daemon, write_id: int) -> None:
+    """The write was sent again and the daemon could not end its row, which keeps the end of
+    the request before."""
+    with d.conn:
+        d.conn.execute("UPDATE writes SET state = 'pending', reason = NULL WHERE id = ?",
+                       (write_id,))
+
+
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()

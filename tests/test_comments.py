@@ -13,7 +13,7 @@ import os
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from daemon import P1, P2, Daemon, may_have_landed
+from daemon import P1, P2, Daemon, may_have_landed, reopen
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
 from test_server_write import _config, _session, _text
@@ -301,6 +301,23 @@ def test_a_lost_write_on_another_page_or_lost_long_before_does_not_hold_the_retr
 
     assert long_before["code"] == elsewhere["code"] == lost["code"] == "outcome_unknown"
     assert again["ok"] is True and again["comment_id"] == fake.comments()[-1]["id"], again
+
+
+def test_a_write_sent_again_and_open_still_holds_the_retry(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its row keeps the end of the request before, of long before the comment."""
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    other = _comment(daemon, "sent again")
+    age(daemon, other["write_id"], 600)
+    reopen(daemon, other["write_id"])
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    _comment(daemon, idempotency_key="note-9")
+
+    again = _comment(daemon, idempotency_key="note-9")
+
+    assert again["code"] == "ambiguous_retry", again
+    assert f"another write {other['write_id']}" in again["error"], again
 
 
 def test_the_key_of_another_request_is_an_idempotency_mismatch(

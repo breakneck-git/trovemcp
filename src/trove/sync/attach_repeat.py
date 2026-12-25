@@ -277,9 +277,9 @@ class Earlier:
         # Attached. A block is made no sooner than the upload it shows: both times are
         # Notion's own, cut to the minute alike, whatever the clock of this machine says. Nor
         # is it made long after its request lost the answer: such a one is of another program
-        # with the token. A row put again is `pending`, and keeps the end of the request before.
+        # with the token.
         me = self.me(arrived)
-        lost_at = None if row["state"] == "pending" else ended_at(row)
+        lost_at = ended_at(row)
         listed = (b for b in self._children(asked.page_id, arrived)
                   if shows(b, asked.block, asked.name)
                   and not lost_long_before(lost_at, datetime.fromisoformat(b["created_time"])))
@@ -336,7 +336,7 @@ class Earlier:
         have no time, not one that lost its answer long before that of `row` was opened: the
         file looked for was not there yet when the list of `row` was made (`namesakes`)."""
         others = self._conn.execute(
-            "SELECT id, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
+            "SELECT id, state, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
             f"AND op = 'attach_file' AND id != ? AND {_MAY_HAVE_LANDED} ORDER BY id",
             (asked.page_id, row["id"]))
         place = None if asked.field is None else asked.field.pid

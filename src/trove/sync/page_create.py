@@ -529,7 +529,7 @@ class PageCreates:
         """Another create of the collection without an outcome that may have made
         `page`, or None (`open_before`)."""
         return open_before(self._conn.execute(
-            "SELECT id, created_at, finished_at FROM writes WHERE op = 'create_page' "
+            "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'create_page' "
             f"AND id != ? AND collection = ? AND {WITHOUT_OUTCOME} "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),

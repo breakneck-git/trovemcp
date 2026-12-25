@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
-from daemon import P1, Daemon
+from daemon import P1, Daemon, reopen
 from fake_notion import FILES_HOST, FakeNotion
 from support import link_hash
 from test_attach_file import _uploads, folder, sender  # noqa: F401 - fixtures
@@ -537,6 +537,20 @@ def test_a_write_that_lost_its_answer_long_before_is_not_the_one_whose_file_is_t
     else:
         assert _by_its_name(answer, ours["id"]) and answer["write_id"] == ours["id"], answer
     assert not asked and _names(fake) == ["q3.pdf"] and _patched(daemon) == 0
+
+
+def test_a_write_put_again_and_open_still_may_be_the_one_whose_file_is_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Its row keeps the end of the request before, of long ago."""
+    first = _lost(daemon, fake, sender, landed=False)
+    ours = _lost(daemon, fake, sender, landed=True, data=OTHER)
+    _opened_and_lost(daemon, first, ours, 3600)
+    reopen(daemon, first["id"])
+
+    error = _nothing_sent(daemon, *_put(daemon, sender, data=OTHER), "outcome_unknown")
+
+    assert f"write {first['id']}" in error and _names(fake) == ["q3.pdf"]
 
 
 def test_a_write_begun_long_after_ours_may_be_the_one_whose_file_is_there(
