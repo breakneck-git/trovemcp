@@ -432,7 +432,7 @@ says otherwise.
 | `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute. Where the clock of the host is ahead of Notion's by more than 30 s, or by more than the seconds over 60 here, it starts that much earlier by itself |
 | `reverse_reread_max` | `25` | pages on the other side of changed relations that one pass reads again, the rest waiting for a full pass; a whole number, 0 reads none |
 | `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |
-| `backoff_cap_s` | `480` | ... and to this many at most; not below `backoff_floor_s` |
+| `backoff_cap_s` | `480` | ... and to this many at most, or to `incremental_interval_s` where that is more; not below `backoff_floor_s` |
 | `backoff_recover_s` | `600` | seconds after the last 429 when the interval is `incremental_interval_s` again |
 | `timezone` | `"+00:00"` | the zone days are counted in: an offset `±HH:MM` or a name such as `Europe/Athens` (above) |
 | `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
@@ -644,16 +644,18 @@ next search that goes through. Where the sync has no database to read and the pa
 outside databases are left out, `status`, `describe`, `search` and `writes` are refused,
 and the refusal names that error.
 
-**How old the data of a healthy sync may get.** After a 429 the passes begin 120 s apart,
-twice that after each round of them that meets another, up to 480 s (`backoff_floor_s`,
-`backoff_cap_s`), and `incremental_interval_s` apart again 600 s after the last 429. With
-`[bodies]` on, a 429 late in such a pause adds the wait Notion asked for, up to 300 s:
-about 780 s in all, and the next pass on top of it, with waits of its own if it meets a
-429. So keep `stale_after_minutes`, and any limit of your own, at 15 minutes at the least,
-and higher by as much as your full pass takes over two minutes. A full pass makes a
-request for each 100 pages, more where values are long, and no more than `rps` a second:
-at 3 a second, 30,000 pages are 100 seconds at the least, and longer where Notion answers
-slowly. The log says how long yours takes (`full pass done`).
+**How old the data of a healthy sync may get.** After a 429 the passes begin twice as
+far apart, 120 s at the least, and twice that after each round of them that meets
+another, up to 480 s (`backoff_floor_s`, `backoff_cap_s`) but never closer than
+`incremental_interval_s`, and `incremental_interval_s` apart again 600 s after the last
+429. With `[bodies]` on, a 429 late in such a pause adds the wait Notion asked for, up to
+300 s: about 780 s in all, more where `incremental_interval_s` is over 480, and the next
+pass on top of it, with waits of its own if it meets a 429. So keep
+`stale_after_minutes`, and any limit of your own, at 15 minutes at the least, and higher
+by as much as your full pass takes over two minutes. A full pass makes a request for each
+100 pages, more where values are long, and no more than `rps` a second: at 3 a second,
+30,000 pages are 100 seconds at the least, and longer where Notion answers slowly. The
+log says how long yours takes (`full pass done`).
 
 ### One sync on a database
 

@@ -22,8 +22,8 @@ db_path = "trove.db"
 # overlap_s = 120
 # Pages on the other side of changed relations that one pass reads again.
 # reverse_reread_max = 25
-# After a 429 the interval between passes doubles, within floor and cap, until
-# this long after the last 429.
+# After a 429 the interval between passes doubles, within floor and cap and never
+# below incremental_interval_s, until this long after the last 429.
 # backoff_floor_s = 120
 # backoff_cap_s = 480
 # backoff_recover_s = 600

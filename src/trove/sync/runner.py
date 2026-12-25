@@ -112,8 +112,8 @@ class Backoff:
     """The host's interval between ticks, slowed by 429s.
 
     A 429 takes the interval to twice the current one, at least `floor_s` and at
-    most `cap_s`; `recover_s` after the last 429 it is back at `base_s`. Times
-    are seconds on any one clock.
+    most `cap_s`, but never under `base_s`; `recover_s` after the last 429 it is
+    back at `base_s`. Times are seconds on any one clock.
     """
 
     def __init__(self, base_s: float, floor_s: float, cap_s: float, recover_s: float) -> None:
@@ -136,7 +136,8 @@ class Backoff:
         """A 429 at `now`; `counted` says that the interval has grown for its round
         already, and only the recovery counts anew."""
         if not counted:
-            self._current = min(self._cap_s, max(self._floor_s, 2 * self._current))
+            self._current = max(
+                self._base_s, min(self._cap_s, max(self._floor_s, 2 * self._current)))
         self._last_429 = now
 
     def on_clean(self, now: float) -> None:

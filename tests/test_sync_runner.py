@@ -186,6 +186,16 @@ def test_backoff_sequences() -> None:
     assert seen == [240, 480, 480]
 
 
+def test_a_429_brings_passes_further_apart_than_the_cap_no_closer() -> None:
+    backoff = Backoff(base_s=600, floor_s=120, cap_s=480, recover_s=600)
+    for n in range(2):
+        backoff.on_429(float(n))
+        assert backoff.interval() == 600 and backoff.active is True
+
+    backoff.on_clean(1.0 + 600)
+    assert backoff.interval() == 600 and backoff.active is False
+
+
 def test_backoff_clean_without_a_429_changes_nothing() -> None:
     backoff = Backoff(base_s=15, floor_s=120, cap_s=480, recover_s=600)
     backoff.on_clean(0.0)
