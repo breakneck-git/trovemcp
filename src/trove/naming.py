@@ -37,6 +37,16 @@ def spelled_in(value: Any) -> Any:
     return value
 
 
+def all_spelled(values: list[Any]) -> bool:
+    """Whether `values` are texts alone, each as `spelled` gives it: asked of all at once,
+    which is quicker than to spell each. False too where one ends in a letter that the next
+    begins with a mark of."""
+    try:
+        return unicodedata.is_normalized("NFC", "".join(values))
+    except TypeError:
+        return False
+
+
 def is_name(text: str) -> bool:
     """Whether `text`, as `spelled` gives it, holds the characters of a name alone."""
     return bool(text) and text == lettered(text)

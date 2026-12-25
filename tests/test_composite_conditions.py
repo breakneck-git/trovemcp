@@ -8,7 +8,7 @@ rows, or every row, only where that is so. The database is a synthetic file
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -87,27 +87,37 @@ def _raw(values: dict[str, Any]) -> dict[str, Any]:
             for name, value in values.items()}
 
 
-@pytest.fixture
-def tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tools]:
-    """Members 1 and 2 with a value in every field and 3 with none, and loans 11, 12 and 13
-    that point at them one each: what a field answers, the end of a path must too."""
+@pytest.fixture(autouse=True)
+def _every_kind_can_be_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     import db_fixtures
 
     for kind in _KINDS.values():
         if kind not in db_fixtures._EMPTY:
             monkeypatch.setitem(db_fixtures._EMPTY, kind, None)
-    sync = SyncDb(tmp_path / "trove.db", {"members": _EXTRA})
+
+
+def _tools_over(path: Path, rows: dict[str, dict[str, Any]]) -> Tools:
+    """Members 1, 2, ... named by `rows`, each with its values and nothing else, and loans 11,
+    12, ... of the same names that point at them one each: what a field answers, the end of a
+    path must too."""
+    sync = SyncDb(path, {"members": _EXTRA})
     sync.register()
-    sync.put("members", 1, Name="A",
-             raw=_raw(_row(10, "2026-10-10", "plan.pdf", text="10", check=True)))
-    sync.put("members", 2, Name="B",
-             raw=_raw(_row(1, "2026-10-02", "b.png", text="x", check=False)))
-    sync.put("members", 3, Name="C", raw=_raw(_NOTHING))
-    for n in (1, 2, 3):
-        sync.put("loans", 10 + n, Name="ABC"[n - 1], Member=[page_id(n)])
+    for n, (name, values) in enumerate(rows.items(), start=1):
+        sync.put("members", n, Name=name, raw=_raw({**_NOTHING, **values}))
+        sync.put("loans", 10 + n, Name=name, Member=[page_id(n)])
     sync.succeed_all()
-    yield Tools(Catalog(settings_for(sync.path, timezone="UTC"), now=lambda: NOW_DT))
     sync.close()
+    return Tools(Catalog(settings_for(path, timezone="UTC"), now=lambda: NOW_DT))
+
+
+@pytest.fixture
+def tools(tmp_path: Path) -> Tools:
+    """A and B with a value in every field, and C with none."""
+    return _tools_over(tmp_path / "trove.db", {
+        "A": _row(10, "2026-10-10", "plan.pdf", text="10", check=True),
+        "B": _row(1, "2026-10-02", "b.png", text="x", check=False),
+        "C": {},
+    })
 
 
 Ask = Callable[[Tools, str, Any], str]
@@ -249,6 +259,54 @@ def test_an_object_is_asked_whole_or_whether_it_is_there(
     assert ask(tools, field, {"in": [None]}) == "C"
     if field != "Rl date":
         assert ask(tools, field, {"eq": whole}) == "A"
+
+
+# --- a formula that gives a date on some pages and another value on the rest --------
+
+
+@pytest.fixture
+def blended(tmp_path: Path) -> Tools:
+    return _tools_over(tmp_path / "blended.db", {
+        "D": {"Fx mixed": _given("date", _day("2026-10-10"))},
+        "T": {"Fx mixed": _given("string", "no date")},
+        "N": {"Fx mixed": _given("number", 7)},
+        "Y": {"Fx mixed": _given("boolean", True)},
+        "Z": {},
+    })
+
+
+@pytest.mark.parametrize("test, names", [
+    ("no date", "T"), ({"not": "no date"}, "DNYZ"), ({"in": ["no date", None]}, "TZ"),
+    ({"not_in": ["no date"]}, "DNYZ"), ({"contains": "NO"}, "T"), ("soon", ""),
+    (7, "N"), ({"not": 7}, "DTYZ"), ({"in": [7, "no date"]}, "TN"),
+    (True, "Y"), ({"not_in": [True, 7]}, "DTZ"),
+    # A text that a day only begins, or a number that no day is.
+    ("2026-10-10 or later", ""), ("2026", ""), ("10", ""),
+], ids=str)
+@everywhere
+def test_what_is_no_date_in_such_a_formula_is_compared(
+    blended: Tools, ask: Ask, test: Any, names: str
+) -> None:
+    assert ask(blended, "Fx mixed", test) == names
+
+
+@pytest.mark.parametrize("text", [
+    "2026-10-10", "2026-10", "2026-10-10T09:00", "2026-10-10T09:00:00.000+02:00", "2026-10-10 09:00"])
+@pytest.mark.parametrize("operator", ["eq", "not", "in", "not_in", "contains"])
+@everywhere
+def test_a_day_against_such_a_formula_is_refused_as_against_dates_alone(
+    blended: Tools, ask: Ask, operator: str, text: str
+) -> None:
+    operand = [text] if operator in ("in", "not_in") else text
+    with pytest.raises(BadCondition, match="Fx mixed.*compare the date property"):
+        ask(blended, "Fx mixed", {operator: operand})
+
+
+def test_an_aggregate_takes_the_same_conditions_on_such_a_formula(blended: Tools) -> None:
+    answer = blended.aggregate("members", "Name", where={"Fx mixed": "no date"})
+    assert [group["key"] for group in answer["groups"]] == ["T"]
+    with pytest.raises(BadCondition, match="Fx mixed.*compare the date property"):
+        blended.aggregate("members", "Name", where={"Fx mixed": "2026-10-10"})
 
 
 # --- a value of another type than a formula or a rollup gives ---------------------
@@ -400,48 +458,54 @@ def test_a_day_against_the_times_a_rollup_shows_is_sent_to_the_property_itself(
 # --- the order --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("field", ["Ticket", "Bare"])
-def test_ids_are_ordered_by_their_number(tools: Tools, tmp_path: Path, field: str) -> None:
-    sync = SyncDb(tmp_path / "order.db", {"members": _EXTRA})
-    sync.register()
-    for n, number in ((1, 10), (2, 9), (3, 100), (4, 2)):
-        sync.put("members", n, Name=str(number),
-                 raw=_raw({**_NOTHING, **{f: {"prefix": p, "number": number}
-                                          for f, p in (("Ticket", "TK"), ("Bare", None))}}))
-    sync.put("members", 5, Name="none", raw=_raw(_NOTHING))
-    sync.succeed_all()
-    ordered = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
-
-    def names(**how: Any) -> list[str]:
-        return [i["Name"] for i in ordered.query("members", {}, ["Name"], sort=field, **how)["items"]]
-
-    assert names() == ["2", "9", "10", "100", "none"]
-    assert names(order="desc", limit=2) == ["100", "10"]
-    sync.close()
+def _ordered(tools: Tools, field: str, **how: Any) -> list[str]:
+    return [i["Name"] for i in tools.query("members", {}, ["Name"], sort=field, **how)["items"]]
 
 
-@pytest.mark.parametrize("field", ["Fx date", "Latest"])
+def _ticket(number: int, prefix: str | None = "TK") -> dict[str, Any]:
+    return {"prefix": prefix, "number": number}
+
+
+@pytest.mark.parametrize("field", ["Ticket", "Bare", "Rl ticket"])
+def test_ids_are_ordered_by_their_number(tmp_path: Path, field: str) -> None:
+    tools = _tools_over(tmp_path / "order.db", {**{
+        str(number): {"Ticket": _ticket(number), "Bare": _ticket(number, None),
+                      "Rl ticket": _rolled(_given("unique_id", _ticket(number)))}
+        for number in (10, 9, 100, 2)}, "none": {}})
+    assert _ordered(tools, field) == ["2", "9", "10", "100", "none"]
+    assert _ordered(tools, field, order="desc", limit=2) == ["100", "10"]
+
+
+@pytest.mark.parametrize("field", ["Fx date", "Latest", "Rl date"])
 def test_dates_a_formula_or_a_rollup_gives_are_ordered_by_their_start(
-    tools: Tools, tmp_path: Path, field: str
+    tmp_path: Path, field: str
 ) -> None:
-    sync = SyncDb(tmp_path / "order.db", {"members": _EXTRA})
-    sync.register()
     dates = {"long": _day("2026-10-01", "2026-12-31"), "short": _day("2026-10-05", "2026-10-30"),
              "one day": _day("2026-10-20"),
              # An hour and a half later than the next, though its text is the lesser.
              "west": _day("2026-10-02T23:30:00.000-05:00"), "east": _day("2026-10-03T01:00:00.000+03:00")}
-    for n, (name, when) in enumerate(dates.items(), start=1):
-        sync.put("members", n, Name=name, raw=_raw({
-            **_NOTHING, "Fx date": _given("date", when),
-            "Latest": {**_given("date", when), "function": "latest_date"}}))
-    sync.put("members", 9, Name="none", raw=_raw(_NOTHING))
-    sync.succeed_all()
-    ordered = Tools(Catalog(settings_for(sync.path, timezone="UTC"), now=lambda: NOW_DT))
+    tools = _tools_over(tmp_path / "order.db", {**{
+        name: {"Fx date": _given("date", when), "Rl date": _rolled(_given("date", when)),
+               "Latest": {**_given("date", when), "function": "latest_date"}}
+        for name, when in dates.items()}, "none": {}})
+    assert _ordered(tools, field) == ["long", "east", "west", "short", "one day", "none"]
+    assert _ordered(tools, field, order="desc") == ["one day", "short", "west", "east", "long", "none"]
 
-    def names(order: str) -> list[str]:
-        return [i["Name"] for i in
-                ordered.query("members", {}, ["Name"], sort=field, order=order)["items"]]
 
-    assert names("asc") == ["long", "east", "west", "short", "one day", "none"]
-    assert names("desc") == ["one day", "short", "west", "east", "long", "none"]
-    sync.close()
+def test_a_rollup_of_several_is_ordered_by_the_first_and_then_by_the_next(tmp_path: Path) -> None:
+    def shown(*numbers: int | None) -> dict[str, Any]:
+        return {"Rl ticket": _rolled(*(_given("unique_id", n and _ticket(n)) for n in numbers))}
+
+    tools = _tools_over(tmp_path / "order.db", {
+        "10": shown(10), "9 100": shown(9, 100), "9 11": shown(9, 11), "9": shown(9), "none": {}})
+    assert _ordered(tools, "Rl ticket") == ["9", "9 11", "9 100", "10", "none"]
+
+
+def test_a_rollup_of_dates_and_of_words_is_ordered_without_a_failure(tmp_path: Path) -> None:
+    tools = _tools_over(tmp_path / "order.db", {
+        "word": {"Rl date": _rolled(_given("rich_text", [{"plain_text": "soon"}]))},
+        "later": {"Rl date": _rolled(_given("date", _day("2026-10-20")))},
+        "both": {"Rl date": _rolled(_given("date", _day("2026-10-02")),
+                                    _given("rich_text", [{"plain_text": "soon"}]))},
+        "sooner": {"Rl date": _rolled(_given("date", _day("2026-10-02", "2026-12-31")))}})
+    assert _ordered(tools, "Rl date") == ["sooner", "both", "later", "word"]

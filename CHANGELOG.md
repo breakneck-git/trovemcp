@@ -33,7 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     on a formula or a rollup a value of a type that no page holds there. 0.4.0 refused so on a
     number and a checkbox alone;
   - a text or a number on a value that is no one text: a place, a verification, a date that a
-    formula or a rollup gives. `exists`, null and the whole object as the items give it are taken;
+    formula or a rollup gives. `exists`, null and the whole object as the items give it are taken.
+    Where a formula gives a date on some pages and a text or a number on others, these are compared
+    as before, and a month, a day or a time alone is refused;
   - a day on `created_time` or `last_edited_time` with `eq`, `in`, `not` or `not_in`, and at the
     end of a path: they equal a whole time alone. For a day use
     `{"on_or_after": "2026-10-10", "on_or_before": "2026-10-10"}`, at the end of a path
@@ -47,8 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with such a text kept every item: they now leave out the ones they name. The items give both as
   before, and a condition by the whole object works as before.
 - **Breaking:** `sort` orders an ID by its number, 9 before 10, and a date that a formula or a
-  rollup gives by its start. Before, both were ordered as the text of the object. An `offset` taken
-  before the upgrade does not go on in the new order: read again from 0.
+  rollup gives by its start; several of these in a rollup by the first, then by the next. Before,
+  they were ordered as the text of the object. An `offset` taken before the upgrade does not go on
+  in the new order: read again from 0.
 - **Breaking:** `aggregate` by `count` with a `value_field` is refused. Before, it counted the
   items and said nothing of the field, which it did not read.
 - An item that `{"exists": true}` or `{"not": null}` on a path keeps because a page on the way is

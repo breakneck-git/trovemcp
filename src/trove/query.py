@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime
+from types import NoneType
 from typing import Any, Self
 
 from trove.config import Collection
@@ -28,7 +29,7 @@ from trove.domain import (
     resolve_bound,
 )
 from trove.errors import BadCondition
-from trove.naming import spelled, spelled_in
+from trove.naming import all_spelled, spelled, spelled_in
 from trove.schema_map import BODY
 from trove.settings import canonical_id, canonical_or_same
 from trove.write_base import (
@@ -39,7 +40,7 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "name_in_list",
+    "BODY_TEXT_MAX", "QueryResult", "body_texts", "compared_whole", "condition_fields", "name_in_list",
     "named_by", "names_no_id", "range_on", "refuse_mistyped", "run_query", "shown",
     "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
 ]
@@ -71,7 +72,10 @@ def run_query(
     offset: int = 0,
     collection: Collection | None = None,
     calendar: Calendar | None = None,
+    kinds: Mapping[str, str | None] | None = None,
 ) -> QueryResult:
+    """`kinds` is the type in Notion of the fields of `where` that `refuse_mistyped` has been
+    asked about, of a path the type of its end: the rows are not read for what it knows."""
     if order not in ("asc", "desc"):
         raise BadCondition("order", f"expected asc or desc, got {order!r}")
     # Python would read either of these from the end of the list and answer
@@ -83,7 +87,7 @@ def run_query(
     # Every condition is looked at before any row: `all()` stops at the first one
     # that fails, so a bad one behind it — or no rows at all — would pass unseen.
     _validate(where or {}, collection, calendar)
-    _refuse_on_rows(items, where or {}, collection)
+    _refuse_on_rows(items, where or {}, collection, kinds or {})
     folded_where = _folding(where or {})
     matched = [item for item in items if _matches(item, folded_where, collection, calendar)]
     if sort:
@@ -300,6 +304,8 @@ _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 # What a part of such a time is made of, which `contains` can find in one.
 _TIME_PART = re.compile(r"[0-9TZ:.-]+", re.IGNORECASE)
 _TIME_EXAMPLE = "2026-10-10T09:00:00.000Z"
+# A month, a day or a time, as a text that asks for a date gives one.
+_DATE_TEXT = re.compile(r"\d{4}-\d\d(-\d\d([T ]\d\d.*)?)?")
 _TIMES = ("created_time", "last_edited_time")
 
 # What a field of each of these types is compared with, null aside: Python takes True for
@@ -390,6 +396,12 @@ def with_sorted_lists(where: Any, field: str, kind: str | None) -> Any:
         return out
 
     return _on_field(where, field, test_of)
+
+
+def compared_whole(where: Any, field: str) -> bool:
+    """Whether the condition compares `field` with a list as a whole."""
+    return any(isinstance(given, list) for operator, operand in _compared(where, field)
+               for given in _alternatives(operator, operand))
 
 
 def name_in_list(where: Any, field: str) -> str | None:
@@ -512,7 +524,7 @@ def _validate_any_of(
 
 def _refuse_on_rows(
     items: list[dict[str, Any]], where: dict[str, Any], collection: Collection | None,
-    seen: dict[str, _Held] | None = None,
+    kinds: Mapping[str, str | None], seen: dict[str, _Held] | None = None,
 ) -> None:
     """Refuse a test that a value the field holds cannot be put to: the answer would
     pass that item by, and look like "no such items".
@@ -525,12 +537,12 @@ def _refuse_on_rows(
     for field, test in where.items():
         if field == ANY_OF:
             for alternative in test:
-                _refuse_on_rows(items, alternative, collection, seen)
+                _refuse_on_rows(items, alternative, collection, kinds, seen)
             continue
         if collection is not None and field in collection.date_fields:
             continue  # refused by its type, or by `_validate`
         if field not in seen:
-            seen[field] = _held(items, field)
+            seen[field] = _held(items, field, kinds.get(field))
         # The hint of the last one is `contains`, which the ones before it must not refuse.
         _refuse_range_on_composite(field, test, collection, seen[field])
         _refuse_unlike(field, test, seen[field])
@@ -545,8 +557,9 @@ class _Held:
     # (`named_by`) and as the cells show them (`shown`): the words of `_type_of`.
     named: set[str] = dataclass_field(default_factory=set)
     shown: set[str] = dataclass_field(default_factory=set)
-    # A list in any row, an empty one too.
+    # A list in any row, an empty one too; a list or an object in any row.
     lists: bool = False
+    composite: bool = False
     # An object that no text stands for (`shown`), the first met.
     object: dict[str, Any] | None = None
     # The first text of an ID with a prefix.
@@ -568,11 +581,21 @@ def _type_of(value: Any) -> str:
     return "object" if isinstance(value, dict) else "text"
 
 
-def _held(items: list[dict[str, Any]], field: str) -> _Held:
-    held = _Held()
-    for item in items:
-        value = item.get(field)
-        held.lists = held.lists or isinstance(value, list)
+def _held(items: list[dict[str, Any]], field: str, kind: str | None) -> _Held:
+    """`kind` is the type of the field in Notion, where `refuse_mistyped` compared the
+    condition with it: then what the values are is known, and only their shape is read."""
+    values = [item.get(field) for item in items]
+    types = set(map(type, values))
+    held = _Held(lists=any(issubclass(each, list) for each in types))
+    held.composite = held.lists or dict in types
+    if kind in _TAKES:
+        return held
+    if types <= {str, NoneType}:  # as below, without a look at each
+        if texts := list(filter(None, values)):
+            held.named, held.shown, held.parts = {"text"}, {"text"}, True
+            held.times = all(map(_WHOLE_TIME.fullmatch, texts))
+        return held
+    for value in values:
         held.parts = held.parts or bool(
             value.texts if isinstance(value, (Reading, Reached)) else isinstance(shown(value), str))
         for leaf in _leaves(value.stored if isinstance(value, Reached) else value):
@@ -591,10 +614,9 @@ def _held(items: list[dict[str, Any]], field: str) -> _Held:
 
 
 def _refuse_unlike(field: str, test: Any, held: _Held) -> None:
-    """Refuse to compare the field with a value of a type that it holds on no page, or an
-    object of its that shows as no one text with anything but an object: neither is ever
-    equal. A field with no value on any page is compared with anything, and null and "",
-    which ask of no value, with any field."""
+    """Refuse to compare the field with a value of a type that it holds on no page, which none
+    ever equals, or with a day where it gives a date on some. A field with no value on any page
+    is compared with anything, and null and "", which ask of no value, with any field."""
     if not held.named:
         return
     for operator, operand in _compared({field: test}, field):
@@ -610,7 +632,11 @@ def _refuse_unlike(field: str, test: Any, held: _Held) -> None:
 
 def _refuse_value(field: str, operator: str, value: Any, held: _Held) -> None:
     kind = _type_of(value)
-    if held.object is not None and kind != "object":
+    # Where some pages hold a text and others a date, a text is compared with the texts, but
+    # one that reads as a date asks for the dates too, which it never equals.
+    asks_date = (kind == "text" and held.object is not None and "start" in held.object
+                 and _DATE_TEXT.fullmatch(value))
+    if held.object is not None and (kind not in held.named or asks_date):
         raise BadCondition(field, _objects(field, operator, held.object))
     if kind not in held.named:
         raise BadCondition(
@@ -674,7 +700,7 @@ def _refuse_range_on_composite(
     operator = range_on({field: test}, field)
     if operator is None or collection is None:
         return
-    if held.lists or "object" in held.named:
+    if held.composite:
         raise BadCondition(field, _objects(field, operator, {"start": None}))
 
 
@@ -771,7 +797,9 @@ def _matches_one(
         return any(_matches(item, alternative, collection, calendar) for alternative in test)
     value = item.get(field)
     # The values of a relation and of a path are spelled where they are read (join.py).
-    if not isinstance(value, (Reading, Reached)):
+    if isinstance(value, str):
+        value = spelled(value)
+    elif isinstance(value, dict) or type(value) is list and not all_spelled(value):
         value = _as_named(spelled_in(value))
     named = _named(field, collection) or isinstance(value, Reached)
     if not isinstance(test, dict):
@@ -1109,13 +1137,22 @@ def _sortable(
     before 01:00 at +03:00 on the next day, though it is the later moment — the
     filters compare moments, so the order does too. Text that is no date keeps
     its place among the texts. A date that a formula or a rollup gives is ordered by its
-    start in the same way, and an ID by its number: 9 before 10.
+    start in the same way, and an ID by its number: 9 before 10. A list with one of these is
+    ordered so by its first element, then by the next; any other list as its text.
     """
     if collection is not None and field in collection.date_fields:
         stored = date_of(item, field, collection)
         moment = instant_of(stored, calendar) if stored else None
         return stored if moment is None else moment
     value = item.get(field)
+    if isinstance(value, list) and any(isinstance(each, dict) for each in value):
+        parts = tuple(_orderable(each, calendar) for each in value)
+        return value if any(isinstance(each, dict) for each in parts) else parts
+    return _orderable(value, calendar)
+
+
+def _orderable(value: Any, calendar: Calendar | None) -> Any:
+    """An ID as its number, and a date object as the moment it starts."""
     if isinstance(value, dict):
         if value.keys() == _ID:
             return value["number"]
@@ -1143,7 +1180,7 @@ def _sorted(
     return [item for _, item in filled + empty]
 
 
-_EMPTY = 2
+_EMPTY = 3
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -1155,4 +1192,6 @@ def _sort_key(value: Any) -> tuple[int, Any]:
         return (0, value)
     if isinstance(value, datetime):
         return (0, (value - _EPOCH).total_seconds())
-    return (1, str(value))
+    if isinstance(value, tuple):  # of a list, by element (`_sortable`)
+        return (1, tuple(map(_sort_key, value)))
+    return (2, str(value))

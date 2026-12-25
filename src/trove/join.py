@@ -48,6 +48,7 @@ from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
 from trove.naming import spelled_in
 from trove.query import (
+    compared_whole,
     condition_fields,
     name_in_list,
     named_by,
@@ -264,10 +265,13 @@ def narrow(
     # Other spellings of an id the condition names, by field; `id` itself is
     # spelled as stored already.
     spelled: dict[str, dict[str, list[str]]] = {}
+    kinds: dict[str, str | None] = {}
     for each in fields:
         path = paths.get(each)
         holder, last = (path.collection, path.last) if path else (name, each)
         alone, named = answer.by_id_alone(holder, last), _by_name(answer, holder, last)
+        if not alone:
+            kinds[each] = answer.kind(holder, last)
         if alone and names_no_id(where, each):
             raise BadCondition(each, _nameless(answer, holder, last))
         if (answer.holds_people(holder, last) and names_no_id(where, each)
@@ -288,10 +292,11 @@ def narrow(
     alone_here = [each for each in fields if each not in paths and answer.by_id_alone(name, each)]
     # In the order of a list given whole (`with_sorted_lists`): one of the letters as the page
     # has them may be another.
-    tags = [each for each in fields
-            if each not in paths and answer.kind(name, each) == "multi_select"]
+    tags = [each for each in fields if each not in paths
+            and kinds.get(each) == "multi_select" and compared_whole(where, each)]
     if not paths and not names and not alone_here and not tags:
-        return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
+        return Narrowed(run_query(
+            items, where=where, collection=spec, calendar=calendar, kinds=kinds).items)
 
     index = _Index(answer)
     # What a path reads depends on the ids of its first relation alone, and a field on its
@@ -326,7 +331,8 @@ def narrow(
             copy[text] = reads[linked]
         copies.append(copy)
     view = replace(spec, joined=(*spec.joined, *paths, *names, *alone_here))
-    matched = run_query(copies, where=where, collection=view, calendar=calendar).items
+    matched = run_query(
+        copies, where=where, collection=view, calendar=calendar, kinds=kinds).items
     kept = {c["id"] for c in matched}
     notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))
     return Narrowed([item for item in items if item["id"] in kept], index.read, notes)
