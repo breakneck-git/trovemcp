@@ -1,23 +1,27 @@
-"""The revert of a write to a database goes to the database its row names by id.
+"""The revert of a write to a database, or to a schema, goes to the one its row names by id.
 
 A collection's name can move to another data source between a write and its
 revert — a `[[sources]]` entry that takes the name, then a restart — so the
 revert of a trash, a restore, a create or an update of a database reads the
 database by the row's `target_id`, never by the collection's name. A database
-that cannot be read by that id is refused, not looked for by name. Every name
-and id is invented.
+that cannot be read by that id is refused, not looked for by name. So is the revert
+of a change of a schema. Every name and id is invented.
 """
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
-from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, MAIN, OTHER, PEOPLE, Daemon
+from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, MAIN, NOW, OTHER, PEOPLE, Daemon
 from fake_notion import FakeNotion, database_of
-from test_write_admin import PROFILES_4
+from test_write_admin import PROFILES_4, stored_hash
+
+from trove.sync import passes, write
 
 DB_MAIN, DB_OTHER = database_of(DS_MAIN), database_of(DS_OTHER)
 BOTH = """
@@ -219,3 +223,93 @@ def test_a_row_that_holds_no_state_after_the_write_is_refused_saying_so(
     assert back["ok"] is False and back["code"] == "invalid_value", back
     assert "holds no state to put back" in back["error"]
     assert fake.database(DB_MAIN)["in_trash"] is True
+
+
+# -- a change of a schema -----------------------------------------------------------------
+
+
+CHANGES = pytest.mark.parametrize("change", [
+    {"op": "rename_property", "property": "Notes", "name": "Remarks"},
+    {"op": "set_title", "title": "New"},
+], ids=lambda change: change["op"])
+
+
+def _changed(d: Daemon, change: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """example_db as it was before `change`, and the write that made it."""
+    before = copy.deepcopy(d.fake.source(DS_MAIN))
+    done = d.call(op="update_schema", profile="owner", collection="example_db",
+                  expected_schema_hash=stored_hash(d), changes=[change])
+    assert done["ok"] is True, done
+    assert d.fake.source(DS_MAIN) != before
+    return before, done["write_id"]
+
+
+def _what_is_said(source: dict[str, Any]) -> tuple[list[str], str]:
+    """The names of the properties and the title: what `CHANGES` change."""
+    return sorted(source["properties"]), "".join(
+        part["text"]["content"] for part in source.get("title") or [])
+
+
+@CHANGES
+@pytest.mark.parametrize("copied", [False, True], ids=["the name is free", "a copy has the name"])
+def test_the_revert_of_a_schema_puts_back_the_data_source_it_changed(
+    admin: Daemon, fake: FakeNotion, change: dict[str, Any], copied: bool
+) -> None:
+    """A copy made in Notion after the write, of the same properties under the same ids, is
+    at the version the write left: nothing but the id tells it from the one written."""
+    before, write_id = _changed(admin, change)
+    if copied:
+        fake.source(DS_OTHER).update(copy.deepcopy(
+            {key: held for key, held in fake.source(DS_MAIN).items()
+             if key in ("properties", "title", "icon")}))
+        _rename(admin)
+        write.ensure_source(admin.conn, replace(MAIN, name="example_db_old"), None)
+        passes.full_pass(admin.conn, admin.client, admin.settings,
+                         replace(OTHER, name="example_db"), NOW)
+    else:
+        object.__setattr__(admin.settings, "sources", (
+            replace(MAIN, name="example_db_old"), PEOPLE, OTHER))
+        admin.profiles_path.write_text('[profiles.both]\nadmin = ["example_db_old"]\n')
+    other = copy.deepcopy(fake.source(DS_OTHER))
+
+    back = admin.call(op="revert", profile="both", write_id=write_id)
+
+    assert fake.source(DS_OTHER) == other
+    assert (back["ok"], back.get("collection")) == (True, "example_db_old"), back
+    assert _what_is_said(fake.source(DS_MAIN)) == _what_is_said(before)
+    row = admin.writes()[-1]
+    assert (row["target_id"], row["collection"]) == (DS_MAIN, "example_db_old")
+
+    again = admin.call(op="revert", profile="both", write_id=back["write_id"])
+    assert again["ok"] is True and fake.source(DS_OTHER) == other, again
+
+
+def test_the_revert_of_a_schema_needs_the_level_on_the_collection_it_is_now(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    """owner holds admin on the name example_db, which is other_db's now."""
+    _before, write_id = _changed(admin, {"op": "set_title", "title": "New"})
+    _rename(admin)
+    patched = len(fake.patches())
+
+    back = admin.call(op="revert", profile="owner", write_id=write_id)
+
+    assert back["code"] == "forbidden" and "example_db_old" in back["error"], back
+    assert len(fake.patches()) == patched
+
+
+def test_the_revert_of_a_schema_no_longer_synced_is_refused(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    """The name is another's now; the data source written is one Trove leaves out."""
+    _before, write_id = _changed(admin, {"op": "set_title", "title": "New"})
+    _rename(admin)
+    object.__setattr__(admin.settings, "sync",
+                       replace(admin.settings.sync, exclude=(DS_MAIN,)))
+    admin.profiles_path.write_text('[profiles.both]\nadmin = ["example_db"]\n')
+    patched = len(fake.patches())
+
+    back = admin.call(op="revert", profile="both", write_id=write_id)
+
+    assert back["code"] == "unknown_collection" and DS_MAIN in back["error"], back
+    assert len(fake.patches()) == patched

@@ -456,7 +456,7 @@ class AdminWrites:
             body = {key: _database_back(key, value) for key, value in before.items()}
             return self._write_database(journal, look, body, after, dry_run=dry)
         _no_hosted(row["id"], before)
-        source = self._collection(journal, profile, reverse, row["collection"])
+        source = self._written(journal, profile, reverse, row)
         for change in after.get("changes") or []:
             if change["op"] == "add_property":
                 raise Refused(
@@ -883,6 +883,24 @@ class AdminWrites:
             raise Refused("unknown_collection", f"collection {name!r} is not synced")
         if sources.is_pages(source):
             raise Refused("unsupported_type", sources.NO_SCHEMA)
+        return self._admitted(journal, profile, op, source)
+
+    def _written(self, journal: Journal, profile: Profile, op: str, row: sqlite3.Row) -> Source:
+        """The synced collection whose schema the write of `row` changed, for its revert: by
+        the id of its data source, under the name it goes by now, for that of the row may be
+        another's since. The level of `op` is the one on it now."""
+        ds_id = row["target_id"]
+        if row["target_kind"] != "data_source" or not is_id(ds_id):
+            raise Refused("invalid_value",
+                          f"write {row['id']} names no data source by its id to put back")
+        source = sources.of_data_source(self._conn, self._settings, ds_id)
+        if source is None:
+            raise Refused("unknown_collection", f"write {row['id']} changed data source {ds_id}, "
+                          "which Trove does not sync now")
+        return self._admitted(journal, profile, op, source)
+
+    def _admitted(self, journal: Journal, profile: Profile, op: str, source: Source) -> Source:
+        """The collection a call goes to, noted in its row, the level of `op` on it checked."""
         journal.note(collection=source.name, target_kind="data_source",
                      target_id=source.data_source_id)
         allow(profile, OP_LEVEL[op], source.name)
