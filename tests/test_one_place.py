@@ -107,6 +107,28 @@ def test_a_column_of_json_of_a_row_of_the_journal_is_parsed_in_one_place() -> No
     assert _spelled(r"json\.loads\(.*(before|after)_json") == ["sync/write_journal.py"] * 2
 
 
+def _said(pattern: str) -> list[str]:
+    """The files of the package, relative to it, with a string that matches `pattern`, one
+    entry per string. A docstring is none: it is read by people, and says names as they are."""
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        nodes = list(ast.walk(ast.parse(path.read_text("utf-8"))))
+        docs = {id(node.body[0].value) for node in nodes
+                if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef
+                              | ast.AsyncFunctionDef)
+                and node.body and isinstance(node.body[0], ast.Expr)}
+        found += [str(path.relative_to(SRC)) for node in nodes
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                  and id(node) not in docs and re.search(pattern, node.value)]
+    return found
+
+
+def test_the_name_of_a_tool_that_refusals_and_descriptions_name_is_one_constant() -> None:
+    """Alone or within a text: a refusal that spelled the name itself would go on sending
+    the reader to a tool that is gone."""
+    assert _said(r"\b(inspect_sync|list_writes)\b") == ["tool_names.py"] * 2
+
+
 def _private_reaches() -> list[str]:
     """Every use in the package of another module's private name, imported by name
     or read off the imported module."""

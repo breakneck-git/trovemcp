@@ -7,7 +7,7 @@ fragment of the body around the first match, and its version; the answer says
 how many matched and how many it returns, and per collection how many pages it
 could not look into (`body_unread`).
 
-`status` says per collection how the queue of bodies stands: how many are
+`inspect_sync` says per collection how the queue of bodies stands: how many are
 queued (`bodies_pending`), when the first read of them all was done
 (`bodies_first_done_at`) and when the weekly sweep last queued any
 (`bodies_sweep_at`).
@@ -312,7 +312,7 @@ BODY_KEYS = {"bodies_pending", "bodies_first_done_at", "bodies_sweep_at"}
 
 
 def state_of(sync_db: SyncDb, settings: Settings, name: str) -> dict:
-    state: dict = tools_for(sync_db, settings).status()["sync_state"][name]
+    state: dict = tools_for(sync_db, settings).inspect_sync()["sync_state"][name]
     return state
 
 

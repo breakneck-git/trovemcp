@@ -1584,7 +1584,7 @@ def test_status_tells_the_version_the_environment_gives_the_sync(
     on_disk = replace(settings, host=replace(settings.host, db_path=tmp_path / "trove.db"))
     catalog = Catalog(on_disk, now=lambda: T0)
     try:
-        status = Tools(catalog).status()
+        status = Tools(catalog).inspect_sync()
     finally:
         catalog.close()
     assert status["sync_meta"]["sync_version"] == "abc1234"
@@ -1593,8 +1593,8 @@ def test_status_tells_the_version_the_environment_gives_the_sync(
 def test_what_0_3_2_left_of_what_is_removed_is_taken_out_at_the_start(
     conn, fake, tmp_path: Path
 ) -> None:
-    """`status` shows none of its marks, which mean nothing here: gone back to, 0.3.2 does
-    without them and makes its own anew. The runs of the journal stay."""
+    """`inspect_sync` shows none of its marks, which mean nothing here: gone back to, 0.3.2
+    does without them and makes its own anew. The runs of the journal stay."""
     gone = {"role": "primary", "integration": "Trove test",
             "writeback.last_page": f"{DS_A} a page",
             "export.last_at": db.stamp(T0), "export.last_error": "contract: loans: no done",
@@ -1613,7 +1613,7 @@ def test_what_0_3_2_left_of_what_is_removed_is_taken_out_at_the_start(
     on_disk = replace(settings, host=replace(settings.host, db_path=tmp_path / "trove.db"))
     catalog = Catalog(on_disk, now=lambda: T0)
     try:
-        status = Tools(catalog).status()
+        status = Tools(catalog).inspect_sync()
     finally:
         catalog.close()
     assert not gone.keys() & status["sync_meta"].keys()
@@ -1846,7 +1846,7 @@ def test_a_heartbeat_url_still_set_is_said_to_do_nothing_and_is_never_asked(
     assert len(lines) == told, err
     if told:
         assert "WARNING" in lines[0] and "does nothing any more" in lines[0]
-        assert "status" in lines[0] and "launchd or systemd" in lines[0]
+        assert "`inspect_sync`" in lines[0] and "launchd or systemd" in lines[0]
     assert "your_token_here" not in err and "/push" not in err
     assert not [path for _method, path, *_ in fake.requests if "push" in path]
 
@@ -2121,7 +2121,7 @@ def test_a_discovery_that_failed_otherwise_gives_no_hint_of_the_token(
 
 
 def _problems(conn: sqlite3.Connection, clock: FakeClock) -> list[str]:
-    """`status`'s problems of the database the runner writes, read as the server reads them."""
+    """`inspect_sync`'s problems of the database the runner writes, read as the server reads them."""
     path = Path(conn.execute("PRAGMA database_list").fetchone()[2])
     settings = settings_for(LOANS)
     settings = replace(settings, host=replace(settings.host, db_path=path))

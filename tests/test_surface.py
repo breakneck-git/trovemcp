@@ -249,13 +249,13 @@ def test_every_key_that_does_something_has_its_default_or_is_required() -> None:
     assert {field.name for field in fields(settings.Source)} == set(held["trove.toml"]["[[sources]]"])
 
 
-# -- the rows of `status` and `writes` --------------------------------------------------
+# -- the rows of `inspect_sync` and `list_writes` ---------------------------------------
 
 
 def _rows_answered(sync: SyncDb) -> list[Any]:
     tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
-    status = tools.status()
-    return [status["sync_state"], status["sync_runs"], tools.writes()["writes"]]
+    status = tools.inspect_sync()
+    return [status["sync_state"], status["sync_runs"], tools.list_writes()["writes"]]
 
 
 def test_a_column_a_later_version_adds_is_in_no_answer(sync_db: SyncDb) -> None:

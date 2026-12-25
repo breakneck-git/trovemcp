@@ -142,8 +142,9 @@ def settled(path: Path) -> list[tuple[str, str, str]]:
 
 
 def status(env: dict[str, str]) -> dict[str, Any]:
-    """The answer of the server's `status`, but for the ages in it."""
-    answer = _payload(_call(Path(env["TROVE_CONFIG"]), "status", TROVE_DB=env["TROVE_DB"])[1])
+    """The answer of the server's `inspect_sync`, but for the ages in it."""
+    answer = _payload(
+        _call(Path(env["TROVE_CONFIG"]), "inspect_sync", TROVE_DB=env["TROVE_DB"])[1])
     return {"sync_meta": answer["sync_meta"],
             "stopped_at": answer["freshness"]["stopped_at"],
             "warning": answer["freshness"]["warning"]}

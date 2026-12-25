@@ -12,6 +12,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from trove.tool_names import LIST_WRITES
 from trove.write_base import Refused
 
 # How long the server waits for the daemon's answer to a call: longer than the call's
@@ -133,7 +134,7 @@ def no_operation(op: Any) -> str:
 # What a create_page whose answer is lost says when nothing can find its page
 # again: the daemon's, and the server's when the daemon's own answer is lost.
 SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under the "
-               "parent and in `writes` first")
+               f"parent and in `{LIST_WRITES}` first")
 # So of an add_comment that was given no key.
 SECOND_COMMENT = "a retry without idempotency_key adds a second one"
 # So of a write of a files property, which goes as a whole list.

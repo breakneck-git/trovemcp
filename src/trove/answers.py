@@ -20,7 +20,7 @@ from trove.write_base import Refused
 from trove.write_protocol import CHECK_COLLECTIONS_MAX
 
 # The most characters of JSON the items of one answer of query, or the rows of one
-# of writes, take: past it the answer stops sooner than its limit and says where
+# of list_writes, take: past it the answer stops sooner than its limit and says where
 # to page on. The first item comes whatever its size.
 ANSWER_CHARS_MAX = 100_000
 # The most items one answer of query or search lists: past it, page with offset.

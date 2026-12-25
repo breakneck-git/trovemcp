@@ -144,7 +144,7 @@ def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_s
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     """The request went and Notion did it; the daemon broke making the answer. The
-    journal, which `writes` and `revert` read, must not say it did not land."""
+    journal, which `list_writes` and `revert` read, must not say it did not land."""
     if op == "restore_page":
         assert daemon.call(op="trash_page", profile="mover", page_id=P2)["ok"] is True
     request: dict[str, object] = {"op": op, "profile": "mover", "caller": "t", "page_id": P2}

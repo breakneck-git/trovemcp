@@ -148,7 +148,7 @@ def test_the_command_named_like_the_package_serves_mcp(dist: Path, tmp_path: Pat
     version, tools = asyncio.run(run())
 
     assert version == PROJECT["version"]
-    assert {"describe", "query", "status"} <= tools
+    assert {"describe", "query", "inspect_sync"} <= tools
 
 
 def _server_json() -> dict:

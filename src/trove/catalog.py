@@ -163,8 +163,8 @@ _GONE_UNCHECKED = ("COALESCE((SELECT r.gone_unchecked FROM sync_runs r WHERE r.k
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema, {db.GONE_AT} AS gone_at, "
            f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
-# What `status` and `writes` answer of a row, by name: a column a newer schema adds is no
-# key of the answer. Each is in the file from `db.MIN_READ_SCHEMA` on.
+# What `inspect_sync` and `list_writes` answer of a row, by name: a column a newer schema
+# adds is no key of the answer. Each is in the file from `db.MIN_READ_SCHEMA` on.
 _RUN_COLUMNS = (
     "id", "kind", "collection", "started_at", "finished_at", "ok", "error", "requests",
     "http_429", "pages_read", "pages_upserted", "pages_gone", "gone_refuted", "gone_unchecked",
@@ -426,7 +426,7 @@ class Catalog:
         self.answer().check_condition(name, where, fields)
 
     def problems(self) -> list[str]:
-        """What degrades answers right now, one line each, for `status`."""
+        """What degrades answers right now, one line each, for `inspect_sync`."""
         return self.answer().problems()
 
     def calendar(self) -> Calendar:

@@ -11,8 +11,8 @@ write a daemon was stopped in may have changed (`write_journal.close_stopped`), 
 `sync/bodies.py` takes them off once read. A page gone, out of the window or in a
 collection that keeps no bodies, moved there too, takes its body and its queuing with it
 (`forget`, `forget_unkept`). How the queue of each collection stands goes to
-`sync_state` at each start and round of the worker (`count`), so `status` says it
-between two rounds as the last one left it.
+`sync_state` at each start and round of the worker (`count`), so `inspect_sync`
+says it between two rounds as the last one left it.
 """
 
 from __future__ import annotations
@@ -177,7 +177,7 @@ def sweep(conn: sqlite3.Connection, data_source_ids: Iterable[str], before: str,
         f"AND p.data_source_id IN ({', '.join('?' * len(ids))})",
         (now, before, *ids),
     )
-    # `status`: when the sweep last queued a body of the collection.
+    # `inspect_sync`: when the sweep last queued a body of the collection.
     conn.execute(
         "UPDATE sync_state SET bodies_sweep_at = ? WHERE collection IN ("
         f"SELECT d.collection {_QUEUED} AND q.reason = 'sweep' AND q.queued_at = ?)",
@@ -192,7 +192,7 @@ _QUEUED = ("FROM body_queue q JOIN pages p ON p.id = q.page_id "
 
 def count(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) -> None:
     """Say in `sync_state` how the bodies of each collection stand, for
-    `status`: how many of its pages are queued (`bodies_pending`), and once no
+    `inspect_sync`: how many of its pages are queued (`bodies_pending`), and once no
     page of it is left to read a first time, when that was first seen
     (`bodies_first_done_at`): a pass has listed the collection whole, and no
     live page of it is without a body (a page leaves the queue only with its

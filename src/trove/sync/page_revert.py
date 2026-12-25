@@ -47,6 +47,7 @@ from trove.sync.write_journal import (
     target_name,
 )
 from trove.sync.write_place import Places
+from trove.tool_names import LIST_WRITES
 from trove.write_base import Refused
 from trove.write_protocol import WRITE_VALUE_CHARS_MAX
 from trove.write_values import Planned, hosted_names, restore, with_kept
@@ -137,7 +138,7 @@ class PageReverts:
         """The reverse of a done write, by its row."""
         write_id = request.get("write_id")
         if isinstance(write_id, bool) or not isinstance(write_id, int):
-            raise Refused("invalid_value", "write_id must be the id of a row of `writes`")
+            raise Refused("invalid_value", f"write_id must be the id of a row of `{LIST_WRITES}`")
         row = self._row(write_id)
         if row is None:
             raise Refused("invalid_value", f"there is no write {write_id}")
@@ -206,7 +207,7 @@ class PageReverts:
         if row["state"] == "pending":
             raise Refused(
                 "invalid_value",
-                f"write {write_id} is pending: it may still land; see `writes` and "
+                f"write {write_id} is pending: it may still land; see `{LIST_WRITES}` and "
                 "revert it once it has ended",
             )
         if row["state"] != "done" and not partly:
@@ -442,9 +443,9 @@ class PageReverts:
                 raise Refused(
                     "invalid_value",
                     f"write {write_id} keeps its values before in a form a revert does not "
-                    "read (raw objects by property id): put them back by hand from `writes` "
-                    f"with id={write_id}, which gives them whole, where the list of `writes` "
-                    f"leaves out one of more than {WRITE_VALUE_CHARS_MAX} characters (null)",
+                    "read (raw objects by property id): put them back by hand from "
+                    f"`{LIST_WRITES}` with id={write_id}, which gives them whole, where the "
+                    f"list of `{LIST_WRITES}` leaves out one of more than {WRITE_VALUE_CHARS_MAX} characters (null)",
                 )
             before, icon = record
             if hosted(icon):

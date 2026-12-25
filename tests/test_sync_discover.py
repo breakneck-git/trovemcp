@@ -518,7 +518,7 @@ def tools_over(settings: Settings) -> Iterator[Tools]:
 
 def search_problems(settings: Settings) -> list[str]:
     with tools_over(settings) as tools:
-        return [line for line in tools.status()["problems"] if "search for databases" in line]
+        return [line for line in tools.inspect_sync()["problems"] if "search for databases" in line]
 
 
 SEARCHES = "SELECT count(*) FROM sync_runs WHERE kind = 'discover'"
@@ -531,7 +531,7 @@ def test_status_names_a_search_that_failed_until_one_goes_through(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:
     """With twelve collections the passes of the same tick push the row of the search out
-    of the runs `status` shows. The databases known are read, so nothing is stale."""
+    of the runs `inspect_sync` shows. The databases known are read, so nothing is stale."""
     for n in range(10):
         fake.add_source(f"00000000-0000-4000-8000-0000000001{n:02d}", schema(f"Shelf {n}"))
     settings = settings_for(db_path=path)
@@ -546,7 +546,7 @@ def test_status_names_a_search_that_failed_until_one_goes_through(
     assert runner.tick() == "full"
 
     with tools_over(settings) as tools:
-        report = tools.status()
+        report = tools.inspect_sync()
     assert report["problems"] == [FAILED]
     assert len(report["sync_runs"]) == RUNS_IN_STATUS
     assert "discover" not in {run["kind"] for run in report["sync_runs"]}
@@ -625,7 +625,7 @@ def test_a_database_with_no_search_in_its_journal_has_no_such_problem(
     conn.execute("DELETE FROM sync_runs WHERE kind = 'discover'")
 
     with tools_over(settings) as tools:
-        assert tools.status()["problems"] == []
+        assert tools.inspect_sync()["problems"] == []
 
 
 def test_with_nothing_to_read_the_refusal_names_the_search_that_failed(
@@ -642,7 +642,7 @@ def test_with_nothing_to_read_the_refusal_names_the_search_that_failed(
                "401 (unauthorized)")
 
     with tools_over(settings) as tools:
-        for call in (tools.status, tools.describe, tools.writes):
+        for call in (tools.inspect_sync, tools.describe, tools.list_writes):
             with pytest.raises(CollectionUnavailable) as refused:
                 call()
             assert str(refused.value) == (
@@ -651,7 +651,7 @@ def test_with_nothing_to_read_the_refusal_names_the_search_that_failed(
     named = Source(name="notices", data_source_id=DS_B)
     with tools_over(settings_for(named, exclude=(db.PAGES,), db_path=path)) as tools:
         with pytest.raises(NothingRegistered) as unregistered:
-            tools.status()
+            tools.inspect_sync()
         assert str(unregistered.value) == (
             "the sync has not registered any of the collections the config names yet "
             f"(notices): {failure}; put that right and start trove-sync again, then ask again")
@@ -666,4 +666,4 @@ def test_with_nothing_found_the_refusal_says_to_give_access(
 
     with (tools_over(settings) as tools,
           pytest.raises(CollectionUnavailable, match="give the integration access to one")):
-        tools.status()
+        tools.inspect_sync()

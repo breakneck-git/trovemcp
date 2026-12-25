@@ -1420,7 +1420,7 @@ def test_a_revert_of_a_row_in_the_old_form_says_how_to_read_its_values_whole(
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["code"] == "invalid_value", answer
-    assert f"`writes` with id={done['write_id']}" in answer["error"], answer
+    assert f"`list_writes` with id={done['write_id']}" in answer["error"], answer
     assert f"more than {WRITE_VALUE_CHARS_MAX} characters" in answer["error"], answer
 
 

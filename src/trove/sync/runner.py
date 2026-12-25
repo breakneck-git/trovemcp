@@ -112,12 +112,13 @@ from trove.sync.asks import Asks
 from trove.sync.idle_ends import IdleEnds
 from trove.sync.write_socket import Peer, Place, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
+from trove.tool_names import INSPECT_SYNC
 
 log = logging.getLogger("trove.sync")
 
 Kind = Literal["full", "incremental"]
 # What 0.3.2 and older kept in `sync_meta` and nothing here reads: taken out at the start,
-# or `status` would go on showing it. Gone back to, they write their own anew.
+# or `inspect_sync` would go on showing it. Gone back to, they write their own anew.
 _LEFT_BY_OLDER = ("role", "integration", "writeback.last_page", "export.last_at",
                   "export.last_error", "heartbeat.withheld_since")
 
@@ -967,8 +968,8 @@ def main() -> None:
     if os.environ.get("TROVE_HEARTBEAT_URL", "").strip():
         # Never the URL itself: it holds the token of a monitor.
         log.warning("TROVE_HEARTBEAT_URL does nothing any more, and no monitor is told how "
-                    "the sync does: let a script of yours ask `status`, and launchd or systemd "
-                    "whether trove-sync runs (README, Watching the sync), then unset it")
+                    f"the sync does: let a script of yours ask `{INSPECT_SYNC}`, and launchd or "
+                    "systemd whether trove-sync runs (README, Watching the sync), then unset it")
 
     stop = threading.Event()
     asks = Asks() if settings.write is not None else None

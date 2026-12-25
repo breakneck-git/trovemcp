@@ -206,7 +206,7 @@ _V8 = """
 ALTER TABLE sync_state ADD COLUMN full_error_at TEXT;
 """
 
-# How the bodies of a collection stand, for `status`; written by the sync's
+# How the bodies of a collection stand, for `inspect_sync`; written by the sync's
 # worker of bodies alone (`sync/body_queue.py` `count`): how many of its pages
 # are queued, when none was left to read a first time, when the sweep last
 # queued any. NULL in a collection whose bodies were never queued.
@@ -234,8 +234,8 @@ _V12_BATCH = 1000
 def _canonical_targets(conn: sqlite3.Connection) -> int:
     """V12: the `target_id` of each row of the journal as the API spells an id
     (`settings.canonical_or_same`), however the request spelled it, as rows are written
-    since: `writes` finds a target by it through `writes_by_target`. Text that is no
-    id stays as it is. How many rows it changed; inside the caller's transaction."""
+    since: `list_writes` finds a target by it through `writes_by_target`. Text that is
+    no id stays as it is. How many rows it changed; inside the caller's transaction."""
     from trove import settings  # settings reads `PAGES` from here
 
     rows = conn.execute("SELECT id, target_id FROM writes WHERE target_id IS NOT NULL")

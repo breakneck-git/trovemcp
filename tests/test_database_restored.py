@@ -148,8 +148,8 @@ def test_a_database_trove_brings_back_is_read_by_the_next_pass(stand: Stand, how
     stand.tick()
 
     assert stand.query() == ["Item 1", "Item 2"]
-    assert stand.tools.status()["freshness"]["stale"] is False
-    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
+    assert stand.tools.inspect_sync()["freshness"]["stale"] is False
+    assert stand.tools.inspect_sync()["sync_state"]["example_db"]["gone_at"] is None
     assert set(answer) == {"ok", "write_id", "database", "diff"}
     assert stand.daemon.writes()[-1]["state"] == "done"
 
@@ -160,12 +160,12 @@ def test_a_database_back_from_a_long_stay_in_the_trash_is_no_problem(stand: Stan
     stand.trash()
     for _ in range(3):
         stand.full()
-    assert stand.tools.status()["problems"] == [f"example_db: {IN_TRASH}"]
+    assert stand.tools.inspect_sync()["problems"] == [f"example_db: {IN_TRASH}"]
 
     stand.call("restore_database", collection="example_db")
     stand.tick()
 
-    report = stand.tools.status()
+    report = stand.tools.inspect_sync()
     assert stand.query() == ["Item 1", "Item 2"]
     assert report["problems"] == []
     assert report["freshness"]["warning"] is None
@@ -235,29 +235,29 @@ def test_a_404_right_after_the_restore_does_not_put_off_the_rows_to_a_full_pass(
     if late != "the schema":
         stand.tick()
         assert stand.query().startswith("the data source is gone: Notion answered 404")
-        assert stand.tools.status()["freshness"]["stale"] is True
+        assert stand.tools.inspect_sync()["freshness"]["stale"] is True
     stand.tick()
 
     assert stand.query() == ["Item 1", "Item 2"]
-    assert stand.tools.status()["freshness"]["stale"] is False
+    assert stand.tools.inspect_sync()["freshness"]["stale"] is False
 
 
 def test_one_trashed_again_right_after_the_restore_is_confirmed_gone_anew(
     stand: Stand, fake: FakeNotion
 ) -> None:
     stand.trash()
-    first = stand.tools.status()["sync_state"]["example_db"]["gone_at"]
+    first = stand.tools.inspect_sync()["sync_state"]["example_db"]["gone_at"]
     stand.call("restore_database", collection="example_db")
     fake.database(DB_MAIN)["in_trash"] = True
 
     stand.tick()
-    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
-    assert stand.tools.status()["freshness"]["stale"] is True
+    assert stand.tools.inspect_sync()["sync_state"]["example_db"]["gone_at"] is None
+    assert stand.tools.inspect_sync()["freshness"]["stale"] is True
     stand.full()
 
     assert stand.query() == IN_TRASH
-    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] > first
-    assert stand.tools.status()["freshness"]["stale"] is False
+    assert stand.tools.inspect_sync()["sync_state"]["example_db"]["gone_at"] > first
+    assert stand.tools.inspect_sync()["freshness"]["stale"] is False
 
 
 def _inside_the_next_pass(
@@ -301,13 +301,13 @@ def test_a_restore_inside_a_full_pass_is_not_undone_by_what_the_pass_read_before
     _inside_the_next_pass(stand, monkeypatch, lambda: stand.call(
         "restore_database", collection="example_db"))
     stand.full()
-    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
-    assert stand.tools.status()["freshness"]["stale"] is True
+    assert stand.tools.inspect_sync()["sync_state"]["example_db"]["gone_at"] is None
+    assert stand.tools.inspect_sync()["freshness"]["stale"] is True
 
     stand.tick()
 
     assert stand.query() == ["Item 1", "Item 2"]
-    assert stand.tools.status()["freshness"]["stale"] is False
+    assert stand.tools.inspect_sync()["freshness"]["stale"] is False
 
 
 def test_a_restore_after_the_search_of_a_full_tick_is_not_undone_by_a_late_404(
@@ -333,7 +333,7 @@ def test_a_restore_after_the_search_of_a_full_tick_is_not_undone_by_a_late_404(
     monkeypatch.setattr(client, "search_data_sources", then_restored)
     stand.full()
     assert searched and DS_MAIN not in {found["id"] for found in searched[0]}
-    assert stand.tools.status()["sync_state"]["example_db"]["gone_at"] is None
+    assert stand.tools.inspect_sync()["sync_state"]["example_db"]["gone_at"] is None
 
     stand.tick()
 
@@ -381,7 +381,7 @@ def test_a_dry_run_of_a_restore_leaves_it_gone(stand: Stand) -> None:
 
 
 def _said_brought_back(stand: Stand) -> None:
-    report = stand.tools.status()
+    report = stand.tools.inspect_sync()
     assert stand.query() == BROUGHT_BACK
     assert report["problems"] == [f"example_db: {BROUGHT_BACK}"]
     assert report["freshness"]["stale"] is True
@@ -390,7 +390,7 @@ def _said_brought_back(stand: Stand) -> None:
 
 def _said_in_trash(stand: Stand) -> None:
     assert stand.query() == IN_TRASH
-    assert stand.tools.status()["problems"] == [f"example_db: {IN_TRASH}"]
+    assert stand.tools.inspect_sync()["problems"] == [f"example_db: {IN_TRASH}"]
 
 
 def _said_gone_by_the_next_passes(stand: Stand) -> None:
@@ -421,7 +421,7 @@ def test_one_brought_back_inside_a_pass_is_said_to_be_back_until_the_next(
     stand.tick()
 
     assert stand.query() == ["Item 1", "Item 2"]
-    assert stand.tools.status()["problems"] == []
+    assert stand.tools.inspect_sync()["problems"] == []
 
 
 def test_one_named_in_the_config_is_said_to_be_back_too(
@@ -519,13 +519,13 @@ def test_a_restart_before_the_next_pass_does_not_say_it_is_in_the_trash(
 
     stand.restart()
 
-    freshness = stand.tools.status()["freshness"]
+    freshness = stand.tools.inspect_sync()["freshness"]
     assert stand.query() == ["Item 1", "Item 2"]
     assert freshness["stale"] is True
     assert freshness["attempt_error"] == f"example_db: {BACK_ERROR}"
     stand.tick()
     assert stand.query() == ["Item 1", "Item 2"]
-    assert stand.tools.status()["freshness"]["stale"] is False
+    assert stand.tools.inspect_sync()["freshness"]["stale"] is False
 
 
 def test_one_trashed_again_before_a_restart_is_gone_by_the_first_pass_after_it(

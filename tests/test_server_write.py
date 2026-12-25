@@ -52,8 +52,8 @@ from trove.write_base import (
 from trove.write_protocol import READ_OPS, json_line
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
-READ_TOOLS = {"describe", "query", "aggregate", "status",
-              "writes", "read_body", "comments", "list_templates", "search"}
+READ_TOOLS = {"describe", "query", "aggregate", "inspect_sync",
+              "list_writes", "read_body", "comments", "list_templates", "search"}
 WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "update_block",
                "delete_blocks", "add_comment",
                "apply_template", "apply_template_destructive", "update_page_destructive",
@@ -257,12 +257,12 @@ def test_an_edit_of_the_profile_file_is_announced_as_list_changed(daemon: Daemon
     async def body(s: Session) -> list[Any]:
         seen = [set(await s.tools())]
         daemon.profiles_path.write_text(narrowed)
-        _payload(await s.call("status"))
+        _payload(await s.call("inspect_sync"))
         await asyncio.wait_for(s.changed.wait(), 5)
         seen.append(set(await s.tools()))
         s.changed.clear()
         daemon.profiles_path.write_text(PROFILES)
-        _payload(await s.call("status"))
+        _payload(await s.call("inspect_sync"))
         await asyncio.wait_for(s.changed.wait(), 5)
         seen.append(set(await s.tools()))
         return seen
@@ -334,8 +334,8 @@ def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
             "update_page", page_id=P1, expected_version=version,
             properties={"Status": "Beta", "Done": True},
         ))
-        journal = _payload(await s.call("writes", page_id=P1.replace("-", "")))
-        mine = _payload(await s.call("writes", caller=CALLER, limit=1))
+        journal = _payload(await s.call("list_writes", page_id=P1.replace("-", "")))
+        mine = _payload(await s.call("list_writes", caller=CALLER, limit=1))
         return dry, done, journal, mine
 
     dry, done, journal, mine = _session(
@@ -364,6 +364,22 @@ def test_update_page_goes_through_the_daemon_and_the_journal_reads_it(
     assert latest["before"]["properties"]["ests"]["select"]["name"] == "Alpha"
     assert latest["after"]["properties"]["ests"]["select"]["name"] == "Beta"
     assert [w["id"] for w in mine["writes"]] == [done["write_id"]]
+
+
+def test_the_journal_is_read_with_no_profile_whoever_wrote(daemon: Daemon) -> None:
+    async def write(s: Session) -> dict[str, Any]:
+        return _payload(await s.call("update_page", page_id=P1, properties={"Done": True},
+                                     expected_version=daemon.version(P1)))
+
+    async def read(s: Session) -> tuple[set[str], dict[str, Any]]:
+        return set(await s.tools()), _payload(await s.call("list_writes"))
+
+    done = _session(_config(daemon), write, TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+    tools, journal = _session(_config(daemon), read)
+
+    assert tools == READ_TOOLS
+    assert [(row["id"], row["profile"], row["caller"]) for row in journal["writes"]] == [
+        (done["write_id"], "editor", CALLER)]
 
 
 def test_a_refusal_of_the_daemon_is_a_tool_error_led_by_its_code(
@@ -487,7 +503,7 @@ def test_a_write_the_daemon_took_and_gave_no_answer_to_is_outcome_unknown(
 
     assert len(stub.requests) == 1
     assert text.startswith("outcome_unknown: "), text
-    assert "see `writes`" in text
+    assert "see `list_writes`" in text
     assert text.endswith("; a retry may do it twice"), text
 
 
@@ -512,7 +528,7 @@ def test_a_lost_answer_speaks_of_a_key_only_where_the_write_takes_one(
 def _wrote_nothing(text: str) -> None:
     """The tool says so, and sends nobody to look for a write."""
     assert text.startswith("sync_down: ") and "nothing was written" in text, text
-    assert "landed" not in text and "`writes`" not in text and "retry" not in text, text
+    assert "landed" not in text and "`list_writes`" not in text and "retry" not in text, text
 
 
 @pytest.mark.parametrize("reply", [b"", b"not json\n", b'{"ok": tr', b'{"ok": false}\n'],
@@ -554,7 +570,7 @@ def test_a_page_made_without_a_key_whose_answer_is_lost_warns_of_a_second_page(
     assert len(stub.requests) == 1
     assert text.startswith("outcome_unknown: "), text
     assert "a retry without idempotency_key makes a second page; look under the parent " \
-        "and in `writes` first" in text
+        "and in `list_writes` first" in text
 
 
 def test_add_comment_passes_its_idempotency_key_to_the_daemon(daemon: Daemon) -> None:
@@ -601,7 +617,7 @@ def test_of_the_tools_of_views_the_one_that_reads_is_lost_as_a_read(
     assert json.loads(sent)["op"] == tool, sent
     if tool == "list_views":
         assert text.startswith("sync_down: ") and "nothing was read" in text, text
-        assert "landed" not in text and "`writes`" not in text and "retry" not in text, text
+        assert "landed" not in text and "`list_writes`" not in text and "retry" not in text, text
     else:
         assert text.startswith("outcome_unknown: ") and "it may have landed" in text, text
         assert "nothing was" not in text, text
@@ -740,7 +756,7 @@ def test_a_parent_page_id_that_is_no_id_is_refused_alike(
 
 def test_writes_takes_at_most_a_hundred(daemon: Daemon) -> None:
     async def body(s: Session) -> str:
-        return _refusal(await s.call("writes", limit=101))
+        return _refusal(await s.call("list_writes", limit=101))
 
     assert "limit" in _session(_config(daemon), body)
 
@@ -751,8 +767,8 @@ def test_writes_since_leaves_out_what_came_before(daemon: Daemon) -> None:
                 properties={"Done": True}, dry_run=True)
 
     async def body(s: Session) -> tuple[dict, dict]:
-        return (_payload(await s.call("writes", since="2000-01-01T00:00:00Z")),
-                _payload(await s.call("writes", since="2999-01-01")))
+        return (_payload(await s.call("list_writes", since="2000-01-01T00:00:00Z")),
+                _payload(await s.call("list_writes", since="2999-01-01")))
 
     early, late = _session(_config(daemon), body)
 
@@ -1708,7 +1724,7 @@ def test_without_a_write_table_read_body_is_not_offered(daemon: Daemon) -> None:
         return await s.tools()
 
     assert set(_session(_config(daemon, write=False), body)) == READ_TOOLS - {
-        "read_body", "comments", "list_templates"}
+        "list_writes", "read_body", "comments", "list_templates"}
 
 
 def test_read_body_says_it_reads_notion_through_the_daemon(daemon: Daemon) -> None:
@@ -1881,7 +1897,7 @@ def _uri(path: Path) -> str:
 
 
 async def _status(s: Session) -> dict[str, Any]:
-    return _payload(await s.call("status"))["access"]
+    return _payload(await s.call("inspect_sync"))["access"]
 
 
 PER_CALL = {"profile": None, "chosen_by": "per_call", "roots": None}
@@ -2359,7 +2375,7 @@ def test_a_profile_file_that_cannot_decide_refuses_forbidden_before_the_argument
 
     assert len(set(refused)) == 1, refused
     assert refused[0].startswith("forbidden: "), refused[0]
-    assert why in refused[0] and "`status`" in refused[0], refused[0]
+    assert why in refused[0] and "`inspect_sync`" in refused[0], refused[0]
     assert fake.patches() == [] and daemon.writes() == []
 
 

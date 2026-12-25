@@ -249,7 +249,7 @@ def test_the_page_stays_in_a_wiki_of_sources_that_is_refused(
     else:
         with pytest.raises(CollectionUnavailable, match="404"):
             tools.query("other_db")
-        assert [line for line in tools.status()["problems"]
+        assert [line for line in tools.inspect_sync()["problems"]
                 if line.startswith("other_db:") and "404" in line]
 
     fake.clear_failures()

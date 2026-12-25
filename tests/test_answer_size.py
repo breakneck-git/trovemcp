@@ -1,11 +1,11 @@
-"""How large an answer of `query` and of `writes` grows.
+"""How large an answer of `query` and of `list_writes` grows.
 
 `query` lists items up to `limit`, and stops sooner when the items grow past
 `ANSWER_CHARS_MAX` characters as JSON: then it says so, `cut: "chars"`, and
 where to page on, `next_offset`. The first item comes whatever its size. A cut
 by `limit` reads as before. `search` keeps its own `limit` and is not cut.
 
-`writes` lists each row's `before` and `after` up to `WRITE_VALUE_CHARS_MAX`
+`list_writes` lists each row's `before` and `after` up to `WRITE_VALUE_CHARS_MAX`
 characters of JSON; a longer one is `null` with `<key>_cut` and `<key>_chars`,
 and the row asked for by `id` carries it whole. The rows stop past
 `ANSWER_CHARS_MAX` as well, saying `cut` and `next_before_id`.
@@ -146,7 +146,7 @@ SMALL = {"p002": {"type": "status", "status": {"name": "Open"}}}
 def test_a_long_before_is_left_out_of_the_list_and_says_how_long(sync_db: SyncDb) -> None:
     journal(sync_db, BIG, SMALL)
 
-    row = tools_for(sync_db).writes()["writes"][0]
+    row = tools_for(sync_db).list_writes()["writes"][0]
 
     assert row["before"] is None
     assert row["before_cut"] is True
@@ -158,7 +158,7 @@ def test_a_long_before_is_left_out_of_the_list_and_says_how_long(sync_db: SyncDb
 def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
     [one, two] = journal(sync_db, BIG, SMALL, n=2)
 
-    answer = tools_for(sync_db).writes(id=one)
+    answer = tools_for(sync_db).list_writes(id=one)
 
     assert answer["count"] == 1
     assert [row["id"] for row in answer["writes"]] == [one]
@@ -170,7 +170,7 @@ def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
 def test_an_id_with_no_row_is_an_empty_list(sync_db: SyncDb) -> None:
     journal(sync_db, SMALL, SMALL)
 
-    answer = tools_for(sync_db).writes(id=999)
+    answer = tools_for(sync_db).list_writes(id=999)
 
     assert answer["count"] == 0
     assert answer["writes"] == []
@@ -178,7 +178,7 @@ def test_an_id_with_no_row_is_an_empty_list(sync_db: SyncDb) -> None:
 
 def test_id_and_before_id_together_are_refused(sync_db: SyncDb) -> None:
     with pytest.raises(Refused) as caught:
-        tools_for(sync_db).writes(id=1, before_id=2)
+        tools_for(sync_db).list_writes(id=1, before_id=2)
     assert caught.value.code == "invalid_value"
 
 
@@ -190,7 +190,7 @@ def test_writes_past_the_bound_of_characters_stop_and_page_on_by_before_id(
     ids = journal(sync_db, half, half, n=60)
     tools = tools_for(sync_db)
 
-    first = tools.writes(limit=100)
+    first = tools.list_writes(limit=100)
 
     assert first["cut"] == "chars"
     assert 0 < first["count"] < 60
@@ -202,7 +202,7 @@ def test_writes_past_the_bound_of_characters_stop_and_page_on_by_before_id(
     for _ in ids:
         if before_id is None:
             break
-        page = tools.writes(limit=100, before_id=before_id)
+        page = tools.list_writes(limit=100, before_id=before_id)
         seen += [row["id"] for row in page["writes"]]
         before_id = page.get("next_before_id")
     assert before_id is None
@@ -212,7 +212,7 @@ def test_writes_past_the_bound_of_characters_stop_and_page_on_by_before_id(
 def test_writes_under_the_bound_say_nothing_of_characters(sync_db: SyncDb) -> None:
     journal(sync_db, SMALL, SMALL, n=3)
 
-    answer = tools_for(sync_db).writes(limit=2)
+    answer = tools_for(sync_db).list_writes(limit=2)
 
     assert answer["count"] == 2
     assert "cut" not in answer

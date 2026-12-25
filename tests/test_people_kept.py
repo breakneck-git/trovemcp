@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from daemon import DS_MAIN, P1, P2, T11, Daemon, _p, main_page, main_schema, text
-from db_fixtures import SyncDb
+from db_fixtures import SyncDb, write_toml
 from fake_notion import BOT_ID, PERSON_ID, FakeNotion, database_of
 from test_server_stdio import _calls, _payload
 from test_sync_runner import CONFIG, DS_A, process_env, trove_sync, wait_for_runs
@@ -587,7 +587,7 @@ def _body_kept(path: Path, page_id: str, deadline_s: float = 30) -> bool:
 
 
 def test_the_process_leaves_no_address_in_the_database_or_the_answers(
-    tmp_path: Path, fake: FakeNotion
+    tmp_path: Path, short_dir: Path, fake: FakeNotion
 ) -> None:
     """`trove-sync` over a database of an older version and a Notion that gives the
     addresses: neither the file nor an answer has one."""
@@ -624,13 +624,17 @@ def test_the_process_leaves_no_address_in_the_database_or_the_answers(
 
     check = sqlite3.connect(path)
     holds_no_mail(dump(check))
+    env = {"TROVE_HOST": "example-host", "TROVE_DB": str(path)}
     _names, results = _calls(tmp_path / "trove.toml", [
         ("query", {"collection": "loans"}), ("read_body", {"page_id": P2}),
-        ("describe", {}), ("status", {}), ("writes", {}),
-        ("writes", {"id": 1}), ("search", {"text": "Ada"}),
+        ("describe", {}), ("inspect_sync", {}), ("search", {"text": "Ada"}),
         ("aggregate", {"collection": "loans", "group_by": "Who"}),
-    ], {"TROVE_HOST": "example-host", "TROVE_DB": str(path)})
-    told = [_payload(result) for result in results]
+    ], env)
+    # The journal is a tool of a server with `[write]` alone.
+    writing = tmp_path / "writing.toml"
+    writing.write_text(config + write_toml(short_dir / "absent.sock", tmp_path / "absent.toml"))
+    _names, journal = _calls(writing, [("list_writes", {}), ("list_writes", {"id": 1})], env)
+    told = [_payload(result) for result in [*results, *journal]]
     assert told[0]["items"][0]["Check"]["verified_by"] == KEPT
     assert told[0]["items"][0]["Who"] == sorted([PERSON_ID, BOT_ID])
     holds_no_mail(told)

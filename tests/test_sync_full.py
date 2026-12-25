@@ -1564,11 +1564,11 @@ def test_an_attempt_with_no_end_is_no_success(fake, conn, tmp_path: Path, one_pa
 
 
 def status_of(tmp_path: Path) -> dict:
-    """What the MCP tool `status` answers over the test's database."""
+    """What the MCP tool `inspect_sync` answers over the test's database."""
     settings = replace(SETTINGS, host=replace(SETTINGS.host, db_path=tmp_path / "trove.db"))
     catalog = Catalog(settings, now=lambda: datetime.fromisoformat(T3))
     try:
-        return Tools(catalog).status()
+        return Tools(catalog).inspect_sync()
     finally:
         catalog.close()
 

@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** the tool `status` is now `inspect_sync`, and `writes` is now `list_writes`. Their
+  arguments and answers are the same. Change the names in scripts, agents and permission
+  rules that use them; the old names are gone.
+- **Breaking:** `list_writes` is offered only where `trove.toml` has a `[write]` table. Before,
+  a server that could not write showed the journal too. To read the journal of a database
+  from such a server, add the table; without a profile the server still only reads.
 - `query` and `aggregate` over a field the copy does not know have the schema of its database
   read first without `[sync] quiet_interval_s` too, where `trove-sync` has `[write]`: a field
   added or renamed in Notion is known at once, where it was refused until the next full pass. A

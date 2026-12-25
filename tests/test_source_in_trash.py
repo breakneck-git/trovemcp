@@ -106,9 +106,9 @@ class Stand:
 
     def freshness(self) -> dict:
         """That of every collection together; the tools that count it so agree."""
-        of_status = self.tools.status()["freshness"]
+        of_status = self.tools.inspect_sync()["freshness"]
         assert self.tools.describe()["freshness"] == of_status
-        assert self.tools.writes()["freshness"] == of_status
+        assert self.tools.list_writes()["freshness"] == of_status
         return of_status
 
     def query(self) -> Any:
@@ -119,11 +119,11 @@ class Stand:
             return exc.reason
 
     def confirmed(self) -> str | None:
-        """When the data source was confirmed gone, by what `status` says of it."""
-        return self.tools.status()["sync_state"]["loans"].get("gone_at")
+        """When the data source was confirmed gone, by what `inspect_sync` says of it."""
+        return self.tools.inspect_sync()["sync_state"]["loans"].get("gone_at")
 
     def recorded(self) -> dict:
-        return json.loads(self.tools.status()["sync_meta"].get("sources.gone", "{}"))
+        return json.loads(self.tools.inspect_sync()["sync_meta"].get("sources.gone", "{}"))
 
     def asked(self, mark: int, ds_id: str = DS_A) -> list[str]:
         """The requests about the data source since request `mark`."""
@@ -176,7 +176,7 @@ def test_a_database_in_the_trash_leaves_the_rest_fresh_and_comes_back(stand: Sta
     assert stand.freshness()["stale"] is False
     assert stand.freshness()["warning"] is None
     assert stand.query() == IN_TRASH
-    assert f"loans: {IN_TRASH}" in stand.tools.status()["problems"]
+    assert f"loans: {IN_TRASH}" in stand.tools.inspect_sync()["problems"]
     assert stand.confirmed() == db.stamp(stand.clock.now)
     assert stand.recorded() == {DS_A: stand.confirmed()}
 
@@ -201,7 +201,7 @@ def test_one_full_pass_confirms_it_with_no_404_before_and_no_search(
     stand.full()
 
     assert any("the search for databases failed" in line
-               for line in stand.tools.status()["problems"])
+               for line in stand.tools.inspect_sync()["problems"])
     assert stand.confirmed() is not None
     assert stand.freshness()["stale"] is False
 

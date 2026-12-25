@@ -99,7 +99,7 @@ def test_pages_past_the_check_are_named_until_a_pass_has_checked_them(
     assert answer["degraded"] == [line(5, at)]
     # The data is not behind: what is not known is only whether those pages went.
     assert (answer["freshness"]["warning"], answer["freshness"]["stale"]) == (None, False)
-    assert f"loans: {line(5, at)}" in tools.status()["problems"]
+    assert f"loans: {line(5, at)}" in tools.inspect_sync()["problems"]
     assert tools.query("notices")["degraded"] == []
 
     full_tick(runner, clock)

@@ -17,6 +17,7 @@ from trove.api_limits import REQUEST_BYTES_MAX
 from trove.body import DEPTH_MAX, NOT_CARRIED
 from trove.profiles import TRASH_LEVEL
 from trove.tool_marks import LIVE_READ, WRITES
+from trove.tool_names import LIST_WRITES
 from trove.upload_files import FIELD_NAME_MAX
 from trove.write_protocol import (
     CALL_GETS_MAX,
@@ -619,7 +620,7 @@ def register(tool: Register, tools: Tools) -> None:
     @tool(
         name="revert",
         description=(
-            "Undo one done write from the journal ('writes'), by its write_id: an "
+            f"Undo one done write from the journal ('{LIST_WRITES}'), by its write_id: an "
             "update_page gets back the values the page held before it, formatting "
             "included, if the page has not changed since (else version_conflict: "
             "undo by hand; so too where it wrote the icon and Notion hosts the "

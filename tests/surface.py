@@ -1,7 +1,7 @@
 """What users of Trove hold on to, as the code has it: the tools with their arguments,
 the keys of `trove.toml` and of the profile file with their defaults, the environment
-variables, the keys of an item and of the rows `status` and `writes` give, and the commands (README,
-What stays stable).
+variables, the keys of an item and of the rows `inspect_sync` and `list_writes` give, and the
+commands (README, What stays stable).
 
 `surface.json` beside this file is the last one agreed on; `test_surface.py` compares.
 When a change is meant, this writes the new one:
@@ -68,18 +68,21 @@ def own_environment(**given: str) -> dict[str, str]:
             if not name.startswith("TROVE_")} | given
 
 
-def listed_tools(folder: Path, *, everything: bool) -> list[Tool]:
-    """What `tools/list` gives a client: of a config with nothing added, or with
-    [write], [bodies] and a profile that holds every level and may send files."""
+def listed_tools(folder: Path, *, everything: bool, writing: bool = False) -> list[Tool]:
+    """What `tools/list` gives a client: of a config with nothing added, with [write] alone
+    and no profile (`writing`), or with [write], [bodies] and a profile that holds every
+    level and may send files."""
     build(folder / "t.db")
     text = settings_toml(folder / "t.db")
     environ: dict[str, str] = {}
-    if everything:
+    if everything or writing:
         profile_file = folder / "profiles.toml"
         profile_file.write_text('[profiles.example-admin]\nadmin = ["*"]\n'
                                 'upload_from = ["~/reports"]\n')
         # A listing opens no socket; the path only has to fit one.
-        text += write_toml("/nonexistent/w.sock", profile_file) + "[bodies]\nenabled = true\n"
+        text += write_toml("/nonexistent/w.sock", profile_file)
+    if everything:
+        text += "[bodies]\nenabled = true\n"
         environ["TROVE_PROFILE"] = "example-admin"
     config = folder / "trove.toml"
     config.write_text(text)
@@ -270,8 +273,8 @@ def _item() -> dict[str, Any]:
 
 
 def _rows(folder: Path) -> dict[str, Any]:
-    """The keys of the rows `status` and `writes` give, off their answers over a database
-    where each form of a row is found: the keys it always has, and what more it has when."""
+    """The keys of the rows `inspect_sync` and `list_writes` give, off their answers over a
+    database where each form of a row is found: the keys it always has, and what more it has when."""
     sync = build(folder / "t.db")
     try:
         sync.conn.execute("INSERT INTO sync_runs(kind, started_at) VALUES ('full', ?)", (NOW,))
@@ -283,22 +286,23 @@ def _rows(folder: Path) -> dict[str, Any]:
         def tools(**given: Any) -> Tools:
             return Tools(Catalog(replace(settings_for(sync.path), **given), now=lambda: NOW_DT))
 
-        status = tools().status()
-        kept = tools(bodies=settings.BodySettings(enabled=True)).status()
-        ((listed,), (whole,)) = (tools().writes(id=one)["writes"] for one in (None, 1))
+        status = tools().inspect_sync()
+        kept = tools(bodies=settings.BodySettings(enabled=True)).inspect_sync()
+        ((listed,), (whole,)) = (tools().list_writes(id=one)["writes"] for one in (None, 1))
         sync.conn.execute("DELETE FROM sync_state WHERE collection = 'loans'")
         sync.conn.commit()
-        unread = tools().status()
+        unread = tools().inspect_sync()
     finally:
         sync.close()
     state = status["sync_state"]["loans"].keys()
     return {
-        "status / sync_state": sorted(state),
-        "status / sync_state, with [bodies]": sorted(kept["sync_state"]["loans"].keys() - state),
-        "status / sync_state, not read": sorted(unread["sync_state"]["loans"]),
-        "status / sync_runs": sorted(status["sync_runs"][0]),
-        "writes": sorted(whole),
-        "writes, a long value in the list": sorted(listed.keys() - whole.keys()),
+        "inspect_sync / sync_state": sorted(state),
+        "inspect_sync / sync_state, with [bodies]": sorted(
+            kept["sync_state"]["loans"].keys() - state),
+        "inspect_sync / sync_state, not read": sorted(unread["sync_state"]["loans"]),
+        "inspect_sync / sync_runs": sorted(status["sync_runs"][0]),
+        "list_writes": sorted(whole),
+        "list_writes, a long value in the list": sorted(listed.keys() - whole.keys()),
     }
 
 

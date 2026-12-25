@@ -23,7 +23,7 @@ def tools_for(sync_db: SyncDb, timezone: str | None = None) -> Tools:
     return Tools(Catalog(settings, now=lambda: NOW_DT))
 
 
-# -- writes: since ------------------------------------------------------------------
+# -- list_writes: since -------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("since", "timezone"), [
@@ -35,14 +35,14 @@ def test_a_since_past_the_ends_of_the_calendar_is_refused(
     sync_db: SyncDb, since: str, timezone: str | None
 ) -> None:
     with pytest.raises(BadCondition, match="since"):
-        tools_for(sync_db, timezone).writes(since=since)
+        tools_for(sync_db, timezone).list_writes(since=since)
 
 
 def test_a_since_at_the_ends_of_the_calendar_in_utc_is_read(sync_db: SyncDb) -> None:
     tools = tools_for(sync_db)
 
-    assert tools.writes(since="0001-01-01T00:00:00Z")["count"] == 0
-    assert tools.writes(since="9999-12-31T23:59:59Z")["count"] == 0
+    assert tools.list_writes(since="0001-01-01T00:00:00Z")["count"] == 0
+    assert tools.list_writes(since="9999-12-31T23:59:59Z")["count"] == 0
 
 
 def _one_write(sync_db: SyncDb, created_at: str = "2026-10-18T07:00:00.000Z") -> None:
@@ -60,13 +60,13 @@ def test_since_takes_the_day_words_where_takes(sync_db: SyncDb, since: str, coun
     """Today is 2026-10-18 in UTC; the one write was made at 07:00 of it."""
     _one_write(sync_db)
 
-    assert tools_for(sync_db).writes(since=since)["count"] == count
+    assert tools_for(sync_db).list_writes(since=since)["count"] == count
 
 
 @pytest.mark.parametrize("since", ["today-99999999d", "yesterday", "", 7])
 def test_a_since_that_is_no_day_is_refused_naming_since(sync_db: SyncDb, since: Any) -> None:
     with pytest.raises(BadCondition, match="since"):
-        tools_for(sync_db).writes(since=since)
+        tools_for(sync_db).list_writes(since=since)
 
 
 # -- limit: one refusal in every tool -----------------------------------------------
@@ -77,7 +77,7 @@ def test_a_limit_of_writes_out_of_its_range_is_refused_as_the_other_tools_refuse
     sync_db: SyncDb, limit: Any
 ) -> None:
     with pytest.raises(Refused) as caught:
-        tools_for(sync_db).writes(limit=limit)
+        tools_for(sync_db).list_writes(limit=limit)
 
     assert caught.value.code == "invalid_value"
     assert caught.value.message == f"limit is from 1 to {WRITES_MAX}, not {limit!r}"
@@ -88,7 +88,7 @@ def test_query_and_writes_word_a_limit_alike(sync_db: SyncDb) -> None:
     with pytest.raises(Refused) as by_query:
         tools.query("loans", limit=-1)
     with pytest.raises(Refused) as by_writes:
-        tools.writes(limit=-1)
+        tools.list_writes(limit=-1)
 
     assert by_query.value.message == "limit is from 0 to 1000, not -1"
     assert by_writes.value.message == f"limit is from 1 to {WRITES_MAX}, not -1"
@@ -107,17 +107,17 @@ def test_the_writes_to_a_page_are_found_by_its_id_however_spelled(
         (page_id(1),))
     sync_db.conn.commit()
 
-    assert tools_for(sync_db).writes(page_id=spelled)["count"] == 1
+    assert tools_for(sync_db).list_writes(page_id=spelled)["count"] == 1
 
 
 def test_the_writes_to_a_page_are_read_by_the_index_of_targets(sync_db: SyncDb) -> None:
     catalog = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
     tools = Tools(catalog)
-    tools.writes()
+    tools.list_writes()
     asked: list[str] = []
     catalog._connection().set_trace_callback(asked.append)
 
-    tools.writes(page_id=page_id(1).replace("-", "").upper())
+    tools.list_writes(page_id=page_id(1).replace("-", "").upper())
 
     (sql,) = [each for each in asked if "FROM writes" in each]
     plan = [row[-1] for row in sync_db.conn.execute("EXPLAIN QUERY PLAN " + sql)]
@@ -193,7 +193,7 @@ def test_a_database_the_sync_has_registered_nothing_in_is_refused_saying_so(
     sync_db.conn.commit()
     tools = tools_for(sync_db)
 
-    for call in (tools.status, tools.describe, tools.writes):
+    for call in (tools.inspect_sync, tools.describe, tools.list_writes):
         with pytest.raises(NothingRegistered, match="has not registered any") as refused:
             call()
         assert "cannot be read" not in str(refused.value)
@@ -206,8 +206,8 @@ def test_the_pages_alone_registered_answer(sync_db: SyncDb) -> None:
     sync_db.conn.commit()
     tools = tools_for(sync_db)
 
-    assert "no sync_state row" in tools.status()["sync_state"]["loans"]["broken"]
-    assert tools.writes()["count"] == 0
+    assert "no sync_state row" in tools.inspect_sync()["sync_state"]["loans"]["broken"]
+    assert tools.list_writes()["count"] == 0
 
 
 @pytest.mark.parametrize("text", [
@@ -217,4 +217,4 @@ def test_the_pages_alone_registered_answer(sync_db: SyncDb) -> None:
 def test_the_writes_of_what_is_no_page_id_are_refused(sync_db: SyncDb, text: str) -> None:
     """A lone brace makes no id; a page that is no id once answered with no rows."""
     with pytest.raises(Refused, match="^invalid_value: .*is not a page id"):
-        tools_for(sync_db).writes(page_id=text)
+        tools_for(sync_db).list_writes(page_id=text)

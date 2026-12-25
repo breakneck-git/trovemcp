@@ -1216,7 +1216,7 @@ def test_a_lost_answer_without_a_key_and_no_page_found_says_a_retry_makes_a_seco
 
     assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
     assert "a retry without idempotency_key makes a second page; look under the parent " \
-        "and in `writes` first" in answer["error"], answer
+        "and in `list_writes` first" in answer["error"], answer
     assert "a retry with the same idempotency_key" not in answer["error"], answer
 
 

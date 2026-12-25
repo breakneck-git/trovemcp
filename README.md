@@ -587,7 +587,7 @@ Two things to know of one:
 - **More than 10,000 rows created in the same minute**, as an import may make them,
   cannot all be had: Notion gives no way to the rest of them. The other rows are
   read, but each full pass of that database ends in an error that names the minute
-  (`full_error` in `status`), and pages deleted from it are not noticed. Where no pass
+  (`full_error` in `inspect_sync`), and pages deleted from it are not noticed. Where no pass
   of it has gone through yet, as on a new installation, edits to the rows that can be
   read come with the full passes alone, every `full_interval_s`; one read whole before
   gets edits as usual. A window
@@ -596,7 +596,7 @@ Two things to know of one:
 - **A full pass of it takes long**: about 2 minutes for 10,000 rows. That is an
   estimate from the passes of one database, not a promise for yours; `started_at` and
   `finished_at` of its `full` rows in the table `sync_runs` give your own figure
-  (`status` shows the last ten rows of all).
+  (`inspect_sync` shows the last ten rows of all).
   Databases are read one at a time, so the others get no edits meanwhile, and at the
   default `full_interval_s` (900) a database of some 75,000 rows would have full
   passes run one after another. For such a one raise `full_interval_s` (deletions are
@@ -616,7 +616,7 @@ of the list is not read:
 - a page deleted there is noticed late: at most `gone_check_max` (25) of the pages a
   sweep did not meet are asked about a day (`degraded` of `pages` counts the rest).
 
-`full_error` of `pages` in `status` says so and names the edit times between which
+`full_error` of `pages` in `inspect_sync` says so and names the edit times between which
 pages are not read. Where the page the first search ended at was edited or deleted before
 the second came to it, `full_error` says instead that whether the two met is not known:
 the list may have been read whole, and the next day's sweep looks again. Either way the
@@ -677,16 +677,16 @@ sync pass yet`), until a full pass has read all its pages. That pass is under wa
 next to begin, so this lasts about as long as your full passes take.
 
 `checked: false` is there only with [`quiet_interval_s`](#reading-notion-when-you-ask), in an
-answer whose data were due a check and got none. `status` asks for no check: with that key
+answer whose data were due a check and got none. `inspect_sync` asks for no check: with that key
 its `freshness` may be up to `quiet_interval_s` old, and a pass more, in a healthy sync.
 
-**In `status`**, for a check that runs by itself: a script of yours that is an MCP
+**In `inspect_sync`**, for a check that runs by itself: a script of yours that is an MCP
 client calls it every few minutes and raises the alarm when `freshness.stale` stays true
 for some minutes longer than your full passes take, when `freshness.full_error` is set,
 when `problems` names something new, or when the call is refused or not answered. A
 database put in the trash, or no longer shared, keeps `stale` true until it is confirmed
 gone ([when](#four-things-it-refuses-to-fake)), which may be longer than that and raise
-the alarm. The `freshness` of `status` is that of the databases. The pages outside
+the alarm. The `freshness` of `inspect_sync` is that of the databases. The pages outside
 databases have theirs in `sync_state`, under `pages`: `attempt_error` and `full_error`.
 While no sweep of them has passed yet they are not read at all, and after one that
 failed the next is due in `full_interval_s`, doubled for each failed one in a row, an
@@ -708,11 +708,11 @@ the data grows old only with time.
 
 One failure `freshness` does not tell, for the databases known already are read as before:
 the search for new ones, made at the start and at each full pass. While the last search
-is a failed one, `problems` in `status` has a line for it, with the time and the error,
+is a failed one, `problems` in `inspect_sync` has a line for it, with the time and the error,
 and a database shared with the integration since is not synced. The line goes with the
 next search that goes through. Where the sync has no database to read and the pages
-outside databases are left out, `status`, `describe`, `search` and `writes` are refused,
-and the refusal names that error.
+outside databases are left out, `inspect_sync`, `describe`, `search` and `list_writes` are
+refused, and the refusal names that error.
 
 **How old the data of a healthy sync may get.** After a 429 the passes begin twice as
 far apart, 120 s at the least, and twice that after each round of them that meets
@@ -890,7 +890,7 @@ listed here. Everything else may change in any release.
 - The tables of the database, and what `trove` and `trove-sync` say to each other over the
   socket. Read the data through the tools, and run both programs at one version. The commands
   over the file that this README gives are right for its own version.
-- What `sync_meta` in `status` holds, but for `sync_version`, the version `TROVE_SYNC_VERSION`
+- What `sync_meta` in `inspect_sync` holds, but for `sync_version`, the version `TROVE_SYNC_VERSION`
   gives: that key stays.
 - The default of `[sync] notion_version`: it goes with the version of the Notion API that
   Trove is written for.
@@ -1009,7 +1009,7 @@ the `sqlite3` command line tool.
    - of a person or a bot Trove keeps and answers `object`, `id`, `name` and `type` alone:
      the avatar, the email address and what Notion says of a bot's owner, their address
      too, are gone from `verified_by` of a verification and from `before` and `after` of
-     `writes`. They are also gone from the `notion_request` that `revert(dry_run=true)`
+     `list_writes`. They are also gone from the `notion_request` that `revert(dry_run=true)`
      shows where it puts back a text, or the title or the description of a database, with a
      mention of a person or a bot. The first start of
      `trove-sync` takes them out of the rows already written, which may take a minute on a
@@ -1266,8 +1266,8 @@ tools; the rest appear only when you allow them.
 | `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them; the names of the people in them, in `people` | always |
 | `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing; refused where bodies are not kept (`[bodies]`) | always |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
-| `status` | how far behind the database is and what the last sync passes did | always |
-| `writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`), a file `attach_file` may not or cannot send (outside the folders, hidden, a link, not there, empty, over 20 MiB, of an extension Notion does not list). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | always |
+| `inspect_sync` | how far behind the database is and what the last sync passes did | always |
+| `list_writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`), a file `attach_file` may not or cannot send (outside the folders, hidden, a link, not there, empty, over 20 MiB, of an extension Notion does not list). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | with `[write]` |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); an empty body read live under a page or a database in the trash is refused `body_not_kept`, naming that page or database, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
@@ -1285,6 +1285,13 @@ tools; the rest appear only when you allow them.
 | `update_database`, `create_database`, `trash_database`, `restore_database` | a database's title, description, icon and cover; a new one; to the trash and back | profile: `admin` |
 | `list_views`, `create_view`, `update_view`, `delete_view` | the views of a collection | profile: `admin` |
 | `move_page` | moves a page into another collection or under another page. Into a collection the properties it has that the collection lacks are added to that collection's schema unless `missing_properties` is `"omit"`; `dry_run` lists them (`adds_to_schema`, with the options of a select) | profile: `admin` where it is and where it goes |
+
+`list_writes` is offered with `[write]` alone, though the database may hold a journal
+without it. To read that journal from a server that does not write, add the table
+([below](#writing-by-profile)): where the profile file it names is not there, the server
+still only reads, and the socket need not be there either. `read_body`, `comments` and
+`list_templates` are then offered too; what they read live is refused `sync_down` while no
+`trove-sync` listens at the socket.
 
 Answers from the copy carry an envelope: when the sync last succeeded, how old that
 makes the data, and a warning once it has fallen behind. The block of each collection
@@ -1344,16 +1351,16 @@ on with `offset`). Arguments of the wrong type are refused with
 the first 100 characters of a text the call sent.
 
 What an answer carries is bounded too, and past a bound it says so rather than
-refusing: the items of `query` and the rows of `writes` stop at 100,000
+refusing: the items of `query` and the rows of `list_writes` stop at 100,000
 characters of JSON, sooner than `limit`, with `cut: "chars"` and where to page
 on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
-`writes`); the first item comes whatever its size. In the list of `writes` a
+`list_writes`); the first item comes whatever its size. In the list of `list_writes` a
 `before` or `after` of more than 2,000 characters is `null`, with
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
-`writes(id=...)` answers that row with both whole.
+`list_writes(id=...)` answers that row with both whole.
 
 A collection read in parts by `offset` may change between two of them: then an item is
-missed or comes twice. To know that the parts are of one set, ask `status` before the first
+missed or comes twice. To know that the parts are of one set, ask `inspect_sync` before the first
 and after the last, and compare `data_rev` in `sync_state` of the collection: every change
 of its items moves it. The same number, and nothing changed; another, and read again from
 `offset` 0. Where the condition goes through a relation, by a title or a path, or `sort` is
@@ -1493,11 +1500,11 @@ The third thing is the profile a session writes by, given in one of two ways:
   and trove neither refuses nor logs the call. One directory belongs to one
   profile. The tool list offers the most the profiles with `roots` allow; with none of
   them, and no `TROVE_PROFILE`, it offers no write tool. `TROVE_PROFILE`,
-  when set, wins over `roots`. `status` says whether the profile is the
+  when set, wins over `roots`. `inspect_sync` says whether the profile is the
   launcher's (`env`), chosen per call (`per_call`) or neither, with no profile
-  that has `roots` (`no_match`); the journal (`writes`) says which a call
+  that has `roots` (`no_match`); the journal (`list_writes`) says which a call
   took. When the profile file cannot be used, or lacks the launcher's
-  profile, `status` says why in `access.detail`.
+  profile, `inspect_sync` says why in `access.detail`.
 
 A server with `TROVE_PROFILE` set exits at start when the profile file cannot
 be used or lacks that profile. It cannot check the file's collections while it
@@ -1664,20 +1671,20 @@ brings the page ([above](#keeping-only-the-recent-part-of-a-database)). A page o
 database to be made under such a page is refused so too, and so are a page to be
 moved under it and a `revert` on it.
 `partial_write`: the write stopped part-way: what landed is in the answer and in
-`writes`; read the body before writing the rest. It names the reason, an
+`list_writes`; read the body before writing the rest. It names the reason, an
 `internal error: <type>` when the daemon itself failed. `internal_error`: the daemon
 itself failed before any request of the write was sent — in its first look at the page,
 its place or what else the write goes by, or anywhere before — or as it looked at the page
 again, before a request was sent again after a 429 or sent the first time once a read of
-the call had to wait; nothing was written, the row in `writes` is `failed` with the type
+the call had to wait; nothing was written, the row in `list_writes` is `failed` with the type
 of the error, and the error is in its log. Where the database itself failed the answer has
-its words (`database or disk is full`), and `writes` may have no row of the call, or one
+its words (`database or disk is full`), and `list_writes` may have no row of the call, or one
 left `pending`. A call with an `idempotency_key` that failed before it looked for an earlier
 one says that the earlier one may have landed: retry with the same key. `outcome_unknown`
 says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
 in time or is not one) — or the daemon failed after a request of the write
-was sent, as when its database had no space left to say how it ended; the write may have landed: look at `writes`
+was sent, as when its database had no space left to say how it ended; the write may have landed: look at `list_writes`
 before calling again, as a retry may do it twice. Only `create_page` (with a collection
 parent) and `add_comment` take an `idempotency_key`, by which a retry finds what the first
 call made. An `attach_file` needs none: call it again with the same file, and it looks for
@@ -1687,7 +1694,7 @@ too if that holds neither what was there before nor what was sent: someone edite
 meanwhile, so read it before writing it again.
 The server waits up to 180 s for the daemon's answer to a call, and an edit of a large body
 can take most of that while other calls write too. A client that itself waits less for a
-tool loses the answer of such an edit, though the edit goes on: look at `writes` then,
+tool loses the answer of such an edit, though the edit goes on: look at `list_writes` then,
 before calling again.
 `sync_down` says that the call wrote nothing: the daemon cannot be reached, or is stopping. A
 read whose answer is lost, or that failed in the daemon, is `sync_down` too: nothing was
@@ -1852,7 +1859,7 @@ the files an `export_dir` of 0.3.2 or older holds: delete those you do not need.
 **Who may write is decided by the account that connected.** The daemon asks
 the kernel for the uid of the account on the other end of each connection,
 before it reads the request, and keeps it in the call's row of the journal
-(`peer_uid` in `writes`; no field of a request can set it). A call that goes on with the
+(`peer_uid` in `list_writes`; no field of a request can set it). A call that goes on with the
 row of an earlier one, by its `idempotency_key` or with the same file, puts its own account,
 `caller` and profile there where its own write made it, or may have, its answer lost; where it
 only finds what the earlier call made, or Notion refused its write, the row stays that one's.
@@ -1937,7 +1944,7 @@ the daemon's, so a dry run needs `trove-sync` running too; without it the answer
 must fit a unix socket — at most 103 bytes — or the config is refused.
 
 Nothing deletes a page for good: `trash_page` moves it to Notion's trash,
-which keeps it 30 days. `revert` takes a `write_id` from `writes` and does the
+which keeps it 30 days. `revert` takes a `write_id` from `list_writes` and does the
 reverse — the values before an update, formatting included, if the page has
 not changed since; a restore for a trash, if its fields have not changed in
 the trash; a trash for a create or a restore, if neither the page's fields nor
@@ -2087,7 +2094,7 @@ stood before it go to the trash. A call trashes as many blocks as it has time fo
 names the rest in `left`: call `revert` on the same `write_id` again until `left` is
 empty. Between the calls the page holds both bodies. A `revert` that does not go on says
 what to do instead. A body before that one call does not write back (`body_too_large`)
-is in `before` of the write in `writes`: `append_body` it at the end, in pieces, then
+is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it; where `append_body` refuses even the
 smallest piece of it with `body_too_large` (a call no longer reads the body before the
 write and after it), only the page history in Notion brings it back. An
@@ -2182,7 +2189,7 @@ other number in the response stays correct.
 A database that is gone does not hold back the rest. One the sync found by itself, put
 in the trash or no longer shared with the integration, is refused by its name as above,
 and once the sync has confirmed that it is gone it no longer makes the `freshness` of
-`describe`, `status` and `writes` stale. `problems` in `status` goes on naming it, and
+`describe`, `inspect_sync` and `list_writes` stale. `problems` in `inspect_sync` goes on naming it, and
 `gone_at` in its `sync_state` is when that was confirmed: for one in the trash by the
 next full pass (`[sync] full_interval_s`, 15 minutes by default), and for one not shared
 any more by a full pass that meets a 404 for the second time, with a search that did not

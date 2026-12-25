@@ -43,12 +43,12 @@
     "tables": ["profiles"]
   },
   "rows": {
-    "status / sync_runs": ["collection", "error", "finished_at", "gone_refuted", "gone_unchecked", "http_429", "id", "kind", "ok", "pages_gone", "pages_pruned", "pages_read", "pages_refused", "pages_upserted", "rel_deferred", "rel_moved", "rel_reread", "rel_seen", "requests", "seen_lag_max_s", "started_at"],
-    "status / sync_state": ["attempt_at", "attempt_error", "attempt_http", "attempt_kind", "behind_schema", "collection", "data_rev", "full_error", "full_error_at", "full_success_at", "gone_at", "gone_unchecked", "pages_live", "schema_at", "success_at", "window_start"],
-    "status / sync_state, not read": ["broken"],
-    "status / sync_state, with [bodies]": ["bodies_first_done_at", "bodies_pending", "bodies_sweep_at"],
-    "writes": ["after", "before", "caller", "collection", "created_at", "finished_at", "id", "idempotency_key", "notion_request_id", "op", "peer_uid", "profile", "profiles_sha", "reason", "request_hash", "reverted_by", "reverts", "state", "target_id", "target_kind", "version_after", "version_before"],
-    "writes, a long value in the list": ["after_chars", "after_cut", "before_chars", "before_cut"]
+    "inspect_sync / sync_runs": ["collection", "error", "finished_at", "gone_refuted", "gone_unchecked", "http_429", "id", "kind", "ok", "pages_gone", "pages_pruned", "pages_read", "pages_refused", "pages_upserted", "rel_deferred", "rel_moved", "rel_reread", "rel_seen", "requests", "seen_lag_max_s", "started_at"],
+    "inspect_sync / sync_state": ["attempt_at", "attempt_error", "attempt_http", "attempt_kind", "behind_schema", "collection", "data_rev", "full_error", "full_error_at", "full_success_at", "gone_at", "gone_unchecked", "pages_live", "schema_at", "success_at", "window_start"],
+    "inspect_sync / sync_state, not read": ["broken"],
+    "inspect_sync / sync_state, with [bodies]": ["bodies_first_done_at", "bodies_pending", "bodies_sweep_at"],
+    "list_writes": ["after", "before", "caller", "collection", "created_at", "finished_at", "id", "idempotency_key", "notion_request_id", "op", "peer_uid", "profile", "profiles_sha", "reason", "request_hash", "reverted_by", "reverts", "state", "target_id", "target_kind", "version_after", "version_before"],
+    "list_writes, a long value in the list": ["after_chars", "after_cut", "before_chars", "before_cut"]
   },
   "tools": {
     "add_comment": {
@@ -134,12 +134,21 @@
       "view_id": {"required": true, "types": ["string"]}
     },
     "describe": {},
+    "inspect_sync": {},
     "list_templates": {
       "after": {"default": null, "required": false, "types": ["null", "string"]},
       "collection": {"required": true, "types": ["string"]}
     },
     "list_views": {
       "collection": {"required": true, "types": ["string"]}
+    },
+    "list_writes": {
+      "before_id": {"default": null, "required": false, "types": ["integer", "null"]},
+      "caller": {"default": null, "required": false, "types": ["null", "string"]},
+      "id": {"default": null, "required": false, "types": ["integer", "null"]},
+      "limit": {"default": 50, "required": false, "types": ["integer"]},
+      "page_id": {"default": null, "required": false, "types": ["null", "string"]},
+      "since": {"default": null, "required": false, "types": ["null", "string"]}
     },
     "move_page": {
       "dry_run": {"default": false, "required": false, "types": ["boolean"]},
@@ -185,7 +194,6 @@
       "limit": {"default": 20, "required": false, "types": ["integer"]},
       "text": {"required": true, "types": ["string"]}
     },
-    "status": {},
     "trash_database": {
       "collection": {"required": true, "types": ["string"]},
       "dry_run": {"default": false, "required": false, "types": ["boolean"]}
@@ -250,14 +258,6 @@
       "quick_filters": {"default": null, "required": false, "types": ["null", "object"]},
       "sorts": {"default": null, "required": false, "types": ["array of object", "null"]},
       "view_id": {"required": true, "types": ["string"]}
-    },
-    "writes": {
-      "before_id": {"default": null, "required": false, "types": ["integer", "null"]},
-      "caller": {"default": null, "required": false, "types": ["null", "string"]},
-      "id": {"default": null, "required": false, "types": ["integer", "null"]},
-      "limit": {"default": 50, "required": false, "types": ["integer"]},
-      "page_id": {"default": null, "required": false, "types": ["null", "string"]},
-      "since": {"default": null, "required": false, "types": ["null", "string"]}
     }
   },
   "trove.toml": {

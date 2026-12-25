@@ -1,4 +1,4 @@
-"""status: the sync's own tables, as the server reads them.
+"""inspect_sync: the sync's own tables, as the server reads them.
 
 Every id and value here is invented.
 """
@@ -34,7 +34,7 @@ def test_status_reads_sync_tables(tools: Tools, sync_db: SyncDb) -> None:
     for n in range(12):
         _run(sync_db, n)
 
-    report = tools.status()
+    report = tools.inspect_sync()
 
     assert set(report["sync_state"]) == set(SCHEMAS) | {db.PAGES}
     assert report["sync_state"]["loans"]["success_at"] == NOW
@@ -51,7 +51,7 @@ def test_status_lists_what_degrades_answers(tools: Tools, sync_db: SyncDb) -> No
     del gone["properties"]["Loans"]
     write.store_schema(sync_db.conn, sync_db.sources["members"], gone, LATER)
 
-    assert tools.status()["problems"] == ["members: relations: field deleted (the relation is not followed)"]
+    assert tools.inspect_sync()["problems"] == ["members: relations: field deleted (the relation is not followed)"]
 
 
 def test_status_names_a_collection_the_sync_has_not_registered(
@@ -59,7 +59,7 @@ def test_status_names_a_collection_the_sync_has_not_registered(
 ) -> None:
     sync_db.conn.execute("DELETE FROM sync_state WHERE collection = 'branches'")
 
-    report = tools.status()
+    report = tools.inspect_sync()
 
     assert "no sync_state row" in report["sync_state"]["branches"]["broken"]
     assert report["sync_state"]["loans"]["success_at"] == NOW
@@ -80,7 +80,7 @@ def test_status_names_a_full_pass_overdue_while_the_edits_come_in(sync_db: SyncD
     later = datetime(2026, 10, 20, 8, 2, tzinfo=UTC)
     tools = Tools(Catalog(settings_for(sync_db.path), now=lambda: later))
 
-    report = tools.status()
+    report = tools.inspect_sync()
 
     assert report["problems"] == [
         f"loans: no full pass has passed since {NOW}, one is due every 15 minutes",
@@ -126,7 +126,8 @@ def _edits_read(sync_db: SyncDb, clock: str, *, wrote: bool = True) -> None:
 
 
 def _loans_problems(sync_db: SyncDb, clock: str) -> list[str]:
-    """What `status` says at `clock` of loans, whose last full pass passed at NOW (08:00)."""
+    """What `inspect_sync` says at `clock` of loans, whose last full pass passed at NOW
+    (08:00)."""
     catalog = Catalog(settings_for(sync_db.path),
                       now=lambda: datetime.fromisoformat(_at(clock)))
     return [line for line in catalog.problems() if line.startswith("loans:")]

@@ -26,7 +26,7 @@ TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
 # in UTF-16 units (`units`): seen live at API 2026-03-11 on each, 2000 taken, 2001 a 400.
 LINK_MAX = 2000
 # The most of the caller a write names that the journal keeps (`cut`); the
-# `writes` tool cuts the caller it looks for alike.
+# `list_writes` tool cuts the caller it looks for alike.
 CALLER_MAX = 200
 
 

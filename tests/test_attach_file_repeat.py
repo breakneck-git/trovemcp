@@ -782,7 +782,7 @@ def test_a_repeat_that_put_the_file_there_is_not_said_to_have_written_nothing(
     said = _refusal(_attach(daemon, folder / "q3.pdf"))
 
     assert len(fake.block_ids(P1)) == 1 and daemon.writes()[-1]["state"] == "done"
-    assert said.startswith("outcome_unknown: ") and "see `writes`" in said, said
+    assert said.startswith("outcome_unknown: ") and "see `list_writes`" in said, said
     assert "nothing was" not in said, said
 
 

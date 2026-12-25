@@ -1097,7 +1097,7 @@ def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
     catalog = Catalog(settings_for(db_path=path), now=lambda: clock.now)
     try:
         tools = Tools(catalog)
-        status = tools.status()
+        status = tools.inspect_sync()
         assert status["freshness"]["stale"] is False
         assert status["freshness"]["full_error"] is None
         assert "incomplete" in status["sync_state"][db.PAGES]["full_error"]

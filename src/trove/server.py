@@ -63,6 +63,7 @@ from trove.schema_map import BODY
 from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
 from trove.tool_marks import LIVE_READ, READ_ONLY
+from trove.tool_names import INSPECT_SYNC, LIST_WRITES
 from trove.write_access import WRITE_TOOLS, Access, root_paths
 from trove.write_base import (
     CALLER_MAX,
@@ -79,9 +80,9 @@ log = logging.getLogger("trove.server")
 # The most of a body one answer of read_body carries, in characters.
 PIECE_CHARS_MAX = 40000
 
-# How many `sync_runs` rows `status` reports.
+# How many `sync_runs` rows `inspect_sync` reports.
 RUNS_IN_STATUS = 10
-# The most rows of the journal one answer of `writes` lists: past it, page with before_id.
+# The most rows of the journal one answer of `list_writes` lists: past it, page with before_id.
 WRITES_MAX = 100
 # The most of one text of the caller's that a refusal repeats, in characters;
 # past it the text is cut to its head and the length of what was cut.
@@ -187,7 +188,7 @@ class Tools:
 
         return answers.checked(self._catalog, self.access.check, read).wrap()
 
-    def writes(
+    def list_writes(
         self,
         since: str | None = None,
         page_id: str | None = None,
@@ -361,7 +362,7 @@ class Tools:
         """The schema, the database and the views of a collection."""
         return self.access.send(op, arguments)
 
-    def status(self) -> dict[str, Any]:
+    def inspect_sync(self) -> dict[str, Any]:
         """`sync_state` of every collection, the latest `sync_runs`,
         `sync_meta` and what degrades answers now. The queue of bodies of a
         collection whose bodies this host does not keep is left out: what stands
@@ -1131,7 +1132,7 @@ def build_server(tools: Tools) -> MCPServer:
         ))
 
     @tool(
-        name="status",
+        name=INSPECT_SYNC,
         description=(
             "When the sync last ran and how: its state per collection, its "
             "latest runs, its own metadata, and in 'problems' what degrades answers "
@@ -1143,8 +1144,8 @@ def build_server(tools: Tools) -> MCPServer:
             "until its bodies were first queued. "
             "'access' is this session's: the profile it writes by and "
             "'chosen_by' — env (the launcher named it), per_call (each write "
-            "takes the profile its client's roots lie under when it is called; "
-            "the journal of `writes` shows which), config_invalid (the profile "
+            "takes the profile its client's roots lie under when it is called), "
+            "config_invalid (the profile "
             "file cannot be used now), conflict (the file names one directory "
             "in two profiles: no write goes by roots) or no_match (no profile "
             "has roots); 'detail', where there is one, says what is wrong with "
@@ -1154,50 +1155,53 @@ def build_server(tools: Tools) -> MCPServer:
         ),
         annotations=READ_ONLY,
     )
-    def status() -> str:
-        return answers.as_json(tools.status())
+    def inspect_sync() -> str:
+        return answers.as_json(tools.inspect_sync())
 
-    @tool(
-        name="writes",
-        description=(
-            "The journal of writes made through Trove, newest first: one row a "
-            "call that reached trove-sync, refusals and dry runs included. A call "
-            "the server refuses before that has no row: arguments the tool's "
-            "schema does not take, a tool not offered, no profile to write by "
-            "(forbidden), a broken profile file (config_invalid), a daemon that "
-            "cannot be reached (sync_down). What trove-sync itself refuses has a "
-            "row, forbidden for a collection the profile may not write included; "
-            "list_views, which only reads, has none, refused or not. "
-            "A row says who asked (profile, "
-            "caller, and peer_uid: the uid of the account that connected to "
-            "trove-sync, as the kernel told it), what it touched, its state "
-            "(pending, done, refused, failed, unknown, dry_run) and the reason of a refusal, the write that "
-            "reverted it, and the raw property objects before and after. A caller "
-            "is the launcher's name, or else the profile's, '@' and the session's "
-            f"directory as `status` names it. 'since' is {DATE_FORMS}, as in query's "
-            "'where' (read in the sync timezone without an offset); 'page_id' and "
-            "'caller' narrow the rows, 'caller' to the exact name (one past "
-            f"{CALLER_MAX} characters as the journal keeps it, cut); 'limit' is 1 to "
-            f"{WRITES_MAX}. A 'before' or 'after' "
-            f"of more than {WRITE_VALUE_CHARS_MAX} characters of JSON is null in the "
-            "list, with '<before|after>_cut': true and '<before|after>_chars', its "
-            "length; 'id', the id of a row, answers that row alone with both whole "
-            "(none such: an empty list). Rows past "
-            f"{answers.ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': it "
-            "then says 'cut': 'chars' and 'next_before_id', to pass as 'before_id' "
-            "for the older rows. 'id' and 'before_id' do not go together."
-        ),
-        annotations=READ_ONLY,
-    )
-    def writes(
-        since: str | None = None,
-        page_id: str | None = None,
-        caller: str | None = None,
-        limit: int = 50,
-        id: int | None = None,
-        before_id: int | None = None,
-    ) -> str:
-        return answers.as_json(tools.writes(since, page_id, caller, limit, id, before_id))
+    if tools.access.writes:
+        @tool(
+            name=LIST_WRITES,
+            description=(
+                "The journal of writes made through Trove, newest first: one row a "
+                "call that reached trove-sync, refusals and dry runs included. A call "
+                "the server refuses before that has no row: arguments the tool's "
+                "schema does not take, a tool not offered, no profile to write by "
+                "(forbidden), a broken profile file (config_invalid), a daemon that "
+                "cannot be reached (sync_down). What trove-sync itself refuses has a "
+                "row, forbidden for a collection the profile may not write included; "
+                "list_views, which only reads, has none, refused or not. "
+                "A row says who asked (profile, "
+                "caller, and peer_uid: the uid of the account that connected to "
+                "trove-sync, as the kernel told it), what it touched, its state "
+                "(pending, done, refused, failed, unknown, dry_run) and the reason of a "
+                "refusal, the write that "
+                "reverted it, and the raw property objects before and after. A caller "
+                "is the launcher's name, or else the profile's, '@' and the session's "
+                f"directory as `{INSPECT_SYNC}` names it. 'since' is {DATE_FORMS}, as in query's "
+                "'where' (read in the sync timezone without an offset); 'page_id' and "
+                "'caller' narrow the rows, 'caller' to the exact name (one past "
+                f"{CALLER_MAX} characters as the journal keeps it, cut); 'limit' is 1 to "
+                f"{WRITES_MAX}. A 'before' or 'after' "
+                f"of more than {WRITE_VALUE_CHARS_MAX} characters of JSON is null in the "
+                "list, with '<before|after>_cut': true and '<before|after>_chars', its "
+                "length; 'id', the id of a row, answers that row alone with both whole "
+                "(none such: an empty list). Rows past "
+                f"{answers.ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': it "
+                "then says 'cut': 'chars' and 'next_before_id', to pass as 'before_id' "
+                "for the older rows. 'id' and 'before_id' do not go together."
+            ),
+            annotations=READ_ONLY,
+        )
+        def list_writes(
+            since: str | None = None,
+            page_id: str | None = None,
+            caller: str | None = None,
+            limit: int = 50,
+            id: int | None = None,
+            before_id: int | None = None,
+        ) -> str:
+            return answers.as_json(
+                tools.list_writes(since, page_id, caller, limit, id, before_id))
 
     if tools.offers_read_body:
         @tool(
@@ -1209,7 +1213,7 @@ def build_server(tools: Tools) -> MCPServer:
                 "'body_synced_at'. A copy of a synced block in it holds what its original "
                 "held when the body was last read: an edit of the original marks no edit "
                 "of this page, so it may be behind until the weekly sweep reads the body "
-                "again ('bodies_sweep_at' in status); read live, 'with_ids' too, it is "
+                f"again ('bodies_sweep_at' in {INSPECT_SYNC}); read live, 'with_ids' too, it is "
                 "current. Where trove.toml has a [write] table naming the sync "
                 "daemon's socket (no profile is needed), any page Notion lets the "
                 "sync's token read — a row of a collection or a page outside "

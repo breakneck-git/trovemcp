@@ -287,7 +287,7 @@ def test_no_answer_over_rows_not_cleaned_yet_has_an_address(people_db: SyncDb) -
     tools = tools_for(people_db)
 
     queried = tools.query("loans")
-    written = tools.writes()
+    written = tools.list_writes()
 
     kept = {"object": "user", "id": ADA, "name": "Ada Corran", "type": "person"}
     assert queried["items"][0]["Check"]["verified_by"] == kept

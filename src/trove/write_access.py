@@ -53,6 +53,7 @@ from trove.profiles import (
     twice_named,
 )
 from trove.settings import Settings
+from trove.tool_names import INSPECT_SYNC, LIST_WRITES
 from trove.upload_files import read_upload
 from trove.write_base import (
     Refused,
@@ -291,7 +292,7 @@ class Access:
         return choice
 
     def state(self) -> dict[str, Any]:
-        """What `status` says of the session's profile: no call is being made,
+        """What `inspect_sync` says of the session's profile: no call is being made,
         so no roots are known."""
         choice = self._standing()
         state: dict[str, Any] = {"profile": choice.profile, "chosen_by": choice.reason}
@@ -470,13 +471,13 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
                 f"call, and the launcher named no {PROFILE_ENV}; it only reads")
     if choice.reason == "conflict" and choice.detail is not None:
         return (f"this session has no profile: the profile file names one directory "
-                f"twice ({choice.detail}); it only reads; see `status`")
+                f"twice ({choice.detail}); it only reads; see `{INSPECT_SYNC}`")
     if choice.reason == "conflict":
         return (f"this session has no profile: its roots {roots} lie under the roots of "
                 f"profiles {', '.join(choice.conflict)}; it only reads")
     if choice.reason == "config_invalid":
         return ("this session has no profile: the profile file cannot be used now; "
-                "it only reads; see `status`")
+                f"it only reads; see `{INSPECT_SYNC}`")
     if choice.reason == "no_match":
         return (f"this session has no profile: none of its roots {roots} lies under a "
                 f"profile's roots, and the launcher named no {PROFILE_ENV}; it only reads")
@@ -502,7 +503,7 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
     if request.get("dry_run"):
         return Refused("sync_down", f"{what}; it was a dry run: nothing was written")
     retry = _RETRY.get(op, "a retry may do it twice")
-    return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; {retry}")
+    return Refused("outcome_unknown", f"{what}; it may have landed: see `{LIST_WRITES}`; {retry}")
 
 
 def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,

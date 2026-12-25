@@ -1473,7 +1473,7 @@ def test_the_diff_of_a_view_is_by_the_field_it_changed(daemon: Daemon, fake: Fak
 def test_a_view_named_by_its_id_spelled_otherwise_is_journaled_as_the_api_spells_it(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    # `writes` finds the rows of a target by its id compared as it is stored.
+    # `list_writes` finds the rows of a target by its id compared as it is stored.
     (view,) = views_of(fake)
     daemon.call(op="update_view", profile="owner", view_id=view["id"].replace("-", "").upper(),
                 name="Everything")
@@ -1590,7 +1590,7 @@ def test_a_write_that_landed_and_then_broke_in_the_daemon_is_a_failed_row_that_s
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     """The request went and Notion did it; the daemon broke making the answer. The
-    journal, which `writes` and `revert` read, must not say it did not land."""
+    journal, which `list_writes` and `revert` read, must not say it did not land."""
     request: dict[str, object] = {"op": op, "profile": "owner", "caller": "t",
                                   "collection": "example_db"}
     if op == "update_schema":

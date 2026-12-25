@@ -1098,7 +1098,7 @@ def test_a_daemon_of_an_older_version_gets_no_byte_and_is_told_of(
 
 def _may_be_there(said: str) -> None:
     """The tool says that the file may be on the page, and what a call again does."""
-    assert said.startswith("outcome_unknown: ") and "see `writes`" in said, said
+    assert said.startswith("outcome_unknown: ") and "see `list_writes`" in said, said
     assert "nothing was" not in said, said
     assert "idempotency_key" not in said, said  # the tool takes none
     assert "looked for on the page first" in said and "a second time" in said, said
@@ -1122,7 +1122,7 @@ def test_a_dry_run_whose_answer_is_lost_wrote_nothing(
     said, (_line, after) = _attach_to(daemon, folder, *answers, dry_run=True)
 
     assert said.startswith("sync_down: ") and "nothing was written" in said, said
-    assert "landed" not in said and "`writes`" not in said, said
+    assert "landed" not in said and "`list_writes`" not in said, said
     assert after == b""
 
 

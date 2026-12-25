@@ -98,7 +98,7 @@ class Stand:
             catalog.close()
 
     def status(self) -> dict:
-        return self.answer(lambda tools: tools.status())
+        return self.answer(lambda tools: tools.inspect_sync())
 
     def during(self, n: int | None, act: Callable[[], object]) -> list[int]:
         """Have `act` done while Notion is asked for the pages of collection `n`, or, with

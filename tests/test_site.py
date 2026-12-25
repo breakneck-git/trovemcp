@@ -1,7 +1,8 @@
 """The web page in site/, which GitHub Pages serves as it is.
 
 It names the version of the package, holds every file it loads, takes nothing from
-another host, and links to parts of itself and of the repository that are there.
+another host, links to parts of itself and of the repository that are there, and shows the
+tools the server lists.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
+from surface import listed_tools
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
@@ -182,3 +184,42 @@ def test_the_links_of_the_page_into_the_repository_lead_somewhere() -> None:
             sections.append(anchor)
     assert sections, "the page sends nobody to README"
     assert set(sections) <= readme, f"no such section of README: {set(sections) - readme}"
+
+
+def _words(html: str) -> str:
+    """The text of a piece of the page as it is read: no tags, its spaces plain."""
+    return " ".join(re.sub(r"<[^>]*>", " ", html).replace("&nbsp;", " ").split())
+
+
+# The numbers the page may write as words.
+_NUMBERS = {word: at for at, word in enumerate(
+    ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"], start=1)}
+
+
+def test_the_tools_and_their_numbers_are_those_the_server_lists(tmp_path: Path) -> None:
+    """In three groups: with nothing added, what [write] alone adds, what a profile adds."""
+    def listed(name: str) -> set[str]:
+        (folder := tmp_path / name).mkdir()
+        return {tool.name for tool in listed_tools(
+            folder, everything=name == "everything", writing=name == "writing")}
+
+    bare, writing, everything = map(listed, ("bare", "writing", "everything"))
+    (section,) = re.findall(r'<section class="tools".*?</section>', PAGE, re.DOTALL)
+    groups = re.findall(
+        r'<div class="set (\w+)">\s*<p class="edge">(.*?)</p>(.*?)</ul>', section, re.DOTALL)
+    shown = {name: re.findall(r"<li><span>(\w+)</span></li>", tools) for name, _, tools in groups}
+
+    assert {name: sorted(tools) for name, tools in shown.items()} == {
+        "on": sorted(bare), "mid": sorted(writing - bare), "off": sorted(everything - writing)}
+    counts = {name: [int(n) for n in re.findall(r"\d+", edge)] for name, edge, _ in groups}
+    assert counts == {name: [len(tools)] for name, tools in shown.items()}
+
+    told = _words(section).lower()
+    (start, whole), = re.findall(r"(\w+) tools to start, (\d+) in all", told)
+    (more,) = re.findall(r"setting up writing adds (\w+) more read tools", told)
+    (rest,) = re.findall(r"the other (\d+) need a write profile", told)
+    assert (_NUMBERS[start], int(whole), _NUMBERS[more], int(rest)) == (
+        len(bare), len(everything), len(writing - bare), len(everything - writing))
+    # Each tool of the first group is explained below the groups.
+    explained = re.findall(r"<div><dt>(\w+)</dt>", section.split('<div class="writing">')[0])
+    assert sorted(explained) == sorted(bare)
