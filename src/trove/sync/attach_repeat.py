@@ -205,8 +205,8 @@ class Earlier:
         name, where Notion gives it, is ours."""
         made = after_of(row)
         block = self.block(made["block_id"], arrived)
-        # Of another kind, it has nothing under the key of ours.
-        if (block is None or not hosted(block.get(asked.block))
+        # The kind is looked at by itself: nobody saw what Notion leaves under the old key.
+        if (block is None or block.get("type") != asked.block or not hosted(block.get(asked.block))
                 or not self.in_page(asked.page_id, block, arrived)):
             return False
         known = path_hash(block[asked.block])

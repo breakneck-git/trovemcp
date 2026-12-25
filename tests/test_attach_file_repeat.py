@@ -274,6 +274,31 @@ def test_a_file_no_longer_there_is_put_there_anew(
     assert _payload(_attach(daemon, folder / "q3.pdf")) == {**second, "created": False}
 
 
+@pytest.mark.parametrize("left", ["nothing", "our file", "another file, by a program",
+                                  "another file, by a person"])
+@pytest.mark.parametrize("kind", ["bookmark", None, "not given"])
+def test_a_block_of_another_kind_has_no_file_whatever_is_left_where_ours_was(
+    daemon: Daemon, fake: FakeNotion, sender: Any, kind: str | None, left: str  # noqa: F811
+) -> None:
+    """Nobody saw Notion leave the old key of a block that changed its kind: nothing is
+    concluded from what is there."""
+    first = _sent(sender)
+    shown = _block(fake, first["block_id"])
+    if left == "nothing":
+        shown["pdf"] = {}
+    elif left != "our file":
+        _replaced(fake, first["block_id"], by=PERSON_ID if "person" in left else BOT_ID)
+    if kind == "not given":
+        del shown["type"]
+    else:
+        shown["type"] = kind
+
+    second, asked = _again(daemon, sender)
+
+    assert (second["ok"], second.get("created"), asked) == (True, True, True), second
+    assert fake.block_ids(P1) == [first["block_id"], second["block_id"]]
+
+
 def test_a_file_moved_inside_the_page_is_there(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
@@ -378,6 +403,22 @@ def test_with_the_paths_of_links_spelled_anew_a_file_is_known_where_nobody_edite
     else:
         assert _again(daemon, sender, name=name) == ({**first, "created": False}, False)
         assert fake.block_ids(P1) == [first["block_id"]]
+
+
+@ONE_OF_EACH
+@pytest.mark.parametrize("editor", ["not given", None, {"object": "user"}],
+                         ids=["not given", "null", "without an id"])
+def test_a_block_whose_last_editor_is_not_told_is_not_taken_for_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any, name: str, editor: Any  # noqa: F811
+) -> None:
+    first, _ = _again(daemon, sender, name=name)
+    _spelled_anew(fake, first["block_id"])
+    if editor == "not given":
+        del _block(fake, first["block_id"])["last_edited_by"]
+    else:
+        _block(fake, first["block_id"])["last_edited_by"] = editor
+
+    _cannot_be_told(daemon, sender, first, name)
 
 
 def _no_link(daemon: Daemon, patch: pytest.MonkeyPatch) -> None:

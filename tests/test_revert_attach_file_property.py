@@ -39,7 +39,14 @@ from test_attach_file_property_repeat import (
     _there,
 )
 from test_attach_file_repeat import _gets, _kept, stopped_at  # noqa: F401 - a fixture
-from test_revert_attach_file import _refused, _revert, _there_for_now, _undo
+from test_revert_attach_file import (
+    LEFT_OPEN,
+    _left,
+    _refused,
+    _revert,
+    _there_for_now,
+    _undo,
+)
 from test_server_write import _payload
 
 from trove import write_protocol
@@ -320,11 +327,13 @@ def _one_more(fake: FakeNotion) -> None:
     _files(fake).append(_by_hand("q3.pdf", 6))
 
 
+@LEFT_OPEN
 def test_a_file_whose_revert_may_still_land_is_said_to_be_there_for_now(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any, state: str  # noqa: F811
 ) -> None:
     made, _ = _put(daemon, sender)
     lost = _unknown(daemon, fake, made, landed=False)
+    _left(daemon, lost, state)
 
     for dry_run in (True, False):
         answer, asked = _put(daemon, sender, dry_run=dry_run)

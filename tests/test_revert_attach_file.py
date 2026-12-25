@@ -37,7 +37,7 @@ from test_server_write import Session, _config, _payload, _refusal, _session
 
 from trove import write_protocol
 from trove.sync import attach_revert
-from trove.sync.write_journal import trim_past_keep
+from trove.sync.write_journal import landed_then_failed, trim_past_keep
 
 
 def _revert(daemon: Daemon, write_id: int, profile: str = "sender",
@@ -198,6 +198,10 @@ def _renamed(_fake: FakeNotion, shown: dict[str, Any]) -> None:
     shown["file"]["name"] = "q4.txt"
 
 
+def _of_no_editor(_fake: FakeNotion, shown: dict[str, Any]) -> None:
+    del shown["last_edited_by"]
+
+
 def _on_another_page(fake: FakeNotion, shown: dict[str, Any]) -> None:
     _moved(fake, shown["id"], P2)
 
@@ -207,6 +211,7 @@ def _on_another_page(fake: FakeNotion, shown: dict[str, Any]) -> None:
     pytest.param(_with_children, "q3.pdf", "blocks under it", id="children"),
     pytest.param(_of_another_type, "q3.pdf", "of type image", id="type"),
     pytest.param(_edited_by_a_person, "q3.pdf", "edited", id="editor"),
+    pytest.param(_of_no_editor, "q3.pdf", "edited", id="editor not told"),
     pytest.param(_a_link_now, "q3.pdf", "another file", id="link"),
     pytest.param(_renamed, "notes.txt", "another file", id="name"),
     pytest.param(_on_another_page, "q3.pdf", "not in the body", id="page"),
@@ -225,9 +230,32 @@ def test_a_block_changed_since_stays_and_the_refusal_says_what_changed(
         assert said in error and "nothing was written" in error
         # The way on, where the block is not needed all the same.
         assert "delete_blocks" in error and made["block_id"] in error
+        assert ("on the page that holds it" in error) is (change is _on_another_page)
     assert json.dumps(fake._children, sort_keys=True) == before
     first, *_, last = daemon.writes()
     assert first["reverted_by"] is None and last["state"] == "refused"
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    pytest.param(lambda fake, shown: _replaced(fake, shown["id"]), "not known by its link",
+                 id="path"),
+    pytest.param(_a_link_now, "another file", id="link"),
+    pytest.param(_of_another_type, "of type image", id="type"),
+])
+def test_a_block_changed_and_moved_to_another_page_is_said_to_be_deleted_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any,  # noqa: F811
+    change: Callable[..., None], said: str
+) -> None:
+    made = _sent(sender)
+    change(fake, _block(fake, made["block_id"]))
+    _moved(fake, made["block_id"], P2)
+
+    for dry_run in (True, False):
+        answer = _undo(daemon, made["write_id"], dry_run=dry_run)
+        error = _refused(daemon, answer, "version_conflict")
+        assert said in error and "nothing was written" in error
+        assert f"delete_blocks block {made['block_id']} on the page that holds it" in error
+    assert fake.block_ids(P2) == [made["block_id"]]
 
 
 def _not_known_by_its_link(daemon: Daemon, fake: FakeNotion, made: dict[str, Any]) -> None:
@@ -564,17 +592,31 @@ def _there_for_now(answer: dict[str, Any], made: dict[str, Any], lost: int) -> b
             and "attach_file again later" in said and f"revert write {made['write_id']}" in said)
 
 
+def _left(daemon: Daemon, write_id: int, state: str) -> None:
+    """The write, its outcome not known, as left `pending`, or `failed` by a bug of ours once
+    its request went."""
+    reason = landed_then_failed(RuntimeError()) if state == "failed" else None
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = ?, reason = ? WHERE id = ?",
+                            (state, reason, write_id))
+
+
+LEFT_OPEN = pytest.mark.parametrize("state", ["unknown", "pending", "failed"])
+
+
+@LEFT_OPEN
 def test_a_file_whose_revert_may_still_land_is_said_to_be_there_for_now(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any, state: str  # noqa: F811
 ) -> None:
     made = _sent(sender)
     lost = _unknown(daemon, fake, made, landed=False)
+    _left(daemon, lost, state)
 
     for dry_run in (True, False):
         answer, asked = _again(daemon, sender, dry_run=dry_run)
         assert _there_for_now(answer, made, lost) and not asked, answer
         assert answer["block_id"] == made["block_id"] and daemon.sent() == []
-    assert daemon.writes()[1]["state"] == "unknown"
+    assert daemon.writes()[1]["state"] == state
 
     daemon.client.delete_block(made["block_id"])  # it lands
     anew, asked = _again(daemon, sender)

@@ -30,7 +30,7 @@ from test_attach_file_property import (  # noqa: F401 - a fixture
     _patched,
     _put,
 )
-from test_attach_file_repeat import _again, _gets, _kept
+from test_attach_file_repeat import _again, _block, _gets, _kept
 from test_attach_file_repeat import _lost as _lost_in_body
 
 from trove import write_protocol
@@ -126,6 +126,23 @@ def test_a_file_a_person_removed_is_put_there_anew(
     assert (answer["created"], asked) == (True, True) and answer["write_id"] != made["write_id"]
     assert _files(fake)[:-1] == left and _names(fake)[-1] == "q3.pdf"
     assert _there(_put(daemon, sender)[0], answer)
+
+
+def test_a_file_of_the_body_a_person_put_in_the_property_too_is_not_taken_for_one_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Of the name of ours, which was removed; its path is one the journal knows."""
+    in_body, _ = _again(daemon, sender)
+    assert _put(daemon, sender)[0]["created"] is True
+    copied = {"name": "q3.pdf", "type": "file",
+              "file": dict(_block(fake, in_body["block_id"])["pdf"]["file"])}
+    _files(fake)[:] = [copied]
+
+    answer, asked = _put(daemon, sender)
+
+    assert (answer["ok"], answer.get("created"), asked) == (True, True, True), answer
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
+    assert link_hash(_files(fake)[0]) == link_hash(copied)
 
 
 @pytest.mark.parametrize("since", ["the paths are spelled anew", "a person put one of the name"])

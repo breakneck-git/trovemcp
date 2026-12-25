@@ -295,7 +295,7 @@ def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, known: str 
     file, None where Notion gave no link. `none_landed`: the words that no
     request landed, None where one may have; the way on is then the call's."""
     kind, now = block_of(name, (name,)), block.get("type")
-    where = ""
+    on_page: bool | None = None  # not looked at yet
     if now != kind:
         why = f"is of type {now} now, not {kind}"
     elif not shows(block, kind, name):
@@ -306,14 +306,16 @@ def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, known: str 
         why = "has a caption now"
     elif block.get("has_children"):
         why = "has blocks under it now"
-    elif not files.in_page(page_id, block, arrived):
-        why, where = f"is not in the body of page {page_id} now", " on the page that holds it"
+    elif not (on_page := files.in_page(page_id, block, arrived)):
+        why = f"is not in the body of page {page_id} now"
     elif not files.edited_by_me(block, arrived):
         why = "was edited or moved by someone else since"
     else:
         return
     said = f"block {block['id']}, which the write put on the page, {why}"
     if none_landed is not None:
+        if on_page is None:
+            on_page = files.in_page(page_id, block, arrived)
         said += (f"; {none_landed}: look at it, and where it is not needed delete_blocks "
-                 f"block {block['id']}{where}")
+                 f"block {block['id']}{'' if on_page else ' on the page that holds it'}")
     raise Refused("version_conflict", said)
