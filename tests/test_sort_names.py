@@ -318,13 +318,33 @@ def test_a_rollup_that_counts_a_relation_is_ordered_by_the_number(tmp_path: Path
 
 
 def test_a_list_of_numbers_is_ordered_by_the_numbers(sync: SyncDb) -> None:
-    for n, numbers in enumerate([(100,), (9, 100), (10,), (9,), (9, 11), (-1.5,), ()], start=11):
-        sync.put("loans", n, Name=" ".join(map(str, numbers)) or "none", raw={
+    """A linked page with no number leaves an empty one in the list."""
+    for n, numbers in enumerate([(100, None), (100,), (9, 100), (None, 20), (10,), (9, None),
+                                 (9,), (None,), (9, 11), (-1.5,), ()], start=11):
+        name = " ".join("-" if each is None else str(each) for each in numbers)
+        sync.put("loans", n, Name=name or "none", raw={
             **crew(), **_counts(*(("number", each) for each in numbers))})
 
     assert both(tools_for(sync), "Counts") == (
-        ["-1.5", "9", "9 11", "9 100", "10", "100", "none"],
-        ["100", "10", "9 100", "9 11", "9", "-1.5", "none"])
+        ["-1.5", "9", "9 11", "9 100", "9 -", "10", "100", "100 -", "- 20", "-", "none"],
+        ["-", "- 20", "100 -", "100", "10", "9 -", "9 100", "9 11", "9", "-1.5", "none"])
+
+
+@pytest.mark.parametrize(("kind", "low", "high"), [
+    ("number", 9, 10), ("date", {"start": "2026-01-09"}, {"start": "2026-01-10"}),
+])
+def test_an_empty_one_in_a_list_stands_alike_among_numbers_and_dates(
+    sync: SyncDb, kind: str, low: Any, high: Any
+) -> None:
+    rows = {"high -": (high, None), "low -": (low, None), "- low": (None, low),
+            "low high": (low, high), "low": (low,), "high": (high,)}
+    for n, (name, values) in enumerate(rows.items(), start=11):
+        sync.put("loans", n, Name=name, raw={
+            **crew(), **_counts(*((kind, each) for each in values))})
+
+    assert both(tools_for(sync), "Counts") == (
+        ["low", "low high", "low -", "high", "high -", "- low"],
+        ["- low", "high -", "high", "low -", "low high", "low"])
 
 
 def test_a_list_not_of_numbers_alone_is_ordered_as_its_text(sync: SyncDb) -> None:

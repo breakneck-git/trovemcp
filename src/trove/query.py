@@ -1168,15 +1168,16 @@ def _sortable(
     filters compare moments, so the order does too. Text that is no date keeps
     its place among the texts. A date that a formula or a rollup gives is ordered by its
     start in the same way, and an ID by its number: 9 before 10. A list with one of these is
-    ordered so by its first element, then by the next, as a list of numbers alone is; any other
-    list as its text.
+    ordered so by its first element, then by the next, as a list of numbers alone is, an empty
+    element coming after the rest (with `desc`, before them); any other list as its text.
     """
     if collection is not None and field in collection.date_fields:
         stored = date_of(item, field, collection)
         moment = instant_of(stored, calendar) if stored else None
         return stored if moment is None else moment
     value = item.get(field)
-    if isinstance(value, list) and value and all(map(_is_number, value)):
+    if (isinstance(value, list) and any(map(_is_number, value))
+            and all(each is None or _is_number(each) for each in value)):
         return tuple(value)
     if isinstance(value, list) and any(isinstance(each, dict) for each in value):
         parts = tuple(_orderable(each, calendar) for each in value)

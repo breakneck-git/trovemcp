@@ -68,8 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those with one and before the empty, `asc` and `desc` alike. Before, they were ordered by id. Where
   no name is known at all, as of a relation into a database Trove does not sync, the order is
   still by id, and `degraded` says so and why. A rollup of several numbers is ordered by the
-  first, then by the next, 9 before 10, no longer as text. An `offset` taken before the upgrade
-  does not go on in the new order: read again from 0.
+  first, then by the next, 9 before 10, no longer as text, an empty one after any number (with
+  `desc`, before). An `offset` taken before the upgrade does not go on in the new order: read
+  again from 0.
 - `truncated` and `outside_window` of a `query` with `sort` tell of the field it sorts by on every
   item found, not only on those returned.
 - **Breaking:** `aggregate` by `count` with a `value_field` is refused. Before, it counted the
