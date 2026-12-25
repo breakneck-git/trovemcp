@@ -202,6 +202,8 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             request = json.loads(line)
         except ValueError:
             return refusal("invalid_value", "the request is not one line of JSON")
+        except RecursionError:
+            return refusal("invalid_value", "the request is nested too deep to be read")
         if not isinstance(request, dict):
             return refusal("invalid_value", "the request must be a JSON object")
         try:

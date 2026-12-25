@@ -704,13 +704,24 @@ def test_the_socket_is_never_open_to_others_even_before_its_chmod(
     assert after == 0o022
 
 
-def test_a_line_that_is_not_json_is_answered_not_dropped(daemon: Daemon) -> None:
+@pytest.mark.parametrize(("line", "said"), [
+    (b"{nope\n", "not one line of JSON"),
+    (b'{"op": "update_page", "properties": ' + b"[" * 200_000 + b"]" * 200_000 + b"}\n",
+     "nested too deep"),
+], ids=["not JSON", "nested deep"])
+def test_a_line_that_cannot_be_read_is_answered_not_dropped(
+    daemon: Daemon, line: bytes, said: str
+) -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(10)
         sock.connect(str(daemon.socket_path))
-        sock.sendall(b"{nope\n")
-        answer = json.loads(sock.makefile("rb").readline())
-    assert answer["ok"] is False and answer["code"] == "invalid_value"
+        sock.sendall(line)
+        given = sock.makefile("rb").readline()
+    assert given, "the connection was closed with no answer"
+    answer = json.loads(given)
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert said in answer["error"], answer
+    assert daemon.since_mark() == [] and daemon.writes() == []
     # The server goes on.
     assert daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                        properties={"Done": True})["ok"] is True
