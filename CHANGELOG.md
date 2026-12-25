@@ -705,6 +705,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that holds `\|`, are written back as read. Both were refused, by `revert` too.
 - A request to `trove-sync` nested too deep to be read, and an `after` of `comments` nested so, are
   refused `invalid_value`. The first got no answer, and the second said `sync_down`.
+- A program that sends its request to `trove-sync` a little at a time no longer holds the daemon, or
+  its stop, for as long as it likes: the whole line has 10 seconds, as each part of it had before.
+  One that does not come in time is refused `invalid_value`, and one still on its way as the daemon
+  stops `sync_down`, both with "nothing was written".
 - `revert` of a number no row can have says there is no such write. It was `internal_error`.
 - After a 429 the passes no longer come closer than `incremental_interval_s` where it is over
   `backoff_cap_s`.

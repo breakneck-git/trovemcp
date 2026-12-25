@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -740,11 +741,11 @@ def test_a_request_is_answered_however_deep_it_is_nested(daemon: Daemon, depth: 
 
 
 @contextmanager
-def _dripping(daemon: Daemon) -> Iterator[socket.socket]:
-    """A connection whose line comes a byte at a time and never ends."""
+def _unending(daemon: Daemon, *, drips: bool) -> Iterator[socket.socket]:
+    """A connection whose line never ends: it comes a byte at a time, or not at all."""
     over = threading.Event()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(10)
+        sock.settimeout(2 * write_socket.READ_TIMEOUT_S)
         sock.connect(str(daemon.socket_path))
 
         def drip() -> None:
@@ -753,12 +754,14 @@ def _dripping(daemon: Daemon) -> Iterator[socket.socket]:
                     sock.sendall(b" ")
 
         thread = threading.Thread(target=drip)
-        thread.start()
+        if drips:
+            thread.start()
         try:
             yield sock
         finally:
             over.set()
-            thread.join(10)
+            if drips:
+                thread.join(10)
 
 
 def _told(sock: socket.socket) -> dict:
@@ -767,21 +770,29 @@ def _told(sock: socket.socket) -> dict:
     return json.loads(given)
 
 
+@pytest.mark.parametrize("drips", [True, False], ids=["drips", "silent"])
 def test_a_line_that_comes_too_slowly_is_given_up_whatever_each_read_takes(
-    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, drips: bool
 ) -> None:
+    of_a_read = write_socket.READ_TIMEOUT_S
     monkeypatch.setattr(write_socket, "READ_TIMEOUT_S", 0.5)
-    with _dripping(daemon) as sock:
+    with _unending(daemon, drips=drips) as sock:
+        sock.settimeout(2 * of_a_read)
+        began = time.monotonic()
         answer = _told(sock)
 
+    assert time.monotonic() - began < of_a_read / 2
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert "0.5 s" in answer["error"] and "nothing was written" in answer["error"], answer
     assert daemon.since_mark() == [] and daemon.writes() == []
 
 
-def test_a_daemon_that_stops_does_not_wait_for_a_line_that_does_not_end(daemon: Daemon) -> None:
-    with _dripping(daemon) as sock:
-        time.sleep(0.5)  # some of it came, and the call waits for the rest
+@pytest.mark.parametrize("drips", [True, False], ids=["drips", "silent"])
+def test_a_daemon_that_stops_does_not_wait_for_a_line_that_does_not_end(
+    daemon: Daemon, drips: bool
+) -> None:
+    with _unending(daemon, drips=drips) as sock:
+        time.sleep(0.5)  # some of it came, or none, and the call waits for the rest
         closing = threading.Thread(target=daemon.server.close, daemon=True)
         closing.start()
         closing.join(write_socket.READ_TIMEOUT_S / 2)
@@ -791,6 +802,47 @@ def test_a_daemon_that_stops_does_not_wait_for_a_line_that_does_not_end(daemon: 
     assert stopped, "close waits for the line"
     assert answer["ok"] is False and answer["code"] == "sync_down", answer
     assert "stopping" in answer["error"] and daemon.writes() == []
+
+
+def test_a_line_longer_than_the_daemon_takes_is_refused_as_soon_as_it_is_past(
+    daemon: Daemon,
+) -> None:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(2 * write_socket.READ_TIMEOUT_S)
+        sock.connect(str(daemon.socket_path))
+        sock.sendall(b"x" * (MAX_REQUEST + 1))
+        answer = _told(sock)
+
+    assert answer["code"] == "invalid_value" and "longer than one line" in answer["error"], answer
+
+
+@pytest.mark.parametrize("why", ["it stops", "the time is over"])
+def test_a_caller_in_the_middle_of_its_line_hears_why_the_daemon_takes_no_more(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The connection breaks under what it still sends, and the answer is there to read:
+    nothing was written, and it is not said that it may have been."""
+    begun, before = threading.Event(), write_socket._Handler._before
+
+    def slow(self: Any, until: float) -> Any:
+        begun.set()
+        time.sleep(0.05)
+        return before(self, until)
+
+    monkeypatch.setattr(write_socket._Handler, "_before", slow)
+    if why == "the time is over":
+        monkeypatch.setattr(write_socket, "READ_TIMEOUT_S", 0.5)
+    request = {"op": "append_body", "profile": "editor", "page_id": P1,
+               "markdown": "x" * 900_000}
+    with ThreadPoolExecutor(1) as pool:
+        call = pool.submit(_ask, daemon.socket_path, request, reading=False, op="append_body")
+        assert begun.wait(10)
+        if why == "it stops":
+            daemon.server.close()
+        answer = call.result(20)
+
+    assert answer["code"] == ("sync_down" if why == "it stops" else "invalid_value"), answer
+    assert "nothing was written" in answer["error"] and daemon.writes() == []
 
 
 @pytest.mark.parametrize("profile", [{"name": "editor"}, ["editor"], 7])

@@ -527,7 +527,9 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
                 + ("nothing was read" if reading else "nothing was sent"),
             ) from None
         try:
-            sock.sendall(line)
+            # The daemon may stop reading the line, and says why.
+            with suppress(ConnectionError):
+                sock.sendall(line)
             with sock.makefile("rb") as stream:
                 said = stream.readline(MAX_ANSWER)
                 if data is not None and said == json_line(GO):
