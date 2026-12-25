@@ -419,7 +419,7 @@ def incremental_pass(
     are written, and not at all where there are none, but after a long silence
     (`Attempt.begin_after`).
     """
-    since = read_since(conn, source, settings.sync.overlap_s, started_at)
+    since = read_since(conn, client, source, settings.sync.overlap_s, started_at)
     attempt = Attempt(conn, ends or IdleEnds(conn), source.name, started_at)
     attempt.begin_after(settings.sync.stale_after_minutes)
     counters = RunCounters()
@@ -546,9 +546,13 @@ def _other_side(
 
 
 def read_since(
-    conn: sqlite3.Connection, source: Source, overlap_s: float, started_at: str
+    conn: sqlite3.Connection, client: NotionClient, source: Source, overlap_s: float,
+    started_at: str,
 ) -> str:
-    """The incremental pass's lower bound: the later success mark less the overlap.
+    """The incremental pass's lower bound: the later success mark less the overlap, and
+    less as much as the host's clock is ahead of Notion's (`NotionClient.clock_ahead_s`).
+    The marks are of the host's clock, and stay so; the edits Notion compares the bound
+    with are dated by its own.
 
     A mark after `started_at`, the start of this pass, was taken while the clock
     was ahead: what it read is from an earlier time than it says, and a bound
@@ -557,7 +561,7 @@ def read_since(
     mark = success_mark(conn, source, started_at)
     if mark is None:
         raise NoBaseline(source.name)
-    return _before(mark, timedelta(seconds=overlap_s))
+    return _before(mark, timedelta(seconds=overlap_s + client.clock_ahead_s()))
 
 
 def success_mark(conn: sqlite3.Connection, source: Source, started_at: str) -> datetime | None:

@@ -70,7 +70,6 @@ after that minute (`same_minute`): Notion's `last_edited_time` is to the minute.
 
 from __future__ import annotations
 
-import email.utils
 import json
 import logging
 import sqlite3
@@ -673,13 +672,8 @@ class Worker:
         answer, say), the host's clock then, less `MIN_LEAD_S`."""
         began = _moment(reading.began)
         answer = reading.reader.first_answer
-        said = None
-        if answer is not None and answer.date:
-            try:
-                said = email.utils.parsedate_to_datetime(answer.date)
-            except (TypeError, ValueError):
-                said = None
-        if (answer is None or said is None or said.tzinfo is None
+        said = None if answer is None else answer.moment()
+        if (answer is None or said is None
                 or abs((said - began).total_seconds()) > MAX_SKEW_S):
             return began - timedelta(seconds=MIN_LEAD_S), MIN_LEAD_S
         lead = max(answer.rtt_s, MIN_LEAD_S)

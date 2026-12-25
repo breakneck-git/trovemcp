@@ -130,6 +130,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not give that one either, `full_error` of `pages` in `status` says so, with how many
   such pages there are and the id of one, and Trove looks for them again in 15 minutes, then in
   twice as long each time, a day at most.
+- On a host whose clock is ahead of Notion's by more than a minute or so, edits are read
+  within a pass or two, as on any other. They were passed over, and came with the next full
+  pass, 15 minutes by default, or, outside databases, with the daily one, with nothing said.
+  Trove now goes by the time in Notion's answers, and the log says once by how much the clock
+  is ahead.
 - With one database synced and `pages` left out, a body Notion does not serve no longer keeps
   the other bodies from being read while the full pass of the database fails and its edits
   are read.

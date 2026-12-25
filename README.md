@@ -426,7 +426,7 @@ says otherwise.
 | `incremental_interval_s` | `30` | seconds between the passes that read what was edited |
 | `token_env` | `"TROVE_NOTION_TOKEN"` | the name of the environment variable that holds the integration token, never the token |
 | `full_interval_s` | `900` | seconds after a full pass until the next one; the passes between read what was edited |
-| `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute |
+| `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute. Where the clock of the host is more than 30 s ahead of Notion's, it starts that much earlier by itself |
 | `reverse_reread_max` | `25` | pages on the other side of changed relations that one pass reads again, the rest waiting for a full pass; a whole number, 0 reads none |
 | `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |
 | `backoff_cap_s` | `480` | ... and to this many at most; not below `backoff_floor_s` |
@@ -562,6 +562,8 @@ to give it and the pages under it, or fails on each read. Those pages, or their 
 are in no answer until it gives them. The error says how many they are and names one by its
 id: see that it is shared with the integration, or move it from under that page. Trove looks
 for them again after `full_interval_s`, then after twice as long each time, a day at most.
+`stale` is not true for it; where it lasts for more than two days, the `warning` of an answer
+from `pages` says too that no full pass has passed, and why.
 
 A page outside databases that stands under a row of a database goes with the row late.
 Read by id, Notion serves such a page in the trash while the row is; whether search

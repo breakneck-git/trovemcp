@@ -1,0 +1,144 @@
+"""A host whose clock is ahead of Notion's.
+
+A pass asks for the pages edited since the last one, by a time of the host's clock, and
+Notion dates an edit by its own. Where the host is ahead by more than the overlap, the
+bound is taken back by as much as the answers of Notion say (their Date), so an edit is
+read within a tick or two all the same.
+
+Notion is the fake on 127.0.0.1 and the database a fresh file per test. Every id and
+value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from datetime import datetime, timedelta
+
+import pytest
+from fake_notion import FakeNotion
+from support import FakeClock
+from test_sync_bodies import DS_A, LOANS
+from test_sync_moved import (  # noqa: F401 - fixtures
+    WORKSPACE,
+    clock_of_all,
+    in_source,
+    put,
+    started,
+    ticks,
+    two_databases,
+)
+
+from trove import db
+from trove.settings import SyncSettings
+from trove.sync.runner import Runner
+
+OVERLAP_S = SyncSettings().overlap_s
+
+WHERE = pytest.mark.parametrize("parent", [in_source(DS_A), WORKSPACE], ids=["row", "page"])
+
+
+def ahead(fake: FakeNotion, clock: FakeClock, seconds: float) -> None:
+    """From now on the host's clock is ahead of Notion's by so much."""
+    fake.date = lambda: clock.now - timedelta(seconds=seconds)
+
+
+def fee(conn: sqlite3.Connection, pid: str) -> int:
+    row = conn.execute("SELECT props_json FROM pages WHERE id = ?", (pid,)).fetchone()
+    return json.loads(row[0])["pts"]["number"]
+
+
+def edit(fake: FakeNotion, pid: str) -> None:
+    """Edit the page in Notion late in a minute of its clock: the edit is dated by the
+    start of the minute, up to 59 s before."""
+    page = fake.page(pid)
+    page["properties"]["Fee"]["number"] = 70
+    page["last_edited_time"] = db.stamp(fake._now().replace(second=0, microsecond=0))
+
+
+def late_in_a_minute(fake: FakeNotion, runner: Runner, clock: FakeClock) -> None:
+    while fake._now().second < 45:
+        ticks(runner, clock, 15)
+
+
+def asked_since(fake: FakeNotion) -> datetime:
+    """The bound the last pass of the edits of a database asked Notion for."""
+    return next(
+        datetime.fromisoformat(body["filter"]["last_edited_time"]["on_or_after"])
+        for _method, path, body, _ in reversed(fake.requests)
+        if path.endswith(f"{DS_A}/query") and "last_edited_time" in (body.get("filter") or {}))
+
+
+def warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "clock" in r.getMessage()]
+
+
+@WHERE
+@pytest.mark.parametrize("seconds", [0, 60, 90, 300, 7200])
+def test_an_edit_is_read_within_two_ticks_though_the_clock_of_the_host_is_ahead(
+    conn, fake, clock, parent: dict, seconds: int
+) -> None:
+    pid = put(fake, 1, parent)
+    ahead(fake, clock, seconds)
+    runner = started(conn, fake, clock)
+    ticks(runner, clock, 60)
+    late_in_a_minute(fake, runner, clock)
+    edit(fake, pid)
+
+    assert ticks(runner, clock, 30) == ["incremental"] * 2
+
+    assert fee(conn, pid) == 70
+
+
+def test_the_bound_is_taken_back_by_as_much_as_the_clock_is_ahead(conn, fake, clock) -> None:
+    ahead(fake, clock, 300)
+    runner = started(conn, fake, clock)
+    ticks(runner, clock, 60)
+    last = clock.now
+    ticks(runner, clock, 15)
+
+    assert asked_since(fake) == last - timedelta(seconds=OVERLAP_S + 300)
+
+
+@pytest.mark.parametrize("said", ["10 s ahead", "30 s ahead", "an hour behind", "no Date",
+                                  "no time", "no zone"])
+def test_the_bound_stays_where_the_clock_is_right_or_nothing_is_said_of_it(
+    conn, fake, clock, caplog, said: str
+) -> None:
+    fake.date = {
+        "10 s ahead": lambda: clock.now - timedelta(seconds=10),
+        "30 s ahead": lambda: clock.now - timedelta(seconds=30),
+        "an hour behind": lambda: clock.now + timedelta(hours=1),
+        "no Date": lambda: "",
+        "no time": lambda: "soon",
+        "no zone": lambda: "Sat, 17 Oct 2026 01:00:00 -0000",
+    }[said]
+    runner = started(conn, fake, clock)
+    ticks(runner, clock, 60)
+    last = clock.now
+    ticks(runner, clock, 15)
+
+    assert asked_since(fake) == last - timedelta(seconds=OVERLAP_S)
+    assert warnings(caplog) == []
+
+
+def test_the_log_says_once_that_the_clock_is_ahead_until_it_was_right_again(
+    conn, fake, clock, caplog
+) -> None:
+    caplog.set_level(logging.WARNING)
+    ahead(fake, clock, 300)
+    runner = started(conn, fake, clock, LOANS)
+    ticks(runner, clock, 120)
+    assert len(warnings(caplog)) == 1 and "300 s" in warnings(caplog)[0]
+
+    for seconds in (29, 31, 29, 31):  # about the tolerance: not said on every tick
+        ahead(fake, clock, seconds)
+        ticks(runner, clock, 15)
+    assert len(warnings(caplog)) == 1
+
+    ahead(fake, clock, 0)
+    ticks(runner, clock, 15)
+    ahead(fake, clock, 300)
+    ticks(runner, clock, 60)
+    assert len(warnings(caplog)) == 2

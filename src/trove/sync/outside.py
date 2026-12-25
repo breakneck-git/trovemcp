@@ -129,7 +129,7 @@ def outside_pass(
     if not sweep:
         try:
             since = datetime.fromisoformat(
-                passes.read_since(conn, source, settings.sync.overlap_s, now))
+                passes.read_since(conn, client, source, settings.sync.overlap_s, now))
         except passes.NoBaseline:
             # No sweep has passed yet and the last failed: nothing to read from
             # until the next is due (`_sweep_due`). Its error stays in full_error, and is

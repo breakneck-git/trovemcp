@@ -570,6 +570,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "iter_query_at",
         "received_at",
         "last_answer",
+        "clock_ahead_s",
         "patch_page",
         "move_page",
         "create_page",

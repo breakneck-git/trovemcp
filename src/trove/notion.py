@@ -21,6 +21,7 @@ NotionUnavailable, "not sent".
 
 from __future__ import annotations
 
+import email.utils
 import json
 import logging
 import math
@@ -77,6 +78,9 @@ API_URL = "https://api.notion.com/v1"
 LOOKS_MAX = 3
 # The most items Notion gives in one page of a list; every list here asks for it.
 PAGE_SIZE = 100
+# How far the host's clock may be ahead of Notion's with nothing done about it: the
+# overlap of the passes (`[sync] overlap_s`, a minute at least) covers it.
+CLOCK_AHEAD_OK_S = 30.0
 # Hosts of this machine, as urlsplit gives them: requests to them skip any proxy.
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
@@ -272,6 +276,14 @@ class Answer:
 
     date: str | None
     rtt_s: float
+
+    def moment(self) -> datetime | None:
+        """The time the Date tells; None with none, or one that is no time with a zone."""
+        try:
+            said = email.utils.parsedate_to_datetime(self.date) if self.date else None
+        except (TypeError, ValueError):
+            return None
+        return said if said is not None and said.tzinfo is not None else None
 
 
 @dataclass(frozen=True)
@@ -661,6 +673,10 @@ class NotionClient:
         # outlasts: the last end after any mark is among them.
         # Only the latest _429_PAUSES_KEPT stay.
         self._429_until: list[tuple[int, float]] = []
+        # How far ahead of Notion's the host's clock was at the last answer, and whether
+        # the log has said that it is ahead (`_clock_seen`).
+        self._ahead_s = 0.0
+        self._ahead_said = False
         self.seq = 0
         # What is of one thread: the number of the last request it sent (`seq` may
         # already count one another thread sent since), how many of its requests
@@ -1056,6 +1072,31 @@ class NotionClient:
         that Notion answered with success; None before any."""
         return getattr(self._mine, "answer", None)
 
+    def clock_ahead_s(self) -> float:
+        """How many seconds the host's clock is ahead of Notion's, by the Date of the last
+        answer to any thread: a time of the host's is so much later than Notion would
+        have it. 0 up to `CLOCK_AHEAD_OK_S`, where the clock is behind, and where the
+        answer told no time."""
+        with self._lock:
+            return self._ahead_s if self._ahead_s > CLOCK_AHEAD_OK_S else 0.0
+
+    def _clock_seen(self, answer: Answer, received_at: str) -> None:
+        """Keep how far ahead the host's clock is by an answer that came at `received_at`.
+        Past `CLOCK_AHEAD_OK_S` the log says so, once until it is within half of that
+        again: about the limit itself it would be said at every other answer."""
+        said = answer.moment()
+        ahead = 0.0 if said is None else (
+            datetime.fromisoformat(received_at) - said).total_seconds()
+        with self._lock:
+            self._ahead_s = ahead
+            new = ahead > CLOCK_AHEAD_OK_S and not self._ahead_said
+            if new or (said is not None and ahead <= CLOCK_AHEAD_OK_S / 2):
+                self._ahead_said = new
+        if new:
+            log.warning("the clock of this host is %.0f s ahead of the time Notion gave in its "
+                        "answer: the sync asks for edits from that much earlier; set the clock",
+                        ahead)
+
     def get_property_item(
         self, page_id: str, property_id: str, start_cursor: str | None = None
     ) -> dict:
@@ -1259,7 +1300,8 @@ class NotionClient:
         self._mine.at = db.utc_now()
         status = reply.status
         if status < 300:
-            self._mine.answer = Answer(reply.headers.get("Date"), self._clock() - sent)
+            told = self._mine.answer = Answer(reply.headers.get("Date"), self._clock() - sent)
+            self._clock_seen(told, self._mine.at)
             try:
                 answer = _parsed(reply.payload or b"")
             except ValueError:
