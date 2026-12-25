@@ -290,6 +290,35 @@ def test_a_failure_in_the_middle_whose_body_after_is_not_known_is_not_reverted(
     assert _restores(fake) == []
 
 
+def test_where_the_blocks_stood_is_in_the_journal_before_the_first_goes_to_the_trash(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """All that is known of them once the daemon is killed in the middle."""
+    _inner, blocks = _body(fake)
+    version = daemon.read_ok()["body_version"]
+    rows: list[dict] = []
+    fake.slow("DELETE", lambda: rows.append(daemon.writes()[-1]))
+
+    done = _delete(daemon, [blocks[4]["id"]], expected_body_version=version)
+
+    assert done["ok"] is True, done
+    assert rows[0]["state"] == "pending", rows[0]
+    assert "siblings" in json.loads(rows[0]["after_json"] or "{}"), rows[0]
+
+
+def test_the_revert_of_a_refused_delete_does_not_say_that_it_trashed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _inner, blocks = _body(fake)
+    refused = _delete(daemon, [blocks[4]["id"]], profile="bystander")
+    assert refused["code"] == "forbidden", refused
+
+    answer = daemon.revert(refused["write_id"])
+
+    assert "nothing to revert" in answer["error"], answer
+    assert "sent blocks to the trash" not in answer["error"], answer
+
+
 @pytest.mark.parametrize("lost", [False, True])
 @pytest.mark.parametrize("by", ["the delete again", "the failed revert"])
 def test_a_revert_that_failed_part_way_is_taken_up_and_every_block_comes_back(
@@ -474,6 +503,28 @@ def test_a_stopped_revert_of_a_delete_is_not_passed_where_the_body_reads_as_befo
     assert _row(daemon)["reverted_by"] is None
     assert len(fake.block_updates()) == sent
     assert all(block_id not in fake.block_ids(P1) for block_id in gone)
+
+
+def test_the_revert_of_a_restore_made_in_part_is_refused_and_restores_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revert ended `done` by the clock with blocks left: asked to revert that one,
+    the daemon does not go on with it."""
+    clock = priced(monkeypatch, 11)
+    blocks = [block("paragraph", f"p{n}") for n in range(10)]
+    _put(fake, P1, blocks)
+    done = _delete(daemon, [b["id"] for b in blocks[7:]])
+    fake.slow("GET", lambda: setattr(clock, "now", clock.now + 1))
+    fake.slow("PATCH", lambda: setattr(clock, "now", clock.now + 3.75))
+    part = daemon.revert(done["write_id"])
+    assert part["ok"] is True and part["left"], part
+    sent = len(fake.block_updates())
+
+    answer = daemon.revert(part["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert "took blocks out of the trash" in answer["error"], answer
+    assert len(fake.block_updates()) == sent
 
 
 def test_the_revert_of_a_restore_is_refused(
@@ -730,6 +781,21 @@ def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
     assert answer["ok"] is True, answer
     assert gets_after_the_last_delete(daemon) != []
     assert _row(daemon)["version_after"] == daemon.read_ok()["body_version"]
+
+
+def test_a_delete_that_empties_a_block_counts_the_read_after_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read before (the page, its children, the item's), a DELETE, and the body read
+    after (the page, its children): 6 requests at 1 s."""
+    inner, _blocks = _body(fake)
+    version = daemon.read_ok()["body_version"]
+    priced(monkeypatch, 5)
+
+    answer = _delete(daemon, [inner["id"]], expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert fake.deletes() == []
 
 
 def _deep(fake: FakeNotion) -> dict:

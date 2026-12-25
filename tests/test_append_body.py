@@ -717,6 +717,22 @@ def test_a_revert_whose_first_trash_landed_with_its_answer_lost_goes_on_past_it(
     assert daemon.read_ok()["markdown"] == "kept\n"
 
 
+def test_a_body_write_the_daemon_failed_after_is_reverted_where_its_body_is_known(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row as `body_write` closes it once it broke with the body after it read."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    done = _append(daemon, "new")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'failed', reason = ? WHERE id = ?",
+                            (f"{LANDED_THEN_FAILED}: RuntimeError", done["write_id"]))
+
+    answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == "kept\n"
+
+
 def test_the_rest_of_a_revert_that_trashed_some_and_left_no_body_after_is_refused(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -174,6 +174,51 @@ def _captioned(_fake: FakeNotion, shown: dict[str, Any]) -> None:
     shown[shown["type"]]["caption"] = text("the figures of the quarter")
 
 
+def test_a_block_changed_after_a_lost_delete_is_refused_with_no_way_by_hand(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The first DELETE may land yet: the way on is the call's, not that of the look."""
+    made = _sent(sender)
+    shown = _block(fake, made["block_id"])
+    fake.fail("/blocks/", 503, times=1, method="DELETE", then=lambda: _captioned(fake, shown))
+
+    said = _undo(daemon, made["write_id"])["error"]
+
+    assert "has a caption now" in said, said
+    assert "None" not in said and "delete_blocks" not in said, said
+
+
+def test_a_first_revert_refused_says_that_nothing_was_written_at_all(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """"By this call" is said only after a revert whose outcome is not known."""
+    made = _sent(sender)
+    _captioned(fake, _block(fake, made["block_id"]))
+
+    said = _undo(daemon, made["write_id"])["error"]
+
+    assert "nothing was written" in said and "by this call" not in said, said
+
+
+def test_a_file_is_taken_off_where_the_time_left_is_that_of_one_delete(
+    daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """What is asked of the time left is the price of one DELETE and no read."""
+    made = _sent(sender)
+    asked: list[float] = []
+    real = attach_revert.time_for
+
+    def time_for(arrived: float, seconds: float, to_do: str) -> None:
+        if to_do == "take the file off the page":
+            asked.append(seconds)
+        real(arrived, seconds, to_do)
+
+    monkeypatch.setattr(attach_revert, "time_for", time_for)
+
+    assert _undo(daemon, made["write_id"])["ok"] is True
+    assert asked and set(asked) == {write_protocol.DELETE_COST_S}
+
+
 def _with_children(fake: FakeNotion, shown: dict[str, Any]) -> None:
     fake._children[shown["id"]] = [block("paragraph", "a note under it")]
     shown["has_children"] = True

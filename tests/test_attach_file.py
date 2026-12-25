@@ -500,6 +500,44 @@ def test_a_file_that_comes_too_slowly_is_given_up_whatever_each_read_takes(
     assert daemon.sent() == []
 
 
+def test_a_sender_that_falls_silent_is_waited_for_no_longer_than_the_time_of_the_file(
+    daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One read alone may take all of it: the timeout of the connection is longer."""
+    monkeypatch.setattr(write_socket, "RECEIVE_S", 0.3)
+    one = sender()
+    one.heard()
+    one.send(PDF[:9])
+    began = time.monotonic()
+
+    assert "0.3 s" in one.heard()["error"]
+    assert time.monotonic() - began < write_socket.READ_TIMEOUT_S / 2
+
+
+def test_what_comes_after_the_bytes_of_a_file_sent_in_parts_is_not_read(
+    daemon: Daemon, sender: Any
+) -> None:
+    one = sender()
+    one.heard()
+    one.send(PDF[:9])
+    time.sleep(0.5)  # it took them, and waits for the rest
+    one.send(PDF[9:] + b"more")
+
+    assert one.heard()["ok"] is True
+
+
+def test_a_file_cut_off_is_not_said_to_have_come_too_slowly(daemon: Daemon, sender: Any) -> None:
+    """The row keeps no words, so they are asked of a sender that still listens."""
+    one = sender()
+    one.heard()
+    one.send(PDF[:9])
+    one._sock.shutdown(socket.SHUT_WR)
+
+    said = one.heard()["error"]
+
+    assert f"9 of {len(PDF)} bytes" in said and "before the connection was closed" in said, said
+
+
 @pytest.mark.parametrize("comes", [PDF, PDF[:9]], ids=["whole", "in part"])
 def test_the_connection_has_its_own_timeout_back_once_the_file_came_or_did_not(
     daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch, comes: bytes

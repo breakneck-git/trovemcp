@@ -783,6 +783,55 @@ def test_revert_of_a_failed_write_is_refused(daemon: Daemon, fake: FakeNotion) -
         "saw, or was undone since; nothing to revert" in answer["error"], answer
 
 
+def test_a_refused_revert_names_in_its_row_what_the_write_was_of(daemon: Daemon) -> None:
+    """A write refused has no revert: its row still says of which page it is."""
+    refused = daemon.call(profile="bystander", page_id=P1, properties={"Amount": 2},
+                          expected_version=daemon.version(P1))
+    of = daemon.writes()[-1]
+    assert (of["id"], of["collection"]) == (refused["write_id"], "example_db"), of
+
+    daemon.revert(refused["write_id"])
+
+    revert_row = daemon.writes()[-1]
+    assert (revert_row["op"], revert_row["state"]) == ("revert", "refused"), revert_row
+    assert (revert_row["target_kind"], revert_row["target_id"], revert_row["collection"]) == (
+        "page", P1, "example_db"), revert_row
+
+
+def test_the_revert_of_a_write_of_a_page_moved_since_names_where_the_page_is(
+    daemon: Daemon,
+) -> None:
+    daemon.profiles_path.write_text(
+        daemon.profiles_path.read_text() + '\n[profiles.both]\nadmin = ["example_db", "other_db"]\n')
+    done = daemon.call(op="append_body", profile="both", page_id=P2, markdown="new",
+                       expected_body_version=daemon.read_ok(P2)["body_version"])
+    assert done["ok"] is True, done
+    moved = daemon.call(op="move_page", profile="both", page_id=P2,
+                        parent={"collection": "other_db"})
+    assert moved["ok"] is True, moved
+
+    answer = daemon.revert(done["write_id"], "both")
+
+    assert answer["ok"] is True, answer
+    assert daemon.writes()[-1]["collection"] == "other_db"
+
+
+def test_the_revert_of_an_unknown_write_of_values_sends_to_the_page_not_to_a_file(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = daemon.version(P1)
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+    fake.fail(f"/v1/pages/{P1}$", 500, times=3, method="GET", after=1)
+    unknown = daemon.call(profile="editor", page_id=P1, expected_version=version,
+                          properties={"Amount": 2})
+    fake.clear_failures()
+    assert unknown["code"] == "outcome_unknown", unknown
+
+    said = daemon.revert(unknown["write_id"])["error"]
+
+    assert "look at the page first" in said and "file" not in said, said
+
+
 def test_revert_of_a_write_that_landed_and_failed_after_says_it_landed(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

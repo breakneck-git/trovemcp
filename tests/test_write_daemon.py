@@ -816,6 +816,17 @@ def test_a_line_longer_than_the_daemon_takes_is_refused_as_soon_as_it_is_past(
     assert answer["code"] == "invalid_value" and "longer than one line" in answer["error"], answer
 
 
+def test_a_line_one_byte_too_long_is_said_to_be_too_long(daemon: Daemon) -> None:
+    """Past the check of the server, which sends no such line."""
+    request = {"op": "append_body", "caller": "test-caller", "page_id": P1, "markdown": ""}
+    line = len(json.dumps(request, ensure_ascii=False)) + 1  # its line break
+    request["markdown"] = "a" * (MAX_REQUEST + 1 - line)
+
+    answer = daemon.call(**request)
+
+    assert f"longer than one line of {MAX_REQUEST} bytes" in answer["error"], answer
+
+
 @pytest.mark.parametrize("why", ["it stops", "the time is over"])
 def test_a_caller_in_the_middle_of_its_line_hears_why_the_daemon_takes_no_more(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch, why: str
@@ -924,7 +935,8 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
             late.cancel()
 
     assert lost.value.code == code
-    assert "gave no answer" in lost.value.message and said in lost.value.message
+    # A timeout has no `strerror`: its type is the reason.
+    assert "gave no answer (TimeoutError)" in lost.value.message and said in lost.value.message
     assert limits == [0.2] and not hung.is_set()
 
 

@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from trove.upload_files import BLOCKS, NAME_MAX_BYTES, Upload, read_upload
+from trove.upload_files import BLOCKS, NAME_MAX_BYTES, Upload, block_of, read_upload
 from trove.write_base import Refused
 
 LIMIT = 1000
@@ -466,6 +466,12 @@ def test_a_name_longer_than_notion_takes_is_refused(home: Path) -> None:
     assert "900 bytes" in _refused("invalid_value", f"~/reports/{long}")
 
 
+def test_a_name_of_all_the_bytes_notion_takes_is_let_through() -> None:
+    name = "a" * (NAME_MAX_BYTES - 4) + ".txt"
+
+    assert block_of(f"~/reports/{name}", [name]) == BLOCKS[".txt"]
+
+
 @pytest.mark.parametrize("char", ["\n", "\r", "\x1b", "\x7f", "\u2028"])
 def test_a_name_with_a_line_break_or_a_control_character_is_refused(
     home: Path, char: str
@@ -492,8 +498,8 @@ def test_a_pipe_a_socket_and_a_folder_are_refused_at_once(home: Path) -> None:
 
 
 def test_a_file_that_is_not_there_or_is_empty_is_refused(home: Path) -> None:
-    (home / "reports" / "empty.txt").touch()
-    assert "empty" in _refused("invalid_value", "~/reports/empty.txt")
+    (home / "reports" / "blank.txt").touch()  # a name that does not say so itself
+    assert "is empty" in _refused("invalid_value", "~/reports/blank.txt")
     assert "No such file" in _refused("invalid_value", "~/reports/none.txt")
     _refused("forbidden", "~/reports/a.txt/b.txt")
 
