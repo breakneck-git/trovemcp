@@ -1857,8 +1857,10 @@ is looked at: the path is walked from the root down one link at a time, as ssh
 does, and a symbolic link on the way is walked on from its target, so the
 directory of every link passed through counts too (more than 40 links on the way
 is a loop, and broken). One its group or all may write with the sticky bit is fine
-only where what lies in it belongs to root, to the account `trove-sync` runs as or
-to that directory's owner, as ssh's StrictModes has it. The refusal names the file
+only where what lies in it belongs to root, to the account the process that reads it runs
+as or to that directory's owner, as ssh's StrictModes has it. `trove-sync` and the server
+each read the file; where they run as two accounts, give it to root or to the owner of the
+directory, or keep it in a directory nobody else may write. The refusal names the file
 or the directory and its mode; `chmod g-w,o-w` on it mends it. A group may read it
 (0640 on the file, 0750 on its directory). The server looks at the profile file before it calls `trove-sync` at
 all, and then refuses a write itself, whatever the account and with no row in

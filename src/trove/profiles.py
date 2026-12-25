@@ -475,9 +475,10 @@ def _loose(path: Path, mode: int, around: _Around) -> str | None:
     path `around` (`_walk`), as ssh's StrictModes judges them; None when it may not.
     The file is writable by its group or by all; or a directory a link of the walk
     lies in is, and has no sticky bit; or it has, and the link belongs to none of
-    root, the account this process runs as and the directory's owner. Where no one
-    but its owner may write a directory, the owner of what lies in it is not looked
-    at. A walk with more than `MAX_LINKS` symbolic links is a loop."""
+    root, the account this process runs as and the directory's owner. The refusal
+    advises the owners any reader takes: `trove-sync` and the server may run as two
+    accounts. Where no one but its owner may write a directory, the owner of what lies
+    in it is not looked at. A walk with more than `MAX_LINKS` symbolic links is a loop."""
     if mode & (stat.S_IWGRP | stat.S_IWOTH):
         return _open_to_others(Path(path), mode)
     steps, too_many = around
@@ -491,9 +492,8 @@ def _loose(path: Path, mode: int, around: _Around) -> str | None:
             return _open_to_others(Path(where), of)
         if inside_owner not in (0, os.getuid(), owner):
             return (f"{inside} is owned by uid {inside_owner} in {where}, which others "
-                    f"may write (mode {stat.S_IMODE(of):04o}): chown it to root, to the "
-                    f"account trove-sync runs as or to the owner of {where}, or run "
-                    f"chmod g-w,o-w {where}")
+                    f"may write (mode {stat.S_IMODE(of):04o}): chown it to root or "
+                    f"to the owner of {where}, or run chmod g-w,o-w {where}")
     return None
 
 

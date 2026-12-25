@@ -674,7 +674,7 @@ def test_a_link_in_a_directory_others_may_write_to_a_profile_file_is_refused(
 # -- every link of the path, from the root down (as ssh's StrictModes) --------------
 #
 # A directory others may write, with the sticky bit, lets each remove only what is
-# theirs: what lies in it must belong to root, to the account trove-sync runs as, or
+# theirs: what lies in it must belong to root, to the account this process runs as, or
 # to the owner of that directory. Another owner is no account a test can make: its
 # uid is put in what the look at the path sees.
 
@@ -722,19 +722,26 @@ def test_a_profile_file_of_another_owner_in_a_sticky_directory_others_write_is_r
     assert loaded.profiles is None
     assert loaded.error == (
         f"{real} is owned by uid {STRANGER} in {where}, which others may write "
-        f"(mode 1777): chown it to root, to the account trove-sync runs as or to the "
-        f"owner of {where}, or run chmod g-w,o-w {where}")
+        f"(mode 1777): chown it to root or to the owner of {where}, or run "
+        f"chmod g-w,o-w {where}")
 
 
+@pytest.mark.parametrize("reader", ["this account", "another"])
 @pytest.mark.parametrize("owner", ["root", "the directory's"])
 def test_a_profile_file_of_root_or_the_directorys_owner_in_a_sticky_directory_is_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str, reader: str
 ) -> None:
+    """Whatever account reads it, trove-sync or a server that runs as another: what the
+    refusal advises is enough for both."""
     path = sticky_with_a_file(tmp_path)
+    # The way to the test's own directory may go through a sticky one, as /tmp is.
+    above = dict.fromkeys(path.parents, 0)
     if owner == "root":
-        owned_by(monkeypatch, {path: 0})
+        owned_by(monkeypatch, {**above, path: 0})
     else:
-        owned_by(monkeypatch, {path.parent: STRANGER, path: STRANGER})
+        owned_by(monkeypatch, {**above, path.parent: STRANGER, path: STRANGER})
+    if reader == "another":
+        monkeypatch.setattr(profiles.os, "getuid", lambda: STRANGER + 1)
     try:
         loaded = ProfileStore(path, lambda: {"example_db"}).load()
     finally:
