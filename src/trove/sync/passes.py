@@ -877,14 +877,16 @@ def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> dic
 class ById:
     """What a read of a page by id told (`read_by_id`): the page; or what is told of one
     that is a page no more (`no_page_now`); or the refusal of that page alone. None of
-    them: the read failed for a reason that is not the page's own, and the pages after it
-    are not to be read now."""
+    them (`failed`): the read failed for a reason that is not known to be the page's own,
+    and the pages after it are not to be read now; `unserved` tells the one that may be,
+    a 5xx for the page or its block, from the rest."""
 
     page: dict | None = None
     went: dict | None = None
     refused: NotionHTTPError | None = None
     # The requests it counts for: the read, and that of the block (`no_page_now`).
     cost: int = 1
+    unserved: bool = False
 
     @property
     def failed(self) -> bool:
@@ -901,17 +903,22 @@ def read_by_id(client: NotionClient, page_id: str, refusals: PageRefusals) -> By
         sent = client.stats().requests
         try:
             went = no_page_now(client, page_id, exc)
-        except (NotionHTTPError, NotionUnavailable, RateLimited):
-            return ById()
+        except (NotionHTTPError, NotionUnavailable, RateLimited) as of_block:
+            return ById(unserved=_unserved(of_block))
         cost = 1 + client.stats().requests - sent
         if went is not None:
             refusals.read()
             return ById(went=went, cost=cost)
         return ById(refused=exc if refusals.for_the_page(exc, page_id) else None, cost=cost)
-    except (NotionUnavailable, RateLimited):
-        return ById()
+    except (NotionUnavailable, RateLimited) as exc:
+        return ById(unserved=_unserved(exc))
     refusals.read()
     return ById(page=page)
+
+
+def _unserved(exc: Exception) -> bool:
+    """Whether Notion answered with a 5xx."""
+    return isinstance(exc, NotionUnavailable) and exc.status is not None
 
 
 def in_turn(ids: Iterable[str], now: str) -> list[str]:

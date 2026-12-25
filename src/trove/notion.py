@@ -122,14 +122,16 @@ NOT_SENT = "not sent: "
 class NotionUnavailable(TroveError):
     """No attempt got an answer that can be used. `reached`: the last one got as far
     as Notion, which answered a 5xx or no JSON, or nothing in time; False where the
-    connection failed (refused, no DNS, broken off), whatever was asked for."""
+    connection failed (refused, no DNS, broken off), whatever was asked for. `status`:
+    the 5xx it was; None for anything else, a 529 too, which is rate limiting."""
 
     PREFIX = "Notion is unavailable: "
 
-    def __init__(self, reason: str, reached: bool = False) -> None:
+    def __init__(self, reason: str, reached: bool = False, status: int | None = None) -> None:
         super().__init__(f"{self.PREFIX}{reason}")
         self.reason = reason
         self.reached = reached
+        self.status = status
 
 
 class WriteUncertain(TroveError):
@@ -479,16 +481,17 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
 
 
 class _Retry(Exception):
-    """One attempt failed in a way worth another attempt. `reached`: as
-    `NotionUnavailable` has it."""
+    """One attempt failed in a way worth another attempt. `reached` and `status`: as
+    `NotionUnavailable` has them."""
 
     def __init__(self, reason: str, pause_s: float, *, limited: bool = False,
-                 reached: bool = True) -> None:
+                 reached: bool = True, status: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.pause_s = pause_s
         self.limited = limited
         self.reached = reached
+        self.status = status
 
 
 def _backoff(attempt: int) -> float:
@@ -1204,7 +1207,7 @@ class NotionClient:
                 ):
                     if retry.limited:
                         raise RateLimited(retry.pause_s) from None
-                    raise NotionUnavailable(retry.reason, retry.reached) from None
+                    raise NotionUnavailable(retry.reason, retry.reached, retry.status) from None
                 self._sleep(retry.pause_s)
                 self._mine.pauses = self.pauses() + 1
                 # A try that never went lost only the wait after it.
@@ -1339,7 +1342,7 @@ class NotionClient:
                 del self._429_until[:-_429_PAUSES_KEPT]
             raise _Retry("rate limited", pause, limited=True)
         if status >= 500:
-            raise _Retry(f"HTTP {status}", _backoff(attempt))
+            raise _Retry(f"HTTP {status}", _backoff(attempt), status=status)
         raise NotionHTTPError(status, code, message)
 
     def _exchanged(self, request: _Request, write: bool, attempt: int) -> _Reply:

@@ -561,7 +561,11 @@ nor the page above can be read by id: the page above went from the answers, and 
 to give it and the pages under it, or fails on each read. Those pages, or their last edits,
 are in no answer until it gives them. The error says how many they are and names one by its
 id: see that it is shared with the integration, or move it from under that page. Trove looks
-for them again after `full_interval_s`, then after twice as long each time, a day at most.
+for them again after `full_interval_s`, then after twice as long each time, a day at most
+(or `full_interval_s`, where that is longer). A page Notion gives again comes with the next
+such look, as long as Notion answers fewer than five of those pages with an error of its own
+(HTTP 5xx), no more than 25 are to be read by id, and neither a 429 nor the network breaks
+the look off; otherwise it comes when its turn does, with no term to it.
 `stale` is not true for it; where it lasts for more than two days, the `warning` of an answer
 from `pages` says too that no full pass has passed, and why.
 
@@ -573,7 +577,8 @@ once the row is marked gone in the trash (a full pass of the database finds it t
 a `trash_page` of Trove's sent it), the next sweep of the pages outside databases marks
 the pages under it gone. That sweep waits a minute after the row was found gone (search
 lists the change only some seconds later) and `full_interval_s` after the last sweep,
-longer after failed ones; a restart of `trove-sync` in between leaves it to the daily
+longer after failed ones, and as long, up to a day, while the pages of the paragraph above
+cannot be read; a restart of `trove-sync` in between leaves it to the daily
 sweep. Until then those pages are answered as live. A page under a page outside
 databases goes at the daily sweep instead, a day after the last one and longer after
 failed ones: search does not list it again, and that sweep finds the page above in the

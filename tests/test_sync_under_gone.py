@@ -34,6 +34,7 @@ from test_sync_moved import (  # noqa: F401 - fixtures
 )
 
 from trove import db
+from trove.notion import NotionUnavailable
 from trove.sync import passes, write
 from trove.sync.runner import Runner
 
@@ -353,6 +354,118 @@ def test_the_error_counts_only_the_pages_left_unread(
     next_sweep(conn, runner, clock)
 
     assert pages_state(conn)["full_error"].endswith(f"by id: 1, {min(left)} among them")
+
+
+def side_by_side(
+    fake: FakeNotion, clock: FakeClock, top: str, monkeypatch, count: int
+) -> list[str]:
+    """New pages under the one marked gone, in the order they are asked for by id."""
+    fake.fail(rf"^/v1/pages/{top}$", 403, times=10**6, code="restricted_resource")
+    monkeypatch.setattr(passes, "in_turn", lambda ids, now: sorted(ids))
+    return sorted(put(fake, n, under(top), edited=minute(clock)) for n in range(2, 2 + count))
+
+
+# What a page Notion does not serve is answered with: itself, or its block, asked for after
+# a refusal that may be of a database.
+OF_THE_PAGE = pytest.mark.parametrize("where", ["the page", "its block"])
+
+
+def not_served(fake: FakeNotion, page_id: str, where: str) -> None:
+    if where == "its block":
+        fake.fail(rf"^/v1/pages/{page_id}$", 400, times=10**6, code="validation_error")
+        fake.fail(rf"^/v1/blocks/{page_id}$", 503, times=10**6)
+    else:
+        fake.fail(rf"^/v1/pages/{page_id}$", 503, times=10**6)
+
+
+@OF_THE_PAGE
+@pytest.mark.parametrize("bad", [1, 4])
+def test_pages_notion_does_not_serve_keep_none_after_them_from_being_read(
+    conn, fake, clock, top, runner, monkeypatch, bad: int, where: str
+) -> None:
+    *failing, good = side_by_side(fake, clock, top, monkeypatch, bad + 1)
+    for pid in failing:
+        not_served(fake, pid, where)
+
+    ticks(runner, clock, 30)
+
+    assert live(conn) == {good: db.PAGES}
+
+
+@pytest.mark.parametrize("bad", [1, 4])
+def test_a_page_served_again_comes_with_the_next_sweep_beside_those_that_are_not(
+    conn, fake, clock, top, runner, monkeypatch, bad: int
+) -> None:
+    *failing, good = side_by_side(fake, clock, top, monkeypatch, bad + 1)
+    for pid in (*failing, good):
+        not_served(fake, pid, "the page")
+    for _ in range(4):
+        next_sweep(conn, runner, clock)
+    fake.clear_failures()
+    fake.fail(rf"^/v1/pages/{top}$", 403, times=10**6, code="restricted_resource")
+    for pid in failing:
+        not_served(fake, pid, "the page")
+
+    next_sweep(conn, runner, clock)
+
+    assert live(conn) == {good: db.PAGES}
+
+
+@OF_THE_PAGE
+def test_the_fifth_page_not_served_in_a_pass_is_the_last_it_reads(
+    conn, fake, clock, top, runner, monkeypatch, where: str
+) -> None:
+    """Each costs the tries of a request that fails."""
+    *failing, good = side_by_side(fake, clock, top, monkeypatch, 6)
+    for pid in failing:
+        not_served(fake, pid, where)
+    mark = len(fake.requests)
+
+    ticks(runner, clock, 30)
+
+    assert set(failing) <= set(reads(fake, mark)) and good not in reads(fake, mark)
+    assert live(conn) == {}
+
+
+@pytest.mark.parametrize("why", ["429", "529", "401", "no JSON", "the network"])
+def test_a_failure_that_is_not_of_the_page_ends_the_reads(
+    conn, fake, clock, top, runner, monkeypatch, why: str
+) -> None:
+    first, second = side_by_side(fake, clock, top, monkeypatch, 2)
+    if why == "no JSON":
+        fake.fail(rf"^/v1/pages/{first}$", 200, times=10**6, raw=b"<html>")
+    elif why == "the network":
+        read = runner._client.get_page
+
+        def broken(pid: str) -> dict:
+            if pid == first:
+                raise NotionUnavailable("network error (connection refused)")
+            return read(pid)
+
+        monkeypatch.setattr(runner._client, "get_page", broken)
+    else:
+        fake.fail(rf"^/v1/pages/{first}$", int(why), times=10**6)
+    mark = len(fake.requests)
+
+    ticks(runner, clock, 30)
+
+    assert second not in reads(fake, mark)
+    assert why == "the network" or first in reads(fake, mark)
+
+
+@pytest.mark.parametrize("bad", [3, 7])
+def test_the_pages_not_served_in_a_sweep_are_noted_once_and_counted_all(
+    conn, fake, clock, top, runner, monkeypatch, bad: int
+) -> None:
+    """Those past the fifth, which were not asked for, too."""
+    failing = side_by_side(fake, clock, top, monkeypatch, bad)
+    for pid in failing:
+        not_served(fake, pid, "the page")
+
+    next_sweep(conn, runner, clock)
+
+    assert pages_state(conn)["full_error"].endswith(f"by id: {bad}, {failing[0]} among them")
+    assert conn.execute("SELECT count(*) FROM temp.sweep_needed").fetchone()[0] == 1
 
 
 def test_a_gap_in_the_list_beside_the_pages_left_out_does_not_have_it_read_soon(

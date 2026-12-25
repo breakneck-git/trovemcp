@@ -483,6 +483,9 @@ def _write_held(
 # The most held pages a pass reads by id. Not `gone_check_max`, which bounds the reads that
 # confirm deletions and may be 0: a page left out here is in no answer.
 HELD_READS_MAX = 25
+# The most of them Notion may answer with a 5xx in a pass, which reads no more after the
+# last: each costs every try of a request, and so many are no trouble of a page or two.
+HELD_UNSERVED_MAX = 5
 # How the reason begins that a sweep brought none of the held pages left (`_read_held`).
 _UNREAD = "new or edited pages are not read, for neither they nor the page above can be read by id"
 
@@ -503,7 +506,13 @@ def _read_held(
     trash too, so none of them is. Only a page the database does not hold as it came, and
     not one marked gone there: what is not known brings nothing back.
 
-    Where Notion fails, or past `HELD_READS_MAX`, the pages left are in no answer and no
+    A page Notion answers with a 5xx keeps none after it from being read, for it may do so
+    for good, up to `HELD_UNSERVED_MAX` of them; 429, the network or a refusal of every page
+    ends the reads. So a page served again comes with the next sweep, for as long as fewer
+    than that many are not served, no more than `HELD_READS_MAX` are to be read, and nothing
+    ends the reads; else when its turn comes (`passes.in_turn`), which may take any time.
+
+    Where Notion fails, or past either limit, the pages left are in no answer and no
     pass between sweeps will list them again: the next pass due for it sweeps
     (`write.note_sweep`). Not for a page Notion refuses for itself, which would have the
     whole list read again and again for as long as it does: that one is said.
@@ -525,16 +534,18 @@ def _read_held(
             todo.append(page_id)
     refusals = PageRefusals(passes.live_page_probe(conn, client, source))
     rows = len(answer.rows)
+    failed_at, unserved = None, 0
     for n, page_id in enumerate(passes.in_turn(todo, now)):
         told = passes.read_by_id(client, page_id, refusals) if n < HELD_READS_MAX else None
         fetched_at = client.received_at() or now
         if told is None or told.failed:
-            with write.transaction(conn):
-                write.note_sweep(conn, fetched_at)
-            if len(answer.rows) > rows:
-                return None
-            left = [i for i in todo if i in met.held]
-            return f"{_UNREAD}: {len(left)}, {min(left)} among them"
+            failed_at = failed_at or fetched_at
+            if told is None or not told.unserved:
+                break
+            unserved += 1
+            if unserved == HELD_UNSERVED_MAX:
+                break
+            continue
         if told.refused is not None:
             log.warning("%s: %s: page %s is not read, nor is the page above it: %s",
                         source.name, now, page_id, told.refused)
@@ -553,7 +564,14 @@ def _read_held(
             refusal = exc
         _take(conn, client, settings, source, counters, met, answer, now_read, fetched_at,
               refusal)
-    return None
+    if failed_at is None:
+        return None
+    with write.transaction(conn):
+        write.note_sweep(conn, failed_at)
+    if len(answer.rows) > rows:
+        return None
+    left = [i for i in todo if i in met.held]
+    return f"{_UNREAD}: {len(left)}, {min(left)} among them"
 
 
 @dataclass
