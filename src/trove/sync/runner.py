@@ -526,8 +526,9 @@ class Runner:
         return self.backoff.quiet(now.timestamp()) or self._wait_left() > 0
 
     def _wait_left(self) -> float:
-        """What is left of the wait Notion asked for in this round of the loop."""
-        return self._client.wait_left_since(self._round)
+        """What is left of the wait Notion asked for, in whichever round of the loop: one
+        a write of the daemon met in the last holds this one too."""
+        return self._client.wait_left_since(0)
 
     def _slow(self, now: datetime) -> None:
         """A 429 came: the interval grows, once in a round of the loop."""

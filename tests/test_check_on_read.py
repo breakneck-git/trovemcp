@@ -40,7 +40,7 @@ from support import NOTION_VERSION, FakeClock
 from test_sync_runner import process_env, trove_sync
 
 from trove import body_search, db, sources
-from trove.notion import NotionClient
+from trove.notion import NotionClient, RateLimited
 from trove.profiles import ProfileStore
 from trove.settings import BodySettings, Source, SyncSettings, WriteSettings
 from trove.sync import accounts, passes, write
@@ -576,6 +576,24 @@ def test_a_question_does_not_cut_short_a_wait_longer_than_the_backoff(
     assert said == [[]]
     # The check that met the 429 came at 60: nothing more before 360.
     assert [at for at, _path in came(fake, 0, "/query") if 0 < at < 360] == [60]
+
+
+def test_the_wait_a_write_was_told_to_holds_a_question_of_a_later_round_too(started) -> None:
+    """The round it came in is over, and with it no pass and no body had met it."""
+    sync = started().run()
+    sync.fake.fail(f"/v1/pages/{P1}", 429, times=1, retry_after="3")
+    with sync.client.raising_429(), pytest.raises(RateLimited):
+        sync.client.get_page(P1)
+    told = time.monotonic()
+    sync.grown_old()
+    time.sleep(2 * INTERVAL)
+
+    assert sync.check("example_db") == []
+    assert sync.since() == []
+    assert time.monotonic() - told < 3, "the machine was too slow to tell"
+
+    time.sleep(max(0.0, told + 3.1 - time.monotonic()))
+    assert sync.check("example_db") == ["example_db"]
 
 
 def test_in_a_tick_the_next_collection_waits_as_long(conn, timed) -> None:
