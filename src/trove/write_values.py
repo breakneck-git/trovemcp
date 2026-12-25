@@ -578,7 +578,11 @@ def _same_bound(a: str | None, a_zone: str | None, b: str | None, b_zone: str | 
     if (day := _day(a)) is not None or _day(b) is not None:
         # A date without a time is equal only to the same date without a time.
         return day == _day(b)
-    return _instant(a, a_zone) == _instant(b, b_zone)
+    moment, other = _instant(a, a_zone), _instant(b, b_zone)
+    if moment is None or other is None:
+        # Of a date with no moment here, only its own spelling is known to be the same.
+        return a == b
+    return moment == other
 
 
 def _day(text: str) -> date | None:
@@ -589,10 +593,14 @@ def _day(text: str) -> date | None:
         return None
 
 
-def _instant(text: str, zone: str | None) -> datetime:
+def _instant(text: str, zone: str | None) -> datetime | None:
     """The moment of a date with a time: by its offset; without one, local time in
-    `zone`, or UTC with no zone. Fractions of a second are dropped."""
-    moment = datetime.fromisoformat(text).replace(microsecond=0)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=named_zone(zone) or UTC)
-    return moment.astimezone(UTC)
+    `zone`, or UTC with no zone. Fractions of a second are dropped. None for one that
+    Python has no moment for: Notion may hold a year past 9999."""
+    try:
+        moment = datetime.fromisoformat(text).replace(microsecond=0)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=named_zone(zone) or UTC)
+        return moment.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None

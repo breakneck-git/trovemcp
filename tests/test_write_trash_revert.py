@@ -626,6 +626,41 @@ def test_a_lost_answer_to_a_date_spelled_otherwise_is_done_only_where_it_landed(
     assert (daemon.writes()[-1]["state"] == "done") is same
 
 
+@pytest.mark.parametrize("start", ["2026-01-15", "2026-01-15T09:00:00Z"])
+@pytest.mark.parametrize("read", ["12026-01-15", "12026-01-15T09:00:00.000+00:00",
+                                  "0001-01-01T00:00:00.000+05:00"])
+def test_a_date_python_cannot_hold_is_another_date(
+    daemon: Daemon, fake: FakeNotion, start: str, read: str
+) -> None:
+    """A person set it while the answer was lost: that is said, and no error of the daemon."""
+    def theirs() -> None:
+        fake.page(P1)["properties"]["Due"]["date"] = {
+            "start": read, "end": None, "time_zone": None}
+
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", then=theirs)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Due": {"start": start}})
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "someone may have edited it meanwhile" in answer["error"], answer
+
+
+def test_a_write_over_a_date_python_cannot_hold_goes_again_after_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.page(P1)["properties"]["Due"]["date"] = {
+        "start": "12026-01-15T09:00:00.000+00:00", "end": None, "time_zone": None}
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH")
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Due": {"start": "2026-01-15T09:00:00Z"}})
+
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 2
+
+
 def test_revert_puts_a_zoned_date_back_in_its_read_form_at_the_same_moment(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

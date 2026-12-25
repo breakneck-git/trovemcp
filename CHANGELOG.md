@@ -697,6 +697,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the target.
 - A write of a date spelled `2026-01-15 09:00` or `20260115` whose answer was lost is found to have
   landed. It ended `outcome_unknown`.
+- A write whose answer was lost is sent again over a date with a time that Python cannot hold, such
+  as one of a year past 9999. It ended `outcome_unknown` with "internal error: ValueError".
 - A `revert` of the revert of an `update_options` puts the colours, the descriptions and the groups
   back. It said `ok` and changed nothing.
 
