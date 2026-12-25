@@ -42,9 +42,10 @@ A configuration with [write] has the process take writes on its socket too, in
 a thread of its own, on the same writer connection and the same client
 (`writes.py`).
 
-With `[sync] quiet_interval_s` a tick comes that long after the last one, or once a full
-one is due, and the rounds of the loop between them only read bodies and wait. What
-nobody asks for is not asked of Notion meanwhile: a question over data older than
+With `[sync] quiet_interval_s` a tick comes that long after the last one, once a full one
+is due, or in the next round after one that Notion did not serve whole, and the rounds of
+the loop between them only read bodies and wait. What nobody asks for is not asked of
+Notion meanwhile: a question over data older than
 `incremental_interval_s` has its collections checked first (`asks.py`), by one pass of
 their edits each, made by this same loop: in its pauses, which a question wakes, between
 two requests of the bodies and between two collections of a tick. Not in a pass: a
@@ -65,7 +66,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import FrameType
-from typing import Literal
+from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from trove import body_search, db, sources
@@ -87,6 +88,8 @@ from trove.notion import (
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
+    NotionUnavailable,
+    RateLimited,
     SourceInTrash,
 )
 from trove.profiles import ProfileStore
@@ -178,6 +181,14 @@ class _Held:
     waits: bool = True
 
 
+class _Outcome(NamedTuple):
+    """What came of a pass: whether the edits of the collection were read, and whether it
+    failed for Notion not serving it then: the network, a 5xx or a 429."""
+
+    read: bool
+    unserved: bool = False
+
+
 class _Waiting(TroveError):
     """The failure of a pass that waits for the next full tick, in the words it was
     first said in: the log tells one error from another by them. `edits_read`: the pass
@@ -260,6 +271,7 @@ class Runner:
         self._slowed = False
         self._ticks = 0
         self._last_tick: datetime | None = None  # when it began
+        self._unserved = False  # whether Notion did not serve a pass of it (`_Outcome`)
         self._last_full: datetime | None = None
         self._incremental: dict[str, _Incremental] = {}
         # source -> (its error as last logged, failed ticks since then, all failed ticks)
@@ -344,7 +356,7 @@ class Runner:
         kind = self._choose(now)
         in_backoff = self.backoff.active
         whole = True
-        answered = False
+        answered = unserved = False
         found: frozenset[str] | None = None
         skipped: set[str] = set()
         # Ahead of the search too: it is part of what proves a data source gone.
@@ -362,8 +374,9 @@ class Runner:
                     break
                 if source.name in skipped:
                     continue
-                if self._one_pass(source, kind, returns, in_backoff=in_backoff, found=found):
-                    answered = True
+                done = self._one_pass(source, kind, returns, in_backoff=in_backoff, found=found)
+                answered = answered or done.read
+                unserved = unserved or done.unserved
         finally:
             self._idle.record()
         self._ticks += 1
@@ -371,6 +384,7 @@ class Runner:
         # source may always fail on its own, or be said to for its full pass while its
         # edits are read. A tick of none says that it is down.
         self._bodies.notion_answers = answered
+        self._unserved = unserved
         if kind == "full" and whole:
             self._last_full = now
         if kind == "full" and whole and not self._stop.is_set():
@@ -378,11 +392,10 @@ class Runner:
         return kind
 
     def _one_pass(self, source: Source, kind: Kind, returns: Mapping[str, int], *,
-                  in_backoff: bool, found: frozenset[str] | None = None) -> bool:
-        """The pass of `source` in a tick of `kind`, or for a question; whether its edits
-        were read. `returns` and `found`: as `_confirm_gone` has them. What failed is
-        recorded and logged, and stops no other collection; a failure of the database or no
-        memory left is raised."""
+                  in_backoff: bool, found: frozenset[str] | None = None) -> _Outcome:
+        """The pass of `source` in a tick of `kind`, or for a question. `returns` and
+        `found`: as `_confirm_gone` has them. What failed is recorded and logged, and stops
+        no other collection; a failure of the database or no memory left is raised."""
         missing = self._answered_gone(source.name)
         started = self._clock()
         at = self._pass_stamp(source.name, started)
@@ -400,7 +413,8 @@ class Runner:
             if isinstance(exc, SourceInTrash):
                 write.told_of_the_trash(self._conn, source.data_source_id, returns)
             self._confirm_gone(source, exc, at, missing, found, returns)
-            return isinstance(exc, _Waiting) and exc.edits_read
+            return _Outcome(isinstance(exc, _Waiting) and exc.edits_read,
+                           unserved=isinstance(exc, (NotionUnavailable, RateLimited)))
         except (sqlite3.Error, MemoryError):
             # Everyone's, not the collection's: it ends the process.
             raise
@@ -409,10 +423,10 @@ class Runner:
             # has recorded it as it does any error, `_failed` logs it with its
             # traceback; the other collections go on.
             self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-            return False
+            return _Outcome(False)
         self._passed(source.name)
         self._journal_full(source.name, at, started)
-        return True
+        return _Outcome(True)
 
     # -- the questions ------------------------------------------------------
 
@@ -457,7 +471,7 @@ class Runner:
         # A 429 is not waited out here: the question has the data there are at once.
         with self._client.raising_429():
             read = self._one_pass(source, "incremental", write.returns(self._conn),
-                                  in_backoff=self.backoff.active)
+                                  in_backoff=self.backoff.active).read
         self._idle.record()
         if not read:
             self._unchecked[source.name] = self._clock()
@@ -754,10 +768,11 @@ class Runner:
 
     def _due(self, now: datetime) -> bool:
         """Whether a round of the loop begun at `now` has a tick: every one, but with
-        `[sync] quiet_interval_s` one that long after the last tick, or a full one. A clock
-        set back to before that puts none off."""
+        `[sync] quiet_interval_s` one that long after the last tick, a full one, or one
+        after a tick that Notion did not serve whole. A clock set back to before the last
+        puts none off."""
         quiet = self._settings.sync.quiet_interval_s
-        if quiet is None or self._last_tick is None:
+        if quiet is None or self._last_tick is None or self._unserved:
             return True
         return (not 0 <= (now - self._last_tick).total_seconds() < quiet
                 or self._choose(now) == "full")

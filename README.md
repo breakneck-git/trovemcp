@@ -471,7 +471,11 @@ Where that was not done, the answer comes from the copy as it is, with `checked:
 full pass of a collection is under way, the last check of it failed or Notion asked for
 fewer requests a moment ago, the question is of more than three collections, `search`
 names none, or it is of the pages outside databases, which no check reads. `read_body`
-reads the page in Notion instead.
+reads the page in Notion instead, and gives its copy, with `body_stale: true` and the
+reason in `warning`, where that is refused too.
+
+After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
+wait for `quiet_interval_s`: it comes as without the key, until one goes through.
 
 What it changes besides:
 

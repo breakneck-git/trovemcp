@@ -224,6 +224,66 @@ def test_with_nobody_asking_the_passes_come_once_a_quiet_interval(conn, fake) ->
         (0, "full"), (900, "incremental"), (1800, "incremental")]
 
 
+def failing(fake: FakeNotion, **how: Any) -> Callable[[int, FakeClock], None]:
+    """Notion failing one collection in the tick of 900 s alone."""
+    def during(n: int, _clock: FakeClock) -> None:
+        fake.clear_failures()
+        if n == 14:
+            fake.fail(of(DS_OTHER), times=1000, **how)
+    return during
+
+
+@pytest.mark.parametrize(("how", "again"), [
+    ({"status": 503}, 960), ({"status": 429, "retry_after": "1"}, 1020)])
+def test_a_tick_that_notion_did_not_serve_is_not_waited_out_quietly(
+    conn, fake, how: dict[str, Any], again: int
+) -> None:
+    """The next comes as without the key, after the backoff too; then it is quiet again."""
+    ticks = cadence(conn, fake, quiet=900, rounds=33, full_interval_s=3600,
+                    during=failing(fake, **how))
+
+    assert [at for at, _kind in ticks] == [0, 900, again, again + 900]
+
+
+@pytest.mark.parametrize("status", [400, 403])
+def test_a_collection_notion_refuses_keeps_no_tick_from_being_quiet(
+    conn, fake, status: int
+) -> None:
+    ticks = cadence(conn, fake, quiet=900, rounds=31, full_interval_s=3600,
+                    during=failing(fake, status=status))
+
+    assert [at for at, _kind in ticks] == [0, 900, 1800]
+
+
+def test_an_error_of_our_own_keeps_no_tick_from_being_quiet(conn, fake, monkeypatch) -> None:
+    def broken(*_args: Any, **_named: Any) -> None:
+        raise RuntimeError("not what we expect")
+
+    monkeypatch.setattr(passes, "incremental_pass", broken)
+
+    ticks = cadence(conn, fake, quiet=900, rounds=31, full_interval_s=3600)
+
+    assert [at for at, _kind in ticks] == [0, 900, 1800]
+
+
+def test_a_check_that_failed_keeps_no_tick_from_being_quiet(conn, fake) -> None:
+    asks = Asks()
+
+    def during(n: int, _clock: FakeClock) -> None:
+        if n == 2:
+            fake.fail(of(DS_OTHER), 503, times=1000)
+            questioned(asks, "other_db")
+        elif n == 4:
+            fake.clear_failures()
+
+    ticks = cadence(conn, fake, quiet=900, rounds=32, full_interval_s=3600, during=during,
+                    asks=asks)
+
+    assert conn.execute("SELECT COUNT(*) FROM sync_runs WHERE collection = 'other_db'"
+                        " AND ok = 0").fetchone()[0] == 1
+    assert [at for at, _kind in ticks] == [0, 900, 1800]
+
+
 def test_without_the_key_the_passes_come_once_an_interval(conn, fake) -> None:
     assert cadence(conn, fake, quiet=None, rounds=3) == [
         (0, "full"), (60, "incremental"), (120, "incremental")]

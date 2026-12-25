@@ -34,6 +34,7 @@ from trove.errors import BadCondition
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
 from trove.write_access import Access
+from trove.write_base import Refused
 from trove.write_protocol import no_operation
 
 LOAN = page_id(11)
@@ -58,6 +59,8 @@ class Socket:
         self.do: Callable[[], object] = lambda: None
         self.reply: Callable[[dict[str, Any]], bytes] = lambda request: _line(
             {"ok": True, "checked": request["collections"]})
+        self.live: dict[str, Any] = {"ok": True, "markdown": "live text\n",
+                                     "body_version": "v", "lossless": True}
         stub = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -68,8 +71,7 @@ class Socket:
                     stub.do()
                     self.wfile.write(stub.reply(request))
                 else:
-                    self.wfile.write(_line({"ok": True, "markdown": "live text\n",
-                                            "body_version": "v", "lossless": True}))
+                    self.wfile.write(_line(stub.live))
 
         class Server(socketserver.UnixStreamServer):
             def handle_error(self, request: Any, client_address: Any) -> None:
@@ -335,6 +337,34 @@ def test_a_body_neither_checked_nor_read_live_is_a_stale_copy(
     assert answer["markdown"] == "kept text\n"
     assert answer["body_stale"] is True
     assert answer["freshness"]["checked"] is False
+
+
+@pytest.mark.parametrize("code", ["notion_error", "busy", "sync_down"])
+def test_a_live_read_refused_after_a_failed_check_gives_the_copy(
+    kept: SyncDb, daemon: Socket, code: str
+) -> None:
+    """The question went live for want of a check: that does not cost it the copy."""
+    daemon.reply = _says({"ok": True, "checked": []})
+    daemon.live = {"ok": False, "code": code, "error": f"{code}: HTTP 503"}
+
+    answer = tools(kept, daemon.path).read_body(LOAN)
+
+    assert (answer["markdown"], answer["body_stale"]) == ("kept text\n", True)
+    assert "HTTP 503" in answer["warning"]
+    assert answer["freshness"]["checked"] is False
+
+
+@pytest.mark.parametrize(("key", "age"), [(None, OLD), (600, YOUNG)])
+def test_a_live_read_due_without_a_check_is_refused_as_before(
+    kept: SyncDb, daemon: Socket, key: float | None, age: timedelta
+) -> None:
+    kept.fail("loans", db.stamp(NOW_DT), "Notion is unavailable: HTTP 503")
+    daemon.live = {"ok": False, "code": "notion_error", "error": "notion_error: HTTP 503"}
+
+    with pytest.raises(Refused) as refused:
+        tools(kept, daemon.path, key=key, age=age).read_body(LOAN)
+
+    assert refused.value.code == "notion_error"
 
 
 def test_a_live_read_with_ids_asks_for_no_check(kept: SyncDb, daemon: Socket) -> None:
