@@ -393,6 +393,9 @@ still read from it. Declare a role only for what the schema does not say:
   the rollup shows unique values, not the original ones, and where it shows another
   rollup. Undeclared, it is compared and grouped by page id, and a condition by name is
   refused.
+  A relation needs no line here: the schema says where it points. One declared all the same
+  is compared by the titles of the collection named here, while `target` in `describe` stays
+  the one Notion gives.
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is

@@ -22,6 +22,7 @@ from db_fixtures import (
 from trove import db
 from trove.catalog import Catalog
 from trove.describe import about, describe, truncation
+from trove.server import Tools
 from trove.settings import Settings, Source
 from trove.sync import write
 
@@ -294,6 +295,33 @@ def test_a_target_is_named_whatever_the_spelling_of_its_override(sync_db: SyncDb
     target = _member_target(_relink(sync_db, members=bare_caps), sync_db)
 
     assert target == "members"
+
+
+def test_a_relation_declared_into_another_collection_keeps_the_target_notion_gives(
+    sync_db: SyncDb
+) -> None:
+    """The id of a page is found under any declaration; by name the relation is compared
+    with the titles of the collection declared."""
+    _stored(sync_db, "loans", Member={"data_source_id": schema("members")["id"]})
+    sync_db.put("loans", 16, Name="Ladder", Status="Open", Member=[page_id(31)], Fee=5)
+    base = settings_for(sync_db.path)
+    settings = dataclasses.replace(base, sources=tuple(
+        dataclasses.replace(s, relations={"p003": "branches"}) if s.name == "loans" else s
+        for s in base.sources))
+    cat = Catalog(settings, now=lambda: NOW_DT)
+    try:
+        tools = Tools(cat)
+        shape = describe(cat.answer())["collections"]["loans"]
+        by_id, by_title = (
+            [item["Name"] for item in tools.query("loans", {"Member": {"contains": sought}})["items"]]
+            for sought in (page_id(1), "Hill"))
+        greta = tools.query("loans", {"Member": {"contains": "Greta"}})["items"]
+    finally:
+        cat.close()
+
+    assert shape["properties"]["Member"] == {"type": "relation", "target": "members"}
+    assert by_id and "Ladder" not in by_id
+    assert (by_title, greta) == (["Ladder"], [])
 
 
 def test_a_target_that_is_excluded_is_named_by_its_id(sync_db: SyncDb) -> None:
