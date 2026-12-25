@@ -349,6 +349,28 @@ def test_a_code_span_holding_br_is_written_back_as_read(
     assert daemon.read_ok()["markdown"].splitlines()[-1] == line.replace("old", "new")
 
 
+def test_a_cell_of_code_with_a_backslash_before_a_pipe_is_written_back_as_read(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    table = _table(["", ""], header=False)
+    row = table["children"][0]
+    row["table_row"]["cells"] = [[text("a\\|b", code=True)], [text("c\\|d \\")]]
+    _put(fake, P1, [table])
+    before = daemon.read_ok()
+    line = before["markdown"].splitlines()[-1]
+
+    done = _update(daemon, row["id"], "| new | new |")
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    again = _update(daemon, row["id"], line)
+
+    assert back["ok"] is True, back
+    assert again["ok"] is True, again
+    first, second = fake.block_updates()[-1][1]["table_row"]["cells"]
+    assert [r["text"]["content"] for r in first] == ["a\\|b"]
+    assert [r["text"]["content"] for r in second] == ["c\\|d \\"]
+    assert daemon.read_ok()["body_version"] == before["body_version"]
+
+
 def test_an_empty_cell_is_written_empty(daemon: Daemon, fake: FakeNotion) -> None:
     table = _table(["a", "b"], header=False)
     _put(fake, P1, [table])

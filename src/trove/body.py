@@ -108,6 +108,9 @@ _INLINE_SIGNS = frozenset("\\`*_[]<>~|&")
 # A line that would start a block: a heading, a list item, a setext underline,
 # a quote (`>` is escaped anywhere already).
 _LINE_START = re.compile(r"^([#+=-])|^(\d{1,9})([.)])")
+# A line that would make the one before it, where that holds a `|`, the head of a table of
+# one column.
+_DELIMITER = re.compile(r"^(:-+:?)\Z")
 _BACKTICKS = re.compile(r"`+")
 _ENTITY = re.compile(r"&(#?\w+);")
 _HEADING_CLOSE = re.compile(r"(^|[ \t])(#+)$")
@@ -857,6 +860,8 @@ def _punct(c: str) -> bool:
 
 def _escaped(text: str, *, start: bool, end: bool) -> str:
     out = "".join("\\" + c if c in _INLINE_SIGNS else c for c in text)
+    if start and end:
+        out = _DELIMITER.sub(r"\\\1", out)
     if start:
         out = _LINE_START.sub(lambda m: "\\" + m[1] if m[1] else m[2] + "\\" + m[3], out, count=1)
         out = _EDGE_START.sub(lambda m: _entities(m[0]), out)
@@ -1016,21 +1021,16 @@ def row(markdown: str, width: int) -> list[list[dict[str, Any]]]:
 
 def _cells(line: str) -> list[str]:
     """A line of a GFM table cut at each `|` not escaped; an escaped one, `\\|`,
-    is a `|` of its cell, as GFM reads it inside a code span too."""
+    is a `|` of its cell, as GFM reads it inside a code span too: whatever stands before
+    that backslash, another one too."""
     pieces = [""]
-    escaped = False
     for c in line:
-        if escaped:
-            pieces[-1] += c if c == "|" else "\\" + c
-            escaped = False
-        elif c == "\\":
-            escaped = True
-        elif c == "|":
-            pieces.append("")
-        else:
+        if c != "|":
             pieces[-1] += c
-    if escaped:
-        pieces[-1] += "\\"
+        elif pieces[-1].endswith("\\"):
+            pieces[-1] = pieces[-1][:-1] + c
+        else:
+            pieces.append("")
     return pieces
 
 

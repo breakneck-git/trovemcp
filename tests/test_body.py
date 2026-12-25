@@ -122,6 +122,10 @@ def test_signs_markdown_would_read_are_escaped() -> None:
     )
 
 
+def test_a_colon_is_escaped_only_in_a_line_that_would_make_a_table() -> None:
+    assert md(block("paragraph", ":-) a: b\n:- c\n:--")) == ":-) a: b\n:- c\n\\:--\n"
+
+
 def test_a_code_span_holding_backticks_takes_a_longer_fence() -> None:
     assert md(block("paragraph", text("a`b", code=True))) == "``a`b``\n"
 

@@ -102,6 +102,9 @@ def test_a_close_against_an_open_of_the_same_sign_is_not_lossless() -> None:
     ("a*b_c [d] `e` <f> ~g~ \\h &amp; |j",),
     ("# not\n- a heading\n1. nor\n> a list\n+ x\n= y\n2) z",),
     (text("a``b", code=True), " ", text(" lead", code=True)),
+    # A line that reads as what stands under the head of a table of one column.
+    ("a | b\n:--",),
+    ("|\n:-:",),
 ])
 def test_text_that_is_lossless_comes_back(runs: tuple) -> None:
     assert _back([block("paragraph", *runs)]) == (True, True)
