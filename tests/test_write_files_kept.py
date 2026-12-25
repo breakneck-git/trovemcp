@@ -263,6 +263,62 @@ def test_a_list_over_files_notion_hosts_goes_once_where_its_answer_is_lost(
     assert update(daemon, files, op)["ok"] is True
 
 
+@pytest.mark.parametrize("applied", [False, True], ids=["not landed", "landed"])
+@pytest.mark.parametrize("op", ["update_page", "revert"])
+def test_a_list_the_property_showed_already_is_unknown_where_its_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion, op: str, applied: bool
+) -> None:
+    """The page reads the same whether it landed or may land yet, over a file put there since."""
+    was = held_now(fake)
+    done = update(daemon, ALL)
+    assert done["ok"] is True, done
+    _loses(fake, applied=applied)
+
+    answer = update(daemon, ALL) if op == "update_page" else _undone(daemon, done["write_id"])
+
+    assert answer["code"] == "outcome_unknown" and LATE_LIST in answer["error"], answer
+    assert "showed it before the write too" in answer["error"]
+    assert _patched(daemon) == 1 and held_now(fake) == was
+    assert daemon.writes()[-1]["state"] == "unknown"
+
+
+def test_the_same_list_that_lands_late_over_an_attached_file_was_warned_of(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    was = held_now(fake)
+    _loses(fake)
+    answer = update(daemon, ALL)
+    late = [body for method, _, body, _ in fake.requests if method == "PATCH"][-1]
+    made, _ = _put(daemon, sender)
+    assert made["ok"] is True and len(held_now(fake)) == len(was) + 1, made
+
+    fake.last_links_only = False  # its links were the last ones as it was sent
+    fake._patch_page(P1, late)
+
+    assert held_now(fake) == was
+    assert answer["ok"] is False and LATE_LIST in answer["error"], answer
+
+
+def test_the_same_list_after_a_429_is_done(daemon: Daemon, fake: FakeNotion) -> None:
+    """No answer was lost: Notion says that the first did not land."""
+    _waits(fake, None)
+
+    answer = update(daemon, ALL)
+
+    assert answer["ok"] is True and _patched(daemon) == 2, answer
+
+
+@pytest.mark.parametrize("held", [[LINK]])
+def test_the_same_list_of_links_alone_is_done_where_its_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _loses(fake)
+
+    answer = update(daemon, [PLAN])
+
+    assert answer["ok"] is True and _patched(daemon) == 1, answer
+
+
 def _another_field(fake: FakeNotion) -> None:
     fake.page(P1)["properties"]["Amount"]["number"] = 7
 

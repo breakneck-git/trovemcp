@@ -514,14 +514,20 @@ class PageWrites:
         or is stopped leaves the outcome unknown (`look_failed`), and after a send again
         that ends otherwise than answered the page is read once more, by the same rule
         (`landed_after`). With `once` it does not go again after a lost answer: a page read
-        since that has not all that was sent, edited or not, leaves the outcome unknown."""
+        since that has not all that was sent, edited or not, leaves the outcome unknown, and so
+        does one that had all of it before: the write may land yet, over an edit made since."""
         lost: str | None = None
         since = self._client.looked_at()
         last_read: dict[str, Any] | None = None  # the page read after the last lost answer
 
         def there(page: dict) -> bool:
             """Whether the write, its answer lost, is in the page read since."""
-            if not whether_landed(*holds(page), f"the answer to the write was lost ({lost})",
+            sent, before = holds(page)
+            if once and sent and before:
+                raise Unknown(f"the answer to the write was lost ({lost}); the page shows what "
+                              "was sent, and showed it before the write too, so that does not "
+                              "tell whether it landed")
+            if not whether_landed(sent, before, f"the answer to the write was lost ({lost})",
                                   "the page"):
                 return False
             log.info("%s: the write landed though its answer was lost (%s)", page_id, lost)

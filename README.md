@@ -1470,9 +1470,9 @@ the files put in another order, with the files Notion hosts left there.
 - The `revert` of an `update_page` gives back the links and the order. The files Notion hosts are
   those the property holds by then: one that a person put in place of another of the same name
   stays.
-- Where Notion's answer to such a list is lost and the page does not hold what was sent, the call
-  is `outcome_unknown` and the list is not sent again. It may land late and take out a file added
-  since: see that all of them are there.
+- Where Notion's answer to such a list is lost and the page does not hold what was sent, or held
+  it all before the write too, the call is `outcome_unknown` and the list is not sent again. It may
+  land late and take out a file added since: see that all of them are there.
 - Notion takes a name of at most 100 characters in a property. If one there is longer, Notion may
   refuse the whole list, and nothing on the page changes. A property of a hundred files, the most
   a write takes, goes back in one request.
