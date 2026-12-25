@@ -1872,7 +1872,9 @@ is a loop, and broken). One its group or all may write with the sticky bit is fi
 only where what lies in it belongs to root, to the account the process that reads it runs
 as or to that directory's owner, as ssh's StrictModes has it. `trove-sync` and the server
 each read the file; where they run as two accounts, give it to root or to the owner of the
-directory, or keep it in a directory nobody else may write. The refusal names the file
+directory, or keep it in a directory nobody else may write. Give it away only with
+`[write.accounts]` filled in: with no such table its new owner is the only account that
+writes. The refusal names the file
 or the directory and its mode; `chmod g-w,o-w` on it mends it. A group may read it
 (0640 on the file, 0750 on its directory). The server looks at the profile file before it calls `trove-sync` at
 all, and then refuses a write itself, whatever the account and with no row in

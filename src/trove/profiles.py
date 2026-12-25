@@ -493,7 +493,8 @@ def _loose(path: Path, mode: int, around: _Around) -> str | None:
         if inside_owner not in (0, os.getuid(), owner):
             return (f"{inside} is owned by uid {inside_owner} in {where}, which others "
                     f"may write (mode {stat.S_IMODE(of):04o}): chown it to root or "
-                    f"to the owner of {where}, or run chmod g-w,o-w {where}")
+                    f"to the owner of {where}, or run chmod g-w,o-w {where} (with no "
+                    f"[write.accounts] only the owner of the profile file writes)")
     return None
 
 

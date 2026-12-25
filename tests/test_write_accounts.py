@@ -723,7 +723,8 @@ def test_a_profile_file_of_another_owner_in_a_sticky_directory_others_write_is_r
     assert loaded.error == (
         f"{real} is owned by uid {STRANGER} in {where}, which others may write "
         f"(mode 1777): chown it to root or to the owner of {where}, or run "
-        f"chmod g-w,o-w {where}")
+        f"chmod g-w,o-w {where} (with no [write.accounts] only the owner of the profile "
+        f"file writes)")
 
 
 @pytest.mark.parametrize("reader", ["this account", "another"])
