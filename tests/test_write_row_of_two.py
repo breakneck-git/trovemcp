@@ -163,7 +163,7 @@ def test_the_row_of_a_page_found_made_stays_that_of_the_account_that_made_it(
     of_two: Daemon, fake: FakeNotion
 ) -> None:
     fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
-    asked = {"properties": {"Name": "Draft"}, "idempotency_key": "k-made"}
+    asked: dict[str, Any] = {"properties": {"Name": "Draft"}, "idempotency_key": "k-made"}
     lost = create(of_two, caller="first", **asked)
     before = _by(_row(of_two))
     _second_calls(of_two)
@@ -256,8 +256,12 @@ def test_the_row_names_the_second_account_only_while_its_request_is_on_its_way(
               then=lambda: seen.append(("on its way", _committed(of_two))))
     fake.fail("/children$", 503, times=1, method="PATCH",
               then=lambda: seen.append(("on its way", _committed(of_two))))
-    monkeypatch.setattr(of_two.client, "_sleep", lambda s: s == 7 and seen.append(
-        ("waits", _committed(of_two))))
+
+    def sleep(seconds: float) -> None:
+        if seconds == 7:
+            seen.append(("waits", _committed(of_two)))
+
+    monkeypatch.setattr(of_two.client, "_sleep", sleep)
 
     lost = _send(of_two, caller="second", profile="sender")
 

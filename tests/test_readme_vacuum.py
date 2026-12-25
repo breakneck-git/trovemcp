@@ -74,7 +74,8 @@ def test_the_sqlite3_of_the_system_runs_the_command_of_readme(
     copy.close()
     program, sql = command()
 
-    ran = subprocess.run([program, str(path), sql], capture_output=True, text=True, timeout=60)
+    ran = subprocess.run([program, str(path), sql], check=False, capture_output=True, text=True,
+                         timeout=60)
 
     assert (ran.returncode, ran.stderr) == (0, "")
     with sqlite3.connect(path) as conn:

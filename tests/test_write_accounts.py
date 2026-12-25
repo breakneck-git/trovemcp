@@ -742,7 +742,7 @@ def test_a_profile_file_of_root_or_the_directorys_owner_in_a_sticky_directory_is
     else:
         owned_by(monkeypatch, {**above, path.parent: STRANGER, path: STRANGER})
     if reader == "another":
-        monkeypatch.setattr(profiles.os, "getuid", lambda: STRANGER + 1)
+        monkeypatch.setattr("trove.profiles.os.getuid", lambda: STRANGER + 1)
     try:
         loaded = ProfileStore(path, lambda: {"example_db"}).load()
     finally:
