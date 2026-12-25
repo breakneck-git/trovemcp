@@ -483,7 +483,7 @@ class Journal:
         target, or, for one that makes a database or a view, whether it was made. An
         attach_file looks itself, and so does the revert of one. Nothing is read for it: it
         is said where the database fails too."""
-        late = f"; {write_protocol.LATE_LIST}" if self.sends_list else ""
+        late = f"; in a files property, {write_protocol.LATE_LIST}" if self.sends_list else ""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
                     f"there only where Notion says it is not{late}")

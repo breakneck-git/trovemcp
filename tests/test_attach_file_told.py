@@ -1,5 +1,5 @@
 """What the user of `attach_file` is told where the file did not go as asked: an answer of the
-daemon that is lost, by the place the file was for, and a right the integration lacks.
+daemon that is lost, and a right the integration lacks.
 
 The calls go as in `test_attach_file`, by the tool of a real server. Every id, name and
 value is invented.
@@ -28,22 +28,20 @@ from trove import write_protocol
 ASKS_FOR_IT = write_protocol.json_line(write_protocol.GO)
 
 
+@pytest.mark.parametrize("place", [{}, {"property": "Files"}], ids=["body", "property"])
 @pytest.mark.parametrize("answers", [(), (ASKS_FOR_IT,)],
                          ids=["before the bytes", "after the bytes"])
-def test_an_answer_lost_says_what_may_come_of_it_in_the_place_the_file_was_for(
-    daemon: Daemon, folder: Path, answers: tuple[bytes, ...]  # noqa: F811
+def test_an_answer_lost_says_what_a_late_list_of_a_property_takes_out(
+    daemon: Daemon, folder: Path, answers: tuple[bytes, ...],  # noqa: F811
+    place: dict[str, Any],
 ) -> None:
     """A property goes to Notion as a whole list: one that lands late loses the files of
-    others. A block that lands late loses none."""
-    body, _ = _attach_to(daemon, folder, *answers)
-    (daemon.root / "other.sock").unlink()
-    in_property, _ = _attach_to(daemon, folder, *answers, property="Files")
+    others. The answer is one for both places, and says of which it speaks."""
+    said, _ = _attach_to(daemon, folder, *answers, **place)
 
-    for said in (body, in_property):
-        _may_be_there(said)
-    assert "property" not in body and "other files" not in body, body
-    assert "takes out what was added since" in in_property, in_property
-    assert "see that the other files are there" in in_property, in_property
+    _may_be_there(said)
+    assert "in a files property" in said and "takes out what was added since" in said, said
+    assert "see that the other files are there" in said, said
 
 
 @pytest.mark.parametrize(("place", "method", "path"), [

@@ -469,7 +469,7 @@ _RETRY = {"create_page": SECOND_PAGE,
           "add_comment": SECOND_COMMENT,
           "attach_file": "call again with the same file: it is looked for on the page first, "
                          "and put there a second time only if the first call puts it there "
-                         "after that look"}
+                         f"after that look; in a files property, {LATE_LIST}"}
 
 
 def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> Refused:
@@ -481,8 +481,6 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
     if request.get("dry_run"):
         return Refused("sync_down", f"{what}; it was a dry run: nothing was written")
     retry = _RETRY.get(op, "a retry may do it twice")
-    if op == "attach_file" and request.get("property") is not None:
-        retry += f"; {LATE_LIST}"
     return Refused("outcome_unknown", f"{what}; it may have landed: see `writes`; {retry}")
 
 
