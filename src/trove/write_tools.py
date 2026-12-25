@@ -639,7 +639,8 @@ def register(tool: Register, tools: Tools) -> None:
             "fields changed in the trash. "
             "A move_page moves the page back to the parent it left, if it is still "
             "where the move put it. "
-            "A create_view has its view deleted, for good, if nobody has changed it since "
+            "A create_view has its view deleted, for good, if nobody has changed it since, "
+            "the collection it shows included "
             "(else version_conflict: delete_view deletes it all the same). "
             "A create_database or a restore_database has its database go to the trash with "
             "every row in it, whoever made them: 'rows' says how many, in a dry_run too, 100 "
@@ -974,9 +975,10 @@ def register(tool: Register, tools: Tools) -> None:
             "map. 'filter' in the form of a query filter of the Notion API, 'sorts' a "
             "list of {property, direction}, 'configuration' the view type's layout, "
             "'position' {type: start|end|after_view, view_id?}. A lost answer is not "
-            "sent again: see list_views. revert deletes the view, if its name, type, "
-            "filter, sorts, quick_filters and configuration are as it was made (else "
-            "version_conflict: delete_view deletes it all the same). 'dry_run' returns "
+            "sent again: see list_views. revert deletes the view, if the collection it "
+            "shows, its name, type, filter, sorts, quick_filters and configuration are as "
+            "it was made (else version_conflict: delete_view deletes it all the same). "
+            "'dry_run' returns "
             "the request it would send."
         ),
         annotations=WRITES,

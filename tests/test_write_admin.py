@@ -1622,6 +1622,26 @@ def test_revert_of_create_view_leaves_a_view_changed_since(
     assert view_id not in fake.views()
 
 
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry run", "revert"])
+def test_revert_of_create_view_leaves_a_view_that_shows_another_collection_now(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
+) -> None:
+    """The profile holds admin on both: the level does not stop it."""
+    daemon.profiles_path.write_text(
+        PROFILES_4 + '\n[profiles.both]\nadmin = ["example_db", "other_db"]\n')
+    made = daemon.call(op="create_view", profile="both", collection="example_db",
+                       name="Open", type="table")
+    view_id = made["view"]["id"]
+    fake.views()[view_id]["data_source_id"] = DS_OTHER
+
+    answer = daemon.call(op="revert", profile="both", write_id=made["write_id"],
+                         dry_run=dry_run)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "data_source_id; delete_view deletes it all the same" in answer["error"], answer
+    assert view_id in fake.views()
+
+
 def test_revert_of_create_view_compares_what_notion_answered_not_what_was_asked(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

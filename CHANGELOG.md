@@ -56,11 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rollup gives by its start; several of these in a rollup by the first, then by the next. Before,
   they were ordered as the text of the object. An `offset` taken before the upgrade does not go on
   in the new order: read again from 0.
-- **Breaking:** the `revert` of a `create_view` deletes the view only while its name, type,
-  filter, sorts, quick filters and configuration are as it was made, that of a view made by an
-  older version too. One that someone changed since is refused `version_conflict`, with what
-  changed; `delete_view` deletes it all the same. Before, it was deleted with their
-  changes, and nothing brings a view back.
+- **Breaking:** the `revert` of a `create_view` deletes the view only while the collection it shows,
+  its name, type, filter, sorts, quick filters and configuration are as it was made, that of a view
+  made by an older version too. One that someone changed since is refused `version_conflict`, with
+  what changed; `delete_view` deletes it all the same. Before, it was deleted with their changes,
+  and nothing brings a view back.
 - **Breaking:** `aggregate` by `count` with a `value_field` is refused. Before, it counted the
   items and said nothing of the field, which it did not read.
 - An item that `{"exists": true}` or `{"not": null}` on a path keeps because a page on the way is

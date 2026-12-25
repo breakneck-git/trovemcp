@@ -1833,9 +1833,10 @@ page made from a template, or a body that could not be read after the write),
 such a revert is refused: use `trash_page`.
 
 The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
-while the name, the type, the filter, the sorts, the quick filters and the configuration are
-as the view was made: one that someone changed since is refused `version_conflict`, with
-what changed, by a `dry_run` too. `delete_view` deletes it all the same.
+while the collection it shows, the name, the type, the filter, the sorts, the quick filters
+and the configuration are as the view was made: one that someone changed since is refused
+`version_conflict`, with what changed, by a `dry_run` too. `delete_view` deletes it all the
+same.
 
 The `revert` of a `create_database` or a `restore_database` sends the database to the trash
 with every row in it, those that people made since too. Its answer, and that of its

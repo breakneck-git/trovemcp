@@ -112,7 +112,7 @@ _VIEW_FIELDS = ("name", "filter", "sorts", "quick_filters", "configuration")
 _VIEW_CLEARED = tuple(k for k in _VIEW_FIELDS if k != "name")
 # What the revert of a create_view compares: all of a view that a person changes in it.
 # Its link and the times Notion keeps are no edit of it.
-_VIEW_MADE = ("type", *_VIEW_FIELDS)
+_VIEW_MADE = ("data_source_id", "type", *_VIEW_FIELDS)
 # The types of a view of one collection; a dashboard holds other views.
 VIEW_TYPES = ("table", "board", "list", "calendar", "timeline", "gallery", "form", "chart",
               "map")
