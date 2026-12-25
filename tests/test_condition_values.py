@@ -89,6 +89,34 @@ def test_null_inside_a_list_of_values_does_not_make_the_field_empty(tmp_path: Pa
     sync.close()
 
 
+@pytest.mark.parametrize(("kind", "nothing", "value"), [
+    ("number", None, 7), ("rich_text", [], [{"type": "text", "plain_text": "late"}]),
+])
+def test_a_rollup_whose_every_element_is_empty_has_no_value(
+    tmp_path: Path, kind: str, nothing: Any, value: Any
+) -> None:
+    """To a condition and a sort as to `aggregate`; one element with a value is one."""
+    sync = SyncDb(tmp_path / "rollup.db", {"loans": {"Seen": ("p122", "rollup")}})
+    sync.register()
+    for n, held in ((11, [nothing, nothing]), (12, [nothing, value]), (13, [value]), (14, [])):
+        sync.put("loans", n, Name=f"Loan {n}", raw={"p122": {
+            "id": "p122", "type": "rollup", "rollup": {
+                "type": "array", "function": "show_original",
+                "array": [{"type": kind, kind: each} for each in held]}}})
+    sync.succeed_all()
+    tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
+
+    assert tools.aggregate("loans", group_by="Seen")["without_value"] == 2
+    for none in ({"exists": False}, {"in": [None]}):
+        assert found(tools, {"Seen": none}) == [11, 14]
+    for some in ({"exists": True}, {"not": None}, {"not_in": [None]}):
+        assert found(tools, {"Seen": some}) == [12, 13]
+    for order in ("asc", "desc"):
+        items = tools.query("loans", fields=["Name"], sort="Seen", order=order)["items"]
+        assert [item["Name"] for item in items][2:] == ["Loan 11", "Loan 14"]
+    sync.close()
+
+
 @pytest.mark.parametrize("operator", ["in", "not_in"])
 def test_null_is_no_page_id(tools: Tools, operator: str) -> None:
     with pytest.raises(Refused, match="None is not a page id"):

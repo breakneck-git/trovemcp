@@ -1055,9 +1055,14 @@ def _leaves(value: Any) -> list[Any]:
 
 
 def _is_empty(value: Any) -> bool:
-    """What `exists` and `sort` both call "no value": at the end of a path empty texts too."""
-    return value in (None, "", [], {}) or (
-        isinstance(value, Reached) and all(each == "" for each in value))
+    """What `exists` and `sort` both call "no value", as `aggregate` does: a list whose
+    every element is null or an empty text too, such as a rollup of empty fields. At the
+    end of a path empty texts are; what a `Reading` holds are pages."""
+    if value in (None, "", [], {}):
+        return True
+    if isinstance(value, Reached):
+        return all(each == "" for each in value)
+    return type(value) is list and all(each in (None, "") for each in value)
 
 
 def _exists(field: str, value: Any, operand: Any) -> bool:

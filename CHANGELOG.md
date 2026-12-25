@@ -216,7 +216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a date that a formula or a rollup gives goes by its start, several of them in a rollup by the
     first, then by the next;
   - a rollup of several numbers goes by the first, then by the next, 9 before 10, an empty one
-    after any number (with `desc`, before);
+    among them after any number (with `desc`, before);
   - a relation goes by the titles of its pages, and people and who created or last edited the page
     by their names, the names `where` compares them with; several in one item are taken in the
     order of the alphabet, with `desc` too. An item of which no name is known (a page not in the
@@ -366,6 +366,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a lone `null` was refused.
 - `aggregate` by a rollup counts an item whose texts there are all empty in `without_value`,
   as it does one whose own text is empty, and no longer gives a group with the key `""`.
+- A rollup whose every element is empty, a number, a date or a text not filled in on any of the
+  related pages, has no value to every condition and to `sort`, as `aggregate` counts it:
+  `{"exists": false}` finds it, and it comes last, `asc` and `desc` alike. Before,
+  `{"exists": true}` kept it, and with `desc` it came first.
 - **Breaking:** an empty test of a field, such as `{"Name": {}}`, is refused, as an empty
   alternative of `any_of` is. Before, it matched every item. An empty `where` is every
   item as before.

@@ -318,7 +318,8 @@ def test_a_rollup_that_counts_a_relation_is_ordered_by_the_number(tmp_path: Path
 
 
 def test_a_list_of_numbers_is_ordered_by_the_numbers(sync: SyncDb) -> None:
-    """A linked page with no number leaves an empty one in the list."""
+    """A linked page with no number leaves an empty one in the list; a list of such alone
+    is no value, and comes last in both orders."""
     for n, numbers in enumerate([(100, None), (100,), (9, 100), (None, 20), (10,), (9, None),
                                  (9,), (None,), (9, 11), (-1.5,), ()], start=11):
         name = " ".join("-" if each is None else str(each) for each in numbers)
@@ -327,7 +328,7 @@ def test_a_list_of_numbers_is_ordered_by_the_numbers(sync: SyncDb) -> None:
 
     assert both(tools_for(sync), "Counts") == (
         ["-1.5", "9", "9 11", "9 100", "9 -", "10", "100", "100 -", "- 20", "-", "none"],
-        ["-", "- 20", "100 -", "100", "10", "9 -", "9 100", "9 11", "9", "-1.5", "none"])
+        ["- 20", "100 -", "100", "10", "9 -", "9 100", "9 11", "9", "-1.5", "-", "none"])
 
 
 @pytest.mark.parametrize(("kind", "low", "high"), [
