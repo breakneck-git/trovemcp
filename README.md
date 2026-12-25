@@ -1825,11 +1825,16 @@ writes a copy of the database first, so it needs free disk space of the size of
 the database, up to twice that:
 
 1. Stop `trove-sync`.
-2. Run `VACUUM`:
+2. Run `VACUUM`, the index of page bodies dropped first:
 
    ```bash
-   sqlite3 /path/to/trove.db "VACUUM;"
+   sqlite3 /path/to/trove.db "DROP TABLE IF EXISTS body_search; DROP TABLE IF EXISTS body_search_next; VACUUM;"
    ```
+
+   The first two drop the index of page bodies, which `VACUUM` may leave pointing at
+   other pages. With `[bodies]` on, `trove-sync` builds it again after its start, with
+   no request to Notion; until it is whole there is no search by the text of a body.
+   With `[bodies]` off nothing reads it.
 
 3. Start `trove-sync` again.
 
