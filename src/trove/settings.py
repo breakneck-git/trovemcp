@@ -563,7 +563,11 @@ def _in_range(value: Any, label: str, whole: bool, lowest: float | None, where: 
     """lowest None: above 0. Fractions and nan/inf are refused where a count is wanted."""
     if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
         raise ConfigInvalid(where, f"{label} must be a {'whole ' if whole else ''}number")
-    if not math.isfinite(value):
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:  # a whole number of more than 308 digits
+        raise ConfigInvalid(where, f"{label} is too large a number") from None
+    if not finite:
         raise ConfigInvalid(where, f"{label} must be a finite number")
     if lowest is None and value <= 0:
         raise ConfigInvalid(where, f"{label} must be above 0")

@@ -978,6 +978,20 @@ def test_sync_numbers_must_be_in_range(tmp_path: Path, key: str, value: str) -> 
     assert f"[sync] {key}" in message
 
 
+@pytest.mark.parametrize(("table", "key"), [
+    ("[sync]", "rps"), ("[sync]", "runs_keep_days"), ("[sync]", "incremental_interval_s"),
+    ("[bodies]", "rpm"),
+])
+def test_a_number_of_more_digits_than_a_double_holds_is_refused_by_its_key(
+    tmp_path: Path, table: str, key: str
+) -> None:
+    given = f"{key} = {'9' * 400}\n"
+    text = f"[sync]\ndb_path = \"trove.db\"\n{given}" if table == "[sync]" \
+        else f"[sync]\ndb_path = \"trove.db\"\n\n{table}\n{given}"
+    message = load_error(write(tmp_path, text, SOURCES))
+    assert message.endswith(f"{table} {key} is too large a number")
+
+
 @pytest.mark.parametrize(("key", "value", "says"), [
     ("full_interval_s", '"900"', "a number"),
     ("quiet_interval_s", '"900"', "a number"),
