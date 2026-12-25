@@ -72,6 +72,8 @@ def _losing(change: dict) -> Write:
 
 WITH_FILES = {f"{op} of files": _losing(change) for op, change in LOSING.items()}
 WRITES = UNDER_PAGE | WITH_FILES | ADMIN_WRITES
+# The reverts that trash a database: its rows are counted for the answer, once.
+COUNTING = ("revert of a create_database", "revert of a restore_database")
 
 
 def _ready(d: Daemon, fake: FakeNotion, what: str, profile: str | None = None) -> Ready:
@@ -111,6 +113,12 @@ def _look(fake: FakeNotion, what: str, target: str) -> list[str]:
     if look[0] == "":  # the data source of the database made by the test
         look[0] = fake.database(target)["data_sources"][0]["id"]
     return look
+
+
+def _count(fake: FakeNotion, what: str, target: str) -> list[str]:
+    """What the write reads once more, after its first look: a page of the rows of each
+    data source of the database it trashes."""
+    return ["query"] * len(fake.database(target)["data_sources"]) if what in COUNTING else []
 
 
 def _wait_on(fake: FakeNotion, read: str, then: Callable[[], object] = lambda: None, *,
@@ -235,12 +243,12 @@ def test_a_write_nothing_stands_against_goes_after_one_more_look(
     daemon: Daemon, fake: FakeNotion, what: str
 ) -> None:
     ready = _ready(daemon, fake, what)
-    look = _look(fake, what, ready.target)
+    look, count = _look(fake, what, ready.target), _count(fake, what, ready.target)
     _wait_on(fake, look[-1])
 
     _done(ready.send())
 
-    assert _asked(daemon, fake) == [*look, look[-1], *look]
+    assert _asked(daemon, fake) == [*look, look[-1], *count, *look]
     assert len(_writes(daemon, fake)) == 1
 
 
@@ -249,11 +257,11 @@ def test_with_no_wait_the_requests_are_those_there_were(
     daemon: Daemon, fake: FakeNotion, what: str
 ) -> None:
     ready = _ready(daemon, fake, what)
-    look = _look(fake, what, ready.target)
+    look, count = _look(fake, what, ready.target), _count(fake, what, ready.target)
 
     _done(ready.send())
 
-    assert _asked(daemon, fake) == look
+    assert _asked(daemon, fake) == [*look, *count]
     assert len(_writes(daemon, fake)) == 1
 
 
@@ -262,14 +270,14 @@ def test_a_look_that_waits_every_time_stops_the_write_before_it_is_sent(
     daemon: Daemon, fake: FakeNotion, what: str
 ) -> None:
     ready = _ready(daemon, fake, what)
-    look = _look(fake, what, ready.target)
+    look, count = _look(fake, what, ready.target), _count(fake, what, ready.target)
     for n in range(1 + LOOKS_MAX):
         _wait_on(fake, look[-1], after=n)
 
     answer = _refused(daemon, fake, ready, "notion_error")
 
     assert "waited" in answer["error"], answer
-    assert len(_asked(daemon, fake)) == (1 + LOOKS_MAX) * (len(look) + 1)
+    assert len(_asked(daemon, fake)) == (1 + LOOKS_MAX) * (len(look) + 1) + len(count)
 
 
 # -- a comment on a block --------------------------------------------------------------
