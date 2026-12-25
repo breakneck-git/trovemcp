@@ -197,6 +197,8 @@ def test_a_row_moved_to_a_database_never_read_whole_is_still_somewhere(
     pid = put(fake, 1, in_source(DS_A))
     runner = started(conn, fake, clock)
     ticks(runner, clock, 60)
+    read_at = "SELECT full_success_at FROM sync_state WHERE collection = 'notices'"
+    before = conn.execute(read_at).fetchone()[0]
     fake.set_parent(pid, in_source(DS_B))
     listed = passes._list
 
@@ -209,11 +211,11 @@ def test_a_row_moved_to_a_database_never_read_whole_is_still_somewhere(
     ticks(runner, clock, 1800)
 
     assert live(conn) == {pid: DS_B}
-    state = conn.execute("SELECT full_error, full_success_at FROM sync_state "
-                         "WHERE collection = 'notices'").fetchone()
-    # Nobody has read the database whole: what it says of itself stays as it was.
-    assert "validation_error" in state["full_error"]
-    assert state["full_success_at"] < db.stamp(clock.now)[:14]
+    error = conn.execute(
+        "SELECT full_error FROM sync_state WHERE collection = 'notices'").fetchone()[0]
+    # Nobody has read the database whole since: what it says of itself stays as it was.
+    assert "validation_error" in error
+    assert conn.execute(read_at).fetchone()[0] == before
 
 
 # -- which place, and what is written ----------------------------------------------
@@ -316,7 +318,10 @@ def test_a_row_moved_to_a_database_confirmed_gone_is_marked_gone(conn, fake) -> 
     pid = put(fake, 1, in_source(DS_A))
     full(conn, fake, settings, LOANS, AT[0])
     write.ensure_source(conn, NOTICES, "Notices")
+    with write.transaction(conn):
+        write.record_source_http(conn, NOTICES.name, 404)
     write.confirm_gone(conn, NOTICES, AT[0], write.returns(conn))
+    assert db.gone(conn) == {"notices"}
     fake.set_parent(pid, in_source(DS_B))
 
     assert full(conn, fake, settings, LOANS, AT[1]).pages_gone == 1

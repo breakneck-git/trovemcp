@@ -626,19 +626,20 @@ def test_a_page_the_listing_of_the_wiki_leaves_out_comes_back_to_it(
 ) -> None:
     """A listing may skip a page, and its parent is no row's: it is taken for one that
     left the wiki. Told by its parent held, one whose row left the wiki would stay in
-    it for good; so it goes by way of the pages, and comes back."""
+    it for good; so it goes to the pages with the pass that missed it, and comes back
+    with the next. No sweep is asked for, and that of the day leaves it there."""
     settings = daemon.settings
     pages_at(daemon, settings, 0)
     fake.hide(CHILD)
     full_at(daemon, settings, 20)
     fake.show(CHILD)
     assert CHILD not in shown(daemon, settings, "other_db")
+    assert CHILD in shown(daemon, settings, db.PAGES)
 
-    assert pages_at(daemon, settings, 22) == "full"
+    assert pages_at(daemon, settings, 22) == "edits"
     assert CHILD in shown(daemon, settings, db.PAGES)
     full_at(daemon, settings, 35)
-    assert CHILD in shown(daemon, settings, "other_db")
-    assert pages_at(daemon, settings, 38) == "full"
-    assert CHILD in shown(daemon, settings, "other_db")
-    assert CHILD not in shown(daemon, settings, db.PAGES)
-    assert pages_at(daemon, settings, 54) == "edits"
+    for minutes, read in ((38, "edits"), (38 + 24 * 60, "full")):
+        assert pages_at(daemon, settings, minutes) == read
+        assert CHILD in shown(daemon, settings, "other_db")
+        assert CHILD not in shown(daemon, settings, db.PAGES)

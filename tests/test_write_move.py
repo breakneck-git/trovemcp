@@ -802,16 +802,16 @@ def test_the_sync_keeps_a_moved_page_where_it_went(
     assert P2 not in live and P1 in live
 
 
-def test_a_move_made_outside_trove_reaches_both_collections_at_their_full_passes(
+def test_a_move_made_outside_trove_reaches_both_collections_at_the_pass_that_finds_it(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     fake.set_parent(P2, {"type": "data_source_id", "data_source_id": DS_OTHER})
     later = "2026-10-17T08:00:00.000Z"
 
     passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, later)
-    assert held(daemon, P2) == (DS_MAIN, later)  # left: gone from where it was
+    assert held(daemon, P2) == (DS_OTHER, None)  # left, and live where it went
     passes.full_pass(daemon.conn, daemon.client, daemon.settings, OTHER, later)
-    assert held(daemon, P2) == (DS_OTHER, None)  # and live where it went
+    assert held(daemon, P2) == (DS_OTHER, None)
 
 
 def test_move_page_says_what_notion_kept_comes_back_with_the_page(
