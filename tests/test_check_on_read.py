@@ -460,6 +460,42 @@ def test_in_a_pause_the_next_tick_waits_as_long_as_a_check_was_told_to(conn, tim
     assert ticks[:2] == [(0, "full"), (160, "incremental")]
 
 
+def test_a_question_does_not_cut_short_a_wait_longer_than_the_backoff(
+    conn, timed, monkeypatch
+) -> None:
+    """Notion asks to wait 300 s, the backoff is over in 120: at 150 nothing is sent."""
+    fake, clock = timed
+    clock.stop_after = 3
+    asks = Asks()
+    said: list[list[str]] = []
+    sleep = clock.sleep
+
+    def woken(seconds: float) -> None:
+        """The wait of 300 s is cut at 150 by a question, as `Asks.wait` is."""
+        if len(clock.sleeps) != 1:
+            return sleep(seconds)
+        assert seconds == 300
+        sleep(150)
+        threading.Thread(target=lambda: said.append(asks.check(["other_db"])),
+                         daemon=True).start()
+        until(lambda: asks.waiting)
+
+    monkeypatch.setattr(clock, "sleep", woken)
+
+    def asked(n: int, _clock: FakeClock) -> None:
+        if n == 0:
+            fake.fail(of(DS_MAIN), 429, times=1, retry_after="300")
+            questioned(asks, "example_db")
+
+    cadence(conn, fake, quiet=600, rounds=3, during=asked, asks=asks, clock=clock,
+            full_interval_s=3600)
+
+    until(lambda: said)
+    assert said == [[]]
+    # The check that met the 429 came at 60: nothing more before 360.
+    assert [at for at, _path in came(fake, 0, "/query") if 0 < at < 360] == [60]
+
+
 def test_in_a_tick_the_next_collection_waits_as_long(conn, timed) -> None:
     fake, clock = timed
     clock.stop_after = 4
@@ -598,22 +634,21 @@ def test_the_requests_of_a_check_are_none_of_the_bodies(started, fake) -> None:
 
 def test_a_question_waits_for_one_batch_of_the_index_at_most(started, monkeypatch) -> None:
     sync = started(bodies=BodySettings(enabled=True, rpm=60_000), interval=1)
-    batches: list[int] = []
+    batches: list[bool] = []  # whether a question waited as each began
     monkeypatch.setattr(body_search, "building", lambda _conn: len(batches) < 200)
 
     def batch(*_args: Any) -> None:
-        batches.append(len(sync.fake.requests))
+        batches.append(sync.asks.waiting)
         time.sleep(0.02)
 
     monkeypatch.setattr(body_search, "build", batch)
     sync.thread.start()
     until(lambda: batches)
     sync.grown_old()
-    asked_at = len(batches)
 
     assert sync.check("example_db") == ["example_db"]
 
-    assert len(batches) <= asked_at + 1
+    assert sum(batches) <= 1  # one it came just before
 
 
 def test_a_question_that_waits_holds_back_neither_a_write_nor_the_index(started) -> None:

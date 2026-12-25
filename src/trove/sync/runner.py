@@ -437,7 +437,8 @@ class Runner:
         """Have the edits of the collection read, unless a pass younger than the interval
         has; whether they are. Not one that has no such pass (the pages outside databases,
         a collection gone or never read whole), nor one whose check has just failed, nor
-        any for a while after a 429 (`Backoff.quiet`)."""
+        any for a while after a 429 (`Backoff.quiet`) or before the wait it asked for is
+        over, which may be longer."""
         source = sources.named(self._conn, self._settings, name)
         if source is None or sources.is_pages(source) or source.name in db.gone(self._conn):
             return False
@@ -451,7 +452,7 @@ class Runner:
             return True
         failed = self._unchecked.get(source.name)
         if (failed is not None and timedelta(0) <= now - failed < young
-                or self.backoff.quiet(now.timestamp())):
+                or self.backoff.quiet(now.timestamp()) or self._wait_left() > 0):
             return False
         # A 429 is not waited out here: the question has the data there are at once.
         with self._client.raising_429():
