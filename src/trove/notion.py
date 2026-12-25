@@ -681,9 +681,10 @@ class NotionClient:
         # outlasts: the last end after any mark is among them.
         # Only the latest _429_PAUSES_KEPT stay.
         self._429_until: list[tuple[int, float]] = []
-        # How far ahead of Notion's the host's clock was at the last answer, and whether
-        # the log has said that it is ahead (`_clock_seen`).
+        # How far ahead of Notion's the host's clock was at the last answer, whether that is
+        # past `CLOCK_AHEAD_OK_S`, and whether the log has said so (`_clock_seen`).
         self._ahead_s = 0.0
+        self._ahead_past = False
         self._ahead_said = False
         self.seq = 0
         # What is of one thread: the number of the last request it sent (`seq` may
@@ -1100,13 +1101,17 @@ class NotionClient:
     def _clock_seen(self, answer: Answer, received_at: str) -> None:
         """Keep how far ahead the host's clock is by an answer that came at `received_at`.
         Past `CLOCK_AHEAD_OK_S` the log says so, once until it is within half of that
-        again: about the limit itself it would be said at every other answer."""
+        again: about the limit itself it would be said at every other answer. It takes two
+        answers in a row: one alone may be from before the host slept, or long on its way."""
         said = answer.moment()
         ahead = 0.0 if said is None else (
             datetime.fromisoformat(received_at) - said).total_seconds()
         with self._lock:
             self._ahead_s = ahead
-            new = ahead > CLOCK_AHEAD_OK_S and not self._ahead_said
+            past = ahead > CLOCK_AHEAD_OK_S
+            new = past and self._ahead_past and not self._ahead_said
+            if said is not None:
+                self._ahead_past = past
             if new or (said is not None and ahead <= CLOCK_AHEAD_OK_S / 2):
                 self._ahead_said = new
         if new:

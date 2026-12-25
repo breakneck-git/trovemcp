@@ -179,3 +179,27 @@ def test_the_log_says_once_that_the_clock_is_ahead_until_it_was_right_again(
     ahead(fake, clock, 300)
     ticks(runner, clock, 60)
     assert len(warnings(caplog)) == 2
+
+
+def test_one_answer_on_its_way_while_the_host_slept_is_no_clock_to_set(
+    conn, fake, clock, caplog
+) -> None:
+    """The host sleeps for an hour between the answer of Notion and the look at the time it
+    came: that answer alone says that the clock is ahead, and the one after it does not."""
+    slept = [0]
+
+    def date() -> datetime:
+        slept[0] -= 1
+        return clock.now - timedelta(hours=1 if slept[0] >= 0 else 0)
+
+    fake.date = date
+    runner = started(conn, fake, clock, LOANS)
+    for _ in range(3):
+        slept[0] = 1
+        ticks(runner, clock, 60)
+        assert slept[0] < -1  # others came after it
+    assert warnings(caplog) == []
+
+    slept[0] = 2
+    ticks(runner, clock, 60)
+    assert len(warnings(caplog)) == 1 and "3600 s" in warnings(caplog)[0]
