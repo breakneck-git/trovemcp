@@ -377,7 +377,7 @@ class _Out:
         if kind == "code":
             return self.code(payload)
         lines = _lines(payload.get("rich_text") or [])
-        if not _fits(kind, lines):
+        if not _fits(kind, lines, payload):
             self.lossless = False
         text = [self.line(line) for line in lines]
         if len(text) > 1 and not all(text):
@@ -494,7 +494,7 @@ class _Out:
         if any(r.key() != _Run("").key() for r in runs) or payload.get("caption"):
             self.lossless = False
         content = "".join(r.text for r in runs)
-        if not _fits("code", [[_Run(content)]]):
+        if not _fits("code", [[_Run(content)]], payload):
             self.lossless = False
         longest = max((len(m) for m in _BACKTICKS.findall(content)), default=0)
         fence = "`" * max(3, longest + 1)
@@ -561,9 +561,20 @@ class _Out:
         return out
 
 
-def _fits(kind: str, lines: Sequence[Sequence[_Run]]) -> bool:
-    """Whether one write carries the text of a block, as `parse` cuts it: a person's block
-    may hold more texts, or more bytes, than a request may."""
+def _beside_text(kind: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    """What a block `parse` makes holds beside its text."""
+    if kind in HEADINGS:
+        return {"is_toggleable": False}
+    if kind == "to_do":
+        return {"checked": bool(payload.get("checked"))}
+    if kind == "code":
+        return {"caption": [], "language": payload.get("language") or PLAIN_CODE}
+    return {}
+
+
+def _fits(kind: str, lines: Sequence[Sequence[_Run]], payload: Mapping[str, Any]) -> bool:
+    """Whether one write carries a block of these lines, as `parse` cuts them, and what else
+    `payload` holds: a person's block may hold more texts, or more bytes, than a request may."""
     # Every block of every body comes here: one far from both bounds is not cut.
     if len(lines) + sum(1 + (len(r.text) + len(r.href or "")) // 500
                         for line in lines for r in line) <= TEXT_OBJECTS_MAX:
@@ -577,7 +588,7 @@ def _fits(kind: str, lines: Sequence[Sequence[_Run]]) -> bool:
             else:
                 spans.append(Span(run.text, own, run.href))
     try:
-        written = _block(kind, spans)
+        written = _block(kind, spans, **_beside_text(kind, payload))
     except Refused:
         return False
     return _bare_bytes(written) <= REQUEST_BYTES_MAX - AROUND_BYTES
@@ -1148,8 +1159,8 @@ class _Parser:
             level = int(tok.tag[1])
             if level > 4:
                 raise self.refused(tok, f"a heading of level {level}: Notion has levels 1 to 4")
-            return [_block(f"heading_{level}", self.inline(self.t[i + 1]),
-                           is_toggleable=False)], i + 3
+            kind = f"heading_{level}"
+            return [_block(kind, self.inline(self.t[i + 1]), **_beside_text(kind, {}))], i + 3
         if kind == "hr":
             return [{"object": "block", "type": "divider", "divider": {}}], i + 1
         if kind in ("fence", "code_block"):
@@ -1183,19 +1194,19 @@ class _Parser:
     def holder(self, kind: str, i: int, stop: int) -> dict[str, Any]:
         """A list item or a quote: its first paragraph is its text, the rest its
         children; with no paragraph first, no text."""
-        fields: dict[str, Any] = {}
+        payload: dict[str, Any] = {}
         text: list[Span] = []
         if i < stop and self.t[i].type == "paragraph_open":
             inline = self.t[i + 1]
             task = _TASK.match(inline.content) if kind == "bulleted_list_item" else None
             if task:
                 kind = "to_do"
-                fields["checked"] = task[1] != " "
+                payload["checked"] = task[1] != " "
                 inline = _without_task(inline)
             text = self.inline(inline)
             i += 3
         children, _ = self.blocks(i, stop)
-        block = _block(kind, text, **fields)
+        block = _block(kind, text, **_beside_text(kind, payload))
         if children:
             block["children"] = children
         return block
@@ -1214,9 +1225,7 @@ class _Parser:
             self.fences.append(f"{self.line(tok)}the words after the language of code, "
                                f"{words[:40]!r}, are not written: Notion keeps none")
         content = tok.content.removesuffix("\n")
-        return {"object": "block", "type": "code", "code": {
-            "rich_text": rich_text("code", content), "caption": [], "language": language,
-        }}
+        return _block("code", [Span(content)], **_beside_text("code", {"language": language}))
 
     def inline(self, tok: Any) -> list[Span]:
         spans: list[Span] = []

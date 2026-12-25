@@ -197,7 +197,7 @@ def _before_it_was_refused(monkeypatch: pytest.MonkeyPatch, d: Daemon, op: str,
                            **extra: object) -> dict:
     """A write over a block of more than a request holds, as an earlier version made it."""
     with monkeypatch.context() as earlier:
-        earlier.setattr(body, "_fits", lambda kind, lines: True)
+        earlier.setattr(body, "_fits", lambda kind, lines, payload: True)
         return _write(d, op, "new", **extra)
 
 
@@ -228,6 +228,38 @@ def test_the_revert_of_an_update_of_such_a_block_says_where_its_text_is(
     error = _refused_unsent(daemon, daemon.revert(updated["write_id"]))
 
     assert f"the text before is in 'before' of write {updated['write_id']}" in error, error
+
+
+def _of_bytes(kind: str, size: int, **payload: object) -> dict:
+    """A block of a person's that takes `size` bytes of the request that writes it back,
+    the comma after it too."""
+    stem = IDEOGRAPH * 164_900
+    (written,) = body.parse(body.render([block(kind, stem, **payload)]).markdown)
+    more = size - len(wire(written)) - len(", ")
+    assert 0 <= more <= 1100, more  # in the last object of text of the stem
+    return block(kind, stem + "x" * more, **payload)
+
+
+@pytest.mark.parametrize(("kind", "payload"), [
+    ("paragraph", {}), ("heading_2", {"is_toggleable": False}), ("to_do", {"checked": False}),
+    ("to_do", {"checked": True}), ("code", {"language": "visual basic", "caption": []}),
+], ids=["paragraph", "heading", "to-do", "done", "code"])
+def test_a_block_is_lossless_up_to_the_last_byte_its_revert_writes(
+    daemon: Daemon, fake: FakeNotion, kind: str, payload: dict
+) -> None:
+    """The tick of a to-do and the language of code take of the request too."""
+    most = TROVE_BYTES_LIMIT - body.AROUND_BYTES
+    _put(fake, P1, [_of_bytes(kind, most + 1, **payload)])
+    assert daemon.read_ok()["lossless"] is False
+
+    _put(fake, P1, [_of_bytes(kind, most, **payload)])
+    before = daemon.read_ok()
+    assert before["lossless"] is True
+    replaced = _write(daemon, "replace_body", "new")
+    back = daemon.revert(replaced["write_id"])
+
+    assert back["ok"] is True, str(back)[:600]
+    assert daemon.read_ok()["body_version"] == before["body_version"]
 
 
 # -- one request that is not cut -------------------------------------------------------
