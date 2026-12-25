@@ -1016,7 +1016,7 @@ def test_database_failure_writing_b_is_raised_and_the_pass_is_not_a_success(
     def failing(*args, **kwargs):
         raise sqlite3.OperationalError("disk I/O error")
 
-    monkeypatch.setattr(relations, "upsert_page", failing)
+    monkeypatch.setattr(relations, "upsert_pages", failing)
     with pytest.raises(sqlite3.OperationalError):
         passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
 

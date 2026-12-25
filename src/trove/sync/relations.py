@@ -36,7 +36,7 @@ from trove.sync.pages import (
     refused,
     under_held,
 )
-from trove.sync.write import RunCounters, prune_ids, upsert_page
+from trove.sync.write import Row, RunCounters, prune_ids, upsert_pages
 from trove.version import page_version
 
 log = logging.getLogger("trove.sync")
@@ -101,6 +101,18 @@ def listed_version(page: dict) -> str:
     """The version of the page as it was read, before any field is completed: it
     comes out the same whether completing succeeds."""
     return page_version(props_as_read(page))
+
+
+def row_of(
+    client: NotionClient, page: dict, fetched_at: str, limit: int, version: str | None = None
+) -> Row:
+    """The page of an answer that came at `fetched_at` as the row to write, its cut fields
+    read whole (`to_store`). `version`, where it is known already, is its
+    `listed_version`."""
+    if version is None:
+        version = listed_version(page)
+    props, incomplete = to_store(client, page, limit)
+    return Row(page, props, version, incomplete, fetched_at)
 
 
 def _read_all(
@@ -279,7 +291,7 @@ def reread_reverse(
     for i, b in enumerate(todo[:limit]):
         try:
             page = client.get_page(b)
-            fetched_at = client.received_at()
+            fetched_at = client.received_at() or now
             source = _source_of(page, synced, stored[b])
             if source is None or flagged_gone(page):
                 counters.rel_deferred += 1
@@ -291,9 +303,8 @@ def reread_reverse(
                 counters.pages_pruned += prune_ids(
                     conn, source, [b], now, held={b: stored[b]["fetched_at"]})
             else:
-                props, incomplete = to_store(client, page, settings.sync.relation_page_limit)
-                upsert_page(conn, source, page, props, listed_version(page), incomplete, now,
-                            fetched_at=fetched_at, keep_body=settings.keeps_bodies(source))
+                row = row_of(client, page, fetched_at, settings.sync.relation_page_limit)
+                upsert_pages(conn, source, [row], now, keep_body=settings.keeps_bodies(source))
         except EditTimeRefused as exc:
             refused(exc, counters)  # neither written nor cut: B's row stays
             continue

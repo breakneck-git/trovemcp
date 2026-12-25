@@ -700,8 +700,6 @@ def write_listing(
         except EditTimeRefused as exc:
             refused(exc, counters)  # seen all the same: Notion served it live
             continue
-        # `version` is taken from the page as listed, before any field is
-        # completed: it comes out the same whether completing succeeds.
         version = relations.listed_version(page)
         if repeats and write.unchanged(
             conn, source, page, version, settings.sync.relation_page_limit
@@ -716,14 +714,15 @@ def write_listing(
             lag = (lag_from - edited).total_seconds()
             if counters.seen_lag_max_s is None or lag > counters.seen_lag_max_s:
                 counters.seen_lag_max_s = lag
-        props, incomplete = relations.to_store(client, page, settings.sync.relation_page_limit)
+        row = relations.row_of(
+            client, page, fetched_at, settings.sync.relation_page_limit, version)
         if reverse is not None:
             old, old_cut = _stored(conn, page["id"])
-            moved = relations.diff(old, props, schema, incomplete, old_cut)
+            moved = relations.diff(old, row.props, schema, row.incomplete, old_cut)
             counters.rel_seen += bool(moved)
             for b in moved:
                 reverse.pending[b] = max(reverse.pending.get(b, 0), seq)
-        answer.rows.append(write.Row(page, props, version, incomplete, fetched_at))
+        answer.rows.append(row)
     return seen
 
 
@@ -1028,19 +1027,19 @@ def write_through(
         refused(exc, None)
         return None
     now = db.utc_now()
-    props, incomplete = relations.to_store(client, page, settings.sync.relation_page_limit)
-    write.upsert_page(conn, source, page, props, relations.listed_version(page), incomplete, now,
-                      fetched_at=fetched_at, keep_body=settings.keeps_bodies(source))
+    row = relations.row_of(
+        client, page, fetched_at or now, settings.sync.relation_page_limit)
+    write.upsert_pages(conn, source, [row], now, keep_body=settings.keeps_bodies(source))
     old = json.loads(stored["props_json"]) if stored is not None else {}
     old_cut = (
         json.loads(stored["incomplete_json"])
         if stored is not None and stored["incomplete_json"] else None
     )
-    moved = relations.diff(old, props, schema, incomplete, old_cut)
+    moved = relations.diff(old, row.props, schema, row.incomplete, old_cut)
     if moved:
         relations.reread_reverse(
             conn, client, settings, {b: 0 for b in moved}, {}, now,
             windows=windows_of(conn, settings, now),
         )
-    cut = incomplete or {}
-    return page_version(props, cut), cut
+    cut = row.incomplete or {}
+    return page_version(row.props, cut), cut

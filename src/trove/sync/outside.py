@@ -640,13 +640,11 @@ def _take(
     if refusal is not None:
         refused(refusal, counters)
         return
-    # `version` is taken from the page as listed, before any field is completed,
-    # as a pass over a collection takes it (`passes.write_listing`).
     version = relations.listed_version(page)
     if write.unchanged(conn, source, page, version, settings.sync.relation_page_limit):
         return
-    props, incomplete = relations.to_store(client, page, settings.sync.relation_page_limit)
-    answer.rows.append(write.Row(page, props, version, incomplete, fetched_at))
+    answer.rows.append(
+        relations.row_of(client, page, fetched_at, settings.sync.relation_page_limit, version))
 
 
 def _of_a_wiki(conn: sqlite3.Connection, page: dict, synced: Container[str]) -> bool:
