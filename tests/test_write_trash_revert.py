@@ -594,6 +594,38 @@ def test_a_lost_answer_to_a_zoned_date_that_landed_is_done(
     assert daemon.writes()[-1]["state"] == "done"
 
 
+TIMED_READ, DAY_READ = "2026-01-15T09:00:00.000+00:00", "2026-01-15"
+
+
+@pytest.mark.parametrize(("start", "read", "same"), [
+    ("2026-01-15 09:00", TIMED_READ, True),
+    ("2026-01-15 09:00:00+00:00", TIMED_READ, True),
+    ("20260115T090000Z", TIMED_READ, True),
+    ("20260115", DAY_READ, True),
+    ("2026-01-15 09:30", TIMED_READ, False),
+    ("20260116", DAY_READ, False),
+    ("2026-01-15 00:00", DAY_READ, False),
+    ("20260115", "2026-01-15T00:00:00.000+00:00", False),
+])
+def test_a_lost_answer_to_a_date_spelled_otherwise_is_done_only_where_it_landed(
+    daemon: Daemon, fake: FakeNotion, start: str, read: str, same: bool
+) -> None:
+    """Notion reads a date back in a spelling of its own: it is compared as a date, and a
+    day without a time is not its midnight."""
+    def lands() -> None:
+        fake.page(P1)["properties"]["Due"]["date"] = {
+            "start": read, "end": None, "time_zone": None}
+
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", then=lands)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Due": {"start": start}})
+
+    assert answer["ok"] is same, answer
+    assert len(fake.patches()) == 1
+    assert (daemon.writes()[-1]["state"] == "done") is same
+
+
 def test_revert_puts_a_zoned_date_back_in_its_read_form_at_the_same_moment(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

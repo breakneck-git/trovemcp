@@ -17,7 +17,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from trove.api_limits import refused
@@ -441,7 +441,7 @@ def _verification(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
         return {"state": state}, {"state": state, "date": None}
     _expect(state == "verified", prop, 'no date with state "unverified"')
     api, flat = _date(prop, date)
-    _expect(all(b is None or _timed(b) for b in (flat["start"], flat["end"])), prop,
+    _expect(all(b is None or "T" in b for b in (flat["start"], flat["end"])), prop,
             "a date whose start and end carry a time (2026-01-15T09:00:00Z)")
     return {"state": state, "date": api}, {"state": state, "date": flat}
 
@@ -574,14 +574,18 @@ def _same_date(now: Any, wanted: Any) -> bool:
 def _same_bound(a: str | None, a_zone: str | None, b: str | None, b_zone: str | None) -> bool:
     if a is None or b is None:
         return a is None and b is None
-    if not _timed(a) or not _timed(b):
+    if (day := _day(a)) is not None or _day(b) is not None:
         # A date without a time is equal only to the same date without a time.
-        return not _timed(a) and not _timed(b) and a == b
+        return day == _day(b)
     return _instant(a, a_zone) == _instant(b, b_zone)
 
 
-def _timed(text: str) -> bool:
-    return "T" in text
+def _day(text: str) -> date | None:
+    """The day of a date without a time, in any ISO 8601 spelling; None with a time."""
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def _instant(text: str, zone: str | None) -> datetime:
