@@ -1988,6 +1988,32 @@ def test_a_lost_answer_to_the_post_after_an_unsent_row_waits_for_the_listing(
     assert len(fake.posts()) == 1
 
 
+def test_an_unsent_row_opened_again_and_left_pending_waits_for_the_listing_from_then(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its POST loses the answer and the database refuses the end of the row: the listing
+    is waited for from when the row was opened again, not from the failure long before."""
+    asked: dict[str, Any] = {"properties": {"Name": "Draft one"}, "idempotency_key": "k-bug"}
+    _broken_create(daemon, monkeypatch, lands=False)
+    (row,) = daemon.writes()
+    age(daemon, row["id"], 3600)
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+
+    def refused(self: Journal, state: str, **fields: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Journal, "close", refused)
+        assert create(daemon, **asked)["ok"] is False
+    (row,) = daemon.writes()
+    assert row["state"] == "pending", row
+
+    soon = create(daemon, **asked)
+
+    assert soon["code"] == "outcome_unknown" and "retry not before" in soon["error"], soon
+    assert len(fake.posts()) == 1
+
+
 def test_the_same_request_right_after_a_create_broken_after_its_post_looks_for_its_page(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
