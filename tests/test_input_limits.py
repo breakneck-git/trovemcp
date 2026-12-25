@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.types import Tool
 from test_server_stdio import _call, _env
 
 from trove.answers import LIMIT_MAX
@@ -125,23 +126,24 @@ def test_the_bounds_are_named_where_a_reader_finds_them(server_config: Path) -> 
     assert f"`search` 1 to {LIMIT_MAX}" in readme
     assert f"first {ECHO_MAX} characters" in readme
 
-    described = _descriptions(server_config)
-    assert f"3 to {BODY_TEXT_MAX} characters" in described["query"]
-    assert f"'limit' is 0 to {LIMIT_MAX}" in described["query"]
-    assert f"3 to {BODY_TEXT_MAX} characters" in described["search"]
-    assert f"'limit' (1 to {LIMIT_MAX})" in described["search"]
+    listed = _listed(server_config)
+    of_query = listed["query"].input_schema["properties"]
+    assert f"3 to {BODY_TEXT_MAX} characters" in of_query["where"]["description"]
+    assert f"0 to {LIMIT_MAX}" in of_query["limit"]["description"]
+    of_search = listed["search"].description or ""
+    assert f"3 to {BODY_TEXT_MAX} characters" in of_search
+    assert f"'limit' (1 to {LIMIT_MAX})" in of_search
 
 
-def _descriptions(config: Path) -> dict[str, str]:
-    """The description of each tool, as `tools/list` gives it over stdio."""
+def _listed(config: Path) -> dict[str, Tool]:
+    """The tools by name, as `tools/list` gives them over stdio."""
 
-    async def run() -> dict[str, str]:
+    async def run() -> dict[str, Tool]:
         params = StdioServerParameters(
             command=sys.executable, args=["-m", "trove.server"], env=_env(config))
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
-            listed = await session.list_tools()
-            return {tool.name: tool.description or "" for tool in listed.tools}
+            return {tool.name: tool for tool in (await session.list_tools()).tools}
 
     return asyncio.run(run())
 

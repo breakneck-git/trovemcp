@@ -40,9 +40,9 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "BODY_TEXT_MAX", "NoKey", "QueryResult", "asked", "body_texts", "compared_whole", "condition_fields",
-    "name_in_list", "named_by", "names_no_id", "range_on", "refuse_mistyped", "run_query", "shown",
-    "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
+    "BODY_MIN_TEXT", "BODY_TEXT_MAX", "NoKey", "QueryResult", "asked", "body_texts",
+    "compared_whole", "condition_fields", "name_in_list", "named_by", "names_no_id", "range_on",
+    "refuse_mistyped", "run_query", "shown", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of

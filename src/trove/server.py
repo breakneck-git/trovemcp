@@ -41,7 +41,7 @@ from mcp.types import (
 )
 from mcp.types import Tool as MCPTool
 from mcp_types.version import is_version_at_least
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from trove import answers, body_held, write_tools
 from trove.body import NOT_CARRIED, visible
@@ -58,7 +58,7 @@ from trove.errors import (
     TroveError,
 )
 from trove.naming import folded, spelled
-from trove.query import BODY_TEXT_MAX, body_texts
+from trove.query import BODY_MIN_TEXT, BODY_TEXT_MAX, body_texts
 from trove.schema_map import BODY
 from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
@@ -638,6 +638,47 @@ async def _call_roots(asked: Annotated[Any, Resolve(_asked_roots)]) -> list[str]
 # by the caller, and out of the tool's input schema.
 CallRoots = Annotated[list[str] | None, Resolve(_call_roots)]
 
+# The arguments of the read tools, each with what `tools/list` says of it. Said here is what
+# goes wrong with no refusal; what a refusal explains itself is in README, "What a condition
+# takes", alone.
+CollectionName = Annotated[
+    str, Field(description="The name of the collection, as describe gives it.")]
+Where = Annotated[dict[str, Any] | None, Field(description=(
+    "Which items: a map of field to test, and all must hold. Without it, every item.\n"
+    "\n"
+    "A plain value is compared whole, case included: {\"Stage\": \"Printed\"}. null means no "
+    "value. Otherwise a test holds one or more operators:\n"
+    "- in, not_in: a list of values, null among them. not: one value. Items with no value "
+    "pass not and not_in: {\"Stage\": {\"not_in\": [\"Printed\", \"Withdrawn\"]}}.\n"
+    "- contains: a part of a text, ignoring case. On a list, such as tags, one whole "
+    "element, case included.\n"
+    "- exists: true or false.\n"
+    "- before, after, on_or_before, on_or_after: for date fields, with a date, a time, "
+    "today, today+7d, today-30d, start_of_week (Monday), start_of_month or "
+    "start_of_quarter. Days are those of the sync timezone: "
+    "{\"Due date\": {\"on_or_after\": \"today\", \"before\": \"today+7d\"}}.\n"
+    "\n"
+    "A field that holds a list refuses a plain value: use contains, or in for any one of "
+    "several. Numbers have no greater or less: sort by the field.\n"
+    "A relation or a person is compared by title or name, or by id, with the same "
+    "operators: {\"Author\": {\"contains\": \"corran\"}}. A name that several share finds them "
+    "all.\n"
+    "A path of relations joined by dots tests a field of the related pages, but not a "
+    "date: {\"Manuscript.Author\": \"Ada Corran\"}.\n"
+    "{\"any_of\": [{...}, {...}]} keeps items that meet any one of the conditions.\n"
+    "{\"body\": {\"contains\": \"text\"}} looks in titles and page bodies, where the sync keeps "
+    f"bodies; the text is {BODY_MIN_TEXT} to {BODY_TEXT_MAX} characters."))]
+Fields = Annotated[list[str] | None, Field(description=(
+    "The fields to give of each item; without it, every property. 'id' and 'version' always "
+    "come. The page's own 'icon' and 'parent' come only when named here. No paths."))]
+Sort = Annotated[str | None, Field(description=(
+    "The field to sort by, not a path. Relations and people sort by title or name. Items "
+    "with no value come last in both orders."))]
+Order = Annotated[str, Field(description="asc or desc.")]
+QueryLimit = Annotated[int, Field(description=(
+    f"The most items to list, 0 to {answers.LIMIT_MAX}. 0 gives 'count' alone."))]
+Offset = Annotated[int, Field(description="How many of the matched items to skip.")]
+
 
 def _with_call_roots(fn: Callable[..., str], access: Access) -> Callable[..., str]:
     """`fn` with one more keyword, the call's roots, under which it runs
@@ -865,174 +906,31 @@ def build_server(tools: Tools) -> MCPServer:
     @tool(
         name="query",
         description=(
-            "Select items from one collection. 'where' maps a field to a value "
-            "for equality, or to an operator object: {\"in\": [...]}, "
-            "{\"contains\": \"text\"} (a part of a text, ignoring case; on a list, "
-            "such as tags, one whole element; on a relation, a part of the title of "
-            "a related page, ignoring case, or its whole id; \"\" and a list are refused), "
-            "{\"exists\": true}, {\"before\": \"2026-01-01\"}, {\"after\": ...}, "
-            "and the inclusive {\"on_or_before\": ...}, {\"on_or_after\": ...}. "
-            "null (or {\"eq\": null}) finds the items with no value, as "
-            "{\"exists\": false} does, an empty text too (on a list, such as tags, "
-            "null alone is refused: use {\"exists\": false}; a relation takes it); "
-            "{\"not\": null} the rest; among the "
-            "values of in and not_in it means the same: {\"in\": [null, \"Open\"]}. "
-            "An empty object for a field is refused. "
-            "A date bound may be a day word counted from today in the sync "
-            "timezone: today, today+7d, today-30d, start_of_week (Monday), "
-            "start_of_month, start_of_quarter; any other text that is not a "
-            "date is refused. A stored date with a time is compared as the day "
-            "it falls on in that timezone, by the offset there on that date "
-            "(23:30Z is the next day at +02:00), "
-            "which changes what before/after answer on a datetime field "
-            "compared with a date; a bound with a time compares instants. "
-            "before, after and the inclusive two are refused on a field that is no date, "
-            "such as a status or a number, and on a date that a formula or a rollup "
-            "gives; a title, a text, a select or a text a formula gives is compared where "
-            "it is a date such as 2026-10-21, and refused where pages of the collection "
-            "hold values there and none is a date ({\"contains\": \"2026-10\"} looks for a "
-            "month there); with no value on any page it answers 0. "
-            "A field is compared with a value of its own type (null aside): a number with a "
-            "number, a checkbox with true or false, a title, a text, a select or a tag with "
-            "a text, what a formula or a rollup gives with what the pages hold there. A "
-            "value of another type is refused, and contains on a number or a checkbox too; "
-            "at the end of a path contains takes such a value whole. "
-            "An ID is compared as Notion shows it, {\"Ticket\": \"TK-10\"} (with no prefix, "
-            "by its number too), and a file by its name, {\"Files\": {\"contains\": "
-            "\"plan.pdf\"}}. A value that is no one text, such as a place, a verification or a "
-            "date that a formula or a rollup gives, takes exists, null and the whole object "
-            "as the items give it; the rest is refused. Where a formula gives a date on some "
-            "pages and a text or a number on others, these are compared, and a month or a day "
-            "written as 2026-10 or 2026-10-10 is refused. "
-            "created_time and last_edited_time equal only a whole time as the items give it: "
-            "for a day use {\"on_or_after\": day, \"on_or_before\": day}. "
-            "A list of tags, or of the ids of a relation or of people, given whole matches "
-            "in any order. "
-            "A lone value (or eq) on a field that holds a list, such as tags, is "
-            "refused rather than answered with nothing: use {\"contains\": value}. "
-            "'id' is the page's id, with dashes or without, in either case, in braces "
-            "or after urn:uuid:; a value of eq, in, not or not_in that is no page id "
-            "is refused (invalid_value). "
-            "A relation field is compared with the title of the page it points at "
-            "as well as with its id: {\"Author\": \"Ada Corran\"}, {\"Author\": "
-            "{\"in\": [\"Ada Corran\", \"Hal Brierley\"]}}, with every operator here. "
-            "There and at the end of a path the id may be spelled in any way 'id' takes; "
-            "a text that is no id is compared as it is. A text of 32 hex "
-            "digits that is the title of one page and the id of another matches both, and "
-            "not excludes both. A relation into a database Trove does not sync has "
-            "no titles here: it takes ids, null and exists, and a name is refused. "
-            "A rollup that shows a relation is read as a relation is, by title where "
-            "describe gives its `target`, else by id alone. "
-            "A path through relations, field names joined by dots, reads a value of "
-            "another collection: on reviews {\"Manuscript.Author\": \"Ada Corran\"} "
-            "is the author of the reviewed manuscript, {\"Manuscript.Author.Imprint\": "
-            "...} that author's imprint. A path reaches a set of values (a manuscript "
-            "may have several authors) and is read like a list field, except that "
-            "contains reads each value reached as it reads the end field itself: a "
-            "part of a title, text or select, a whole element of a multi-select. A path "
-            "that ends in a relation is compared as a relation field is: with the titles "
-            "and the ids of the pages at its end, contains with a part of a title or a "
-            "whole id, a whole list with the list of those titles or of those ids, in the "
-            "order the path meets them, each relation on the way in the order query "
-            "returns its ids (a title once; the id of a missing page stands after the "
-            "titles). A page the database lacks "
-            "on the way of a path hides what lies behind it, and its own id is no value "
-            "of the path. A date at its end cannot be selected here; a created or last "
-            "edited time there is read as text (contains with a day in UTC, eq and in with a "
-            "whole time). A path works in "
-            "where and group_by only. "
-            "Negations, the opposite of eq and of in: {\"not\": value} (for a list "
-            "field: no element is that value; an item with no value passes) and "
-            "{\"not_in\": [...]}. They compare whole values, so a part of a title that "
-            "contains accepts passes not as well. "
-            "An item a negation, or {\"exists\": true} on a path, keeps although a link of "
-            "it leads to a page the "
-            "database lacks, or a person in it has no name to compare, stays in the "
-            "answer, and is named in 'undetermined' "
-            "(present only then): the condition's 'fields' it hangs on, 'count' of "
-            "all such matched items, a sample of their 'ids' and 'truncated'; whether "
-            "they satisfy the condition is not known. The id of a missing page that a "
-            "relation field or the end of a path points at is known, and so is that of a "
-            "person with no name, so a negation of "
-            "ids spelled as the database holds them, alone or in a list, is not in "
-            "doubt over it. "
-            "A letter is one letter however it is typed (é as one character or two). "
-            "Alternatives: {\"any_of\": [{...}, {...}]} keeps an item that "
-            "satisfies any one of the listed conditions (inside one, all must "
-            "hold); it sits beside other fields, which still all must hold. "
-            "Where the sync keeps page bodies ([bodies] in trove.toml), "
-            "{\"body\": {\"contains\": \"text\"}} keeps the pages whose title or body "
-            f"holds the text (a part of it, ignoring case, 3 to {BODY_TEXT_MAX} characters; "
-            "no other operator), the body as it is read, without the signs of markdown: "
-            "give the words as they are seen, not with the backslashes or marks of "
-            "read_body; 'body' in where is always the body, never a property of "
-            "that name, which stays in the items and is named in 'degraded'. A page whose body the sync has not read yet matches no such "
-            "condition, not even by its title, and is counted in 'degraded' "
-            "(body_unread); contains on the title field finds it by title. Where bodies are "
-            "not kept, or their index not built yet, the condition is refused. "
-            "Which items are finished is for the condition to say, by the fields of the "
-            "collection: {\"Stage\": {\"not_in\": [\"Printed\", \"Withdrawn\"]}, "
-            "\"Author.Retired\": {\"not\": true}} leaves them out, and keeps an item with no "
-            "stage or no author. "
-            "'order' is asc or desc, and a "
-            "date field sorts by its date rather than by the object around it, a date that a "
-            "formula or a rollup gives too, and an ID by its number; several of these in a "
-            "rollup, or several numbers, by the first, then by the next. A relation sorts by "
-            "the titles of its pages and people by their names, several in the order of the "
-            "alphabet; items of which no name is known come after those, by id, and items "
-            "with no value last, in both orders. Where no name is known at all the ids "
-            "order the items, and 'degraded' says so. "
-            f"'limit' is 0 to {answers.LIMIT_MAX}; page on with 'offset'. "
-            "The answer reports how many items "
-            "matched as well as how many were returned, so a truncated result is "
-            "never mistaken for the whole of it. Items past "
-            f"{answers.ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': "
-            "it then says 'cut': 'chars' and 'next_offset', the offset to page on "
-            "with (the first item comes whatever its size); a result cut by 'limit' "
-            "alone has neither. A field in 'fields' of a type "
-            "Trove does not read is left out of the items and named, with why, in "
-            "'fields_not_returned'; the other fields are answered. As a condition "
-            "or a sort such a field is refused. "
-            "A person in an item (a people field, who created or last edited a page, a "
-            "rollup of these) is an id, and 'people' gives by that id the {name, type} of "
-            "each one the items returned hold: type is person, bot or group, or null when "
-            "Notion gave the id alone, and name is null when Notion gave none ('people' is "
-            "absent when the items hold no person). In "
-            "'where' such a field is compared with the name of a person or a group as well as "
-            "with the id, as a relation is with a title: {\"Owner\": \"Ada Corran\"}, with "
-            "every operator here, contains with a part of the name or a whole id, at the "
-            "end of a path too. A name that several people have finds all of them, an id "
-            "one. A rollup of people is compared by id alone, and a name there is refused. "
-            "Where Notion gave the name of no person in "
-            "the field, a name is refused, that of a group too. "
-            "'icon' and 'parent', the page's own, come back only when 'fields' names "
-            "them, and are refused in where, sort, group_by, value_field and paths. "
-            "icon is null when the page has none, else {type: emoji, emoji}, "
-            "{type: external, url}, {type: file or file_upload, url: null} (a file "
-            "Notion hosts: its link is signed and is not given), {type: custom_emoji, "
-            "id, name}, {type: icon, name, color} (a built-in Notion icon), or "
-            "{type} alone for a kind Trove does not know. parent is "
-            "{type: data_source_id, id, database_id} (database_id null when Notion "
-            "does not say it), {type: database_id, id} (a row of a wiki database), "
-            "{type: page_id or block_id, id}, or {type: workspace}. "
-            "A page whose icon or parent the sync has not read yet has no such key, "
-            "and the field is named in 'truncated'. In a collection with a property "
-            "named icon or parent the property is answered, and 'degraded' says so. "
-            "They are as the sync last read the page: a new icon is an edit to the "
-            "page and comes with the next pass; a page moved may show its new parent "
-            "only after the next full pass (for pages outside databases, the daily "
-            "sweep)."
+            "List the items of one collection that meet a condition, with their fields. Use "
+            "it to see which items match, what they hold, or how many there are. To count or "
+            "sum by group, use aggregate; to find a text without knowing the collection, use "
+            "search. Take the names of collections, fields and options from describe.\n"
+            "\n"
+            "A condition that cannot work is refused, and the refusal says what to write "
+            "instead. A misspelt value is not: it matches nothing.\n"
+            "\n"
+            "The answer: 'count' is how many items matched, 'returned' how many are in "
+            "'items'. Where 'count' is more, call again with a larger 'offset'; an answer cut "
+            "for its length gives it as 'next_offset'. A relation in an item is a list of "
+            "page ids, and a person is an id that 'people' names. 'coverage', 'truncated' and "
+            "'degraded' say what the answer may lack. 'undetermined' names items that stayed "
+            "in only because a linked page or a person's name is not in the database."
         ),
         annotations=READ_ONLY,
     )
     def query(
-        collection: str,
-        where: dict[str, Any] | None = None,
-        fields: list[str] | None = None,
-        sort: str | None = None,
-        order: str = "asc",
-        limit: int = 50,
-        offset: int = 0,
+        collection: CollectionName,
+        where: Where = None,
+        fields: Fields = None,
+        sort: Sort = None,
+        order: Order = "asc",
+        limit: QueryLimit = 50,
+        offset: Offset = 0,
     ) -> str:
         return answers.as_json(tools.query(collection, where, fields, sort, order, limit, offset))
 
@@ -1134,24 +1032,23 @@ def build_server(tools: Tools) -> MCPServer:
     @tool(
         name=INSPECT_SYNC,
         description=(
-            "When the sync last ran and how: its state per collection, its "
-            "latest runs, its own metadata, and in 'problems' what degrades answers "
-            "now, with the last search for new databases while it is a failed one. "
-            "A collection whose page bodies the sync keeps ([bodies] in "
-            "trove.toml) also has 'bodies_pending' (pages queued for their body), "
-            "'bodies_first_done_at' (when none was left to read a first time) and "
-            "'bodies_sweep_at' (when the weekly sweep last queued any); null "
-            "until its bodies were first queued. "
-            "'access' is this session's: the profile it writes by and "
-            "'chosen_by' — env (the launcher named it), per_call (each write "
-            "takes the profile its client's roots lie under when it is called), "
-            "config_invalid (the profile "
-            "file cannot be used now), conflict (the file names one directory "
-            "in two profiles: no write goes by roots) or no_match (no profile "
-            "has roots); 'detail', where there is one, says what is wrong with "
-            "the profile file (why it cannot be used, that it lacks the "
-            "launcher's profile, or which directory two profiles name); "
-            "'roots' is null, for roots come only with a write."
+            "Tell how fresh the local copy of Notion is and whether the sync works. Call it "
+            "when an answer carries a freshness warning, when something new in Notion is "
+            "missing from the answers, or when a write is refused for want of a profile. "
+            "There is no need to call it before a question: every answer from the copy has "
+            "its own 'freshness'. It only reads the copy and starts no sync.\n"
+            "\n"
+            "Look first at 'freshness' (the age of the copy, 'stale', the last error) and at "
+            "'problems', which says in words what else degrades answers now. For detail, "
+            "'sync_state' has the last attempt, success and full pass of each collection, and "
+            "its queue of page bodies where the sync keeps them; 'sync_runs' has the latest "
+            f"{RUNS_IN_STATUS} passes, and 'sync_meta' what the sync records of itself.\n"
+            "\n"
+            "'access' is how this session may write: 'profile', and in 'chosen_by' where it "
+            "came from. env: the launcher named it. per_call: each write picks it by the "
+            "client's roots. no_match: there is none, so the session only reads. "
+            "config_invalid or conflict: the profile file needs mending, and 'detail' says "
+            "where."
         ),
         annotations=READ_ONLY,
     )

@@ -692,6 +692,11 @@ While no sweep of them has passed yet they are not read at all, and after one th
 failed the next is due in `full_interval_s`, doubled for each failed one in a row, an
 hour at most.
 
+Where the sync keeps page bodies (`[bodies]`), `sync_state` of each collection also says
+how they stand: `bodies_pending` is how many pages wait for theirs to be read,
+`bodies_first_done_at` when none was left to be read a first time, and `bodies_sweep_at` when
+the weekly sweep last queued any. All three are `null` until its bodies were first queued.
+
 **In the service manager**, whether the process runs and how often it was started again:
 
 ```bash
@@ -1368,6 +1373,132 @@ by a relation, compare the number of the collection it leads to as well. The num
 anew, which a condition on `body` may find or lose, nor of midnight, past which a day word
 such as `"today"` is another day: read again from `offset` 0 then too.
 
+### What a condition takes
+
+`where` of `query` and `aggregate` maps a field to a test, and all of them must hold. A test
+is a value or an object of operators, and of several operators all must hold too. A
+condition that cannot work is refused, and the refusal says what to write instead; a
+misspelt value finds nothing. The rest is read so:
+
+**A value** alone, or under `eq`, is compared whole, case included: `{"Stage": "Printed"}`. It
+is of the field's own type: a number for a number, `true` or `false` for a checkbox, a text
+for a title, a text, a select or a tag, and for a formula or a rollup what the pages hold
+there. One of another type is refused. A letter is one letter however it is typed (é as one
+character or as two).
+
+- An ID is written as Notion shows it, `{"Ticket": "TK-10"}`; one with no prefix by its number
+  too.
+- A file goes by its name, and `contains` takes the whole of it:
+  `{"Files": {"contains": "plan.pdf"}}`.
+- A value that is no one text, such as a place, a verification or a date that a formula or a
+  rollup gives, takes `exists`, `null` and the whole object as the items give it.
+- `id` is the page's id, with dashes or without, in either case, in braces or after
+  `urn:uuid:`. What is no page id is refused.
+
+**No value** is `null`, `{"eq": null}` or `{"exists": false}`, and an empty text is no value
+either; `{"not": null}` and `{"exists": true}` find the rest. In the list of `in` or `not_in`
+`null` means the same: `{"in": [null, "Open"]}`. A list, such as tags, takes `exists` in place
+of a `null` alone; a relation takes both.
+
+**`not` and `not_in`** are the opposites of a value and of `in`. An item with no value passes
+them. They compare whole values: a part of a title that `contains` finds passes `not`. On a
+list they keep an item none of whose elements is that value.
+
+**`contains`** finds a part of a text, ignoring case. On a list, such as tags, it takes one
+whole element, case included. On a relation it takes a part of the title of a related page,
+or a whole id. It is refused on a number and on a checkbox.
+
+**A list** refuses a value alone, which would find nothing: use `contains`, or `in` for any one
+of several. A list of tags, or of the ids of a relation or of people, given whole finds
+the items that hold just those, in any order.
+
+**Dates** take `before`, `after`, `on_or_before` and `on_or_after`, with a date, a time, or a day
+counted from today: `today`, `today+7d`, `today-30d`, `start_of_week` (Monday), `start_of_month`,
+`start_of_quarter`.
+
+- Days are those of the sync timezone. A stored time is compared with a day as the day it
+  falls on there, by the offset on that date: 23:30Z is the next day at +02:00. Two times
+  are compared as instants.
+- The four are refused on what is no date, a number or a status for example, and on a date
+  that a formula or a rollup gives: compare the property it is made from. A title, a text, a
+  select or a text that a formula gives is compared where it is a date such as `2026-10-21`.
+  Where pages hold values there and none is a date it is refused, and
+  `{"contains": "2026-10"}` looks for a month; where no page has a value the answer is 0.
+- Where a formula gives a date on some pages and a text or a number on others, the texts and
+  the numbers are compared, and a month or a day written as `2026-10` or `2026-10-10` is
+  refused.
+- `created_time` and `last_edited_time` equal only a whole time, as the items give it. For a day
+  use `{"on_or_after": "2026-10-21", "on_or_before": "2026-10-21"}`.
+
+**A relation** is compared by the titles of its pages as well as by their ids, with every
+operator but those of dates: `{"Author": {"in": ["Ada Corran", "Hal Brierley"]}}`.
+
+- The id may be spelled in any way `id` takes; a text that is no id is compared as it is. A
+  text of 32 hex digits that is the title of one page and the id of another finds both, and
+  `not` leaves both out.
+- A relation into a database Trove does not sync has no titles here: it takes ids, `null`
+  and `exists`, and a name is refused.
+- A rollup that shows a relation is read as one: by title where `describe` gives its
+  `target`, else by id alone.
+- People are compared by name in the same way ([above](#tools)).
+
+**A path**, relations joined by dots, reads a field of the related pages: on reviews
+`{"Manuscript.Author": "Ada Corran"}` is the author of the reviewed manuscript, and
+`Manuscript.Author.Imprint` that author's imprint. It works in `where` and `group_by` only.
+
+- A path reaches a set of values, for a manuscript may have several authors, and is read as a
+  list, except that `contains` takes each value as the field at the end takes it: a part of a
+  title, a text or a select, one whole element of a multi-select, a number or a checkbox whole.
+- One that ends in a relation is compared as a relation is. A whole list is there the list of
+  the titles or of the ids in the order the path meets them, those of each relation on the way
+  in the order `query` gives them: a title once, and the id of a missing page after the titles.
+- A date at the end of a path cannot be compared. A created or last edited time there is read
+  as text: `contains` with a day in UTC, `eq` and `in` with a whole time.
+- A page the database lacks hides what lies behind it, and its own id is no value of the path.
+
+**`any_of`** keeps the items that meet any one of its conditions, and inside one all must hold:
+`{"any_of": [{"Stage": "Printed"}, {"Author": null}]}`. It stands beside other fields, which must
+hold too.
+
+**`{"body": {"contains": "text"}}`** keeps the pages whose title or body holds the text, ignoring
+case, where the sync keeps bodies (`[bodies]`) and their index is built; elsewhere it is
+refused. No other operator is taken. The body is searched as it is read: give the words as they
+are seen, not with the marks and backslashes of `read_body`. A page whose body the sync has not
+read yet is not found, not even by its title, and `degraded` counts it (`body_unread`);
+`contains` on the title finds it. `body` is always the body: a property of that name stays in
+the items, and `degraded` names it.
+
+**`undetermined`**, there only when it is needed, names the items kept in doubt. A negation, or
+`{"exists": true}` on a path, keeps an item though a link of it leads to a page the database
+lacks, or a person in it has no name to compare: whether it meets the condition is not known.
+`fields` are those of the condition it hangs on, `count` is of all such items, `ids` a sample of
+them, and `truncated` says whether it is one. The id of a missing page or of a person with no
+name is known all the same, so a negation of ids leaves no doubt over it.
+
+**`sort`** takes a field, not a path. A date goes by the date itself, one that a formula or a
+rollup gives too, and an ID by its number; several dates or numbers of a rollup go by the
+first, then by the next. Relations and people go by title and by name ([above](#tools)).
+
+**`fields`** names what to give of each item. A field of a type Trove does not read is named,
+with the reason, in `fields_not_returned`, and the others are answered; in a condition or in
+`sort` such a field is refused.
+
+**`icon` and `parent`**, the page's own, are given when `fields` names them, and are refused
+everywhere else.
+
+- `icon` is `null` where the page has none, else `{type: emoji, emoji}`, `{type: external, url}`,
+  `{type: file or file_upload, url: null}` (Notion hosts the file, and its signed link is not
+  given), `{type: custom_emoji, id, name}`, `{type: icon, name, color}` (one of Notion's own), or
+  `{type}` alone for a kind Trove does not know.
+- `parent` is `{type: data_source_id, id, database_id}` (`database_id` is `null` where Notion does
+  not say it), `{type: database_id, id}` (a row of a wiki database), `{type: page_id or block_id,
+  id}` or `{type: workspace}`.
+- They are as the sync last read the page. A new icon comes with the next pass, and a new parent
+  may come only with the next full pass, for pages outside databases with the daily sweep. A
+  page whose icon or parent is not read yet has no such key, and `truncated` names the field.
+- Where a collection has a property named `icon` or `parent` the property is given, and
+  `degraded` says so.
+
 ### What points at a page
 
 Everything that points at one page, the requests and the log of a place for example, is
@@ -1504,7 +1635,8 @@ The third thing is the profile a session writes by, given in one of two ways:
   launcher's (`env`), chosen per call (`per_call`) or neither, with no profile
   that has `roots` (`no_match`); the journal (`list_writes`) says which a call
   took. When the profile file cannot be used, or lacks the launcher's
-  profile, `inspect_sync` says why in `access.detail`.
+  profile, `inspect_sync` says why in `access.detail`. `access.roots` is always `null`
+  there: roots come only with a write.
 
 A server with `TROVE_PROFILE` set exits at start when the profile file cannot
 be used or lacks that profile. It cannot check the file's collections while it

@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README, on `VACUUM`: the command drops the index of page bodies first, for SQLite does not
   promise that `VACUUM` leaves it right; `trove-sync` builds it again. No wrong answer of a
   search is known.
+- The description of `query` is a quarter of its former length, and each of its arguments has
+  its own. The rules it no longer gives are in README, *What a condition takes*, and in the
+  refusals, as before.
+- The description of `inspect_sync` says when to call it.
 
 ### Fixed
 
