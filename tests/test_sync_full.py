@@ -1364,29 +1364,31 @@ def test_interrupted_gone_check_counts_what_it_left(fake, conn, monkeypatch) -> 
     assert runs(conn)[-1]["gone_unchecked"] == 2
 
 
-def test_a_page_failing_for_good_does_not_starve_the_deleted(fake, conn) -> None:
-    fill(fake, 10)
+def test_pages_failing_for_good_do_not_starve_the_deleted(fake, conn) -> None:
+    unserved = range(6, 6 + passes.UNSERVED_MAX)
+    fill(fake, unserved[-1])
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
-    for n in range(1, 10):
+    for n in range(1, 6):
         fake.delete(page_id(n))
-    fake.hide(page_id(10))
-    fake.fail(rf"^/v1/pages/{page_id(10)}$", 500, times=1000)
+    for n in unserved:
+        fake.hide(page_id(n))
+        fake.fail(rf"^/v1/pages/{page_id(n)}$", 500, times=1000)
 
-    # Starts picked so the failing page is read first at 09:00 (nothing after it
-    # is read), ninth at 09:30 and second at 09:45: only the order's rotation
-    # gets the deleted pages past it.
-    starts = ["2026-10-17T09:00:00.000Z", "2026-10-17T09:30:00.000Z",
-              "2026-10-17T09:45:00.000Z", "2026-10-17T10:00:00.000Z",
-              "2026-10-17T10:15:00.000Z", "2026-10-17T10:30:00.000Z"]
+    # The start at 09:05 is picked for having all the failing pages read first: they end
+    # the check, and nothing after them is read. Only the order's change from one pass to
+    # the next gets the deleted pages past them.
+    starts = ["2026-10-17T09:05:00.000Z", "2026-10-17T09:20:00.000Z",
+              "2026-10-17T09:35:00.000Z", "2026-10-17T09:50:00.000Z",
+              "2026-10-17T10:05:00.000Z"]
     for start in starts:
         passes.full_pass(conn, client, SETTINGS, SOURCE, start)
 
     assert [(r["pages_gone"], r["gone_unchecked"]) for r in runs(conn)[1:]] == [
-        (0, 10), (8, 2), (1, 1), (0, 1), (0, 1), (0, 1),
+        (0, 10), (3, 7), (1, 6), (1, 5), (0, 5),
     ]
-    assert [page_row(conn, n)["gone_at"] is not None for n in range(1, 10)] == [True] * 9
-    assert page_row(conn, 10)["gone_at"] is None
+    assert [page_row(conn, n)["gone_at"] is not None for n in range(1, 6)] == [True] * 5
+    assert [page_row(conn, n)["gone_at"] for n in unserved] == [None] * len(unserved)
 
 
 def test_runs_older_than_7_days_pruned(fake, conn) -> None:

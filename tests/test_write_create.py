@@ -100,16 +100,18 @@ def age(d: Daemon, write_id: int, seconds: float) -> None:
                        (back(row["created_at"]), back(row["finished_at"]), write_id))
 
 
-def gone_from_schema(d: Daemon, field: str, option: str | None = None) -> None:
-    """The property, or the one option of it, is gone from the schema Trove holds."""
+def gone_from_schema(d: Daemon, fake: FakeNotion, field: str, option: str | None = None) -> None:
+    """The property, or the one option of it, is gone from Notion and from the schema Trove
+    holds."""
     (raw,) = d.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
                             (DS_MAIN,)).fetchone()
     held = json.loads(raw)
-    if option is None:
-        del held["properties"][field]
-    else:
-        of = held["properties"][field][held["properties"][field]["type"]]
-        of["options"] = [o for o in of["options"] if o["name"] != option]
+    for schema in (held, fake.source(DS_MAIN)):
+        if option is None:
+            del schema["properties"][field]
+        else:
+            of = schema["properties"][field][schema["properties"][field]["type"]]
+            of["options"] = [o for o in of["options"] if o["name"] != option]
     with d.conn:
         d.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
                        (json.dumps(held), DS_MAIN))
@@ -314,7 +316,7 @@ def test_a_done_create_answers_its_key_though_what_it_wrote_is_gone_from_the_sch
 ) -> None:
     asked = {"Name": "Report", "Status": "Beta"}
     first = create(daemon, properties=asked, idempotency_key="k-schema")
-    gone_from_schema(daemon, *gone)
+    gone_from_schema(daemon, fake, *gone)
     daemon.mark = len(fake.requests)
 
     again = create(daemon, properties=asked, idempotency_key="k-schema")
@@ -347,9 +349,7 @@ def test_a_retry_refused_for_its_values_leaves_the_row_of_the_key_as_it_was(
     fake.fail("^/v1/pages$", 503, times=1, method="POST")
     lost = create(daemon, properties={"Name": "Lost", "Status": "Beta"}, idempotency_key="k-left")
     assert lost["code"] == "outcome_unknown", lost
-    gone_from_schema(daemon, "Status", "Beta")
-    options = fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"]
-    options[:] = [option for option in options if option["name"] != "Beta"]
+    gone_from_schema(daemon, fake, "Status", "Beta")
     age(daemon, lost["write_id"], 61)
     (before,) = daemon.writes()
 
@@ -436,7 +436,7 @@ def test_another_request_whose_earlier_request_is_refused_now_names_that_write(
     fake.fail("^/v1/pages$", 503, times=1, method="POST")
     first = create(daemon, properties={"Name": "Draft one", "Amount": 3},
                    idempotency_key="k-gone")
-    gone_from_schema(daemon, "Amount")
+    gone_from_schema(daemon, fake, "Amount")
     age(daemon, first["write_id"], 61)
     (before,) = daemon.writes()
 
