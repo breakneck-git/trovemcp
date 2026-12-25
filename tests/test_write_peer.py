@@ -189,7 +189,7 @@ def test_a_page_id_spelled_otherwise_is_journaled_as_the_api_spells_it(
     assert row["target_id"] == P1
 
 
-def test_a_request_wrong_every_way_is_refused_busy_then_forbidden_then_config_invalid(
+def test_a_request_wrong_every_way_is_refused_forbidden_then_config_invalid_then_busy(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     wrong = {"profile": "ghost", "page_id": "no-such-page", "nonsense": 1,
@@ -198,7 +198,8 @@ def test_a_request_wrong_every_way_is_refused_busy_then_forbidden_then_config_in
     daemon.service._write_wait_s = 0.05
     assert turn.acquire(timeout=1, holder="a test")
     try:
-        busy = daemon.call(**wrong)
+        owner_in_line = daemon.call(**wrong)
+        busy = daemon.call(**{**wrong, "profile": "editor"})
     finally:
         turn.release()
     owner = daemon.call(**wrong)
@@ -206,14 +207,14 @@ def test_a_request_wrong_every_way_is_refused_busy_then_forbidden_then_config_in
     _with_peer(daemon, lambda _sock: 4242)
     stranger = daemon.call(**wrong)
 
-    assert [a["code"] for a in (busy, owner, unknown_key, stranger)] == [
-        "busy", "config_invalid", "invalid_value", "forbidden"]
+    assert [a["code"] for a in (owner_in_line, busy, owner, unknown_key, stranger)] == [
+        "config_invalid", "busy", "config_invalid", "invalid_value", "forbidden"]
     assert "nonsense" in unknown_key["error"]
     rows = daemon.writes()
     assert [(r["state"], r["reason"], r["target_id"]) for r in rows] == [
         ("refused", code, None)
-        for code in ("busy", "config_invalid", "invalid_value", "forbidden")]
-    assert [r["peer_uid"] for r in rows] == [os.getuid()] * 3 + [4242]
+        for code in ("config_invalid", "busy", "config_invalid", "invalid_value", "forbidden")]
+    assert [r["peer_uid"] for r in rows] == [os.getuid()] * 4 + [4242]
 
 
 # -- the journal's column, schema 11 ---------------------------------------------
