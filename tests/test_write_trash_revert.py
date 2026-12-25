@@ -31,7 +31,7 @@ from daemon import (
     may_have_landed,
     page_id,
 )
-from db_fixtures import ITEM_KEYS
+from db_fixtures import ITEM_KEYS, upsert_one
 from fake_notion import FakeNotion
 
 from trove import db
@@ -699,13 +699,12 @@ def _sync_upsert_read_before(d: Daemon, page: dict, read_at: str) -> None:
     it after: its answer is older than the write's, and so is its
     `last_edited_time`."""
     from trove.flatten import strip_volatile
-    from trove.sync import write
     from trove.sync.pages import by_id
     from trove.version import page_version
 
     props = strip_volatile(by_id(page["properties"]))
-    write.upsert_page(d.conn, MAIN, page, props, page_version(props), None, read_at,
-                      fetched_at=read_at)
+    upsert_one(d.conn, MAIN, page, props, page_version(props), None, read_at,
+               fetched_at=read_at)
 
 
 def fake_page_live(d: Daemon, pid: str) -> dict:
@@ -740,11 +739,10 @@ def test_a_pass_that_read_before_a_restore_does_not_undo_it(
     stale = fake_page_live(daemon, P1)
     stale["properties"]["Amount"]["number"] = 999
     from trove.flatten import strip_volatile
-    from trove.sync import write
     from trove.sync.pages import by_id
 
     props = strip_volatile(by_id(stale["properties"]))
-    write.upsert_page(daemon.conn, MAIN, stale, props, "old", None, read_at, fetched_at=read_at)
+    upsert_one(daemon.conn, MAIN, stale, props, "old", None, read_at, fetched_at=read_at)
 
     assert gone_at(daemon, P1) is None
     assert daemon.props(P1)["eamt"]["number"] == amount_after

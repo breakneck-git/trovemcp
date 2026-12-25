@@ -1,6 +1,6 @@
 """A synthetic sync database for the reading side: five sources of a tool
 library, schemas whose property ids are bare numbers (`p001`), pages written through the sync's own
-`write.upsert_page`, so the rows are what the sync would leave.
+`write.upsert_pages`, so the rows are what the sync would leave.
 
 Every id, name and text here is invented.
 """
@@ -25,6 +25,25 @@ NOW = "2026-10-18T08:00:00.000Z"
 NOW_DT = datetime(2026, 10, 18, 8, 0, tzinfo=UTC)
 # The keys a page carries beside its own fields, in an answer that gives the page.
 ITEM_KEYS = {"id", "url", "created_time", "last_edited_time", "archived", "version"}
+
+
+def upsert_one(
+    conn: sqlite3.Connection,
+    source: Source,
+    page: dict,
+    props: dict,
+    version: str,
+    incomplete: dict | None,
+    now: str,
+    *,
+    fetched_at: str | None = None,
+    keep_body: bool = False,
+) -> write.Upsert:
+    """Write one page as `write.upsert_pages` writes a listing answer of it alone;
+    `fetched_at` is `now` if not given."""
+    row = write.Row(page, props, version, incomplete, fetched_at if fetched_at is not None else now)
+    (result,) = write.upsert_pages(conn, source, [row], now, keep_body=keep_body)
+    return result
 
 
 def ds_id(n: int) -> str:
@@ -303,7 +322,7 @@ class SyncDb:
             "last_edited_time": edited,
             **(page_keys or {}),
         }
-        write.upsert_page(
+        upsert_one(
             self.conn, self.sources[collection], page, props, page_version(props),
             incomplete, now,
         )
@@ -318,7 +337,7 @@ class SyncDb:
         page = {"id": page_id(n), "created_time": "2026-10-01T09:00:00.000Z",
                 "last_edited_time": "2026-10-17T10:00:00.000Z", **(page_keys or {})}
         source = Source(name=db.PAGES, data_source_id=db.PAGES)
-        write.upsert_page(self.conn, source, page, props, page_version(props), None, now)
+        upsert_one(self.conn, source, page, props, page_version(props), None, now)
         return page["id"]
 
     def gone(self, collection: str, ids: Iterable[str], at: str = NOW) -> int:

@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import replace
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, upsert_one
 from fake_notion import FakeNotion
 from interrupting import Interrupting
 from support import client_for
@@ -506,7 +506,7 @@ def test_an_older_answer_does_not_bring_back_a_page_marked_gone(
     write.mark_gone(conn, LOANS, [page_id(1)], T1, fetched_at=T2)
     edited = loan(1, edited="2026-10-17T07:01:00.000Z", points=7)
 
-    write.upsert_page(conn, LOANS, edited, {}, "v2", None, T2, fetched_at=T1)
+    upsert_one(conn, LOANS, edited, {}, "v2", None, T2, fetched_at=T1)
 
     assert conn.execute("SELECT gone_at FROM pages").fetchone()[0] == T1
 

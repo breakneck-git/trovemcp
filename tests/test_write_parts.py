@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
+from db_fixtures import upsert_one
 from fake_notion import FakeNotion
 from support import NOTION_VERSION, REFUSED_PORT
 
@@ -357,8 +358,8 @@ def test_a_v2_file_with_pages_migrates(tmp_path: Path) -> None:
     assert conn.execute("SELECT fetched_at FROM pages").fetchone()[0] is None
     # A row without fetched_at takes any upsert.
     page = {"id": PAGE, "created_time": "c", "last_edited_time": "2026-01-01T00:00:00.000Z"}
-    assert write.upsert_page(conn, _source(), page, {}, "v2", None, "s2",
-                             fetched_at="2000-01-01T00:00:00.000Z").changed
+    assert upsert_one(conn, _source(), page, {}, "v2", None, "s2",
+                      fetched_at="2000-01-01T00:00:00.000Z").changed
     assert json.loads(conn.execute("SELECT props_json FROM pages").fetchone()[0]) == {}
     conn.close()
 

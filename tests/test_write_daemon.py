@@ -51,12 +51,12 @@ from daemon import (
     sha,
     text,
 )
-from db_fixtures import write_toml
+from db_fixtures import upsert_one, write_toml
 from fake_notion import FakeNotion
 
 from trove import db, sources
 from trove.notion import Stopped
-from trove.sync import discover, passes, relations, write, write_socket
+from trove.sync import discover, passes, relations, write_socket
 from trove.sync.write_socket import CALL_THREAD, WriteServer, no_file
 from trove.write_access import Access, _ask
 from trove.write_base import (
@@ -585,8 +585,8 @@ def test_an_upsert_older_than_the_row_is_skipped(daemon: Daemon) -> None:
     props["eamt"] = {"id": "eamt", "type": "number", "number": 1000}
     page = {"id": P1, "created_time": "2026-10-01T09:00:00.000Z", "last_edited_time": EDITED}
     older = "2000-01-01T00:00:00.000Z"
-    result = write.upsert_page(daemon.conn, MAIN, page, props, "v-old", None, NOW,
-                               fetched_at=older)
+    result = upsert_one(daemon.conn, MAIN, page, props, "v-old", None, NOW,
+                        fetched_at=older)
     assert result.changed is False
     assert daemon.props(P1)["eamt"]["number"] == 1
     assert daemon.conn.execute(

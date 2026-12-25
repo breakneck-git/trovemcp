@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, upsert_one
 from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION, FakeClock, aged, client_for
 from test_body import block
@@ -585,7 +585,7 @@ def test_a_body_held_for_a_database_in_the_trash_is_tried_once_a_row_of_it_is_li
 
     back = {**fake.page(page_id(2)), "parent": parent,
             "last_edited_time": db.stamp(clock.now)}
-    write.upsert_page(conn, LOANS, back, {}, "v2", None, db.stamp(clock.now))
+    upsert_one(conn, LOANS, back, {}, "v2", None, db.stamp(clock.now))
 
     held = queued(conn)[page_id(1)]
     assert (held["not_before"], held["attempts"]) == (None, 0)
@@ -2869,9 +2869,9 @@ def test_a_page_back_from_gone_is_queued_even_at_the_same_edit_time(conn, fake) 
     conn.execute("UPDATE pages SET gone_at = ?", (db.stamp(clock.now),))
     row = conn.execute("SELECT props_json, version FROM pages").fetchone()
 
-    write.upsert_page(conn, LOANS, fake.page(page_id(1)), json.loads(row["props_json"]),
-                      row["version"], None, db.stamp(clock.now), keep_body=True,
-                      fetched_at="9999-12-31T00:00:00.000Z")
+    upsert_one(conn, LOANS, fake.page(page_id(1)), json.loads(row["props_json"]),
+               row["version"], None, db.stamp(clock.now), keep_body=True,
+               fetched_at="9999-12-31T00:00:00.000Z")
 
     assert queued(conn)[page_id(1)]["reason"] == "edited"
 

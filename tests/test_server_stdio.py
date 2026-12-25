@@ -29,6 +29,7 @@ from db_fixtures import (
     settings_for,
     settings_toml,
     sources,
+    upsert_one,
     write_toml,
 )
 from mcp import ClientSession, StdioServerParameters
@@ -400,7 +401,7 @@ def test_r3_archive_checkbox(tmp_path: Path) -> None:
             archive: {"id": archive, "type": "checkbox", "checkbox": n < 2},
         }
         page = {"id": page_id(60 + n), "created_time": NOW, "last_edited_time": NOW}
-        write.upsert_page(conn, source, page, props, page_version(props), None, NOW)
+        upsert_one(conn, source, page, props, page_version(props), None, NOW)
     write.record_attempt(conn, "example_places", "full", NOW, None)
     write.record_success(conn, "example_places", NOW)
     conn.close()

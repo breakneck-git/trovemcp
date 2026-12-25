@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, upsert_one
 from fake_notion import FakeNotion, database_of
 from interrupting import Interrupting
 from support import NOTION_VERSION, client_for
@@ -792,8 +792,8 @@ def restored_while_checked(conn, client: NotionClient, fake: FakeNotion, source:
             fake.restore(pid)
             live = daemon.get_page(pid)
             props = {p["id"]: p for p in live["properties"].values()}
-            write.upsert_page(conn, source, live, props, "v-restored", None, db.utc_now(),
-                              fetched_at=daemon.received_at())
+            upsert_one(conn, source, live, props, "v-restored", None, db.utc_now(),
+                       fetched_at=daemon.received_at())
         return page
 
     setattr(client, last_read, checked)
@@ -934,10 +934,10 @@ def test_a_row_made_this_very_moment_stays_over_an_older_answer(conn, monkeypatc
     monkeypatch.setattr(db, "utc_now", lambda: T2)
     write.ensure_source(conn, SOURCE, None)
     page = make_page(1)
-    write.upsert_page(conn, SOURCE, page, {}, "v-new", None, T2, fetched_at=T2)
+    upsert_one(conn, SOURCE, page, {}, "v-new", None, T2, fetched_at=T2)
 
     assert write.mark_gone(conn, SOURCE, [page_id(1)], T1, fetched_at=T1) == 0
-    old = write.upsert_page(conn, SOURCE, page, {}, "v-old", None, T1, fetched_at=T1)
+    old = upsert_one(conn, SOURCE, page, {}, "v-old", None, T1, fetched_at=T1)
 
     assert (old.changed, page_row(conn, 1)["version"]) == (False, "v-new")
     assert page_row(conn, 1)["gone_at"] is None
@@ -965,8 +965,8 @@ def test_a_page_restored_during_the_check_stays_though_the_clock_goes_back(
         found = real(*args, **kwargs)
         clock[0] = back if back_before_the_write else "2026-12-01T07:20:05.000Z"
         fake.restore(page_id(2))
-        write.upsert_page(conn, SOURCE, make_page(2), {}, "v-restored", None, clock[0],
-                          fetched_at=clock[0])
+        upsert_one(conn, SOURCE, make_page(2), {}, "v-restored", None, clock[0],
+                   fetched_at=clock[0])
         clock[0] = back
         return found
 
@@ -987,14 +987,14 @@ def test_an_older_edit_read_before_does_not_replace_a_row_from_a_clock_since_set
     ahead = "2026-10-17T07:20:05.000Z"
     monkeypatch.setattr(db, "utc_now", lambda: ahead)
     write.ensure_source(conn, SOURCE, None)
-    write.upsert_page(conn, SOURCE, make_page(1, edited="2026-10-17T07:20:00.000Z"), {},
-                      "v-daemon", None, ahead, fetched_at=ahead)
+    upsert_one(conn, SOURCE, make_page(1, edited="2026-10-17T07:20:00.000Z"), {},
+               "v-daemon", None, ahead, fetched_at=ahead)
     if gone:
         write.mark_gone(conn, SOURCE, [page_id(1)], ahead)
     monkeypatch.setattr(db, "utc_now", lambda: "2026-10-17T07:19:00.000Z")
 
-    write.upsert_page(conn, SOURCE, make_page(1), {}, "v-old", None, T1,
-                      fetched_at="2026-10-17T07:18:00.000Z")
+    upsert_one(conn, SOURCE, make_page(1), {}, "v-old", None, T1,
+               fetched_at="2026-10-17T07:18:00.000Z")
 
     row = page_row(conn, 1)
     assert (row["version"], row["gone_at"]) == ("v-old" if gone else "v-daemon", None)
@@ -1004,10 +1004,10 @@ def test_upsert_reports_revived(conn) -> None:
     write.ensure_source(conn, SOURCE, None)
     page = make_page(1)
     props = {p["id"]: p for p in page["properties"].values()}
-    first = write.upsert_page(conn, SOURCE, page, props, "v1", None, T0)
+    first = upsert_one(conn, SOURCE, page, props, "v1", None, T0)
     assert (first.changed, first.revived) == (True, False)
     write.mark_gone(conn, SOURCE, [page_id(1)], T1)
-    again = write.upsert_page(conn, SOURCE, page, props, "v1", None, T2)
+    again = upsert_one(conn, SOURCE, page, props, "v1", None, T2)
     assert (again.changed, again.revived) == (True, True)
 
 
@@ -1137,8 +1137,8 @@ def test_a_write_of_the_daemon_after_the_listing_came_is_not_undone_by_the_pass(
     def after_the_daemon(*args, **kwargs):
         clock[0] = T2
         monkeypatch.setattr(write, "upsert_pages", real)
-        write.upsert_page(conn, SOURCE, make_page(1, title="Lease"), {"title": "Lease"},
-                          "v-daemon", None, T2, fetched_at=T2)
+        upsert_one(conn, SOURCE, make_page(1, title="Lease"), {"title": "Lease"},
+                   "v-daemon", None, T2, fetched_at=T2)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(write, "upsert_pages", after_the_daemon)
@@ -1170,8 +1170,8 @@ def test_a_page_the_daemon_wrote_as_it_was_during_the_gone_check_is_not_marked_g
         fake.restore(page_id(2))
         page = client.get_page(page_id(2))
         props, incomplete = relations.to_store(client, page, 5)
-        result = write.upsert_page(conn, SOURCE, page, props, relations.listed_version(page),
-                                   incomplete, T2, fetched_at=client.received_at())
+        result = upsert_one(conn, SOURCE, page, props, relations.listed_version(page),
+                            incomplete, T2, fetched_at=client.received_at())
         assert result.changed is False
         return found
 
@@ -1241,7 +1241,7 @@ def test_page_transaction_is_atomic(conn, monkeypatch) -> None:
     page = make_page(1)
     props = {p["id"]: p for p in page["properties"].values()}
     with pytest.raises(RuntimeError):
-        write.upsert_page(conn, SOURCE, page, props, "v1", None, T0)
+        upsert_one(conn, SOURCE, page, props, "v1", None, T0)
 
     assert page_row(conn, 1) is None
     assert state(conn)["data_rev"] == rev

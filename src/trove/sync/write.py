@@ -228,25 +228,6 @@ def _touch_state(conn: sqlite3.Connection, data_source_id: str) -> None:
     )
 
 
-def upsert_page(
-    conn: sqlite3.Connection,
-    source: Source,
-    page: dict,
-    props: dict,
-    version: str,
-    incomplete: dict | None,
-    now: str,
-    *,
-    fetched_at: str | None = None,
-    keep_body: bool = False,
-) -> Upsert:
-    """Write one page in its own transaction, as `upsert_pages` writes a listing
-    answer; `fetched_at` is `now` if not given."""
-    row = Row(page, props, version, incomplete, fetched_at if fetched_at is not None else now)
-    (result,) = upsert_pages(conn, source, [row], now, keep_body=keep_body)
-    return result
-
-
 def upsert_pages(
     conn: sqlite3.Connection,
     source: Source,
@@ -567,7 +548,7 @@ def mark_gone(
     dropped; how many were set.
 
     With `fetched_at` — when the answer that showed the page gone came — the row
-    takes that time too, by the rule of `upsert_page` (`read_later`): an older
+    takes that time too, by the rule of `read_later`: an older
     answer, of a pass that read the page live before, cannot bring it back; a
     row made from a later answer stays as it is.
 

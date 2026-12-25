@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, page_id, settings_for
+from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, page_id, settings_for, upsert_one
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -456,7 +456,7 @@ def test_a_title_under_another_property_is_still_the_title(kept: Bodies, sync_db
 
     def put(text: str) -> None:
         props = {"q001": {"id": "q001", "type": "title", "title": [{"plain_text": text}]}}
-        write.upsert_page(sync_db.conn, source, {
+        upsert_one(sync_db.conn, source, {
             "id": SAW, "created_time": "2026-10-01T09:00:00.000Z",
             "last_edited_time": "2026-10-17T10:00:00.000Z"}, props, text, None, NOW)
 
@@ -508,7 +508,7 @@ def test_a_new_title_is_found_and_the_old_one_is_not_with_bodies_on_or_off_since
     pid = SCHEMAS["loans"]["Name"][0]
 
     for text in ("Mitre saw", "Band saw"):
-        write.upsert_page(sync_db.conn, sync_db.sources["loans"], {
+        upsert_one(sync_db.conn, sync_db.sources["loans"], {
             "id": SAW, "created_time": "2026-10-01T09:00:00.000Z",
             "last_edited_time": "2026-10-17T10:00:00.000Z"},
             {pid: {"id": pid, "type": "title", "title": [{"plain_text": text}]}},
@@ -550,7 +550,7 @@ def test_a_page_moved_to_another_collection_is_found_there_by_its_title_and_body
     pid = SCHEMAS["notices"]["Title"][0]
     props = {pid: {"id": pid, "type": "title", "title": [{"plain_text": title}]}}
 
-    write.upsert_page(sync_db.conn, sync_db.sources["notices"], {
+    upsert_one(sync_db.conn, sync_db.sources["notices"], {
         "id": SAW, "created_time": "2026-10-01T09:00:00.000Z",
         "last_edited_time": "2026-10-17T10:00:00.000Z"}, props, title, None, NOW,
         keep_body=True)

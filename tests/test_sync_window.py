@@ -14,7 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, upsert_one
 from fake_notion import FakeNotion
 from support import client_for
 
@@ -377,7 +377,7 @@ def test_a_page_the_check_did_not_know_is_not_cut_by_it(conn) -> None:
     since."""
     write.ensure_source(conn, ENTRIES, None)
     page = make_entry(1, "2026-10-16")
-    write.upsert_page(conn, ENTRIES, page, by_id(page["properties"]), "v", None, NOW)
+    upsert_one(conn, ENTRIES, page, by_id(page["properties"]), "v", None, NOW)
 
     assert write.prune_ids(conn, ENTRIES, [page_id(1)], NOW, held={}) == 0
     assert write.mark_gone(conn, ENTRIES, [page_id(1)], NOW, held={}) == 0

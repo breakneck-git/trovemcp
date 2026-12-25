@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from db_fixtures import NOW, NOW_DT, page_id
+from db_fixtures import NOW, NOW_DT, page_id, upsert_one
 
 from trove import db
 from trove.catalog import Catalog
@@ -58,7 +58,7 @@ def _bookings(tmp_path: Path) -> Tools:
                         "date": {"start": day, "end": None, "time_zone": None}},
         }
         page = {"id": page_id(70 + n), "created_time": NOW, "last_edited_time": NOW}
-        write.upsert_page(conn, source, page, props, page_version(props), None, NOW)
+        upsert_one(conn, source, page, props, page_version(props), None, NOW)
     write.record_attempt(conn, "bookings", "full", NOW, None)
     write.record_success(conn, "bookings", NOW)
     write.record_full(conn, "bookings", NOW, None)

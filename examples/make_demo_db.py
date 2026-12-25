@@ -155,7 +155,7 @@ def put(conn, source, schema_names: dict[str, tuple[str, str]], row: dict[str, A
             value = row.get(name)
         props[pid] = {"id": pid, "type": kind, kind: encode(kind, value)}
     page = {key: row[key] for key in _PAGE}
-    write.upsert_page(conn, source, page, props, page_version(props), None, at)
+    write.upsert_pages(conn, source, [write.Row(page, props, page_version(props), None, at)], at)
 
 
 def schema(settings: Settings, collection: str, rows: list[dict[str, Any]]) -> dict[str, Any]:

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, upsert_one
 from fake_notion import FakeNotion
 from support import FakeClock, client_for
 
@@ -451,8 +451,8 @@ def test_what_the_daemon_writes_of_a_collection_between_its_pass_and_the_commit_
 
     def daemon() -> None:
         kept.extend(at.marks())
-        write.upsert_page(at.conn, at.sources[0], new, new["properties"], "v", None,
-                          db.stamp(at.clock.now))
+        upsert_one(at.conn, at.sources[0], new, new["properties"], "v", None,
+                   db.stamp(at.clock.now))
         write.record_source_http(at.conn, "shelf_0", 403)
 
     at.during(1, daemon)

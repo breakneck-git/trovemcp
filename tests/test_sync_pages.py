@@ -21,6 +21,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from db_fixtures import upsert_one
 from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION, FakeClock, client_for
 from test_sync_discover import (  # noqa: F401 - fixtures
@@ -2573,8 +2574,8 @@ def bring_back(conn: sqlite3.Connection, path: Path, one: dict, at: datetime) ->
     assert pages is not None
     with db.transaction(conn):
         conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (db.stamp(at), one["id"]))
-    write.upsert_page(conn, pages, {**one, "created_time": one["last_edited_time"]},
-                      {}, "v-back", None, db.stamp(at))
+    upsert_one(conn, pages, {**one, "created_time": one["last_edited_time"]},
+               {}, "v-back", None, db.stamp(at))
 
 
 def test_the_pass_after_a_sweep_for_a_page_back_does_not_sweep(
@@ -2768,8 +2769,8 @@ def a_row(conn: sqlite3.Connection, path: Path, at: datetime, start: str = "2026
     rows = Source(name="rows", data_source_id=DS_A, window_field="when", window_days=7)
     write.ensure_source(conn, rows, None)
     when = {"when": {"id": "when", "type": "date", "date": {"start": start}}}
-    write.upsert_page(conn, rows, {**page(1), "properties": when}, when, "v-row", None,
-                      db.stamp(at))
+    upsert_one(conn, rows, {**page(1), "properties": when}, when, "v-row", None,
+               db.stamp(at))
     return rows
 
 
@@ -2834,7 +2835,7 @@ def test_a_row_gone_while_a_sweep_reads_has_the_next_pass_sweep_too(
     write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(T0))
     rows_b = Source(name="rows_b", data_source_id=DS_B)
     write.ensure_source(conn, rows_b, None)
-    write.upsert_page(conn, rows_b, page(2), {}, "v-row", None, db.stamp(T0))
+    upsert_one(conn, rows_b, page(2), {}, "v-row", None, db.stamp(T0))
     landed: list[bool] = []
 
     def gone_while_read() -> None:
@@ -3056,8 +3057,8 @@ def test_the_note_of_a_row_back_counts_from_the_answer_that_showed_it(
     answered = began + timedelta(seconds=50)
     fake.restore(page(1)["id"])
     when = {"when": {"id": "when", "type": "date", "date": {"start": "2026-10-01"}}}
-    write.upsert_page(conn, rows, {**page(1), "properties": when}, when, "v-row", None,
-                      db.stamp(began), fetched_at=db.stamp(answered))
+    upsert_one(conn, rows, {**page(1), "properties": when}, when, "v-row", None,
+               db.stamp(began), fetched_at=db.stamp(answered))
 
     assert not swept(conn, fake, settings, began + timedelta(seconds=write.SEARCH_LAG_S))
     assert swept(conn, fake, settings, answered + timedelta(seconds=write.SEARCH_LAG_S))
@@ -3076,7 +3077,7 @@ def test_a_sweep_leaves_a_note_made_before_it_that_is_not_due_yet(
     rows = a_row(conn, path, T0)
     rows_b = Source(name="rows_b", data_source_id=DS_B)
     write.ensure_source(conn, rows_b, None)
-    write.upsert_page(conn, rows_b, page(2), {}, "v-row", None, db.stamp(T0))
+    upsert_one(conn, rows_b, page(2), {}, "v-row", None, db.stamp(T0))
     gone = windows(1)
     write.mark_gone(conn, rows_b, [page(2)["id"]], db.stamp(gone + timedelta(seconds=30)))
     write.mark_gone(conn, rows, [page(1)["id"]], db.stamp(gone))
@@ -3147,7 +3148,7 @@ def test_rows_gone_on_every_tick_have_a_sweep_once_a_full_interval(
     gone_at: float | None = None
     for tick in range(1, int(2 * interval) // 30 + 1):
         at = T0 + timedelta(seconds=30 * tick)
-        write.upsert_page(conn, rows_b, page(100 + tick), {}, "v-row", None, db.stamp(at))
+        upsert_one(conn, rows_b, page(100 + tick), {}, "v-row", None, db.stamp(at))
         assert write.mark_gone(conn, rows_b, [page(100 + tick)["id"]], db.stamp(at)) == 1
         before = full_runs(conn)
         sweep(conn, fake, path, at)
@@ -3224,7 +3225,7 @@ def test_a_note_after_sweeps_that_failed_waits_longer_and_a_stop_ends_the_row(
     # Once a sweep has read the list, a note waits `full_interval_s` again.
     rows_b = Source(name="rows_b", data_source_id=DS_B)
     write.ensure_source(conn, rows_b, None)
-    write.upsert_page(conn, rows_b, page(2), {}, "v-row", None, db.stamp(at))
+    upsert_one(conn, rows_b, page(2), {}, "v-row", None, db.stamp(at))
     assert write.mark_gone(conn, rows_b, [page(2)["id"]], db.stamp(at)) == 1
     waits_for(at, interval)
     at += timedelta(seconds=interval)
