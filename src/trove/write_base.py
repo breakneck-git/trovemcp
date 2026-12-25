@@ -144,15 +144,21 @@ def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
     return out
 
 
+def units(value: str) -> int:
+    """The length of `value` in UTF-16 units, an emoji being two: Notion counts the name of a
+    file so."""
+    return len(value.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def _chunks(value: str) -> list[str]:
     chunks: list[str] = []
-    start = units = 0
+    start = held = 0
     for i, char in enumerate(value):
-        width = 2 if ord(char) > 0xFFFF else 1
-        if units + width > TEXT_CHUNK:
+        width = units(char)
+        if held + width > TEXT_CHUNK:
             chunks.append(value[start:i])
-            start, units = i, 0
-        units += width
+            start, held = i, 0
+        held += width
     if start < len(value):
         chunks.append(value[start:])
     return chunks

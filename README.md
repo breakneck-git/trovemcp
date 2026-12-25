@@ -1406,7 +1406,7 @@ What can be sent:
   them in the list the profile sends nothing;
 - under a name whose extension is in [Notion's
   list](https://developers.notion.com/guides/data-apis/working-with-files-and-media), up to 900
-  bytes long, or 100 characters in a property;
+  bytes long, or 100 characters in a property, an emoji counted as two;
 - of at most 20 MiB, or what your Notion plan takes if that is less: 5 MiB on the free one. A
   property holds at most 100 files.
 

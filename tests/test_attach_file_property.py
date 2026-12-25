@@ -223,19 +223,22 @@ def test_a_profile_without_the_right_is_told_nothing_of_the_properties(
     assert "property" not in answer["error"]
 
 
+@pytest.mark.parametrize(("start", "more"), [("", 96), ("\u0444", 95), ("\U0001f600", 94)],
+                         ids=["ASCII", "Cyrillic", "emoji"])
 def test_a_name_of_a_hundred_characters_is_the_longest_a_property_takes(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any, start: str, more: int  # noqa: F811
 ) -> None:
-    longest = "\u0444" * 96 + ".pdf"
-    assert len(longest) == 100
+    """Notion counts an emoji as two (probe T13): 98 other characters go with one, not 99."""
+    longest = start + "q" * more + ".pdf"
     assert _put(daemon, sender, name=longest)[0]["created"] is True
     assert _names(fake) == [longest]
 
-    over = "\u0444" + longest
+    over = longest.replace("q", "qq", 1)
     for dry_run in (True, False):
         answer, asked = _put(daemon, sender, name=over, dry_run=dry_run)
         assert (answer["ok"], answer["code"], asked) == (False, "invalid_value", False), answer
         assert "101 characters" in answer["error"] and "at most 100" in answer["error"]
+        assert "an emoji counted as two" in answer["error"]
         assert over not in answer["error"] and daemon.since_mark() == []
     assert _names(fake) == [longest]
     # The body takes it.

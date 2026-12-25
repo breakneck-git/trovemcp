@@ -1254,7 +1254,7 @@ class FakeNotion:
                     for kind in ("file", "external", "file_upload")))
             if not isinstance(item.get("name"), str):
                 raise _invalid(f"{where}: an item with no name was not seen live")
-            if (length := len(item["name"])) > 100:
+            if (length := len(item["name"].encode("utf-16-le")) // 2) > 100:
                 raise _invalid(f"body failed validation: {where}.name.length should be \u2264 "
                                f"`100`, instead was `{length}`.")
             if item.get("type") == "file_upload":

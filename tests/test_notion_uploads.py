@@ -538,9 +538,13 @@ def test_a_hosted_file_is_taken_back_as_read_and_renamed(client: NotionClient) -
     assert urlsplit(kept["file"]["url"]).path == urlsplit(old["file"]["url"]).path
 
 
-def test_a_name_past_a_hundred_characters_is_refused_as_seen_live(client: NotionClient) -> None:
-    """Probe T12: the upload of such a file is taken, and the property does not take it."""
-    longest = "\u0444" * 96 + ".txt"
+@pytest.mark.parametrize("longest", ["\u0444" * 96 + ".txt", "\U0001f600" + "x" * 94 + ".txt"],
+                         ids=["one unit each", "an emoji of two"])
+def test_a_name_past_a_hundred_characters_is_refused_as_seen_live(
+    client: NotionClient, longest: str
+) -> None:
+    """Probes T12, T13: the upload of such a file is taken, and the property does not take it.
+    The count is of UTF-16 units."""
     one, other = uploaded(client, longest), uploaded(client, "x" + longest)
     client.patch_page(PAGE, field(by_id(one, longest)))
     with pytest.raises(NotionHTTPError) as refused:
