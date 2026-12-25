@@ -26,7 +26,16 @@ from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
 from fake_notion import FakeNotion
 from test_body import block
 from test_body_search import Bodies
-from test_check_on_read import Sync, add_field, edit, of, started, until  # noqa: F401 - fixture
+from test_check_on_read import (
+    Sync,
+    add_field,
+    edit,
+    of,
+    source_of,
+    started,  # noqa: F401 - fixture
+    until,
+)
+from test_degradation import add_sparkle
 
 from trove import db
 from trove.catalog import Catalog
@@ -306,11 +315,22 @@ def test_a_field_whose_schema_was_not_read_is_refused_as_before(
     assert len(daemon.asked) == 1
 
 
-def test_another_refusal_asks_for_no_check(sync_db: SyncDb, daemon: Socket) -> None:
+@pytest.mark.parametrize("where", [
+    {"Fee": "three"}, {"icon": "x"}, {"Member.icon": "x"},
+    {"Sparkle": "x"}, {"Loans.Sparkle": "x"},
+], ids=str)
+def test_another_refusal_asks_for_no_check(
+    sync_db: SyncDb, daemon: Socket, where: dict[str, Any]
+) -> None:
+    """A field that is there, and cannot be asked of so: no schema read again mends it."""
+    add_sparkle(sync_db)
+    collection = "members" if "Loans.Sparkle" in where else "loans"
+
     with pytest.raises(BadCondition):
-        tools(sync_db, daemon.path).query("loans", {"Fee": "three"})
+        tools(sync_db, daemon.path).query(collection, where)
 
     assert daemon.asked == []
+
 
 # -- a daemon that cannot check -----------------------------------------------
 
@@ -443,7 +463,6 @@ def test_a_live_read_with_ids_asks_for_no_check(kept: SyncDb, daemon: Socket) ->
     assert [request["op"] for request in daemon.asked] == ["read_body"]
 
 
-
 # -- with the sync ------------------------------------------------------------
 
 
@@ -497,3 +516,20 @@ def test_a_field_added_in_notion_is_known_to_the_next_question(started) -> None:
     assert answer["freshness"]["stale"] is True
     assert "schema changed at" in answer["freshness"]["warning"]
     assert sync.fake.requests[mark][1] == f"/v1/data_sources/{DS_MAIN}"
+
+
+@pytest.mark.parametrize("fails", [None, 400, 429])
+def test_a_schema_read_whose_edits_were_not_leaves_the_answer_unchecked(
+    started, fails: int | None  # noqa: F811
+) -> None:
+    """The field is known now; what was edited in Notion since is not."""
+    sync = started(interval=2).run().grown_old()
+    add_field(sync.fake, "Term")
+    if fails is not None:
+        sync.fake.fail(of(DS_MAIN), fails, times=99)
+
+    answer = over(sync).query("example_db", {"Term": {"exists": False}, "id": P1})
+
+    assert [item["id"] for item in answer["items"]] == [P1]
+    assert sync.since()[:2] == [source_of(DS_MAIN), of(DS_MAIN)]
+    assert answer["freshness"].get("checked") is (None if fails is None else False)

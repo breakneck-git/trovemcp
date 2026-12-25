@@ -578,7 +578,10 @@ def test_a_question_does_not_cut_short_a_wait_longer_than_the_backoff(
     assert [at for at, _path in came(fake, 0, "/query") if 0 < at < 360] == [60]
 
 
-def test_the_wait_a_write_was_told_to_holds_a_question_of_a_later_round_too(started) -> None:
+@pytest.mark.parametrize("schema", [False, True], ids=["edits", "schema"])
+def test_the_wait_a_write_was_told_to_holds_a_question_of_a_later_round_too(
+    started, schema: bool
+) -> None:
     """The round it came in is over, and with it no pass and no body had met it."""
     sync = started().run()
     sync.fake.fail(f"/v1/pages/{P1}", 429, times=1, retry_after="3")
@@ -588,12 +591,12 @@ def test_the_wait_a_write_was_told_to_holds_a_question_of_a_later_round_too(star
     sync.grown_old()
     time.sleep(2 * INTERVAL)
 
-    assert sync.check("example_db") == []
+    assert sync.check("example_db", schema=schema) == []
     assert sync.since() == []
     assert time.monotonic() - told < 3, "the machine was too slow to tell"
 
     time.sleep(max(0.0, told + 3.1 - time.monotonic()))
-    assert sync.check("example_db") == ["example_db"]
+    assert sync.check("example_db", schema=schema) == ["example_db"]
 
 
 def test_in_a_tick_the_next_collection_waits_as_long(conn, timed) -> None:

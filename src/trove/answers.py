@@ -92,21 +92,26 @@ def checked(
 
     Where `read` refuses a field for the copy knows none of that name, Notion may have it
     since: with `[sync] quiet_interval_s` the schema of its collection is read in that
-    round, then its edits, however young the copy is. The refusal stands where it was not."""
+    round, then its edits, however young the copy is. The refusal stands where it was not.
+    That the schema was read says nothing of the edits: the data are checked if they are
+    young after it."""
     answer = catalog.answer()
     ask = ask and answer.asks_first
     done: list[str] = []
+    again = False
     try:
         touched, found = read(answer)
     except BadCondition as exc:
-        if exc.lacks is None or not ask or not (done := check([exc.lacks], schema=True)):
+        if exc.lacks is None or not ask or not check([exc.lacks], schema=True):
             raise
+        again = True
     else:
         # The pages outside databases have no pass of edits a question could wait for.
         old = [name for name in answer.to_check(touched) if name != PAGES]
         if ask and old and len(set(touched)) <= CHECK_COLLECTIONS_MAX:
             done = check(old)
-    if done:
+            again = bool(done)
+    if again:
         answer = catalog.answer()
         touched, found = read(answer)
     return Checked(answer, touched, found, not set(answer.to_check(touched)) <= set(done))
