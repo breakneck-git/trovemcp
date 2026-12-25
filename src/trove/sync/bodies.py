@@ -110,6 +110,9 @@ SWEEP_S = 7 * 24 * 3600
 # The bodies due for that are looked for no more often than this: each look reads the
 # whole of `bodies`, its text too, in a transaction that keeps every other write waiting.
 SWEEP_EVERY_S = 3600
+# While a call through the daemon is under way, the build of the index looks this often
+# whether it is over (`Worker._index`).
+CALL_LOOK_S = 0.05
 # A body read before the end of the minute of its `last_edited_time` is read
 # again after it.
 SAME_MINUTE_S = EDIT_TIME_STEP_S
@@ -359,12 +362,22 @@ class Worker:
     def _index(self, stretch: _Stretch, stop: threading.Event) -> None:
         """Build the index of the bodies' text on (`body_search.build`), each batch a
         transaction of its own, until it is whole, the stretch is over or a stop is
-        asked for. One batch at least: with no pause left between ticks it ends too."""
+        asked for. One batch at least: with no pause left between ticks it ends too.
+
+        A batch holds the database for seconds, and a call through the daemon asks it
+        some ten times: none begins while a call is under way, but for the first, at the
+        end of the stretch. So a call waits for the batch it found and one more a stretch
+        at most, and calls without a break do not keep the build from its end."""
+        built = False
         while body_search.building(self._conn) and not stop.is_set():
+            while self._client.calls_under_way() and stretch.left() > 0:
+                if stop.wait(CALL_LOOK_S):
+                    return
+            if built and stretch.left() <= 0:
+                return
             with db.transaction(self._conn):
                 body_search.build(self._conn, db.stamp(self._clock()))
-            if stretch.left() <= 0:
-                return
+            built = True
 
     def _still_queued(self, reading: _Reading) -> bool:
         """Whether the page is queued as it was when its read began."""

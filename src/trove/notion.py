@@ -672,6 +672,7 @@ class NotionClient:
         self._slot = threading.Condition()
         self._slot_busy = False
         self._priority_waiting = 0
+        self._calls = 0  # `calls_under_way`
         self._last_sent: float | None = None
         self._requests = 0
         self._http_429 = 0
@@ -963,13 +964,23 @@ class NotionClient:
     @contextmanager
     def priority(self) -> Iterator[None]:
         """Requests this thread sends inside take the next free slot before any
-        request sent without it (a waiting write goes before the sync)."""
+        request sent without it (a waiting write goes before the sync). A call through
+        the daemon is inside from its start to its answer: `calls_under_way` counts it."""
         before = getattr(self._mine, "priority", False)
         self._mine.priority = True
+        with self._lock:
+            self._calls += 1
         try:
             yield
         finally:
+            with self._lock:
+                self._calls -= 1
             self._mine.priority = before
+
+    def calls_under_way(self) -> int:
+        """How many `priority()` are open now, in any thread."""
+        with self._lock:
+            return self._calls
 
     @contextmanager
     def raising_429(self) -> Iterator[None]:

@@ -40,6 +40,25 @@ class Killed(BaseException):
     """The process ended here: nothing of the sync catches it."""
 
 
+class Waits(threading.Event):
+    """The stop of a round: a wait for it moves `clock` by as long, and `then` is called
+    after the third."""
+
+    def __init__(self, clock: FakeClock, then: Callable[[], object]) -> None:
+        super().__init__()
+        self.waits = 0
+        self._clock = clock
+        self._then = then
+
+    def wait(self, timeout: float | None = None) -> bool:
+        assert timeout is not None
+        self._clock.advance(timeout)
+        self.waits += 1
+        if self.waits == 3:
+            self._then()
+        return self.is_set()
+
+
 class Host:
     """The sync of one host: its starts and rounds over one database."""
 
@@ -351,6 +370,79 @@ def test_a_stop_asked_for_in_a_batch_ends_the_build_after_it(
     numbered.worker().drain(60, stop)
 
     assert len(read_texts) == 2
+
+
+def test_while_a_call_is_under_way_a_round_builds_one_batch_at_the_end_of_its_stretch(
+    numbered: Host, small: None, read_texts: list[str]
+) -> None:
+    numbered.start()
+    worker = numbered.worker()
+    began = numbered.clock.now
+    before: list[int] = []
+    stop = Waits(numbered.clock, lambda: before.append(len(read_texts)))
+
+    with worker._client.priority():
+        assert worker.drain(5, stop) == 0
+
+    assert before == [0]
+    assert len(read_texts) == 2
+    assert 5 <= (numbered.clock.now - began).total_seconds() < 6
+
+
+def test_a_call_that_begins_in_a_batch_is_let_go_before_the_next(
+    numbered: Host, small: None, read_texts: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    numbered.start()
+    worker = numbered.worker()
+    call = worker._client.priority()
+    real = body.visible
+
+    def visible(markdown: str) -> str:
+        if not read_texts:
+            call.__enter__()
+        return real(markdown)
+
+    monkeypatch.setattr(body, "visible", visible)
+    worker.drain(5, Waits(numbered.clock, lambda: None))
+    call.__exit__(None, None, None)
+
+    assert len(read_texts) == 2
+
+
+def test_a_build_goes_on_to_its_end_once_the_call_is_over(
+    numbered: Host, small: None, read_texts: list[str]
+) -> None:
+    numbered.start()
+    worker = numbered.worker()
+    call = worker._client.priority()
+    before: list[int] = []
+
+    def over() -> None:
+        before.append(len(read_texts))
+        call.__exit__(None, None, None)
+
+    stop = Waits(numbered.clock, over)
+    call.__enter__()
+    worker.drain(5, stop)
+
+    assert before == [0]
+    assert stop.waits == 3
+    assert not numbered.rebuilding()
+    assert numbered.rows() == numbered.with_text()
+
+
+def test_a_stop_asked_for_while_a_build_waits_for_a_call_ends_it_with_no_batch(
+    numbered: Host, small: None, read_texts: list[str]
+) -> None:
+    numbered.start()
+    worker = numbered.worker()
+    stop = Waits(numbered.clock, lambda: stop.set())
+
+    with worker._client.priority():
+        worker.drain(60, stop)
+
+    assert stop.waits == 3
+    assert read_texts == []
 
 
 def test_a_build_ends_with_the_stretch_and_spends_no_request_of_the_bodies(

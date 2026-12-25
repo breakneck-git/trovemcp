@@ -1107,6 +1107,30 @@ def test_a_lost_icon_write_that_landed_is_not_sent_again(
     assert len(fake.patches()) == 1
 
 
+@pytest.mark.parametrize("op", ["comments", "update_page"])
+def test_a_call_through_the_daemon_is_under_way_until_it_is_answered(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A read and a write, each from before the first request it sends."""
+    seen: list[int] = []
+    real = daemon.client._call
+
+    def call(*args: Any, **kwargs: Any) -> dict:
+        seen.append(daemon.client.calls_under_way())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(daemon.client, "_call", call)
+    more: dict[str, Any] = {}
+    if op == "update_page":
+        more = {"profile": "editor", "expected_version": daemon.version(P1),
+                "properties": {"Notes": "seen"}}
+    answer = daemon.call(op=op, page_id=P1, **more)
+
+    assert answer["ok"] is True, answer
+    assert seen and set(seen) == {1}
+    assert daemon.client.calls_under_way() == 0
+
+
 def test_the_daemon_s_write_goes_before_the_sync_s_waiting_reads(
     short_dir: Path, fake: FakeNotion
 ) -> None:

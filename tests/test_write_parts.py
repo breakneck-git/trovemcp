@@ -260,6 +260,25 @@ def test_a_waiting_write_goes_before_the_waiting_reads(fake: FakeNotion) -> None
     assert len(fake.patches()) == 1
 
 
+def test_the_calls_under_way_are_counted_until_each_is_over() -> None:
+    c = NotionClient(TOKEN, version=NOTION_VERSION, base_url=f"http://127.0.0.1:{REFUSED_PORT}")
+    assert c.calls_under_way() == 0
+
+    with c.priority():
+        with pytest.raises(ZeroDivisionError), c.priority():
+            assert c.calls_under_way() == 2
+            raise ZeroDivisionError
+        assert c.calls_under_way() == 1
+        seen: list[int] = []
+        # The sync asks from a thread of its own.
+        other = threading.Thread(target=lambda: seen.append(c.calls_under_way()))
+        other.start()
+        other.join(10)
+        assert seen == [1]
+
+    assert c.calls_under_way() == 0
+
+
 # -- one writer connection, two threads -----------------------------------------
 
 

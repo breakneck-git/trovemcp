@@ -209,6 +209,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the database, the copy was changed and the answer was `ok`; where the collection had only
   been renamed, the `revert` was refused `unknown_collection`. It needs `admin` on the name the
   collection has now.
+- While the index of bodies is built again, as after an update, a write through the daemon and
+  a read of a body or of comments no longer wait for it at every step. Each step could wait for
+  several batches of the build, seconds each on a busy host: a write took up to half a minute
+  longer, and a long one could be `outcome_unknown` though it had landed. Now the build stands
+  still while a call is under way, but for one batch between two passes of the sync, so that it
+  ends however many calls there are.
 
 ## [0.4.0] - 2026-12-25
 

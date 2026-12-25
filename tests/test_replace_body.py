@@ -647,6 +647,10 @@ def test_a_body_read_by_the_sync_half_way_through_a_replace_is_not_kept(
     _old(fake)
     _kept(daemon)
     worker = _worker(daemon)
+    # The index is whole before the call: the build of it waits for a call to end, and
+    # here the round is in the call's own thread.
+    while body_search.building(daemon.conn):
+        worker.drain(0, threading.Event())
     real = body_write.Writer.trash_old
 
     def trash_old(self: body_write.Writer) -> None:
