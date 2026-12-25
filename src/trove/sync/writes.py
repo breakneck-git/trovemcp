@@ -470,8 +470,9 @@ class WriteService:
             return self._call(call, receive)
 
     def _check(self, request: dict) -> dict:
-        """Have the edits of the collections of a question read, and wait for it
-        (`Asks.check`); `checked` names those read, or young enough."""
+        """Have the edits of the collections of a question read, with `schema` their
+        schemas first, and wait for it (`Asks.check`); `checked` names those read, or
+        young enough."""
         try:
             only(CHECK, request, READ_KEYS[CHECK])
             names = request.get("collections")
@@ -479,9 +480,13 @@ class WriteService:
                     or not all(isinstance(name, str) for name in names)):
                 raise Refused("invalid_value", "collections must be a list of 1 to "
                               f"{CHECK_COLLECTIONS_MAX} names of collections")
+            schema = request.get("schema", False)
+            if not isinstance(schema, bool):
+                raise Refused("invalid_value", "schema is true or false")
         except Refused as exc:
             return refusal(exc.code, exc.message)
-        return {"ok": True, "checked": [] if self._asks is None else self._asks.check(names)}
+        return {"ok": True, "checked": [] if self._asks is None
+                else self._asks.check(names, schema=schema)}
 
     def _level_read(self, call: Call) -> dict:
         """A read of level read: no profile, no journal."""

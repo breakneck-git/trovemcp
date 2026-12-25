@@ -477,6 +477,12 @@ reason in `warning`, where that is refused too.
 After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
 wait for `quiet_interval_s`: it comes as without the key, until one goes through.
 
+A question over a field the copy does not know has the schema of that database read first,
+in the same two and a half seconds: a field added or renamed in Notion since the last full
+pass is known at once. The schema of a database is read so once an `incremental_interval_s`
+at most. The values of the field come with the full pass that follows, and `freshness` says
+so until then.
+
 What it changes besides:
 
 - It needs `[write]`, whose socket the question goes through: without it neither

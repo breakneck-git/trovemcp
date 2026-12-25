@@ -22,17 +22,18 @@ from typing import Any
 
 import pytest
 from daemon import DS_MAIN, DS_PEOPLE, P1, T11
-from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
+from db_fixtures import NOW_DT, SyncDb, page_id, schema, settings_for
 from fake_notion import FakeNotion
 from test_body import block
 from test_body_search import Bodies
-from test_check_on_read import Sync, edit, of, started, until  # noqa: F401 - fixture
+from test_check_on_read import Sync, add_field, edit, of, started, until  # noqa: F401 - fixture
 
 from trove import db
 from trove.catalog import Catalog
 from trove.errors import BadCondition
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
+from trove.sync import write
 from trove.write_access import Access
 from trove.write_base import Refused
 from trove.write_protocol import no_operation
@@ -141,6 +142,15 @@ def test_without_the_key_old_data_answer_and_nobody_is_asked(
     assert "checked" not in answer["freshness"]
 
 
+def test_without_the_key_a_field_the_copy_lacks_is_refused_and_nobody_is_asked(
+    kept: SyncDb, daemon: Socket
+) -> None:
+    with pytest.raises(BadCondition, match="Term"):
+        tools(kept, daemon.path, key=None).query("loans", {"Term": {"exists": False}})
+
+    assert daemon.asked == []
+
+
 @pytest.mark.parametrize("read", READS)
 def test_data_younger_than_the_interval_answer_and_nobody_is_asked(
     kept: SyncDb, daemon: Socket, read: str
@@ -233,14 +243,74 @@ def test_a_collection_never_read_is_asked_for(sync_db: SyncDb, daemon: Socket) -
     assert answer["freshness"]["checked"] is False
 
 
-def test_a_question_refused_over_the_copy_asks_for_no_check(
+# -- a field the copy does not know -------------------------------------------
+
+
+def _with_new_field(sync_db: SyncDb, collection: str = "loans") -> Callable[[], object]:
+    """Notion has given the collection a field, and the daemon reads its schema."""
+    changed = schema(collection, {"Term": ("term", "number")})
+    return lambda: write.store_schema(sync_db.conn, sync_db.sources[collection], changed,
+                                      db.stamp(NOW_DT))
+
+
+UNKNOWN: dict[str, tuple[str, Callable[[Tools], dict[str, Any]]]] = {
+    "where": ("loans", lambda t: t.query("loans", {"Term": {"exists": False}})),
+    "sort": ("loans", lambda t: t.query("loans", sort="Term")),
+    "fields": ("loans", lambda t: t.query("loans", fields=["Term"])),
+    "group_by": ("loans", lambda t: t.aggregate("loans", "Term")),
+    "value_field": ("loans", lambda t: t.aggregate(
+        "loans", "Status", metric="sum", value_field="Term")),
+    "the end of a path": ("members", lambda t: t.query(
+        "loans", {"Member.Term": {"exists": False}})),
+}
+
+
+@pytest.mark.parametrize("age", [OLD, YOUNG], ids=["old", "young"])
+@pytest.mark.parametrize("how", UNKNOWN)
+def test_a_field_the_copy_does_not_know_has_the_schema_read_and_is_answered(
+    sync_db: SyncDb, daemon: Socket, how: str, age: timedelta
+) -> None:
+    collection, read = UNKNOWN[how]
+    daemon.do = _with_new_field(sync_db, collection)
+
+    answer = read(tools(sync_db, daemon.path, age=age))
+
+    assert answer["collection"] == "loans"
+    # One round, whatever the age of the data.
+    assert daemon.asked == [{"op": "check", "collections": [collection], "schema": True}]
+
+
+def test_a_field_notion_does_not_have_either_is_refused_after_one_question(
     sync_db: SyncDb, daemon: Socket
 ) -> None:
-    with pytest.raises(BadCondition):
+    with pytest.raises(BadCondition, match="no such field in the schema"):
         tools(sync_db, daemon.path).query("loans", {"No such field": 1})
 
-    assert daemon.asked == []
+    assert len(daemon.asked) == 1
 
+
+@pytest.mark.parametrize("name", ["No such field", "Member.No such field"])
+def test_a_field_whose_schema_was_not_read_is_refused_as_before(
+    sync_db: SyncDb, daemon: Socket, name: str
+) -> None:
+    """A daemon of a version that takes no such question, too."""
+    with pytest.raises(BadCondition) as alone:
+        Tools(Catalog(quiet(sync_db.path), now=lambda: NOW_DT)).query("loans", {name: 1})
+    daemon.reply = _says({"ok": False, "code": "invalid_value",
+                          "error": "invalid_value: check takes no schema"})
+
+    with pytest.raises(BadCondition) as asked:
+        tools(sync_db, daemon.path).query("loans", {name: 1})
+
+    assert str(asked.value) == str(alone.value)
+    assert len(daemon.asked) == 1
+
+
+def test_another_refusal_asks_for_no_check(sync_db: SyncDb, daemon: Socket) -> None:
+    with pytest.raises(BadCondition):
+        tools(sync_db, daemon.path).query("loans", {"Fee": "three"})
+
+    assert daemon.asked == []
 
 # -- a daemon that cannot check -----------------------------------------------
 
@@ -373,6 +443,7 @@ def test_a_live_read_with_ids_asks_for_no_check(kept: SyncDb, daemon: Socket) ->
     assert [request["op"] for request in daemon.asked] == ["read_body"]
 
 
+
 # -- with the sync ------------------------------------------------------------
 
 
@@ -412,3 +483,17 @@ def test_a_body_edited_in_notion_is_not_answered_with_the_old_copy(
     edit(fake, 1)
 
     assert over(sync).read_body(P1)["markdown"] == "after\n"
+
+
+def test_a_field_added_in_notion_is_known_to_the_next_question(started) -> None:  # noqa: F811
+    sync = started(interval=600).run()
+    mark = len(sync.fake.requests)
+    add_field(sync.fake, "Term")
+
+    answer = over(sync).query("example_db", {"Term": {"exists": False}, "id": P1})
+
+    assert [item["id"] for item in answer["items"]] == [P1]
+    # The values come with a full pass, and the answer says so.
+    assert answer["freshness"]["stale"] is True
+    assert "schema changed at" in answer["freshness"]["warning"]
+    assert sync.fake.requests[mark][1] == f"/v1/data_sources/{DS_MAIN}"

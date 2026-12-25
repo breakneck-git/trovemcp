@@ -240,9 +240,7 @@ def parse_path(answer: Answer, name: str, text: str) -> Path | None:
     steps: list[Step] = []
     here = name
     for part in parts[:-1]:
-        problem = answer.field_problem(here, part)
-        if problem:
-            raise BadCondition(text, f"{part} in {here}: {problem}")
+        _refuse_problem(answer, text, here, part)
         target = answer.collection(here).relations.get(part)
         if target is None and answer.unfollowed(here, part):
             declare = f"; {_DECLARE}" if answer.declarable(here, part) else ""
@@ -254,10 +252,16 @@ def parse_path(answer: Answer, name: str, text: str) -> Path | None:
             )
         steps.append(Step(here, part, target))
         here = target
-    problem = answer.field_problem(here, parts[-1])
-    if problem:
-        raise BadCondition(text, f"{parts[-1]} in {here}: {problem}")
+    _refuse_problem(answer, text, here, parts[-1])
     return Path(text, tuple(steps), here, parts[-1])
+
+
+def _refuse_problem(answer: Answer, text: str, here: str, part: str) -> None:
+    """BadCondition of the path `text` where `here` cannot answer for its field `part`."""
+    problem = answer.field_problem(here, part)
+    if problem:
+        raise BadCondition(text, f"{part} in {here}: {problem}",
+                           lacks=here if answer.lacks(here, part) else None)
 
 
 def cut_fields(answer: Answer, name: str, fields: list[str]) -> list[str]:

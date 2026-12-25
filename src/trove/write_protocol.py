@@ -141,9 +141,10 @@ LATE_LIST = ("a list of it that lands late takes out what was added since: see t
              "the other files are there")
 
 
-# The operation a question over old data asks with (`[sync] quiet_interval_s`): how long
-# the daemon keeps it waiting, and the most collections one names. One query of a data
-# source takes under a second, and the sync sends them one after another.
+# The operation a question over old data asks with (`[sync] quiet_interval_s`), and one
+# over a field the copy does not know: how long the daemon keeps it waiting, and the most
+# collections one names. One query of a data source takes under a second, and the sync sends
+# them one after another.
 CHECK = "check"
 CHECK_WAIT_S = 2.0
 # How long the server waits for the answer to one: past it, it answers from the copy.
@@ -160,8 +161,9 @@ READ_KEYS: Mapping[str, frozenset[str]] = {
     "read_body": SERVER_KEYS | {"page_id", "with_ids"},
     "comments": SERVER_KEYS | {"page_id", "anchor", "after"},
     "list_templates": SERVER_KEYS | {"collection", "after"},
-    # The edits of the collections of a question read now: no tool of a client.
-    CHECK: SERVER_KEYS | {"collections"},
+    # The edits of the collections of a question read now, with `schema` their schemas
+    # too: no tool of a client.
+    CHECK: SERVER_KEYS | {"collections", "schema"},
 }
 # The operations that only read: one whose answer is lost is lost as a read, and the
 # journal of writes keeps no row of it, refused or not. Those above, and `list_views`,

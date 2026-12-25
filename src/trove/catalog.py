@@ -592,14 +592,20 @@ class Answer:
                           _catching_up_since(meta),
                           {name: self._answers_since(name) for name in periods})
 
+    @property
+    def asks_first(self) -> bool:
+        """Whether a question may have Notion read before it is answered: with
+        `[sync] quiet_interval_s`."""
+        return self._catalog._settings.sync.quiet_interval_s is not None
+
     def to_check(self, names: Iterable[str]) -> list[str]:
         """Those of `names` to be checked before an answer: with `[sync] quiet_interval_s`,
         the ones last read longer ago than `incremental_interval_s`, or never. None without
         the key."""
-        settings = self._catalog._settings
-        if settings.sync.quiet_interval_s is None:
+        if not self.asks_first:
             return []
-        young = self._catalog._now() - timedelta(seconds=settings.host.incremental_interval_s)
+        young = self._catalog._now() - timedelta(
+            seconds=self._catalog._settings.host.incremental_interval_s)
         return [name for name in dict.fromkeys(names)
                 if (read := _moment(_read_at(self._state(name)))) is None or read < young]
 
@@ -875,6 +881,12 @@ class Answer:
             return shown_only(field_name)
         return _missing(cached.schema, field_name)
 
+    def lacks(self, name: str, field_name: str) -> bool:
+        """Whether what `field_problem` says is that the schema has no such field."""
+        return not (field_name in self._current(name).loaded.unsupported
+                    or self.has_field(name, field_name)
+                    or field_name in self.page_keys_shown(name))
+
     def path(self, name: str, text: str) -> JoinPath | None:
         """The path a field name stands for (join.py), None for a field."""
         return parse_path(self, name, text)
@@ -959,7 +971,7 @@ class Answer:
                 if refusal is BadShown:
                     continue
                 raise refusal(field_name, shown_only(field_name))
-            raise refusal(field_name, _missing(schema, field_name))
+            raise refusal(field_name, _missing(schema, field_name), lacks=name)
 
     def problems(self) -> list[str]:
         """Every collection's degradation or refusal as `<collection>: <line>`, a

@@ -49,7 +49,9 @@ Notion meanwhile: a question over data older than
 `incremental_interval_s` has its collections checked first (`asks.py`), by one pass of
 their edits each, made by this same loop: in its pauses, which a question wakes, between
 two requests of the bodies and between two collections of a tick. Not in a pass: a
-question that comes in a long one gets the data there are.
+question that comes in a long one gets the data there are. A question over a field the
+copy does not know has the schema of its collection read the same way
+(`Runner._check_schema`).
 """
 
 from __future__ import annotations
@@ -265,6 +267,8 @@ class Runner:
         self._asks = asks
         # When a check of a collection last failed: it is not tried again for an interval.
         self._unchecked: dict[str, datetime] = {}
+        # When the schema of a collection was last read for a question, and whether it was.
+        self._schemas: dict[str, tuple[datetime, bool]] = {}
         # The round of the loop: the last request before it, and whether the interval has
         # grown for it already (`_slow`).
         self._round = client.seq
@@ -436,15 +440,16 @@ class Runner:
         (`_wait_left`)."""
         clean = True
         while (self._asks is not None and not self._stop.is_set()
-               and (name := self._asks.first()) is not None):
+               and (ask := self._asks.first()) is not None):
             mark, checked = self._client.seq, False
+            name, schema = ask
             try:
-                checked = self._check(name)
+                checked = self._check_schema(name) if schema else self._check(name)
                 if self._client.saw_429_since(mark):
                     self._slow(self._clock())
                     clean = False
             finally:
-                self._asks.settle(name, checked)
+                self._asks.settle(ask, checked)
         return clean
 
     def _check(self, name: str) -> bool:
@@ -453,8 +458,8 @@ class Runner:
         a collection gone or never read whole), nor one whose check has just failed, nor
         any for a while after a 429 (`Backoff.quiet`) or before the wait it asked for is
         over, which may be longer."""
-        source = sources.named(self._conn, self._settings, name)
-        if source is None or sources.is_pages(source) or source.name in db.gone(self._conn):
+        source = self._asked_of(name)
+        if source is None:
             return False
         self._idle.record()  # what is said of the last pass to the one who asks
         now = self._clock()
@@ -466,7 +471,7 @@ class Runner:
             return True
         failed = self._unchecked.get(source.name)
         if (failed is not None and timedelta(0) <= now - failed < young
-                or self.backoff.quiet(now.timestamp()) or self._wait_left() > 0):
+                or self._told_to_wait(now)):
             return False
         # A 429 is not waited out here: the question has the data there are at once.
         with self._client.raising_429():
@@ -476,6 +481,49 @@ class Runner:
         if not read:
             self._unchecked[source.name] = self._clock()
         return read
+
+    def _check_schema(self, name: str) -> bool:
+        """Read the schema of the collection, then check its edits (`_check`), for a
+        question over a field the copy does not know: Notion may have it since. Whether
+        the schema is read; once an interval at most, however that went, or each misspelt
+        name would be a request. A schema that changed has the next tick a full one."""
+        source = self._asked_of(name)
+        if source is None:
+            return False
+        now = self._clock()
+        at, read = self._schemas.get(source.name, (None, False))
+        if at is not None and timedelta(0) <= now - at < timedelta(
+                seconds=self._settings.host.incremental_interval_s):
+            return read
+        if self._told_to_wait(now):
+            return False
+        self._schemas[source.name] = (now, False)
+        try:
+            with self._client.raising_429():
+                passes.refresh_schema(self._conn, self._client, source, db.stamp(now))
+        except TroveError as exc:
+            log.warning("%s: schema not read for a question: %s", source.name, exc)
+            return False
+        except (sqlite3.Error, MemoryError):
+            raise  # everyone's, as in `_one_pass`
+        except Exception as exc:  # logged; the sync goes on, as in `_one_pass`
+            log.error("%s: schema not read for a question", source.name, exc_info=exc)
+            return False
+        self._schemas[source.name] = (now, True)
+        self._check(name)
+        return True
+
+    def _asked_of(self, name: str) -> Source | None:
+        """The collection a question is of; None for one nothing is asked of Notion for:
+        the pages outside databases, one not known or confirmed gone."""
+        source = sources.named(self._conn, self._settings, name)
+        if source is None or sources.is_pages(source) or source.name in db.gone(self._conn):
+            return None
+        return source
+
+    def _told_to_wait(self, now: datetime) -> bool:
+        """Whether a 429 still keeps the questions from Notion."""
+        return self.backoff.quiet(now.timestamp()) or self._wait_left() > 0
 
     def _wait_left(self) -> float:
         """What is left of the wait Notion asked for in this round of the loop."""

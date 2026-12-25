@@ -69,8 +69,11 @@ class BadCondition(TroveError):
     # What the refusal opens with; `{!r}` is the field.
     _LEAD = "condition on {!r}"
 
-    def __init__(self, field: str, detail: str) -> None:
+    def __init__(self, field: str, detail: str, *, lacks: str | None = None) -> None:
+        """`lacks`: the collection whose schema, as the copy has it, holds no such field;
+        None for a refusal of anything else."""
         super().__init__(f"{self._LEAD.format(field)}: {detail}")
+        self.lacks = lacks
 
 
 class BadSort(BadCondition):

@@ -9,12 +9,12 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 
 from trove.catalog import Answer, Catalog, Loaded
 from trove.db import PAGES
 from trove.describe import people_in
-from trove.errors import CollectionUnavailable, NothingRegistered
+from trove.errors import BadCondition, CollectionUnavailable, NothingRegistered
 from trove.selection import queried
 from trove.write_base import Refused
 from trove.write_protocol import CHECK_COLLECTIONS_MAX
@@ -30,8 +30,14 @@ LIMIT_MAX = 1000
 _T = TypeVar("_T")
 
 
-def nobody(collections: list[str]) -> list[str]:
-    """No daemon to check anything (`Access.check`)."""
+class Check(Protocol):
+    """Which of the collections the daemon has checked (`Access.check`)."""
+
+    def __call__(self, collections: list[str], *, schema: bool = False) -> list[str]: ...
+
+
+def nobody(collections: list[str], *, schema: bool = False) -> list[str]:
+    """No daemon to check anything."""
     return []
 
 
@@ -45,7 +51,7 @@ def query(
     limit: int = 50,
     offset: int = 0,
     *,
-    check: Callable[[list[str]], list[str]] = nobody,
+    check: Check = nobody,
 ) -> dict[str, Any]:
     check_limit(limit, 0)
 
@@ -74,7 +80,7 @@ class Checked(Generic[_T]):
 
 def checked(
     catalog: Catalog,
-    check: Callable[[list[str]], list[str]],
+    check: Check,
     read: Callable[[Answer], tuple[list[str], _T]],
     *,
     ask: bool = True,
@@ -82,14 +88,24 @@ def checked(
     """What `read` gives of the copy, and the collections it is of. Where the data of some
     are due a check (`Answer.to_check`), `check` has the daemon read their edits and
     `read` is given the copy once more: one round, whatever comes of it. With `ask` false,
-    or more collections than one check takes, none is made and what was read stands."""
+    or more collections than one check takes, none is made and what was read stands.
+
+    Where `read` refuses a field for the copy knows none of that name, Notion may have it
+    since: with `[sync] quiet_interval_s` the schema of its collection is read in that
+    round, then its edits, however young the copy is. The refusal stands where it was not."""
     answer = catalog.answer()
-    touched, found = read(answer)
-    # The pages outside databases have no pass of edits a question could wait for.
-    old = [name for name in answer.to_check(touched) if name != PAGES]
+    ask = ask and answer.asks_first
     done: list[str] = []
-    if ask and old and len(set(touched)) <= CHECK_COLLECTIONS_MAX:
-        done = check(old)
+    try:
+        touched, found = read(answer)
+    except BadCondition as exc:
+        if exc.lacks is None or not ask or not (done := check([exc.lacks], schema=True)):
+            raise
+    else:
+        # The pages outside databases have no pass of edits a question could wait for.
+        old = [name for name in answer.to_check(touched) if name != PAGES]
+        if ask and old and len(set(touched)) <= CHECK_COLLECTIONS_MAX:
+            done = check(old)
     if done:
         answer = catalog.answer()
         touched, found = read(answer)

@@ -30,8 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `read_body` have the collections they read checked first where their data are older than
   `incremental_interval_s`. The check takes two and a half seconds at most; where none was made,
   the answer comes from the copy with `checked: false` in `freshness`, and `read_body` reads the
-  page in Notion. After a pass that Notion did not serve the next one comes as without the key.
-  It needs `[write]`. Without the key nothing changes. **Update and restart `trove-sync` and the
+  page in Notion. `query` and `aggregate` over a field the copy does not know have the schema of
+  its database read first, where without the key they refuse a field added or renamed in Notion
+  until the next full pass. After a pass that Notion did not serve the next one comes as without
+  the key. It needs `[write]`. Without the key nothing changes. **Update and restart `trove-sync` and the
   server, the servers of sessions already open too, before you put the key in; take it out before
   you go back to 0.3.2 or older**: neither `trove-sync` nor the server of those versions starts
   with it. README, *Reading Notion when you ask*.

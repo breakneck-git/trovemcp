@@ -12,6 +12,7 @@ comes when is told on a fake clock. Every id, name and value is invented.
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -36,6 +37,7 @@ from daemon import (
 from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import NOTION_VERSION, FakeClock
+from test_sync_runner import process_env, trove_sync
 
 from trove import body_search, db, sources
 from trove.notion import NotionClient
@@ -93,8 +95,9 @@ class Sync:
         self.stop = threading.Event()
         self.client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                                    rps=rps, stop=self.stop)
-        self.asks = Asks() if quiet is not None else None
-        self.runner = Runner(self.conn, self.client, self.settings, asks=self.asks)
+        self.asks = Asks()
+        asks = self.asks if quiet is not None else None  # as `main` has it
+        self.runner = Runner(self.conn, self.client, self.settings, asks=asks)
         self.ticks: list[Kind] = []
         tick = self.runner.tick
 
@@ -106,7 +109,7 @@ class Sync:
         self.runner.start()
         store = ProfileStore(profiles, lambda: sources.names(self.conn, self.settings))
         self.service = WriteService(self.conn, self.client, self.settings, store,
-                                    accounts=accounts.Accounts(None), asks=self.asks)
+                                    accounts=accounts.Accounts(None), asks=asks)
         self.server = WriteServer(self.path, self.service)
         self.server.start()
         self.thread = threading.Thread(target=self.runner.run, args=(self.stop,),
@@ -124,8 +127,9 @@ class Sync:
         self.mark = len(self.fake.requests)
         return self
 
-    def check(self, *names: str) -> list[str]:
-        answer = ask(self.path, {"op": "check", "collections": list(names)})
+    def check(self, *names: str, schema: bool = False) -> list[str]:
+        answer = ask(self.path, {"op": "check", "collections": list(names),
+                                 **({"schema": True} if schema else {})})
         assert answer["ok"] is True, answer
         return answer["checked"]
 
@@ -139,8 +143,7 @@ class Sync:
 
     def end(self) -> None:
         self.stop.set()
-        if self.asks is not None:
-            self.asks.close()
+        self.asks.close()
 
     def close(self) -> None:
         self.end()
@@ -172,12 +175,15 @@ def edit(fake: FakeNotion, amount: float) -> None:
 # -- without the key -------------------------------------------------------
 
 
-def test_without_the_key_a_question_sends_nothing_and_does_not_wait(started) -> None:
+@pytest.mark.parametrize("schema", [False, True])
+def test_without_the_key_a_question_sends_nothing_and_does_not_wait(
+    started, schema: bool
+) -> None:
     sync = started(quiet=None, interval=600).run()
     mark = len(sync.fake.requests)
 
     began = time.monotonic()
-    assert sync.check("example_db") == []
+    assert sync.check("example_db", schema=schema) == []
 
     assert time.monotonic() - began < 1.5
     assert sync.fake.requests[mark:] == []
@@ -800,3 +806,132 @@ def test_a_check_takes_no_other_key(started) -> None:
 
     assert (answer["ok"], answer["code"]) == (False, "invalid_value")
     assert "wait" in answer["error"]
+
+
+# -- a question over a field the copy does not know -------------------------
+
+
+def source_of(ds_id: str) -> str:
+    return f"/v1/data_sources/{ds_id}"
+
+
+def add_field(fake: FakeNotion, name: str) -> None:
+    """A person gives the first database a number."""
+    fake.source(DS_MAIN)["properties"][name] = {
+        "id": "enew", "name": name, "type": "number", "number": {"format": "number"}}
+
+
+def knows(sync: Sync, name: str) -> bool:
+    return name in json.loads(sync.conn.execute(
+        "SELECT schema_json FROM data_sources WHERE id = ?", (DS_MAIN,)).fetchone()[0])[
+            "properties"]
+
+
+def test_the_schema_is_read_for_a_question_that_asks_for_it_then_the_edits(started) -> None:
+    sync = started(interval=2).run().grown_old()
+    add_field(sync.fake, "Term")
+    edit(sync.fake, 41)
+
+    assert sync.check("example_db", schema=True) == ["example_db"]
+
+    assert knows(sync, "Term")
+    assert sync.amount() == 41
+    assert sync.since()[:2] == [source_of(DS_MAIN), of(DS_MAIN)]
+
+
+def test_the_schema_is_read_however_young_the_data_and_once_an_interval(started) -> None:
+    sync = started(interval=600).run()
+    mark = len(sync.fake.requests)
+
+    for _ in range(3):
+        assert sync.check("example_db", schema=True) == ["example_db"]
+
+    assert [path for _m, path, _b, _h in sync.fake.requests[mark:]] == [source_of(DS_MAIN)]
+
+
+@pytest.mark.parametrize("key", [True, False], ids=["quiet", "no key"])
+def test_the_process_reads_the_schema_for_a_question_only_with_the_key(
+    short_dir: Path, fake: FakeNotion, key: bool
+) -> None:
+    """`trove-sync` as it is started."""
+    profiles, path = short_dir / "profiles.toml", short_dir / "w.sock"
+    profiles.write_text(PROFILES)
+    env = process_env(short_dir, fake.base_url, ("[sync]\nquiet_interval_s = 60\n" * key) + "".join(
+        f'[[sources]]\nname = "{s.name}"\ndata_source_id = "{s.data_source_id}"\n'
+        for s in (MAIN, PEOPLE, OTHER))
+        + f'[write]\nsocket = "{path}"\nprofiles = "{profiles}"\n')
+    sync = subprocess.Popen([trove_sync()], env=env, stderr=subprocess.DEVNULL)
+    try:
+        until(path.exists)
+        request = {"op": "check", "collections": ["example_db"], "schema": True}
+        if key:  # the first pass may outlast the wait of a question
+            until(lambda: ask(path, request)["checked"] == ["example_db"])
+        else:
+            assert ask(path, request)["checked"] == []
+    finally:
+        sync.terminate()
+        assert sync.wait(SOON) == 0
+
+
+def test_a_question_for_the_schema_does_not_join_a_check_under_way(started) -> None:
+    sync = started(interval=2).run().grown_old()
+    release = threading.Event()
+    sync.fake.hold(of(DS_MAIN), release)
+
+    with ThreadPoolExecutor(2) as pool:
+        plain = pool.submit(sync.check, "example_db")
+        until(lambda: sync.since())
+        whole = pool.submit(sync.check, "example_db", schema=True)
+        time.sleep(0.2)
+        release.set()
+        assert (plain.result(), whole.result()) == (["example_db"], ["example_db"])
+
+    assert sync.since()[:2] == [of(DS_MAIN), source_of(DS_MAIN)]
+
+
+@pytest.mark.parametrize("how", ["500", "404", "in the trash", "429", "an odd answer"])
+def test_a_schema_that_cannot_be_read_ends_neither_the_question_nor_the_sync(
+    started, how: str
+) -> None:
+    sync = started(interval=600).run()
+    path = rf"{source_of(DS_MAIN)}$"
+    if how == "in the trash":
+        sync.fake.source(DS_MAIN)["in_trash"] = True
+    elif how == "an odd answer":
+        sync.fake.fail(path, 200, times=1, raw=b'{"title": 7}')
+    else:
+        sync.fake.fail(path, int(how), times=10)
+    mark = len(sync.fake.requests)
+
+    assert sync.check("example_db", schema=True) == []
+    until(lambda: not sync.asks.waiting)  # the tries of a 5xx outlast the question
+    asked = len(sync.fake.requests)
+    assert asked > mark
+    # Nor is it asked for again at once.
+    assert sync.check("example_db", schema=True) == []
+
+    assert len(sync.fake.requests) == asked
+    assert sync.thread.is_alive()
+    if how != "429":
+        assert sync.check("other_db", schema=True) == ["other_db"]
+
+
+@pytest.mark.parametrize("name", ["no_such_db", db.PAGES])
+def test_what_has_no_schema_of_its_own_is_not_asked_for(started, name: str) -> None:
+    sync = started().run().grown_old()
+
+    assert sync.check(name, schema=True) == []
+
+    assert sync.since() == []
+
+
+@pytest.mark.parametrize("schema", [1, "true", None])
+def test_a_question_whose_schema_is_neither_true_nor_false_is_refused(
+    started, schema: object
+) -> None:
+    sync = started()
+
+    answer = ask(sync.path, {"op": "check", "collections": ["example_db"], "schema": schema})
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value")
+    assert "schema" in answer["error"]

@@ -394,14 +394,16 @@ class Access:
         return self._sent(choice, op, {**arguments, "name": file.name, "size": file.size,
                                        "sha256": file.sha256}, file.data)
 
-    def check(self, collections: list[str]) -> list[str]:
+    def check(self, collections: list[str], *, schema: bool = False) -> list[str]:
         """Which of the collections the daemon has read the edits of, now or a moment ago
-        (`[sync] quiet_interval_s`). None where it says nothing in time, refuses, is of a
-        version without the check or cannot be reached: the copy answers as it is."""
+        (`[sync] quiet_interval_s`); with `schema`, the schema of. None where it says
+        nothing in time, refuses, is of a version without the check or cannot be reached:
+        the copy answers as it is."""
         if self._socket is None:
             return []
         try:
-            answer = _ask(self._socket, {"op": CHECK, "collections": collections},
+            answer = _ask(self._socket, {"op": CHECK, "collections": collections,
+                                         **({"schema": True} if schema else {})},
                           reading=True, op=CHECK, timeout=CHECK_ANSWER_S)
         except Refused:
             return []
