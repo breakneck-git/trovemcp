@@ -7,8 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `attach_file` puts a file of this machine at the end of a page's body or, with `property`, last
+  in a files property, where the files already there stay. A file is at most 20 MiB, or what the
+  Notion plan of the workspace takes where that is less (5 MiB on the free one), and its name at
+  most 900 bytes, 100 characters in a property. The same file sent to the same place again is not
+  put there twice: `created` is false. README, *Files from this machine*, says what
+  it sends and what the list of folders does not stop.
+- `upload_from`, a new key of a profile: the folders `attach_file` may send files from. Without it
+  there is no such tool, and no file is read. **Update `trove-sync` and the server and restart
+  both, the servers of sessions already open too, before you put the key in; take it out before
+  you go back to 0.4.0 or older**: they take a profile file with it for a broken one and refuse
+  every write.
+- `revert` of an `attach_file` takes the file off the page, where nobody changed it since. Notion
+  keeps it in its storage, from which its API deletes nothing.
+
 ### Changed
 
+- A repeat of a `create_page` or an `add_comment` by its `idempotency_key` after a lost answer, in
+  which Trove itself fails before it sends anything, is `outcome_unknown`, and its row in `writes`
+  is `unknown`: the first call may have made the page or the comment. It was `internal_error`,
+  "nothing was written", and `failed`.
 - The bodies not read for a week are looked for at the start and then once an hour, not
   between any two passes: one is read again up to an hour after its week is over. Each look
   reads every body kept and holds up the writes through the daemon meanwhile, on 100,000
@@ -47,6 +67,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `problems` named it with "it is in the trash in Notion", for 30 seconds by default and
   for minutes after a 429. They now say that Trove took it out of the trash and that the
   next pass reads it; the answers are stale until then, as before.
+- A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
+  "it may have landed", though a dry run sends no write to Notion.
+- `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was
+  read", as the other reads are. It was `outcome_unknown`, "it may have landed", and
+  `internal_error`, "nothing was written", though it only reads.
+- The answer to a write whose outcome is unknown speaks of an `idempotency_key` only for
+  `create_page` and `add_comment`, which take one. The others were told that "a retry without
+  idempotency_key may do it twice"; it is "a retry may do it twice" now.
 
 ## [0.4.0] - 2026-12-25
 

@@ -1010,6 +1010,12 @@ the `sqlite3` command line tool.
      enough where no newer SQLite has begun the index in this database;
    - `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot take, no
      database, or with `TROVE_PROFILE` a profile file it cannot use.
+
+   After 0.4.0:
+   - `upload_from` is a new key of a profile, for `attach_file`. Install the new version for
+     `trove-sync` and the server (step 3), restart both, the servers of sessions already open
+     too (step 4), and only then put the key into the profile file. 0.4.0 and older take a
+     profile file with it for a broken one and refuse every write.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
@@ -1088,6 +1094,9 @@ the `sqlite3` command line tool.
    = "replica"` into every other. Give every `[[sources]]` entry a `name` of `a-z`,
    `0-9` and `_` alone too, in the relations that point at it and in the profile file as
    well.
+
+   For 0.4.0 or older, also take `upload_from` out of every profile in the profile file, or
+   the older version refuses every write.
 3. **To 0.3.0, 0.3.1 or 0.3.2, leave the database as it is and go on to step 4.** Its
    schema is 13 there too: they open it, and the journal keeps every write, with its
    `revert`. A copy put back would only lose the writes made after it. The names
@@ -1146,7 +1155,7 @@ tools; the rest appear only when you allow them.
 | `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown, and reads the body before the write only; a block inside a copy of a synced block belongs to the original's page and is refused, by `delete_blocks` too | profile: `write` |
 | `delete_blocks` | sends blocks of a page's body, named as `update_block` names one, to Notion's trash with their children | profile: `write`, and `delete` where a block is or holds a page, `admin` where a block is or holds a database |
 | `apply_template`, `apply_template_destructive` | adds a template's content to a page of a collection; the second erases the body first | profile: `write` |
-| `attach_file` | puts a file of this machine at the end of a page's body | profile: `write`, with `upload_from` |
+| `attach_file` | puts a file of this machine at the end of a page's body, or last in a files property of it; at most 20 MiB, or what the Notion plan of the workspace takes where that is less ([Files from this machine](#files-from-this-machine)) | profile: `write`, with `upload_from` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
 | `trash_page`, `restore_page` | moves a page to Notion's trash and back | profile: `delete` |
 | `revert` | undoes one write from the journal | profile: `write`, `delete` or `admin` |
@@ -1296,6 +1305,7 @@ carol = []                            # reads only
 [profiles.example-editor]
 write = ["example_db"]                # collections whose pages it may change and comment on
 delete = ["example_db"]               # ... and move to the trash and back
+upload_from = ["~/reports"]           # folders attach_file may send files from; without it, none
 
 [profiles.example-reviewer]
 comment = ["*"]                       # comments only: a person decides on each
@@ -1381,6 +1391,65 @@ against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
 restart, and the server tells the client its tools changed.
 
+### Files from this machine
+
+`attach_file` sends a file of this machine to Notion and puts it at the end of a page's body
+or, with `property`, last in a files property, where the files already there stay. No file is
+sent until you allow it: the tool is offered only to a profile that names folders in
+`upload_from` and holds `write`, and each call needs `write` on its page. The integration needs
+*Insert content*, and *Update content* for a property.
+
+What can be sent:
+
+- a file in one of those folders, or in a folder under one. Write a folder as an absolute path
+  or from `~/`. `/`, your home folder and any folder that holds it are not taken: with one of
+  them in the list the profile sends nothing;
+- under a name whose extension is in [Notion's
+  list](https://developers.notion.com/guides/data-apis/working-with-files-and-media), up to 900
+  bytes long, or 100 characters in a property;
+- of at most 20 MiB, or what your Notion plan takes if that is less: 5 MiB on the free one. A
+  property holds at most 100 files.
+
+Refused even there: a file whose name, or that of a folder on the way to it, begins with a dot; a
+symbolic link that leads out of the folders; one of several hard links to a file.
+
+**What `upload_from` does not stop.** An agent with a shell can copy any file into such a
+folder, or add a folder to a profile file it may write. A secret with an ordinary extension,
+such as `credentials.json`, is sent like any other file. Whoever can put a symbolic link in
+place of the folder chooses what is sent. So name a folder kept for sending, not one you work
+in. The folder is checked before the file goes: changing it in the profile does not stop a file
+already on its way.
+
+**In Notion** whoever can see the page can open the file. Notion's API deletes no file from its
+storage: `revert` takes it off the page and no more.
+
+**The same file again.** Sent again to the same property, a file of the same name and content is
+not put there twice: the answer has `created: false`, also where a person has renamed it there.
+One that a person or a `revert` took out is put there anew. Where the property holds a file of
+that name that Trove cannot tell from its own, the call is refused `version_conflict` and
+nothing is written: look at the property, and if the file is not there send it under another
+name. `not_as_asked` in an answer names the files the property does not hold as sent: a person
+may have changed it meanwhile.
+
+**After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
+Then look at the page, for the first request may still land. In a body the file may then be there
+twice. A property is written as a whole list, so a list that lands late takes out the files added
+after it was sent: see that all of them are there. A file found in a property after a lost answer
+is known by its name alone, and a person may have put it there. The answer says so in `warning`,
+and `revert` refuses that write with `version_conflict`: take the file out by hand.
+
+**`revert`** of an `attach_file` needs `write`, and no `upload_from`:
+
+- from a body it sends the block of the file to the trash, with the comments people left on it, as
+  `delete_blocks` does. It is refused `version_conflict` where the block has a caption or blocks
+  under it by now, or someone else edited it, moved it or took it to another page;
+- from a property it takes out that file alone, and `not_as_asked` names any other that is gone
+  too. It is refused `version_conflict` where the file was renamed, or cannot be told from another
+  of its name;
+- a file no longer there is `invalid_value`: there is nothing to revert.
+
+To put the file back, call `attach_file` again.
+
 ### Refusal codes
 
 | Code | Means |
@@ -1389,7 +1458,7 @@ restart, and the server tells the client its tools changed.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with |
 | `body_too_large` | the body takes more blocks, requests or time than one call has: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, or on what is read before the write, or an `update_block` had to wait too long to be sent; nothing was written: call again |
+| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -1400,7 +1469,7 @@ restart, and the server tells the client its tools changed.
 | `outside_window` | the page is older than what its collection keeps |
 | `partial_write` | a part of the write landed |
 | `read_only_property` | Notion computes this property |
-| `sync_down` | `trove-sync` cannot be reached, is stopping, or did not answer a read |
+| `sync_down` | `trove-sync` cannot be reached, is stopping, or did not answer a read or a dry run |
 | `too_many_comments` | the comments of one page or block take more requests than one call has |
 | `unknown_collection` | Trove has no such collection, or the page is in none |
 | `unknown_option` | the property has no such option |
@@ -1435,8 +1504,10 @@ says an answer was lost after the write was sent — Notion's to the daemon, or
 the daemon's to the server (it closed the connection, the answer did not come
 in time or is not one) — or the daemon failed after a request of the write
 was sent, as when its database had no space left to say how it ended; the write may have landed: look at `writes`
-before calling again, as a retry may do it twice. Only `create_page` and `add_comment` take
-an `idempotency_key`, by which a retry finds what the first call made. Where
+before calling again, as a retry may do it twice. Only `create_page` (with a collection
+parent) and `add_comment` take an `idempotency_key`, by which a retry finds what the first
+call made. An `attach_file` needs none: call it again with the same file, and it looks for
+that file first ([above](#files-from-this-machine)). Where
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it
 meanwhile, so read it before writing it again.
@@ -1444,17 +1515,20 @@ The server waits up to 180 s for the daemon's answer to a call, and an edit of a
 can take most of that while other calls write too. A client that itself waits less for a
 tool loses the answer of such an edit, though the edit goes on: look at `writes` then,
 before calling again.
-`sync_down` is a call that was never sent: the daemon cannot be reached, or is stopping. A
+`sync_down` says that the call wrote nothing: the daemon cannot be reached, or is stopping. A
 read whose answer is lost, or that failed in the daemon, is `sync_down` too: nothing was
-read.
+read. So is a dry run whose answer is lost: nothing was written. A file on its way to Notion as
+the daemon stopped is on no page.
 
 ### How writes behave
 
 Writes through Trove wait for each other in two lines, one write of each at a time, and
 reads wait for neither, but for `list_views`, which stands in the second:
 
-- writes of a body: `append_body`, `replace_body`, `update_block`, `delete_blocks`;
-- writes of the rest: properties, comments, a page made in a collection, schemas and views.
+- writes of a body: `append_body`, `replace_body`, `update_block`, `delete_blocks`, and
+  `attach_file` into a body;
+- writes of the rest: properties, `attach_file` into one among them, comments, a page made in
+  a collection, schemas and views.
 
 So an `update_page` or an `add_comment` does not wait while a large body is edited, which
 may take over a minute. It does wait for a page being made, its body with it, and for a
@@ -1467,6 +1541,10 @@ others may have gone before that one. An edit of a body whose read went so slowl
 the answer would come too late is refused `busy` too, before anything is written, and
 the refusal says why: the requests of others went between its own, or some were sent
 again (after a 429 or a 529, another 5xx, a network error).
+
+An `attach_file` uploads its file before it stands in its line, so the upload holds up no write
+but the next `attach_file`: files go one at a time. It may wait up to a minute for the file
+before it, and up to another in its line.
 
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed (it "did not land when last read"), has no known
