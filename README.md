@@ -2008,6 +2008,9 @@ look, goes to the trash with the block, or is written over by `update_block`.
 So does an old block moved to another page while `replace_body` runs with no such wait,
 or after its last look: it is erased by its id, and goes to the trash from the page it
 was moved to.
+`apply_template_destructive` reads the body before its one request, and again before that
+is sent again after a 429: an edit made in Notion after the last look is erased with the
+body, and there is no revert.
 Blocks nested deep, or more than 100 in one block, are written under the new block that
 holds them by requests of their own. Such a block is found by its place, and must be
 there as it was sent, its type and its text: where another stands there, a sub-page put

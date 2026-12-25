@@ -464,7 +464,9 @@ def register(tool: Register, tools: Tools) -> None:
             f"too, so a body holding what markdown does not carry ({NOT_CARRIED}) is refused "
             "(invalid_value), as by replace_body. 'expected_body_version' is the "
             "body_version read_body gave: a body changed since is not erased "
-            "(version_conflict). " + _template_applied
+            "(version_conflict). The body is read before the request, and again before it "
+            "is sent again after a 429: an edit made in Notion after the last look is "
+            "erased with the body. " + _template_applied
         ),
         annotations=WRITES,
         meta=CONFIRM,
