@@ -18,7 +18,7 @@ directory. No profile is read only: a write is refused here, before the socket.
 it, out of a folder `upload_from` of the call's profile names (`send_file`), and sends its
 bytes once the daemon, told what the file is, asks for them.
 
-A read of Notion live — `read_body`, `comments`, `list_templates`, level read —
+A read of Notion live — `read_body`, `list_comments`, `list_templates`, level read —
 goes through the same socket, profile or not: the daemon holds the token. It
 needs only `[write]` in trove.toml, which names the socket.
 """

@@ -63,7 +63,7 @@ from trove.schema_map import BODY
 from trove.selection import aggregated
 from trove.settings import canonical_or_same, load_settings
 from trove.tool_marks import LIVE_READ, READ_ONLY
-from trove.tool_names import INSPECT_SYNC, LIST_WRITES
+from trove.tool_names import INSPECT_SYNC, LIST_COMMENTS, LIST_WRITES
 from trove.write_access import WRITE_TOOLS, Access, root_paths
 from trove.write_base import (
     CALLER_MAX,
@@ -294,8 +294,8 @@ class Tools:
             }, unchecked=unchecked)
         return {**live, "source": "live"}
 
-    def comments(self, page_id: str, anchor: str | None = None,
-                 after: str | None = None) -> dict[str, Any]:
+    def list_comments(self, page_id: str, anchor: str | None = None,
+                      after: str | None = None) -> dict[str, Any]:
         """The comments of a page, or of the block of `anchor`, read live by the
         daemon; `after` goes on from the `next` of an answer."""
         arguments: dict[str, Any] = {"page_id": page_id}
@@ -303,7 +303,7 @@ class Tools:
             arguments["anchor"] = anchor
         if after is not None:
             arguments["after"] = after
-        return self.access.send("comments", arguments)
+        return self.access.send(LIST_COMMENTS, arguments)
 
     def list_templates(self, collection: str, after: str | None = None) -> dict[str, Any]:
         """The templates of a collection, read live by the daemon."""
@@ -1272,7 +1272,7 @@ def build_server(tools: Tools) -> MCPServer:
 
     if tools.access.reads_live:
         @tool(
-            name="comments",
+            name=LIST_COMMENTS,
             description=(
                 "The unresolved comments on one page, oldest first, read live from "
                 "Notion by the sync daemon (the tool is here only when trove.toml has "
@@ -1311,8 +1311,10 @@ def build_server(tools: Tools) -> MCPServer:
             ),
             annotations=LIVE_READ,
         )
-        def comments(page_id: str, anchor: str | None = None, after: str | None = None) -> str:
-            return answers.as_json(tools.comments(page_id, anchor, after))
+        def list_comments(
+            page_id: str, anchor: str | None = None, after: str | None = None
+        ) -> str:
+            return answers.as_json(tools.list_comments(page_id, anchor, after))
 
         @tool(
             name="list_templates",

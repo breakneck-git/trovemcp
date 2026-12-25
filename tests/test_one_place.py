@@ -126,7 +126,7 @@ def _said(pattern: str) -> list[str]:
 def test_the_name_of_a_tool_that_refusals_and_descriptions_name_is_one_constant() -> None:
     """Alone or within a text: a refusal that spelled the name itself would go on sending
     the reader to a tool that is gone."""
-    assert _said(r"\b(inspect_sync|list_writes)\b") == ["tool_names.py"] * 2
+    assert _said(r"\b(inspect_sync|list_writes|list_comments)\b") == ["tool_names.py"] * 3
 
 
 def _private_reaches() -> list[str]:

@@ -17,13 +17,14 @@ from daemon import P1, P2, Daemon, may_have_landed, reopen
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
 from test_body_after_write import CUT
-from test_server_write import _config, _session, _text
+from test_server_write import Stub, _config, _session, _text
 from test_write_create import age
 
 from trove.body import render
 from trove.notion import LOOKS_MAX
 from trove.server import fragment
 from trove.sync import body_read
+from trove.write_protocol import no_operation
 
 
 def _comment(daemon: Daemon, text: str = "a **note**", **extra: object) -> dict:
@@ -861,7 +862,7 @@ def test_the_comments_of_a_page_are_read_live_oldest_first_as_markdown(
     _comment(daemon, "reply", discussion_id=first["discussion_id"])
     _comment(daemon, "another")
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
 
     assert answer["ok"] is True, answer
     made = fake.comments()
@@ -881,7 +882,7 @@ def test_the_comments_of_a_page_are_read_past_the_first_hundred(
         fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
             {"type": "text", "text": {"content": f"c{n}"}}]})
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
 
     assert [c["text"] for c in answer["comments"]] == [f"c{n}" for n in range(101)]
 
@@ -889,7 +890,7 @@ def test_the_comments_of_a_page_are_read_past_the_first_hundred(
 def test_the_comments_of_no_page_is_a_notion_error(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    answer = daemon.call(op="comments", page_id="00000000-0000-4000-8000-0000000000ff")
+    answer = daemon.call(op="list_comments", page_id="00000000-0000-4000-8000-0000000000ff")
 
     assert answer["ok"] is False and answer["code"] == "notion_error", answer
     assert "HTTP 404" in answer["error"]
@@ -910,7 +911,7 @@ def test_comments_read_in_more_requests_than_a_live_read_takes_are_refused(
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 201)
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
 
     # The page's own list in the first call: no tree has been read beside it.
     assert answer["code"] == "too_many_comments", answer
@@ -937,7 +938,7 @@ def test_comments_read_in_as_many_requests_as_a_live_read_takes_are_read(
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     _many(fake, 200)
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
     assert len(answer["comments"]) == 200
     # The page's list took the bound: its blocks are read by the next call.
     assert answer["next"] == P1
@@ -950,7 +951,7 @@ def test_each_comment_says_whether_its_markdown_carries_all_of_it(
     fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
         {"type": "text", "text": {"content": "red"}, "annotations": {"color": "red"}}]})
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
 
     assert [(c["text"], c["lossless"]) for c in answer["comments"]] == [
         ("plain", True), ("red", False)]
@@ -983,7 +984,7 @@ def test_a_listing_of_comments_notion_left_without_its_next_page_is_a_notion_err
     _many(fake, 101)
     getattr(fake, cut)()
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
 
     assert answer["ok"] is False and answer["code"] == "notion_error", answer
     assert "has_more" in answer["error"]
@@ -1148,8 +1149,8 @@ def test_the_comments_of_a_block_are_read_by_its_anchor(
     _comment(daemon, "on the page")
     _comment(daemon, "on the block", anchor="nested")
 
-    on_block = daemon.call(op="comments", page_id=P1, anchor="nested")
-    on_page = daemon.call(op="comments", page_id=P1)
+    on_block = daemon.call(op="list_comments", page_id=P1, anchor="nested")
+    on_page = daemon.call(op="list_comments", page_id=P1)
 
     assert [c["text"] for c in on_block["comments"]] == ["on the block"], on_block
     assert [c["text"] for c in on_page["comments"]] == ["on the page", "on the block"], on_page
@@ -1166,7 +1167,7 @@ def test_without_an_anchor_the_comments_of_every_block_are_read_each_naming_its_
     for made in fake.comments():
         made["created_time"] = "2026-10-18T07:00:00.000Z"
 
-    answer = daemon.call(op="comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
 
     # Of one minute they stand as listed: the page's own, then block by block.
     assert answer["ok"] is True, answer
@@ -1180,8 +1181,59 @@ def test_without_an_anchor_the_comments_of_every_block_are_read_each_naming_its_
     # An earlier minute comes first, wherever it is listed.
     for made in fake.comments()[1:3]:
         made["created_time"] = "2026-10-18T06:59:00.000Z"
-    assert [c["text"] for c in daemon.call(op="comments", page_id=P1)["comments"]] == [
+    assert [c["text"] for c in daemon.call(op="list_comments", page_id=P1)["comments"]] == [
         "on the block", "a reply", "on the page", "later on the page"]
+
+
+def test_the_tool_of_the_comments_of_a_page_is_list_comments_alone(daemon: Daemon) -> None:
+    _comment(daemon, "on the page")
+
+    async def body(s):
+        return (set(await s.tools()), await s.call("list_comments", page_id=P1),
+                await s.call("comments", page_id=P1), await s.call("no_such_tool", page_id=P1))
+
+    listed, found, old, unknown = _session(_config(daemon), body)
+
+    assert "list_comments" in listed and "comments" not in listed
+    assert json.loads(_text(found)) == daemon.call(op="list_comments", page_id=P1)
+    assert old.is_error and _text(old) == _text(unknown).replace("no_such_tool", "comments")
+
+
+def test_a_daemon_before_the_name_refuses_the_comments_alone(daemon: Daemon) -> None:
+    """The server is updated and `trove-sync` is not: it knows the read as `comments`."""
+    stub = Stub(daemon.root / "stub.sock", json.dumps({
+        "ok": False, "code": "invalid_value",
+        "error": f"invalid_value: {no_operation('list_comments')}; this daemon carries out: "
+                 "read_body, comments, list_templates"}).encode() + b"\n")
+
+    async def body(s):
+        return (await s.call("list_comments", page_id=P1), await s.call("inspect_sync"),
+                await s.call("query", collection="example_db"))
+
+    try:
+        refused, *others = _session(
+            _config(daemon, socket_path=daemon.root / "stub.sock"), body)
+    finally:
+        stub.close()
+
+    assert refused.is_error and _text(refused) == (
+        "invalid_value: trove-sync is of an older version than this server and has no "
+        "list_comments: update it and restart it; nothing was read")
+    assert [answer.is_error for answer in others] == [False, False]
+    (asked,) = stub.requests
+    assert json.loads(asked) == {"op": "list_comments", "page_id": P1}
+
+
+def test_a_server_before_the_name_is_refused_the_comments_alone(daemon: Daemon) -> None:
+    """`trove-sync` is updated and the server of a session already open is not: it asks
+    for `comments`."""
+    old = daemon.call(op="comments", page_id=P1)
+
+    assert old["ok"] is False and old["code"] == "invalid_value", old
+    assert old["error"].startswith(f"invalid_value: {no_operation('comments')}; "), old
+    assert "list_comments" in old["error"], old
+    assert daemon.call(op="read_body", page_id=P1)["ok"] is True
+    assert daemon.call(op="list_templates", collection="example_db")["ok"] is True
 
 
 def test_the_description_says_how_far_oldest_first_goes(daemon: Daemon) -> None:
@@ -1189,7 +1241,7 @@ def test_the_description_says_how_far_oldest_first_goes(daemon: Daemon) -> None:
         return await s.tools()
 
     tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
-    assert "to the minute" in (tools["comments"].description or "")
+    assert "to the minute" in (tools["list_comments"].description or "")
 
 
 def test_the_comments_of_a_block_read_by_its_anchor_are_oldest_first(
@@ -1203,7 +1255,7 @@ def test_the_comments_of_a_block_read_by_its_anchor_are_oldest_first(
     first["created_time"], second["created_time"] = (
         "2026-10-18T07:01:00.000Z", "2026-10-18T07:00:00.000Z")
 
-    answer = daemon.call(op="comments", page_id=P1, anchor="nested")
+    answer = daemon.call(op="list_comments", page_id=P1, anchor="nested")
 
     assert [c["text"] for c in answer["comments"]] == ["listed second", "listed first"]
 
@@ -1223,7 +1275,7 @@ def test_the_tool_gives_comments_of_one_minute_as_notion_lists_them(
         c["created_time"] = made[0]["created_time"]
 
     async def body(s):
-        return json.loads(_text(await s.call("comments", page_id=P1)))
+        return json.loads(_text(await s.call("list_comments", page_id=P1)))
 
     answer = _session(_config(daemon), body, TROVE_PROFILE="editor")
 
@@ -1237,7 +1289,7 @@ def test_the_description_says_oldest_first_holds_within_one_answer(daemon: Daemo
 
     tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
     assert "oldest first holds within one answer, not across them" in (
-        tools["comments"].description or "")
+        tools["list_comments"].description or "")
 
 
 def test_the_comments_of_a_block_read_by_its_anchor_name_their_block(
@@ -1246,7 +1298,7 @@ def test_the_comments_of_a_block_read_by_its_anchor_name_their_block(
     inner = _nested(fake)
     _comment(daemon, "on the block", anchor="nested")
 
-    (comment,) = daemon.call(op="comments", page_id=P1, anchor="nested")["comments"]
+    (comment,) = daemon.call(op="list_comments", page_id=P1, anchor="nested")["comments"]
 
     assert comment["block"] == {"id": inner["id"], "type": "paragraph",
                                 "text": "the nested line"}
@@ -1259,7 +1311,7 @@ def test_a_long_text_of_a_block_is_cut_where_its_comment_names_it(
     _body(fake, P1, [long])
     _comment(daemon, "on it", anchor="word word")
 
-    (comment,) = daemon.call(op="comments", page_id=P1)["comments"]
+    (comment,) = daemon.call(op="list_comments", page_id=P1)["comments"]
 
     assert comment["block"]["text"] == ("word " * 16).strip() + "\N{HORIZONTAL ELLIPSIS}"
 
@@ -1270,7 +1322,7 @@ def test_the_comments_of_a_sub_page_inside_are_not_read(
     sub = other("child_page", {"title": "Sub"})
     _body(fake, P1, [block("paragraph", "kept"), sub])
 
-    daemon.call(op="comments", page_id=P1)
+    daemon.call(op="list_comments", page_id=P1)
 
     asked = [p for m, p, _b, _h in fake.requests if m == "GET" and p.startswith("/v1/comments")]
     assert len(asked) == 2 and not any(sub["id"] in p for p in asked), asked
@@ -1293,12 +1345,12 @@ def test_a_page_past_the_bound_is_read_in_turns_by_next_and_after(
     # The page's list, its block and its children, then the lists of two blocks.
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
 
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     assert first["ok"] is True, first
     assert [c["text"] for c in first["comments"]] == ["on the page", "on 1", "on 2"]
     assert first["next"]
 
-    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+    second = daemon.call(op="list_comments", page_id=P1, after=first["next"])
     assert [c["text"] for c in second["comments"]] == ["on 3"], second
     assert "next" not in second
 
@@ -1310,7 +1362,7 @@ def test_the_tree_and_the_lists_share_one_bound(
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
     before = len(fake.requests)
 
-    daemon.call(op="comments", page_id=P1)
+    daemon.call(op="list_comments", page_id=P1)
 
     assert len([r for r in fake.requests[before:] if r[0] == "GET"]) == 5
 
@@ -1322,12 +1374,12 @@ def test_a_tree_past_what_is_left_after_the_page_s_list_is_next_by_the_page(
     _many(fake, 100)  # the page's list takes two requests
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 3)
 
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     assert len(first["comments"]) == 101 and first["next"] == P1, first
 
-    second = daemon.call(op="comments", page_id=P1, after=P1)
+    second = daemon.call(op="list_comments", page_id=P1, after=P1)
     assert [c["text"] for c in second["comments"]] == ["on 1"], second
-    third = daemon.call(op="comments", page_id=P1, after=second["next"])
+    third = daemon.call(op="list_comments", page_id=P1, after=second["next"])
     assert [c["text"] for c in third["comments"]] == ["on 2", "on 3"], third
 
 
@@ -1336,10 +1388,10 @@ def test_after_a_block_no_longer_in_the_tree_is_refused(
 ) -> None:
     blocks = _three(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     _body(fake, P1, blocks[:2])
 
-    answer = daemon.call(op="comments", page_id=P1, after=first["next"])
+    answer = daemon.call(op="list_comments", page_id=P1, after=first["next"])
 
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
 
@@ -1352,7 +1404,7 @@ def test_an_after_that_is_no_next_is_refused_and_nothing_is_asked(
     _three(fake, daemon)
     before = len(fake.requests)
 
-    answer = daemon.call(op="comments", page_id=P1, after=after)
+    answer = daemon.call(op="list_comments", page_id=P1, after=after)
 
     assert answer["code"] == "invalid_value" and "after" in answer["error"], answer
     assert fake.requests[before:] == []
@@ -1363,9 +1415,9 @@ def test_the_next_of_one_page_is_not_taken_for_another(
 ) -> None:
     _three(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 5)
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
 
-    answer = daemon.call(op="comments", page_id=P2, after=first["next"])
+    answer = daemon.call(op="list_comments", page_id=P2, after=first["next"])
 
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
 
@@ -1373,7 +1425,7 @@ def test_the_next_of_one_page_is_not_taken_for_another(
 def test_after_with_an_anchor_is_refused(daemon: Daemon, fake: FakeNotion) -> None:
     blocks = _three(fake, daemon)
 
-    answer = daemon.call(op="comments", page_id=P1, anchor="line 1", after=blocks[1]["id"])
+    answer = daemon.call(op="list_comments", page_id=P1, anchor="line 1", after=blocks[1]["id"])
 
     assert answer["code"] == "invalid_value" and "after" in answer["error"], answer
 
@@ -1387,9 +1439,9 @@ def test_a_block_whose_own_list_does_not_fit_the_bound_is_too_many_comments(
             {"type": "text", "text": {"content": f"c{k}"}}]})
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 4)
 
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["on the page"], first
-    answer = daemon.call(op="comments", page_id=P1, after=first["next"])
+    answer = daemon.call(op="list_comments", page_id=P1, after=first["next"])
 
     assert answer["code"] == "too_many_comments", answer
     # A block's list, gone on at: what finds the block comes out of the same call.
@@ -1416,11 +1468,11 @@ def _asked(fake: FakeNotion, since: int) -> list[str]:
 
 
 def _read_in_turns(daemon: Daemon) -> list[dict]:
-    """Every answer of comments on P1, `after` carried from each to the next."""
-    answers = [daemon.call(op="comments", page_id=P1)]
+    """Every answer of list_comments on P1, `after` carried from each to the next."""
+    answers = [daemon.call(op="list_comments", page_id=P1)]
     while "next" in answers[-1]:
         assert len(answers) < 200, "the listing does not move"
-        answers.append(daemon.call(op="comments", page_id=P1, after=answers[-1]["next"]))
+        answers.append(daemon.call(op="list_comments", page_id=P1, after=answers[-1]["next"]))
     assert all(a["ok"] for a in answers), answers[-1]
     return answers
 
@@ -1447,11 +1499,11 @@ def test_going_on_does_not_read_the_subtree_already_passed(
 ) -> None:
     named = _nest(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 8)
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["A", "a1", "a2", "B"], first
     since = len(fake.requests)
 
-    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+    second = daemon.call(op="list_comments", page_id=P1, after=first["next"])
 
     assert [c["text"] for c in second["comments"]] == ["C"], second
     assert "next" not in second
@@ -1463,11 +1515,11 @@ def test_going_on_inside_a_subtree_reads_its_level_and_climbs_back(
 ) -> None:
     named = _nest(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["A", "a1"], first
     since = len(fake.requests)
 
-    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+    second = daemon.call(op="list_comments", page_id=P1, after=first["next"])
 
     assert [c["text"] for c in second["comments"]] == ["a2", "B", "C"], second
     ids = {name: made["id"] for name, made in named.items()}
@@ -1542,7 +1594,7 @@ def _next_inside_a_subtree(
     """`_nest` read as far as a1: `next` stands two levels deep."""
     named = _nest(fake, daemon)
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 6)
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["A", "a1"], first
     return named, first["next"]
 
@@ -1553,7 +1605,7 @@ def test_a_next_from_inside_a_subtree_is_not_taken_for_another_page(
     _, next_id = _next_inside_a_subtree(daemon, fake, monkeypatch)
     since = len(fake.requests)
 
-    answer = daemon.call(op="comments", page_id=P2, after=next_id)
+    answer = daemon.call(op="list_comments", page_id=P2, after=next_id)
 
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
     assert fake.requests[since:] == []
@@ -1570,7 +1622,7 @@ def test_a_next_with_no_id_above_where_it_stands_is_refused_and_nothing_is_asked
     def change(held: list) -> None:
         held[2][0][1] = forged
 
-    answer = daemon.call(op="comments", page_id=P1, after=_forged(next_id, change))
+    answer = daemon.call(op="list_comments", page_id=P1, after=_forged(next_id, change))
 
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
     assert fake.requests[since:] == []
@@ -1582,7 +1634,7 @@ def test_a_next_nested_too_deep_to_read_is_refused_and_nothing_is_asked(
     since = len(fake.requests)
     deep = base64.urlsafe_b64encode(b"[" * 200_000 + b"]" * 200_000).decode()
 
-    answer = daemon.call(op="comments", page_id=P1, after=deep)
+    answer = daemon.call(op="list_comments", page_id=P1, after=deep)
 
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
     assert fake.requests[since:] == []
@@ -1597,7 +1649,7 @@ def test_a_subtree_taken_out_of_the_page_is_not_gone_on_in(
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
     since = len(fake.requests)
 
-    answer = daemon.call(op="comments", page_id=P1, after=next_id)
+    answer = daemon.call(op="list_comments", page_id=P1, after=next_id)
 
     assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
     assert "comments" not in answer
@@ -1613,12 +1665,12 @@ def test_a_block_moved_to_the_next_page_of_the_listing_is_gone_on_from(
         fake._create_comment({"parent": {"block_id": blocks[n]["id"]}, "rich_text": [
             {"type": "text", "text": {"content": f"on p{n}"}}]})
     monkeypatch.setattr(body_read, "CALL_GETS_MAX", 53)
-    first = daemon.call(op="comments", page_id=P1)
+    first = daemon.call(op="list_comments", page_id=P1)
     assert [c["text"] for c in first["comments"]] == ["on p10"], first
     # Where the walk stands, the 51st block, is now the 111th: on the second page.
     _body(fake, P1, [*(block("paragraph", f"new {n}") for n in range(60)), *blocks])
 
-    second = daemon.call(op="comments", page_id=P1, after=first["next"])
+    second = daemon.call(op="list_comments", page_id=P1, after=first["next"])
 
     assert second["ok"] is True, second
     assert [c["text"] for c in second["comments"]] == ["on p80"]
@@ -1633,7 +1685,7 @@ def test_a_copy_of_a_synced_block_is_not_looked_in(
     fake.put_children(copy["id"], [block("paragraph", "of the original")])
     since = len(fake.requests)
 
-    daemon.call(op="comments", page_id=P1)
+    daemon.call(op="list_comments", page_id=P1)
 
     assert f"tree:{copy['id']}" not in _asked(fake, since)
 

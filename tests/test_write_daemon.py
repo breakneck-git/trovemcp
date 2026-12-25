@@ -1252,7 +1252,7 @@ def test_a_lost_icon_write_that_landed_is_not_sent_again(
     assert len(fake.patches()) == 1
 
 
-@pytest.mark.parametrize("op", ["comments", "update_page"])
+@pytest.mark.parametrize("op", ["list_comments", "update_page"])
 def test_a_call_through_the_daemon_is_under_way_until_it_is_answered(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:

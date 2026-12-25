@@ -171,6 +171,7 @@ from trove.sync.write_journal import Unknown as _Unknown
 from trove.sync.write_journal import failure as _failure
 from trove.sync.write_place import Places
 from trove.sync.write_socket import Receive, no_file
+from trove.tool_names import LIST_COMMENTS
 from trove.version import (
     canonical_json,
 )
@@ -494,7 +495,7 @@ class WriteService:
             if op == "list_templates":
                 return self._list_templates(request.get("collection"), request.get("after"))
             page_id = call.page()
-            if op == "comments":
+            if op == LIST_COMMENTS:
                 return comments.read_comments(self._conn, self._client, page_id,
                                               request.get("anchor"), request.get("after"))
             with_ids = request.get("with_ids", False)

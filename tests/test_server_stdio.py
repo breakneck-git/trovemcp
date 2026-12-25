@@ -156,7 +156,7 @@ def _told(config: Path) -> tuple[str, dict[str, str]]:
 
 
 def test_the_client_is_told_which_answers_carry_freshness(server_config: Path) -> None:
-    """What is read live from Notion (`comments`, `list_templates`) has none."""
+    """What is read live from Notion (`list_comments`, `list_templates`) has none."""
     instructions, _ = _told(server_config)
 
     assert "Every answer from that database carries `freshness`" in instructions, instructions
@@ -200,7 +200,7 @@ def test_without_a_write_table_no_text_names_a_tool_that_needs_one(server_config
     """An agent told of a tool it does not have calls it, or tells the person of it."""
     instructions, descriptions = _told(server_config)
 
-    needs_write = {"list_writes", *WRITE_TOOLS}
+    needs_write = {"list_writes", "list_comments", *WRITE_TOOLS}
     assert not needs_write & set(descriptions)
     named = {(where, name) for where, text in {"instructions": instructions, **descriptions}.items()
              for name in needs_write if re.search(rf"\b{name}\b", text)}

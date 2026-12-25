@@ -1,5 +1,5 @@
 """Comments of a page: `add_comment`, a comment
-on the page or a reply in one of its discussions, and `comments`, those of the
+on the page or a reply in one of its discussions, and `list_comments`, those of the
 page and of each block of its tree read live, one on a block naming it. With
 `anchor`, both are of one block of the page instead.
 
@@ -80,6 +80,7 @@ from trove.sync.write_journal import (
     read,
     retry_keyed,
 )
+from trove.tool_names import LIST_COMMENTS
 from trove.version import canonical_json
 from trove.write_base import (
     Refused,
@@ -101,7 +102,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     discussion = request.get("discussion_id")
     if discussion is not None and (not isinstance(discussion, str) or not discussion):
         raise Refused("invalid_value", "discussion_id must be the id of a discussion of the "
-                      "page, as comments gives it")
+                      f"page, as {LIST_COMMENTS} gives it")
     key = key_checked(request.get("idempotency_key"))
     anchor = request.get("anchor")
     block_id = None if anchor is None else _anchored(conn, client, page_id, anchor)
@@ -441,8 +442,8 @@ def _position(after: Any, page_id: str) -> list[_Level] | None:
     """The stack of the `next` given back as `after`; None when the tree is not
     begun (the page's own id). It comes from the caller: every block id goes into
     the path of a request, so each must be an id."""
-    bad = Refused("invalid_value", "after must be the next a comments answer of this page "
-                  "gave: start again without after")
+    bad = Refused("invalid_value", f"after must be the next a {LIST_COMMENTS} answer of this "
+                  "page gave: start again without after")
     if not isinstance(after, str):
         raise bad
     if bare(after) == bare(page_id):
@@ -531,7 +532,7 @@ def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> s
         if bare(comment.get("discussion_id") or "") == wanted:
             return comment["discussion_id"]
     raise Refused("invalid_value", f"no discussion {discussion} on {named}: the discussions "
-                  "are those comments gives, a block's with its anchor")
+                  f"are those {LIST_COMMENTS} gives, a block's with its anchor")
 
 
 def _anchored(conn: sqlite3.Connection, client: NotionClient, page_id: str,

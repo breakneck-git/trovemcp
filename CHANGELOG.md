@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `list_writes` is offered only where `trove.toml` has a `[write]` table. Before,
   a server that could not write showed the journal too. To read the journal of a database
   from such a server, add the table; without a profile the server still only reads.
+- **Breaking:** the tool `comments` is now `list_comments`. Update `trove-sync` and the server
+  together and restart both, the servers of sessions already open too: until then the
+  comments of a page are refused, with nothing else affected.
 - `query` and `aggregate` over a field the copy does not know have the schema of its database
   read first without `[sync] quiet_interval_s` too, where `trove-sync` has `[write]`: a field
   added or renamed in Notion is known at once, where it was refused until the next full pass. A

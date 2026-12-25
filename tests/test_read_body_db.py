@@ -602,7 +602,7 @@ def test_without_write_the_tool_is_offered_where_bodies_are_kept(setup: Setup) -
     assert "body_not_kept" in text and "no [write]" in text and "body_stale" in text
     assert kept.annotations is not None and kept.annotations.open_world_hint is False
     assert "read_body" not in setup.tools(write=False, enabled=False)
-    assert "comments" not in setup.tools(write=False)
+    assert "list_comments" not in setup.tools(write=False)
 
 
 def test_without_write_a_fresh_copy_is_answered(setup: Setup) -> None:

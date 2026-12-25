@@ -369,7 +369,7 @@ def test_bodies_and_comments_name_a_person_and_give_no_address(
     fake.comments()[0].update(created_by=PERSON, rich_text=[mention()])
 
     body = daemon.read_ok(P1)
-    said = daemon.call(op="comments", page_id=P1)
+    said = daemon.call(op="list_comments", page_id=P1)
     changed = daemon.call(op="append_body", profile="wide", page_id=P1, markdown="new text",
                           expected_body_version=body["body_version"])
 

@@ -53,7 +53,7 @@ from trove.write_protocol import READ_OPS, json_line
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
 READ_TOOLS = {"describe", "query", "aggregate", "inspect_sync",
-              "list_writes", "read_body", "comments", "list_templates", "search"}
+              "list_writes", "read_body", "list_comments", "list_templates", "search"}
 WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "update_block",
                "delete_blocks", "add_comment",
                "apply_template", "apply_template_destructive", "update_page_destructive",
@@ -694,7 +694,7 @@ def test_update_page_and_trash_page_take_a_page_id_however_spelled(
     assert [row["target_id"] for row in daemon.writes()] == [P1, P1]
 
 
-@pytest.mark.parametrize("op", ["read_body", "comments"])
+@pytest.mark.parametrize("op", ["read_body", "list_comments"])
 @pytest.mark.parametrize("spelled", spellings(P1))
 def test_the_reads_through_the_daemon_take_a_page_id_however_spelled(
     daemon: Daemon, fake: FakeNotion, op: str, spelled: str
@@ -1724,7 +1724,7 @@ def test_without_a_write_table_read_body_is_not_offered(daemon: Daemon) -> None:
         return await s.tools()
 
     assert set(_session(_config(daemon, write=False), body)) == READ_TOOLS - {
-        "list_writes", "read_body", "comments", "list_templates"}
+        "list_writes", "read_body", "list_comments", "list_templates"}
 
 
 def test_read_body_says_it_reads_notion_through_the_daemon(daemon: Daemon) -> None:
@@ -1830,7 +1830,7 @@ def test_a_comment_and_a_reply_are_added_and_read_back_through_the_tools(
         first = _payload(await s.call("add_comment", page_id=P1, text="a **note**"))
         reply = _payload(await s.call("add_comment", page_id=P1, text="reply",
                                       discussion_id=first["discussion_id"]))
-        return first, reply, _payload(await s.call("comments", page_id=P1))
+        return first, reply, _payload(await s.call("list_comments",page_id=P1))
 
     first, reply, listed = _session(_config(daemon), body, TROVE_PROFILE="editor")
 
@@ -1854,8 +1854,8 @@ def test_a_comment_on_a_block_is_added_and_read_back_by_its_anchor_through_the_t
     async def body(s: Session) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         made = _payload(await s.call("add_comment", page_id=P1, text="here",
                                      anchor="one line"))
-        on_block = _payload(await s.call("comments", page_id=P1, anchor="one line"))
-        return made, on_block, _payload(await s.call("comments", page_id=P1))
+        on_block = _payload(await s.call("list_comments",page_id=P1, anchor="one line"))
+        return made, on_block, _payload(await s.call("list_comments",page_id=P1))
 
     made, on_block, on_page = _session(_config(daemon), body, TROVE_PROFILE="editor")
 

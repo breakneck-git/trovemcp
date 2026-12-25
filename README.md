@@ -1269,7 +1269,7 @@ tools; the rest appear only when you allow them.
 | `inspect_sync` | how far behind the database is and what the last sync passes did | always |
 | `list_writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`), a file `attach_file` may not or cannot send (outside the folders, hidden, a link, not there, empty, over 20 MiB, of an extension Notion does not list). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | with `[write]` |
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); an empty body read live under a page or a database in the trash is refused `body_not_kept`, naming that page or database, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
-| `comments` | the unresolved comments on one page, read live | with `[write]` |
+| `list_comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts, which the first keeps ([Files in a property](#files-in-a-property)) | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
@@ -1289,7 +1289,7 @@ tools; the rest appear only when you allow them.
 `list_writes` is offered with `[write]` alone, though the database may hold a journal
 without it. To read that journal from a server that does not write, add the table
 ([below](#writing-by-profile)): where the profile file it names is not there, the server
-still only reads, and the socket need not be there either. `read_body`, `comments` and
+still only reads, and the socket need not be there either. `read_body`, `list_comments` and
 `list_templates` are then offered too; what they read live is refused `sync_down` while no
 `trove-sync` listens at the socket.
 
@@ -1899,7 +1899,7 @@ of `trove-sync`, while the profile file is read again on its own. The uid is rea
 by `LOCAL_PEERCRED`, as on macOS, or by `SO_PEERCRED` on Linux; on any other
 system, OpenBSD among them, `trove-sync` with `[write]` does not start.
 
-Reads through the socket (`read_body`, `comments`, `list_templates`) are not
+Reads through the socket (`read_body`, `list_comments`, `list_templates`) are not
 checked: who may open the socket may read. The daemon makes the socket `0660`:
 its owner and group can connect, where the socket's directory lets them
 through to it — give the group, and the directory, only to accounts that may
@@ -2207,7 +2207,7 @@ out of `trove.toml`.
 the copy states by how much and warns past a threshold you set (`[sync]
 stale_after_minutes`, 20 by default). It never refuses to answer: working while
 the API is down is half the point. An answer read from Notion at the call
-(`comments`, `list_templates`, `list_views`, and `read_body` with `source` `live`)
+(`list_comments`, `list_templates`, `list_views`, and `read_body` with `source` `live`)
 has no `freshness`: there is no copy in it to be behind. Nor has
 the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
 

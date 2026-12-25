@@ -77,7 +77,7 @@ def own_content(blocks: list[dict]) -> frozenset[str]:
 class Reader:
     """The requests of one read of Notion, counted: at most `gets_max`
     (`CALL_GETS_MAX` by default, a client's call), the blocks read at most
-    `TREE_BLOCKS_MAX`. One call that reads more than a body (`comments`) passes
+    `TREE_BLOCKS_MAX`. One call that reads more than a body (`list_comments`) passes
     its reader to `tree` and spends the rest itself. `known`: the children of
     blocks, by id, as a read before gave them: a block of those that still has
     children is given them, with no request, and a change under it since is not

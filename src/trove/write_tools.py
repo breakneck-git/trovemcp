@@ -17,7 +17,7 @@ from trove.api_limits import REQUEST_BYTES_MAX
 from trove.body import DEPTH_MAX, NOT_CARRIED
 from trove.profiles import TRASH_LEVEL
 from trove.tool_marks import LIVE_READ, WRITES
-from trove.tool_names import LIST_WRITES
+from trove.tool_names import LIST_COMMENTS, LIST_WRITES
 from trove.upload_files import FIELD_NAME_MAX
 from trove.write_protocol import (
     CALL_GETS_MAX,
@@ -484,7 +484,7 @@ def register(tool: Register, tools: Tools) -> None:
         description=(
             "Add a comment to one page through the sync daemon, as the profile "
             "allows (level comment on that page, which write and admin include); with "
-            "'discussion_id', one that comments gives for that page, it is a reply "
+            f"'discussion_id', one that {LIST_COMMENTS} gives for that page, it is a reply "
             "in that thread. With 'anchor', a fragment of the text of exactly one "
             "block of the page as read_body gives it (markdown or plain text; not "
             "inside a sub-page or a database; copies of synced blocks are not "

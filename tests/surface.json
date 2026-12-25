@@ -92,11 +92,6 @@
       "path": {"required": true, "types": ["string"]},
       "property": {"default": null, "required": false, "types": ["null", "string"]}
     },
-    "comments": {
-      "after": {"default": null, "required": false, "types": ["null", "string"]},
-      "anchor": {"default": null, "required": false, "types": ["null", "string"]},
-      "page_id": {"required": true, "types": ["string"]}
-    },
     "create_database": {
       "dry_run": {"default": false, "required": false, "types": ["boolean"]},
       "parent": {"required": true, "types": ["object"]},
@@ -135,6 +130,11 @@
     },
     "describe": {},
     "inspect_sync": {},
+    "list_comments": {
+      "after": {"default": null, "required": false, "types": ["null", "string"]},
+      "anchor": {"default": null, "required": false, "types": ["null", "string"]},
+      "page_id": {"required": true, "types": ["string"]}
+    },
     "list_templates": {
       "after": {"default": null, "required": false, "types": ["null", "string"]},
       "collection": {"required": true, "types": ["string"]}
