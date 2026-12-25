@@ -1949,6 +1949,11 @@ refuse such a body, and a `revert` refuses to erase such a list, before any requ
 writes. `append_body`, `update_block` and `delete_blocks` go on beside it; `delete_blocks`
 of an item takes it away, as asked.
 
+The `revert` of an `append_body`, an `update_block` or a `delete_blocks` made by 0.4.0 or older
+beside such a list is refused `version_conflict` at every call, though nobody edited the body:
+those versions did not hold the start and the format in `body_version`. Set the list to start at
+1 in numbers in Notion, `revert`, and set it back.
+
 The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
 not hold it. That of an append sends its blocks to the trash; the `revert` of that
 revert puts back only those blocks, where they stood, by one append, the blocks around
