@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import pytest
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
-from test_notion_request_limit import trusted_tls
+from test_notion_request_limit import trusted_tls, with_its_head
 
 from trove.notion import NotionClient, NotionHTTPError, RateLimited, WriteUncertain
 
@@ -258,7 +258,7 @@ class Reader:
             if self._tls is not None:
                 conn = self._tls.wrap_socket(conn, server_side=True)
             with conn:
-                head, _, body = conn.recv(8192).partition(b"\r\n\r\n")
+                head, _, body = with_its_head(conn).partition(b"\r\n\r\n")
                 size = int(head.lower().partition(b"content-length: ")[2].split(b"\r\n")[0])
                 self.got, began = len(body), time.monotonic()
                 while self.got < size:

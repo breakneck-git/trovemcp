@@ -824,12 +824,16 @@ def test_a_caller_in_the_middle_of_its_line_hears_why_the_daemon_takes_no_more(
     nothing was written, and it is not said that it may have been."""
     begun, before = threading.Event(), write_socket._Handler._before
 
-    def slow(self: Any, until: float) -> Any:
+    def held(self: Any, until: float) -> Any:
+        """Some of the line came, and none of it is taken until the daemon stops or the
+        time is over: how much a read brings is of the system and of the Python."""
+        self.rfile.peek()
         begun.set()
-        time.sleep(0.05)
+        while not self.server.stopping and time.monotonic() < until:
+            time.sleep(0.01)
         return before(self, until)
 
-    monkeypatch.setattr(write_socket._Handler, "_before", slow)
+    monkeypatch.setattr(write_socket._Handler, "_before", held)
     if why == "the time is over":
         monkeypatch.setattr(write_socket, "READ_TIMEOUT_S", 0.5)
     request = {"op": "append_body", "profile": "editor", "page_id": P1,

@@ -44,6 +44,14 @@ SENT_PAGE = b'{"object": "page"}'
 DRIP = b"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n"
 
 
+def with_its_head(conn: socket.socket) -> bytes:
+    """What came of a request once its head has, in however many reads that takes."""
+    came = b""
+    while b"\r\n\r\n" not in came and (data := conn.recv(65536)):
+        came += data
+    return came
+
+
 class Server:
     """Answers every request: whole, or (`drips`, a status line) its head at once and then
     a byte of its body at a time. `got` has the first bytes of each request that came."""
@@ -74,7 +82,7 @@ class Server:
             if self._tls is not None:
                 conn = self._tls.wrap_socket(conn, server_side=True)
             with conn:
-                asked = conn.recv(65536)
+                asked = with_its_head(conn)
                 if not asked:
                     return
                 self.got.append(asked)
@@ -485,7 +493,7 @@ def through_a_proxy(secure: Server, monkeypatch: pytest.MonkeyPatch) -> Iterator
                 conn, _ = listener.accept()
             except OSError:
                 return
-            assert conn.recv(65536).startswith(b"CONNECT api.example:443 ")
+            assert with_its_head(conn).startswith(b"CONNECT api.example:443 ")
             up = socket.create_connection(("127.0.0.1", secure.port))
             conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
             for pair in ((conn, up), (up, conn)):
