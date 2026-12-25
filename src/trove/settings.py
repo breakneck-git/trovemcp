@@ -11,7 +11,6 @@ import logging
 import math
 import os
 import re
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, tzinfo
@@ -24,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from trove.db import PAGES
 from trove.errors import ConfigInvalid, UnknownCollection
 from trove.naming import is_name, lettered, spelled
-from trove.profiles import ALL
+from trove.profiles import ALL, parsed_toml
 
 log = logging.getLogger("trove.settings")
 
@@ -303,13 +302,12 @@ def _file_path(text: str, config: Path) -> Path:
 def read_toml(path: Path) -> dict[str, Any]:
     where = str(path)
     try:
-        return tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as exc:
-        raise ConfigInvalid(where, str(exc)) from None
+        text = Path(path).read_text(encoding="utf-8")
     except UnicodeDecodeError:
         raise ConfigInvalid(where, "not UTF-8") from None
     except OSError as exc:
         raise ConfigInvalid(where, exc.strerror or str(exc)) from None
+    return parsed_toml(text, where)
 
 
 # Tables trove.toml may hold at the top level.

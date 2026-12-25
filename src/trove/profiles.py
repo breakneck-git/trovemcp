@@ -41,6 +41,7 @@ import hashlib
 import logging
 import os
 import stat
+import sys
 import threading
 import tomllib
 from collections.abc import Callable, Collection, Mapping
@@ -136,12 +137,21 @@ class Profile:
         return collection in scopes or ALL in scopes
 
 
-def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile]:
-    """The profiles of a file's text; ConfigInvalid names what is wrong."""
+def parsed_toml(text: str, where: str) -> dict[str, Any]:
+    """The tables of a file a user writes; ConfigInvalid where it is no TOML, or holds a
+    number of more digits than Python reads."""
     try:
-        raw = tomllib.loads(text)
+        return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ConfigInvalid(where, str(exc)) from None
+    except ValueError:  # tomllib lets that of `int` through as it is
+        raise ConfigInvalid(where, "a number in it has more than "
+                            f"{sys.get_int_max_str_digits()} digits") from None
+
+
+def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile]:
+    """The profiles of a file's text; ConfigInvalid names what is wrong."""
+    raw = parsed_toml(text, where)
     for key in raw:
         if key != TABLE:
             raise ConfigInvalid(where, f"the file has no table {key!r}; known: {TABLE}")

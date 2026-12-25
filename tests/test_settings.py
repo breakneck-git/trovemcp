@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from trove import settings
+from trove import profiles, settings
 from trove.errors import ConfigInvalid, UnknownCollection
 
 EXAMPLE_TOML = Path(__file__).resolve().parent.parent / "trove.example.toml"
@@ -362,6 +362,16 @@ def test_broken_toml_is_config_error(tmp_path: Path) -> None:
     path = write(tmp_path, "[hosts.example-replica\nrole =")
     with pytest.raises(ConfigInvalid):
         settings.load_settings(path, host="example-replica")
+
+
+def test_a_number_python_does_not_read_is_a_config_error_of_the_file(tmp_path: Path) -> None:
+    """In both files a user writes: Python reads no whole number of more than 4300 digits."""
+    path = write(tmp_path, f"[sync]\nrps = {'9' * 4301}\n", HOSTS, SOURCES)
+    said = " is not usable: a number in it has more than 4300 digits"
+    assert load_error(path) == f"config {path}{said}"
+    with pytest.raises(ConfigInvalid) as caught:
+        profiles.parse(f"x = {'9' * 4301}\n", (), "profiles.toml")
+    assert str(caught.value) == f"config profiles.toml{said}"
 
 
 def test_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
