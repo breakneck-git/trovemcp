@@ -652,7 +652,8 @@ sync pass yet`), until a full pass has read all its pages. That pass is under wa
 next to begin, so this lasts about as long as your full passes take.
 
 `checked: false` is there only with [`quiet_interval_s`](#reading-notion-when-you-ask), in an
-answer whose data were due a check and got none.
+answer whose data were due a check and got none. `status` asks for no check: with that key
+its `freshness` may be up to `quiet_interval_s` old, and a pass more, in a healthy sync.
 
 **In `status`**, for a check that runs by itself: a script of yours that is an MCP
 client calls it every few minutes and raises the alarm when `freshness.stale` stays true
@@ -1028,8 +1029,15 @@ the `sqlite3` command line tool.
      refused, as before: every page has one;
    - an empty test of a field, such as `{"Name": {}}`, is refused: leave the field out,
      or write `{"exists": true}`;
-   - a condition on a number takes a number, not `true` or `"5"`, and one on a checkbox
-     takes `true` or `false`, not `1`; `contains` on either is refused;
+   - a condition that no value of its field can meet is refused, where it answered 0 or, with
+     `not` and `not_in`, every item: `true` or `"5"` on a number, `1` on a checkbox, `contains`
+     on either, a number or `true` on a text, a text on a place or on a date that a formula
+     gives, a day with `eq` on `created_time`. The refusal says what to use;
+   - `not` and `not_in` with an ID, such as `TK-10`, or with the name of a file leave those items
+     out, where they kept every one;
+   - `sort` by an ID, by a date that a formula or a rollup gives, by a relation, by people or by
+     a rollup of several numbers has another order: read again from `offset` 0;
+   - `aggregate` by `count` with a `value_field` is refused: leave the field out;
    - a range of dates on a field that is no date, such as a status, a number or a rollup,
      or a title or a text whose values hold no date, is refused: compare a date property,
      or look for a month in a text with `{"contains": "2026-10"}`. A title or a text with
@@ -1079,24 +1087,23 @@ the `sqlite3` command line tool.
      whose `sqlite3.sqlite_version` is 3.43 or newer, or turn `[bodies]` off, which is
      enough where no newer SQLite has begun the index in this database;
    - `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot take, no
-     database, or with `TROVE_PROFILE` a profile file it cannot use.
-
-   In 0.5.0:
-   - `upload_from` is a new key of a profile, for `attach_file`. Install the new version for
-     `trove-sync` and the server (step 3), restart both, the servers of sessions already open
-     too (step 4), and only then put the key into the profile file. 0.4.0 and older take a
-     profile file with it for a broken one: every write is refused, and a server with
-     `TROVE_PROFILE` does not start;
-   - a condition that no value of its field can meet is refused, where it answered 0 or, with
-     `not` and `not_in`, every item: a number or `true` on a text, a text on a place or on a date
-     that a formula gives, a day with `eq` on `created_time`. The refusal says what to use;
-   - `not` and `not_in` with an ID, such as `TK-10`, or with the name of a file leave those items
-     out, where they kept every one;
-   - `sort` by an ID, by a date that a formula or a rollup gives, by a relation, by people or by
-     a rollup of several numbers has another order: read again from `offset` 0;
-   - `aggregate` by `count` with a `value_field` is refused: leave the field out;
+     database, or with `TROVE_PROFILE` a profile file it cannot use;
+   - the `revert` of a `create_view` is refused `version_conflict` where someone changed the view
+     since: `delete_view` deletes it all the same;
+   - an empty line inside a block of a body is refused, where it was written: take it out, or
+     begin a new block. A block with more text than one write carries, as a person may make in
+     Notion, is not written over by `replace_body` and `update_block`: edit it in Notion
+     ([How writes behave](#how-writes-behave));
    - with `[bodies]` on, the sync builds the index of bodies again by itself (step 4), and
-     `degraded` says so until it is done.
+     `degraded` says so until it is done;
+   - two keys are new, and 0.3.2 and older do not know them: `upload_from` of a profile, for
+     `attach_file`, and `[sync] quiet_interval_s`, for
+     [Reading Notion when you ask](#reading-notion-when-you-ask). Install the new version for
+     `trove-sync` and the server (step 3), restart both, the servers of sessions already open
+     too (step 4), and only then put the keys in. With `upload_from` in the profile file an older
+     version takes the file for a broken one: every write is refused, and a server with
+     `TROVE_PROFILE` does not start. With `quiet_interval_s` neither its `trove-sync` nor its
+     server starts.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
@@ -1145,13 +1152,12 @@ the `sqlite3` command line tool.
 ### Going back
 
 1. First `revert`, with the version you have, what you want undone of an `attach_file`, or of
-   an `update_page` that wrote a list with a file Notion hosts: 0.4.0 and older refuse the
-   revert of either. Then stop `trove-sync` and the clients that run the server. The version
-   you go back to may
-   know no lock (0.3.2 and older): see that the newer one has ended before you start it.
+   an `update_page` that wrote a list with a file Notion hosts: 0.3.2 and older refuse the
+   revert of either. Then stop `trove-sync` and the clients that run the server. 0.3.2 and
+   older know no lock: see that the newer one has ended before you start one of them.
 2. Make `trove.toml` one the older version reads, or it does not start. To the version
    you came from, put back the copy you made before you upgraded, and into it what you
-   have changed since:
+   have changed since, but for `quiet_interval_s`:
 
    ```bash
    cp -p /path/to/trove-before-upgrade.toml /path/to/trove.toml
@@ -1177,13 +1183,12 @@ the `sqlite3` command line tool.
    of which it must have, and `role = "primary"` beside them; with several hosts, `role
    = "replica"` into every other. Give every `[[sources]]` entry a `name` of `a-z`,
    `0-9` and `_` alone too, in the relations that point at it and in the profile file as
-   well.
+   well, and take `quiet_interval_s` out of `[sync]`.
 
-   For 0.4.0 or older, also take `quiet_interval_s` out of `[sync]`, or neither `trove-sync`
-   nor the server starts, and `upload_from` out of every profile in the profile file, or
-   the older version refuses every write, and its server does not start with
+   With the copy or without it, take `upload_from` out of every profile in the profile file
+   for 0.3.2 or older, or it refuses every write, and its server does not start with
    `TROVE_PROFILE`.
-3. **To 0.3.0, 0.3.1, 0.3.2 or 0.4.0, leave the database as it is and go on to step 4.** Its
+3. **To 0.3.0, 0.3.1 or 0.3.2, leave the database as it is and go on to step 4.** Its
    schema is 13 there too: they open it, and the journal keeps every write, with its
    `revert` but for the two of step 1, which is refused and writes nothing. An `attach_file`
    that the newer version was killed in is `unknown` there, though its file may be on
@@ -1957,11 +1962,12 @@ the body of the page, and the write stops at one that is not; with no such wait 
 block was made this is not looked at, and a block moved to another page meanwhile gets
 the rest there.
 
-No text is left out of a write with an `ok` and no `warning`. A link of `file:`, `javascript:`, `vbscript:` or `data:`
-(an image's `data:` aside), or one longer than 2000 signs, is refused before any request,
-by its line, in a comment too,
-and so is an empty line inside a block (one of spaces, or of signs Notion does not keep, a
-zero-width space say: a `revert` could not put it back), and a block nested deeper than 39 levels: Notion holds no more. A block of the top
+No text is left out of a write with an `ok` and no `warning`, but for the characters Notion
+does not keep, named below where `revert` is told of. A link of `file:`, `javascript:`,
+`vbscript:` or `data:` (an image's `data:` aside), or one longer than 2000 signs, is refused
+before any request, by its line, in a comment too, and so is an empty line inside a block (one
+of spaces, or of signs Notion does not keep, a zero-width space say: a `revert` could not put
+it back), and a block nested deeper than 39 levels: Notion holds no more. A block of the top
 level is 1, and one of any type counts, a paragraph or code under a list item too. A body
 that holds one of these reads as `lossless: false`, and `replace_body` does not take it.
 A level takes requests of its own: 39 fit one call to an empty page, and may not where
@@ -1977,8 +1983,9 @@ So is an `update_block` of that size. A block a person made may hold more than o
 carries, those 500 KB or 100 texts of their own marks or link, of 2000 signs each: such a
 body reads as `lossless: false`, and `replace_body` and `update_block` do not write over the
 block, for their `revert` could not put it back. A comment, the fields of a page, a schema, a
-database or a view of more than that is refused `invalid_value` before it is sent. `create_page` sends the page and its body in one
-request, and refuses more: create the page without the body, then `append_body` it.
+database or a view of more than 500 KB is refused `invalid_value` before it is sent.
+`create_page` sends the page and its body in one request, and refuses more: create the page
+without the body, then `append_body` it.
 
 Three things are written otherwise than the markdown says, and the answer's `warning`
 names each by its line, that of a `dry_run` too. Code in a language Notion does not have
@@ -2002,7 +2009,7 @@ refuse such a body, and a `revert` refuses to erase such a list, before any requ
 writes. `append_body`, `update_block` and `delete_blocks` go on beside it; `delete_blocks`
 of an item takes it away, as asked.
 
-The `revert` of an `append_body`, an `update_block` or a `delete_blocks` made by 0.4.0 or older
+The `revert` of an `append_body`, an `update_block` or a `delete_blocks` made by 0.3.2 or older
 beside such a list is refused `version_conflict` at every call, though nobody edited the body:
 those versions did not hold the start and the format in `body_version`. Set the list to start at
 1 in numbers in Notion, `revert`, and set it back.
@@ -2169,9 +2176,10 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   backslashes is not. The `fragment` of `search` is of that same text. The sync
   builds the index from the bodies it keeps, with no request to Notion, between
   its passes, and by itself again when a new version reads the text in another
-  way: about 15 seconds for 5,000 pages of 4,000 characters, while no body is
-  read. Meanwhile the index before answers, if there is one, and the answer says
-  so in `degraded`; a page it finds by the markdown alone has `fragment: null`.
+  way: about 15 seconds for 5,000 pages of 4,000 characters while no body is
+  read, and longer while calls through the daemon are under way. Meanwhile the
+  index before answers, if there is one, and the answer says so in `degraded`; a
+  page it finds by the markdown alone has `fragment: null`.
   A letter is found whether it was typed as one character or as two (`é`).
   The database takes more room for that time, and the file does not shrink after
   it. The index needs a SQLite with FTS5's trigram tokenizer and

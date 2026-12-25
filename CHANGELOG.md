@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 
 - `attach_file` puts a file of this machine at the end of a page's body or, with `property`, last
@@ -18,228 +20,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `upload_from`, a new key of a profile: the folders `attach_file` may send files from. Without it
   there is no such tool, and no file is read. **Update `trove-sync` and the server and restart
   both, the servers of sessions already open too, before you put the key in; take it out before
-  you go back to 0.4.0 or older**: they take a profile file with it for a broken one, refuse
+  you go back to 0.3.2 or older**: they take a profile file with it for a broken one, refuse
   every write, and do not start a server with `TROVE_PROFILE`.
 - `revert` of an `attach_file` takes the file off the page, where nobody changed it since. Notion
-  keeps it in its storage, from which its API deletes nothing. 0.4.0 and older have no such
+  keeps it in its storage, from which its API deletes nothing. 0.3.2 and older have no such
   `revert`: before you go back to one, undo what you want undone (README, *Going back*).
+- `[sync] quiet_interval_s`, a new key: with it `trove-sync` asks Notion for edits that rarely
+  while nobody asks, and `query`, `aggregate`, `search` in the collections it names and
+  `read_body` have the collections they read checked first where their data are older than
+  `incremental_interval_s`. The check takes two and a half seconds at most; where none was made,
+  the answer comes from the copy with `checked: false` in `freshness`, and `read_body` reads the
+  page in Notion. After a pass that Notion did not serve the next one comes as without the key.
+  It needs `[write]`. Without the key nothing changes. **Update and restart `trove-sync` and the
+  server, the servers of sessions already open too, before you put the key in; take it out before
+  you go back to 0.3.2 or older**: neither `trove-sync` nor the server of those versions starts
+  with it. README, *Reading Notion when you ask*.
 - The `revert` of a `create_database` or a `restore_database` says how many rows go to the trash
   with the database: `rows` in its answer and in that of its `dry_run`, 100 with `rows_more` true
   where there are more, null with a `warning` where the number is not known.
-
-### Changed
-
-- **Breaking:** a condition that no value of its field can meet is refused, and the refusal says
-  how to ask. Before, it answered 0, or with `not` and `not_in` every item, with no word of why.
-  Refused are now:
-  - a value of another type than the field's, null aside: `{"Name": 5}` or `{"Status": true}`, and
-    on a formula or a rollup a value of a type that no page holds there. 0.4.0 refused so on a
-    number and a checkbox alone;
-  - a text or a number on a value that is no one text: a place, a verification, a date that a
-    formula or a rollup gives. `exists`, null and the whole object as the items give it are taken.
-    Where a formula gives a date on some pages and a text or a number on others, these are compared
-    as before, and a month or a day written as `2026-10` or `2026-10-10`, with a time or without,
-    is refused. `"today"`, `"09:00"` and `"2026"` are compared as any other text;
-  - a day on `created_time` or `last_edited_time` with `eq`, `in`, `not` or `not_in`, and at the
-    end of a path: they equal a whole time alone. For a day use
-    `{"on_or_after": "2026-10-10", "on_or_before": "2026-10-10"}`, at the end of a path
-    `{"contains": "2026-10-10"}`, the day in UTC. So is `contains` there with a text that no
-    time holds, such as `"today"` or `"October"`;
-  - the number alone of an ID with a prefix: write `TK-10`;
-  - a list given to `contains`, a list on a field that holds none, and a list with a title or a
-    name on a relation or people, which a list of ids alone equals.
-- **Breaking:** an ID is compared as Notion shows it, `{"Ticket": "TK-10"}`, one with no prefix by
-  its number too, and a file by its name. Before, no text found either, and `not` and `not_in`
-  with such a text kept every item: they now leave out the ones they name. The items give both as
-  before, and a condition by the whole object works as before.
-- **Breaking:** `sort` orders an ID by its number, 9 before 10, and a date that a formula or a
-  rollup gives by its start; several of these in a rollup by the first, then by the next. Before,
-  they were ordered as the text of the object. An `offset` taken before the upgrade does not go on
-  in the new order: read again from 0.
-- **Breaking:** the `revert` of a `create_view` deletes the view only while the collection it shows,
-  its name, type, filter, sorts, quick filters and configuration are as it was made, that of a view
-  made by an older version too. One that someone changed since is refused `version_conflict`, with
-  what changed; `delete_view` deletes it all the same. Before, it was deleted with their changes,
-  and nothing brings a view back.
-- **Breaking:** `sort` orders a relation by the titles of its pages, and people and who created
-  or last edited the page by their names, the names `where` compares them with; several in one
-  item are taken in the order of the alphabet, with `desc` too. An item of which no name is known
-  (a page not in the database or with no title, a person Notion gave no name of) comes after
-  those with one and before the empty, `asc` and `desc` alike. Before, they were ordered by id. Where
-  no name is known at all, as of a relation into a database Trove does not sync, the order is
-  still by id, and `degraded` says so and why. A rollup of several numbers is ordered by the
-  first, then by the next, 9 before 10, no longer as text, an empty one after any number (with
-  `desc`, before). An `offset` taken before the upgrade does not go on in the new order: read
-  again from 0.
-- `truncated` and `outside_window` of a `query` with `sort` tell of the field it sorts by on every
-  item found, not only on those returned.
-- **Breaking:** `aggregate` by `count` with a `value_field` is refused. Before, it counted the
-  items and said nothing of the field, which it did not read.
-- An item that `{"exists": true}` or `{"not": null}` on a path keeps because a page on the way is
-  not in the database is named in `undetermined`, as one that another `not` keeps is: whether it
-  has a value there is not known. The items found are the same.
-- After the update the sync builds the index of bodies again by itself, as after the update to
-  0.4.0: with no request to Notion, about 15 seconds for 5,000 pages of 4,000 characters, while no
-  body is read. Until it is done the index before answers, `degraded` says `body index is being
-  rebuilt`, and a letter that the page holds as two characters is not found in a body. The
-  database takes more room for that time, as then, and the file does not shrink after it. After
-  a return to 0.4.0 the index is built again too.
-- `update_page` keeps the files Notion hosts in a files property it writes, where the list names
-  them as `query` shows them, `{name, url: null}`: links can be added and taken out beside them,
-  and the order changed. It refused any list over such a file. The `revert` of such a write puts
-  the list back too, and `update_page_destructive` loses only the files its list does not name.
-  README, *Files in a property*. A list over such files whose answer is lost goes to Notion once,
-  no longer twice, and is `outcome_unknown` where the page does not hold it, or held it all before
-  the write too.
-- A repeat of a `create_page` or an `add_comment` by its `idempotency_key` after a lost answer, in
-  which Trove itself fails before it sends anything, is `outcome_unknown`, and its row in `writes`
-  is `unknown`: the first call may have made the page or the comment. It was `internal_error`,
-  "nothing was written", and `failed`.
-- The bodies not read for a week are looked for at the start and then once an hour, not
-  between any two passes: one is read again up to an hour after its week is over. Each look
-  reads every body kept and holds up the writes through the daemon meanwhile, on 100,000
-  pages for about half a second.
-- After a read of a body that failed, no failed body is tried again for three times as long
-  as its requests took, or as `rpm` earns them in where that is longer, so all the tries
-  again take a quarter of the time at most. Where many pages are not served, each is tried
-  less often than every 30 minutes: 70 of them about every three hours. A page edited since
-  is read without that wait.
-- `update_block`, and its `revert`, no longer read the body after the write: `body_version`
-  is reckoned from the body read before and the block as Notion answers it. An edit takes
-  about half the requests, and works on a body of up to about 125 requests to read, where
-  it was `body_too_large` from 63 on. An edit made in Notion during the call elsewhere in the
-  body is no longer said in the answer: the next write by that `body_version`, or the
-  `revert`, is refused `version_conflict`, and the edit stays. One seen in the block itself
-  is said as before (`body_version` null and a `warning`).
-- An `update_block` that Notion asks to wait with is not sent where, by how slowly its read of
-  the body went, it would end after the answer is no longer waited for: it is refused `busy`,
-  nothing written.
-- A write of a body whose requests take all the time of one call, with none left to read where
-  the page is before them, is refused `body_too_large` and no longer `busy: call again`: made
-  again, it was refused again.
-- A request that writes more than 100 KB of a body is reckoned to take 4.9 s of the 100 s one
-  call has, no longer 2.5: so long were such ones seen to take. A write of some twenty of them
-  or more, which was let through and could end after its answer was no longer waited for, is
-  refused `body_too_large` before anything is written.
-- The `warning` of a write of a body that is not as the write left it no longer says that the
-  body was read after it.
-- A safeguard: should Notion answer a listing with the cursor it was just asked with, the read
-  ends in an error (`next_cursor is the cursor asked with`). It would have asked for the same
-  page without end, and the sync would have stood still. It has not been seen to happen.
-
-### Fixed
-
-- `append_body` and `replace_body` write a long text whose blocks together are more than the
-  500 KB Notion takes in one request, and `revert` puts such a body back. Notion refused the
-  request (`notion_error`, HTTP 413), and no `revert` of a `replace_body` of such a body could
-  put it back: now it does, that of a write made by 0.4.0 too. Letters other than Latin ones
-  took up to three times their bytes there: 100 paragraphs of 900 Cyrillic letters, refused
-  before, now go in one request. A single block of more than 500 KB is still not written: it is
-  refused `body_too_large` with its number and size, before anything is written. README, *How
-  writes behave*.
-- `update_page` and `update_block` of more than 500 KB are refused with the size before anything
-  is sent, no longer by Notion with HTTP 413.
-- A text with half of a character in it (a surrogate with no pair) is refused `invalid_value`,
-  and the refusal says after which words it stands.
-- A page moved in Notion from one place Trove reads to another, a database or the pages
-  outside databases, stays in the answers: it is found at its old place until Trove sees that
-  it left, and from then on at the new one. It was in no answer from then until the next full
-  pass of the new database, 15 minutes by default, and for as long as that pass kept failing,
-  with no word of it. Its body goes with it and is not read from Notion again. A page moved
-  where Trove does not read goes from the answers as before, and `read_body` now says that it
-  may have been moved, not only "trashed, archived or deleted".
-- A new page outside databases, or an edit of one, is no longer left out where the page above
-  it went from the answers and Notion would not give that one when Trove asked. It came a day
-  later, or never, with nothing said; now Trove asks Notion about the page itself. Where Notion
-  does not give that one either, `full_error` of `pages` in `status` says so, with how many
-  such pages there are and the id of one, and Trove looks for them again in 15 minutes, then in
-  twice as long each time, a day at most.
-- On a host whose clock is ahead of Notion's by more than a minute or so, edits are read
-  within a pass or two, as on any other. They were passed over, and came with the next full
-  pass, 15 minutes by default, or, outside databases, with the daily one, with nothing said.
-  Trove now goes by the time in Notion's answers, and the log says once by how much the clock
-  is ahead.
-- With one database synced and `pages` left out, a body Notion does not serve no longer keeps
-  the other bodies from being read while the full pass of the database fails and its edits
-  are read.
-- A page whose date was put back into the window of its database (`window_days`) through Trove,
-  just while a pass was finding it out of the window, is no longer dropped until the next pass.
-- A letter with a mark, such as `é` or `й`, is one letter to a condition, to `search` and to an
-  `anchor`, whether it was typed as one character or as two, as some programs give it. Before, a
-  text was found only by the letters typed as the page holds them, and `not` kept the page. So
-  `contains` with `e` no longer finds an `é` that a page holds as two characters. The answers give
-  a text as Notion holds it, but for the `fragment` of `search`, where such a letter is one
-  character.
-- An empty text at the end of a path is found by `""`, and left out by `{"not": ""}`, as on the
-  field itself. Before, the first found nothing and the second kept it.
-- A list of tags, or of the ids of a relation or of people, given whole is found in any order.
-  Before, it was found only in the order the database holds it in, which no answer said.
-- `aggregate` takes a condition on `body`, as `query` does. Before, it refused it.
-- `aggregate` by a path that ends in a relation puts a page with no title in the group `""`, as
-  `aggregate` by the relation itself does. Before, it counted the item in `without_value`, as one
-  with no link. A path that ends in a text or a title still counts an empty one there.
-- `outside_window` counts the ids too that a condition on a relation could not read: a page that
-  points at an entry older than the window is not found by the title of that entry, and the answer
-  now says so. Before, it counted only those of the items answered, and an answer of none said 0.
-- The start or the format of a numbered list (from 5, in letters) set in Notion after the body
-  was read, or while a write waited to be sent again, is an edit as any other: the write is
-  refused `version_conflict`, or stops. `body_version` did not hold them, and `replace_body`,
-  `delete_blocks`, `apply_template_destructive` and `revert` could send such a list to the
-  trash with an `ok`. **The `body_version` of a body with such a list changes once with this
-  version**: one read before is refused, read the body again. So is the `revert` of a write
-  made beside such a list by 0.4.0 or older, and nothing is written: finish a `revert` that
-  goes in parts before you update, or set the list to start at 1 in numbers, revert, and set
-  it back.
-- Pages whose body Notion does not serve no longer keep the others from being read. With 57
-  of them or more, the first read of the bodies of a large base, or its weekly one, all but
-  stood still: each was asked again and again before its failure was counted, and their
-  tries again took all the time there was. In a model of the queue, of 1,000 bodies behind
-  70 such pages 240 were read in 6 hours; now all are in one hour.
-- A database that Trove brought back (`restore_database`, or `revert` of its
-  `trash_database`) is no longer said to be in the trash until the next pass reads it.
-  Where a pass had been told so before the restore, `query` refused the database and
-  `problems` named it with "it is in the trash in Notion", for 30 seconds by default and
-  for minutes after a 429. They now say that Trove took it out of the trash and that the
-  next pass reads it; the answers are stale until then, as before.
-- A character Notion leaves out of a text (a line separator, U+2028, as a paste from a web page
-  may hold; U+0000, U+0007, U+000B, U+000C and U+001B) is no longer taken for an edit by someone
-  else. An `append_body`, a `replace_body` or an `update_block` with one landed, but answered
-  `body_version` null with "someone edited it meanwhile", and its `revert` was refused
-  `version_conflict`. An `update_page` or a `create_page` whose answer was lost, and the repeat of
-  an `add_comment` after one, no longer take their own text for another; so with a zero-width
-  space (U+200B). README, *How writes behave*, says which they are.
-- Words after the language on the line that opens a block of code (`title="a.py"`, say) are not
-  written, for Notion has no place for them, and the `warning` of the answer now says so by the
-  line, that of a `dry_run` too. They were left out with an `ok` and no word.
-- A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
-  "it may have landed", though a dry run sends no write to Notion.
-- `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was
-  read", as the other reads are. It was `outcome_unknown`, "it may have landed", and
-  `internal_error`, "nothing was written", though it only reads.
-- The answer to a write whose outcome is unknown speaks of an `idempotency_key` only for
-  `create_page` and `add_comment`, which take one. The others were told that "a retry without
-  idempotency_key may do it twice"; it is "a retry may do it twice" now.
-- A write that Notion took is no longer said to have failed where the daemon stopped in the read
-  after it, or that read was refused: it is `outcome_unknown`, "it may have landed", and its
-  `revert` says to look first. Before, an `update_page` of a page with 25 links or more could
-  answer `sync_down`, and `create_database` the error of the read; `revert` then said that the
-  write did not land, though Notion held it, and a repeat could make a second database.
-- `revert` of an `update_schema` goes to the database it changed, whatever its collection is
-  called now. Before, it went by the name: where `[[sources]]` had since given that name to a copy
-  of the database, the copy was changed and the answer was `ok`; where the collection had only
-  been renamed, the `revert` was refused `unknown_collection`. It needs `admin` on the name the
-  collection has now.
-- While the index of bodies is built again, as after an update, a write through the daemon and
-  a read of a body or of comments no longer wait for it at every step. Each step could wait for
-  several batches of the build, seconds each on a busy host: a write took up to half a minute
-  longer, and a long one could be `outcome_unknown` though it had landed. Now the build stands
-  still while a call is under way, but for one batch between two passes of the sync, so that it
-  ends however many calls there are.
-
-## [0.4.0] - 2026-12-25
-
-### Added
-
 - `search` says which of the collections searched are kept only from a date on
   (`window_days`): `window_start` gives that date by collection, with `window_note`, as
   `query` does. Before, a page older than the window was not found with no word of why.
@@ -386,6 +184,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are all empty has no value. Instead of a name give the id, which `people` of an answer
   has beside the name, or, where Trove syncs the database the rollup reads, ask the people
   property there by a path through the relation: `{"Place.Owner": "Ada Corran"}`.
+- **Breaking:** a condition that no value of its field can meet is refused, and the refusal says
+  how to ask. Before, it answered 0, or with `not` and `not_in` every item, with no word of why,
+  but for `{"Fee": true}`, which found the items with 1 there, and `{"Paid": 1}`, which found the
+  ticked ones. Refused are now:
+  - a value of another type than the field's, null aside: `{"Name": 5}`, `{"Status": true}`,
+    `{"Fee": "1"}` on a number, `{"Paid": 1}` on a checkbox, at the end of a path too, and on a
+    formula or a rollup a value of a type that no page holds there;
+  - `contains` on a number or a checkbox. At the end of a path it works as before with a value
+    of the right type;
+  - a text or a number on a value that is no one text: a place, a verification, a date that a
+    formula or a rollup gives. `exists`, null and the whole object as the items give it are taken.
+    Where a formula gives a date on some pages and a text or a number on others, these are compared
+    as before, and a month or a day written as `2026-10` or `2026-10-10`, with a time or without,
+    is refused. `"today"`, `"09:00"` and `"2026"` are compared as any other text;
+  - a day on `created_time` or `last_edited_time` with `eq`, `in`, `not` or `not_in`, and at the
+    end of a path: they equal a whole time alone. For a day use
+    `{"on_or_after": "2026-10-10", "on_or_before": "2026-10-10"}`, at the end of a path
+    `{"contains": "2026-10-10"}`, the day in UTC. So is `contains` there with a text that no
+    time holds, such as `"today"` or `"October"`;
+  - the number alone of an ID with a prefix: write `TK-10`;
+  - a list given to `contains`, a list on a field that holds none, and a list with a title or a
+    name on a relation or people, which a list of ids alone equals.
+- **Breaking:** an ID is compared as Notion shows it, `{"Ticket": "TK-10"}`, one with no prefix by
+  its number too, and a file by its name. Before, no text found either, and `not` and `not_in`
+  with such a text kept every item: they now leave out the ones they name. The items give both as
+  before, and a condition by the whole object works as before.
+- **Breaking:** `sort` orders by what a value says, no longer by the text of the object or by id.
+  An `offset` taken before the upgrade does not go on in the new order: read again from 0. Now:
+  - an ID goes by its number, 9 before 10;
+  - a date that a formula or a rollup gives goes by its start, several of them in a rollup by the
+    first, then by the next;
+  - a rollup of several numbers goes by the first, then by the next, 9 before 10, an empty one
+    after any number (with `desc`, before);
+  - a relation goes by the titles of its pages, and people and who created or last edited the page
+    by their names, the names `where` compares them with; several in one item are taken in the
+    order of the alphabet, with `desc` too. An item of which no name is known (a page not in the
+    database or with no title, a person Notion gave no name of) comes after those with one and
+    before the empty, `asc` and `desc` alike. Where no name is known at all, as of a relation into
+    a database Trove does not sync, the order is still by id, and `degraded` says so and why.
+- `truncated` and `outside_window` of a `query` with `sort` tell of the field it sorts by on every
+  item found, not only on those returned.
+- **Breaking:** `aggregate` by `count` with a `value_field` is refused: leave the field out.
+  Before, it counted the items and said nothing of the field, which it did not read.
+- An item that `{"exists": true}` or `{"not": null}` on a path keeps because a page on the way is
+  not in the database is named in `undetermined`, as one that another `not` keeps is: whether it
+  has a value there is not known. The items found are the same.
+- **Breaking:** the `revert` of a `create_view` deletes the view only while the collection it shows,
+  its name, type, filter, sorts, quick filters and configuration are as it was made, that of a view
+  made by an older version too. One that someone changed since is refused `version_conflict`, with
+  what changed; `delete_view` deletes it all the same. Before, it was deleted with their changes,
+  and nothing brings a view back.
+- **Breaking:** an empty line inside a block (one of spaces, of characters Notion does not keep,
+  or made by two hard line breaks in a row, `\` alone on a line) is refused by its line before
+  anything is sent: take it out, or begin a new block. Before, it was written, and the `revert` of
+  a `replace_body` or an `update_block` that wrote it was refused.
+- **Breaking:** a block with more text than one write carries (100 texts of their own marks or
+  link, or 500 KB), as a person may make in Notion, reads as `lossless: false`, and `replace_body`
+  and `update_block` refuse to write over it. Before, the write went through, and its `revert`
+  was refused. Edit such a block in Notion, or split it there into shorter ones; `append_body`
+  works beside it.
 - A page on the way of a path that was not read since a text of it, empty there, became a
   relation has no link: `aggregate` counts the item in `without_value`, and `null` finds it.
   Before, it was a lost link, counted in `unresolved`.
@@ -424,6 +282,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[bodies] rpm` lets it: it no longer puts the whole queue in order before each. A page
   edited while a round of them is read may wait for the next round, up to
   `incremental_interval_s`; one whose body was written through Trove is still read next.
+- With `[bodies]` on, the sync builds the index of bodies again by itself after the update, once:
+  with no request to Notion, about 15 seconds for 5,000 pages of 4,000 characters while no body
+  is read, and longer while calls through the daemon are under way, which it makes way for.
+  Until it is done the index before answers, `degraded` says `body index is being rebuilt`, and a
+  letter that the page holds as two characters is not found in a body. The database takes more
+  room for that time, and the file does not shrink after it. After a return to 0.3.2 the index is
+  built again too.
+- `update_page` keeps the files Notion hosts in a files property it writes, where the list names
+  them as `query` shows them, `{name, url: null}`: links can be added and taken out beside them,
+  and the order changed. It refused any list over such a file. The `revert` of such a write puts
+  the list back too, and `update_page_destructive` loses only the files its list does not name.
+  README, *Files in a property*. A list over such files whose answer is lost goes to Notion once,
+  no longer twice, and is `outcome_unknown` where the page does not hold it, or held it all before
+  the write too. 0.3.2 and older refuse the `revert` of such a write: undo it before you go back.
+- A repeat of a `create_page` or an `add_comment` by its `idempotency_key` after a lost answer, in
+  which Trove itself fails before it sends anything, is `outcome_unknown`, and its row in `writes`
+  is `unknown`: the first call may have made the page or the comment. It was `internal_error`,
+  "nothing was written", and `failed`.
+- The bodies not read for a week are looked for at the start and then once an hour, not
+  between any two passes: one is read again up to an hour after its week is over. Each look
+  reads every body kept and holds up the writes through the daemon meanwhile, on 100,000
+  pages for about half a second.
+- After a read of a body that failed, no failed body is tried again for three times as long
+  as its requests took, or as `rpm` earns them in where that is longer, so all the tries
+  again take a quarter of the time at most. Where many pages are not served, each is tried
+  less often than every 30 minutes: 70 of them about every three hours. A page edited since
+  is read without that wait.
+- `update_block`, and its `revert`, no longer read the body after the write: `body_version`
+  is reckoned from the body read before and the block as Notion answers it. An edit takes
+  about half the requests, and works on a body of up to about 125 requests to read, where
+  one of more than 62 was refused. An edit made in Notion during the call elsewhere in the
+  body is no longer said in the answer: the next write by that `body_version`, or the
+  `revert`, is refused `version_conflict`, and the edit stays. One seen in the block itself
+  is said as before (`body_version` null and a `warning`).
+- A write of a body whose requests take all the time of one call, with none left to read where
+  the page is before them, is refused `body_too_large` and no longer `busy: call again`: made
+  again, it was refused again.
+- A request that writes more than 100 KB of a body is reckoned to take 4.9 s of the 100 s one
+  call has, no longer 2.5: so long were such ones seen to take. A write of some twenty of them
+  or more, which was let through and could end after its answer was no longer waited for, is
+  refused `body_too_large` before anything is written.
+- The `warning` of a write of a body that is not as the write left it no longer says that the
+  body was read after it.
+- A safeguard: should Notion answer a listing with the cursor it was just asked with, the read
+  ends in an error (`next_cursor is the cursor asked with`). It would have asked for the same
+  page without end, and the sync would have stood still. It has not been seen to happen.
 
 ### Fixed
 
@@ -431,13 +335,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   change: their `synced_at` stays when the sync last wrote them.
 - An edit of a large body made while other calls write too is answered. The server waits
   180 s for the daemon, not 120, and an edit that would not end in time, by how slowly its
-  read of the body went, is refused `busy` with nothing written. What
-  requests sent again took in that read (after a 429 or a 529, another 5xx, a network
-  error), the failed tries and the waits after them, is time gone, not a sign that the
-  rest will go as slowly. Before, an edit answered late was said to have an unknown
-  outcome (`outcome_unknown`) though it was done. It takes a restart of the clients, whose
-  servers do the waiting. Where the daemon is alive but answers nothing, `read_body` gives
-  the copy the sync keeps after 180 s too, not after 120.
+  read of the body went, is refused `busy` with nothing written, and so is an `update_block`
+  that Notion asks to wait with for so long. What requests sent again took in that read
+  (after a 429 or a 529, another 5xx, a network error), the failed tries and the waits after
+  them, is time gone, not a sign that the rest will go as slowly. Before, an edit answered
+  late was said to have an unknown outcome (`outcome_unknown`) though it was done. It takes
+  a restart of the clients, whose servers do the waiting. Where the daemon is alive but
+  answers nothing, `read_body` gives the copy the sync keeps after 180 s too, not after 120.
 - A path with a `~` the system knows no home folder for, in `TROVE_CONFIG`, `TROVE_DB` or
   `trove.toml`, is told in one line, and `trove` and `trove-sync` end with 2. So is a
   `~/.config/trove` closed to the account. Before, they ended with a traceback and 1.
@@ -461,12 +365,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** an empty test of a field, such as `{"Name": {}}`, is refused, as an empty
   alternative of `any_of` is. Before, it matched every item. An empty `where` is every
   item as before.
-- **Breaking:** a number is compared with a number alone and a checkbox with `true` or
-  `false` alone, null aside, at the end of a path too; `contains` on either is refused.
-  Before, `{"Fee": true}` found the items with 1 there and `{"Paid": 1}` the ticked ones,
-  while `{"Fee": "1"}` and `{"Fee": {"contains": "1"}}` answered 0 with no word of why. At
-  the end of a path `contains` with a value of the right type works as before. What a
-  formula or a rollup gives is compared as before.
 - **Breaking:** a value of `[sources.date_fields]` other than `"start"`, `"end"` and `""`
   is refused when `trove.toml` is read, by the sync and the server alike, and the refusal
   names the field and the values there are. Before, no page had a date by it: a range
@@ -626,7 +524,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the trash in Notion`. `problems` in `status` names it, and `sync_state` has `gone_at`,
   when that was confirmed. One restored in Notion or shared again is read again within
   `full_interval_s`, or at the next start of `trove-sync`; one that Trove brings back
-  (`restore_database`, or `revert` of its `trash_database`), by the next pass. A database named in
+  (`restore_database`, or `revert` of its `trash_database`), by the next pass, until which the
+  refusal and `problems` say that Trove took it out of the trash. A database named in
   `[[sources]]` is told of as before. The schema of the database stays at 13, and 0.3.2
   opens it as before. (#148)
 - `problems` in `status`, and the `warning` of `freshness`, no longer name a refusal that is
@@ -668,6 +567,126 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README and what the server tells a client on connecting say that `freshness` is in every
   answer from the database. They said it of every answer; one read from Notion at the call,
   as of `comments`, has none.
+- `append_body` and `replace_body` write a long text whose blocks together are more than the
+  500 KB Notion takes in one request, and `revert` puts such a body back. Notion refused the
+  request (`notion_error`, HTTP 413), and no `revert` of a `replace_body` of such a body could
+  put it back: now it does, that of a write made by an older version too. Letters other than Latin ones
+  took up to three times their bytes there: 100 paragraphs of 900 Cyrillic letters, refused
+  before, now go in one request. A single block of more than 500 KB is still not written: it is
+  refused `body_too_large` with its number and size, before anything is written. README, *How
+  writes behave*.
+- An `update_page`, an `update_block`, a comment and a change of a schema, a database or a view
+  of more than 500 KB are refused with the size before anything is sent, no longer by Notion with
+  HTTP 413. The `revert` of an `update_page` that is too long for one request says in which write
+  the text before is.
+- A text with half of a character in it (a surrogate with no pair) is refused `invalid_value`,
+  and the refusal says after which words it stands.
+- A page moved in Notion from one place Trove reads to another, a database or the pages
+  outside databases, stays in the answers: it is found at its old place until Trove sees that
+  it left, and from then on at the new one. It was in no answer from then until the next full
+  pass of the new database, 15 minutes by default, and for as long as that pass kept failing,
+  with no word of it. Its body goes with it and is not read from Notion again. A page moved
+  where Trove does not read goes from the answers as before, and `read_body` now says that it
+  may have been moved, not only "trashed, archived or deleted".
+- A new page outside databases, or an edit of one, is no longer left out where the page above
+  it went from the answers and Notion would not give that one when Trove asked. It came a day
+  later, or never, with nothing said; now Trove asks Notion about the page itself. Where Notion
+  does not give that one either, `full_error` of `pages` in `status` says so, with how many
+  such pages there are and the id of one, and Trove looks for them again in 15 minutes, then in
+  twice as long each time, a day at most.
+- On a host whose clock is ahead of Notion's by more than a minute or so, edits are read
+  within a pass or two, as on any other. They were passed over, and came with the next full
+  pass, 15 minutes by default, or, outside databases, with the daily one, with nothing said.
+  Trove now goes by the time in Notion's answers, and the log says once by how much the clock
+  is ahead.
+- With one database synced and `pages` left out, a body Notion does not serve no longer keeps
+  the other bodies from being read while the full pass of the database fails and its edits
+  are read.
+- A page whose date was put back into the window of its database (`window_days`) through Trove,
+  just while a pass was finding it out of the window, is no longer dropped until the next pass.
+- A letter with a mark, such as `é` or `й`, is one letter to a condition, to `search` and to an
+  `anchor`, whether it was typed as one character or as two, as some programs give it. Before, a
+  text was found only by the letters typed as the page holds them, and `not` kept the page. So
+  `contains` with `e` no longer finds an `é` that a page holds as two characters. The answers give
+  a text as Notion holds it, but for the `fragment` of `search`, where such a letter is one
+  character.
+- An empty text at the end of a path is found by `""`, and left out by `{"not": ""}`, as on the
+  field itself. Before, the first found nothing and the second kept it.
+- A list of tags, or of the ids of a relation or of people, given whole is found in any order.
+  Before, it was found only in the order the database holds it in, which no answer said.
+- `aggregate` takes a condition on `body`, as `query` does. Before, it refused it.
+- `outside_window` counts the ids too that a condition on a relation could not read: a page that
+  points at an entry older than the window is not found by the title of that entry, and the answer
+  now says so. Before, it counted only those of the items answered, and an answer of none said 0.
+- The start or the format of a numbered list (from 5, in letters) set in Notion after the body
+  was read, or while a write waited to be sent again, is an edit as any other: the write is
+  refused `version_conflict`, or stops. `body_version` did not hold them, and `replace_body`,
+  `delete_blocks`, `apply_template_destructive` and `revert` could send such a list to the
+  trash with an `ok`. **The `body_version` of a body with such a list changes once with this
+  version**: one read before is refused, read the body again. So is the `revert` of a write
+  made beside such a list by 0.3.2 or older, and nothing is written: finish a `revert` that
+  goes in parts before you update, or set the list to start at 1 in numbers, revert, and set
+  it back.
+- Pages whose body Notion does not serve no longer keep the others from being read. With 57
+  of them or more, the first read of the bodies of a large base, or its weekly one, all but
+  stood still: each was asked again and again before its failure was counted, and their
+  tries again took all the time there was. In a model of the queue, of 1,000 bodies behind
+  70 such pages 240 were read in 6 hours; now all are in one hour.
+- A character Notion leaves out of a text (a line separator, U+2028, as a paste from a web page
+  may hold; U+0000, U+0007, U+000B, U+000C and U+001B) is no longer taken for an edit by someone
+  else. An `append_body`, a `replace_body` or an `update_block` with one landed, but answered
+  `body_version` null with "someone edited it meanwhile", and its `revert` was refused
+  `version_conflict`. An `update_page` or a `create_page` whose answer was lost, and the repeat of
+  an `add_comment` after one, no longer take their own text for another; so with a zero-width
+  space (U+200B). README, *How writes behave*, says which they are.
+- Words after the language on the line that opens a block of code (`title="a.py"`, say) are not
+  written, for Notion has no place for them, and the `warning` of the answer now says so by the
+  line, that of a `dry_run` too. They were left out with an `ok` and no word.
+- A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
+  "it may have landed", though a dry run sends no write to Notion.
+- `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was
+  read", as the other reads are. It was `outcome_unknown`, "it may have landed", and
+  `internal_error`, "nothing was written", though it only reads.
+- The answer to a write whose outcome is unknown speaks of an `idempotency_key` only for
+  `create_page` and `add_comment`, which take one. The others were told that "a retry without
+  idempotency_key may do it twice"; it is "a retry may do it twice" now.
+- A write that Notion took is no longer said to have failed where the daemon stopped in the read
+  after it, or that read was refused: it is `outcome_unknown`, "it may have landed", and its
+  `revert` says to look first. Before, an `update_page` of a page with 25 links or more could
+  answer `sync_down`, and `create_database` the error of the read; `revert` then said that the
+  write did not land, though Notion held it, and a repeat could make a second database.
+- `revert` of an `update_schema` goes to the database it changed, whatever its collection is
+  called now. Before, it went by the name: where `[[sources]]` had since given that name to a copy
+  of the database, the copy was changed and the answer was `ok`; where the collection had only
+  been renamed, the `revert` was refused `unknown_collection`. It needs `admin` on the name the
+  collection has now.
+- While the index of bodies is built again, as after an update, a write through the daemon and
+  a read of a body or of comments no longer wait for it at every step. Each step could wait for
+  several batches of the build, seconds each on a busy host: a write took up to half a minute
+  longer, and a long one could be `outcome_unknown` though it had landed. Now the build stands
+  still while a call is under way, but for one batch between two passes of the sync, so that it
+  ends however many calls there are.
+- A link of more than 2000 characters, an emoji counted as two, which Notion does not take, is
+  refused by its line before anything is sent, in a comment too. Before, it went to Notion, which
+  refused it (`notion_error`), and of a long body the part before it could be written already. The
+  link of a file in a property is counted the same way: one with emoji past the limit went to
+  Notion too.
+- A paragraph with a line of `:--` under a line that holds a `|`, and a cell of a table with code
+  that holds `\|`, are written back as read. Both were refused, by `revert` too.
+- A request to `trove-sync` nested too deep to be read, and an `after` of `comments` nested so, are
+  refused `invalid_value`. The first got no answer, and the second said `sync_down`.
+- `revert` of a number no row can have says there is no such write. It was `internal_error`.
+- After a 429 the passes no longer come closer than `incremental_interval_s` where it is over
+  `backoff_cap_s`.
+- A write with a number of more than 308 digits, or with an object or a list where the target or
+  the mode of a relation, the id of an option or a name in `clear` goes, is refused
+  `invalid_value`, not `internal_error`.
+- `set_config` with a relation's own target written without dashes or in capitals is no change of
+  the target.
+- A write of a date spelled `2026-01-15 09:00` or `20260115` whose answer was lost is found to have
+  landed. It ended `outcome_unknown`.
+- A `revert` of the revert of an `update_options` puts the colours, the descriptions and the groups
+  back. It said `ok` and changed nothing.
 
 ## [0.3.2] - 2026-12-23
 

@@ -282,8 +282,8 @@
 
   <section class="tools" id="tools">
     <div class="head">
-      <h2>Six tools to&nbsp;start, 33&nbsp;in&nbsp;all</h2>
-      <p>Setting up writing adds three more read tools. Page texts alone add one of them, <span class="nb">read_body</span>. The other 24 need a write&nbsp;profile.</p>
+      <h2>Six tools to&nbsp;start, 34&nbsp;in&nbsp;all</h2>
+      <p>Setting up writing adds three more read tools. Page texts alone add one of them, <span class="nb">read_body</span>. The other 25 need a write&nbsp;profile.</p>
     </div>
     <div class="kit">
       <div class="set on">
@@ -306,9 +306,10 @@
         </ul>
       </div>
       <div class="set off">
-        <p class="edge">Up to 24 with a write profile</p>
+        <p class="edge">Up to 25 with a write profile</p>
         <ul role="list">
           <li><span>add_comment</span></li>
+          <li><span>attach_file</span></li>
           <li><span>create_page</span></li>
           <li><span>update_page</span></li>
           <li><span>update_page_destructive</span></li>
@@ -339,7 +340,7 @@
       <div><dt>describe</dt><dd>See which databases Trove holds and what fields they&nbsp;have.</dd></div>
       <div><dt>query</dt><dd>Filter, sort and list items from one&nbsp;database.</dd></div>
       <div><dt>aggregate</dt><dd>Count, sum and group a whole&nbsp;database.</dd></div>
-      <div><dt>search</dt><dd>Find pages by words in their title or text. Needs page texts turned&nbsp;on.</dd></div>
+      <div><dt>search</dt><dd>Find pages by a piece of text in their title or body. Needs page texts turned&nbsp;on.</dd></div>
       <div><dt>status</dt><dd>Check how fresh the copy is and how the last syncs&nbsp;went.</dd></div>
       <div><dt>writes</dt><dd>Read the journal of every change made through&nbsp;Trove.</dd></div>
     </dl>
@@ -352,11 +353,11 @@
         <p>A profile names the databases Trove may change, and how far it may&nbsp;go.</p>
         <dl class="levels">
           <div><dt>comment</dt><dd>Comment on a page or reply in a thread.</dd></div>
-          <div><dt>write</dt><dd>Create pages, change their properties and text, apply&nbsp;templates.</dd></div>
+          <div><dt>write</dt><dd>Create pages, change their properties and text, apply templates. Attach files from folders you&nbsp;name.</dd></div>
           <div><dt>delete</dt><dd>Move pages to the trash and bring them&nbsp;back.</dd></div>
           <div><dt>admin</dt><dd>Everything above, plus databases, their fields and&nbsp;views.</dd></div>
         </dl>
-        <p class="small">Some changes have no undo, among them comments, applied templates, deleted views and every tool with “destructive” in its name. Undo also refuses if the properties or text it checks were edited after the change. Trove never deletes a page for good. It goes to Notion’s trash, which keeps it for 30&nbsp;days.</p>
+        <p class="small">Some changes have no undo, among them comments, applied templates, deleted views and every tool with “destructive” in its name. Undoing an attached file takes it off the page, but Notion keeps the file in its storage. Undo also refuses if the properties or text it checks were edited after the change. Trove never deletes a page for good. It goes to Notion’s trash, which keeps it for 30&nbsp;days.</p>
       </div>
     </div>
   </section>
