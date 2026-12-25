@@ -189,6 +189,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The answer to a write whose outcome is unknown speaks of an `idempotency_key` only for
   `create_page` and `add_comment`, which take one. The others were told that "a retry without
   idempotency_key may do it twice"; it is "a retry may do it twice" now.
+- A write that Notion took is no longer said to have failed where the daemon stopped in the read
+  after it, or that read was refused: it is `outcome_unknown`, "it may have landed", and its
+  `revert` says to look first. Before, an `update_page` of a page with 25 links or more could
+  answer `sync_down`, and `create_database` the error of the read; `revert` then said that the
+  write did not land, though Notion held it, and a repeat could make a second database.
+- `revert` of an `update_schema` goes to the database it changed, whatever its collection is
+  called now. Before, it went by the name: where `[[sources]]` had since given that name to a copy
+  of the database, the copy was changed and the answer was `ok`; where the collection had only
+  been renamed, the `revert` was refused `unknown_collection`. It needs `admin` on the name the
+  collection has now.
 
 ## [0.4.0] - 2026-12-25
 
