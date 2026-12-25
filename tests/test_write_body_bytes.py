@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from daemon import P1, Daemon
@@ -230,7 +231,7 @@ def test_the_revert_of_an_update_of_such_a_block_says_where_its_text_is(
     assert f"the text before is in 'before' of write {updated['write_id']}" in error, error
 
 
-def _of_bytes(kind: str, size: int, **payload: object) -> dict:
+def _of_bytes(kind: str, size: int, **payload: Any) -> dict:
     """A block of a person's that takes `size` bytes of the request that writes it back,
     the comma after it too. That request is spelled out here, `payload` and all, and not
     asked of `body`, which would leave a key out of both."""
