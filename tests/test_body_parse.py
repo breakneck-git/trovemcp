@@ -196,8 +196,9 @@ def test_a_language_notion_lacks_is_plain_text_and_said() -> None:
     made = parsed("ok\n\n- a\n\n  ```Brainfudge x\n  +\n  ```\n")
     code = made.blocks[1]["children"][0]
     assert code["code"]["language"] == "plain text"
-    assert made.languages == (
-        "body line 5: code in 'Brainfudge' is written as plain text: Notion has no such language",)
+    assert made.fences == (
+        "body line 5: code in 'Brainfudge' is written as plain text: Notion has no such language",
+        "body line 5: the words after the language of code, 'x', are not written: Notion keeps none")
 
 
 def test_every_language_of_notion_comes_back_with_no_word() -> None:
@@ -207,7 +208,7 @@ def test_every_language_of_notion_comes_back_with_no_word() -> None:
         assert _back(blocks) == (True, True), language
         made = parsed(render(blocks).markdown)
         assert made.blocks[0]["code"]["language"] == language
-        assert made.languages == (), language
+        assert made.fences == (), language
 
 
 def test_code_in_a_language_notion_does_not_take_is_not_lossless() -> None:

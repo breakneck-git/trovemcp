@@ -860,7 +860,7 @@ def _url(href: str) -> str:
 # -- markdown read back: the blocks to write (append_body, create_page) ----------
 
 # The languages Notion takes for code in a request (`languageRequest` of its API
-# reference); another is written as plain text, and said (`Parsed.languages`).
+# reference); another is written as plain text, and said (`Parsed.fences`).
 LANGUAGES = frozenset({
     "abap", "abc", "agda", "arduino", "ascii art", "assembly", "bash", "basic", "bnf", "c",
     "clojure", "coffeescript", "coq", "c++", "c#", "css", "dart", "dhall", "diff", "docker",
@@ -893,18 +893,19 @@ _LINK = re.compile(
 class Parsed(NamedTuple):
     """The blocks a markdown body makes, and what of it they hold otherwise than it
     says, each a text naming its line: code in a language Notion does not have,
-    written as plain text; a list that starts elsewhere than 1, written without its
-    start, so that Notion numbers it from 1 or on from the numbered items right before
-    it (which of the two is not looked at). Notion answers 400 to `list_start_index` and
-    `list_format`, and the whole request with them is lost: neither is ever sent."""
+    written as plain text; words after the language of code, not written; a list that
+    starts elsewhere than 1, written without its start, so that Notion numbers it from 1
+    or on from the numbered items right before it (which of the two is not looked at).
+    Notion answers 400 to `list_start_index` and `list_format`, and the whole request
+    with them is lost: neither is ever sent."""
 
     blocks: list[dict[str, Any]]
-    languages: tuple[str, ...] = ()
+    fences: tuple[str, ...] = ()
     starts: tuple[str, ...] = ()
 
     @property
     def changed(self) -> tuple[str, ...]:
-        return self.languages + self.starts
+        return self.fences + self.starts
 
 
 def parsed(markdown: str) -> Parsed:
@@ -916,7 +917,7 @@ def parsed(markdown: str) -> Parsed:
     tokens = _tokens(markdown, _BODY)
     parser = _Parser(tokens, _BODY)
     blocks = parser.blocks(0, len(tokens))[0]
-    return Parsed(blocks, tuple(parser.languages), tuple(parser.starts))
+    return Parsed(blocks, tuple(parser.fences), tuple(parser.starts))
 
 
 def parse(markdown: str) -> list[dict[str, Any]]:
@@ -1069,7 +1070,7 @@ class _Parser:
         # The level of the blocks being read, the top one being 1.
         self.depth = 0
         # What is written otherwise than the markdown says (`Parsed`).
-        self.languages: list[str] = []
+        self.fences: list[str] = []
         self.starts: list[str] = []
 
     def line(self, tok: Any) -> str:
@@ -1168,9 +1169,12 @@ class _Parser:
         named = info if info.lower() in LANGUAGES else (info.split() or [""])[0]
         language = named.lower() or PLAIN_CODE
         if language not in LANGUAGES:
-            self.languages.append(f"{self.line(tok)}code in {named[:40]!r} is written as "
-                                  f"{PLAIN_CODE}: Notion has no such language")
+            self.fences.append(f"{self.line(tok)}code in {named[:40]!r} is written as "
+                               f"{PLAIN_CODE}: Notion has no such language")
             language = PLAIN_CODE
+        if words := info[len(named):].strip():
+            self.fences.append(f"{self.line(tok)}the words after the language of code, "
+                               f"{words[:40]!r}, are not written: Notion keeps none")
         content = tok.content.removesuffix("\n")
         return {"object": "block", "type": "code", "code": {
             "rich_text": rich_text("code", content), "caption": [], "language": language,

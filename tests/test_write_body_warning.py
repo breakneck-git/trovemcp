@@ -1,6 +1,7 @@
 """What a write of a body changes in the markdown it is given, and writes all the
 same, is said in the `warning` of its answer, by line: code in a language Notion
-does not have goes as plain text, the start of a numbered list is not kept.
+does not have goes as plain text, words after the language are not written, the start
+of a numbered list is not kept.
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
@@ -44,6 +45,44 @@ def test_a_write_says_what_of_the_markdown_it_changed(
         kinds = [b["type"] for b in fake._children[answer.get("id", P1)]][-4:]
         assert kinds == ["paragraph", "code", "numbered_list_item", "numbered_list_item"]
     assert "warning" not in write("```python\nx\n```\n\n1. one\n")
+
+
+WORDS = "body line {}: the words after the language of code, {!r}, are not written: Notion keeps none"
+LONG = "a " * 40
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("op", ["append_body", "replace_body", "create_page", "update_block"])
+@pytest.mark.parametrize(("info", "language", "said"), [
+    ('python title="a.py" important words', "python",
+     [WORDS.format(1, 'title="a.py" important words')]),
+    ("call Ada on Friday", "plain text",
+     [LANGUAGE.replace("line 3", "line 1").replace("brainfudge", "call"),
+      WORDS.format(1, "Ada on Friday")]),
+    (f"Rust  {LONG}", "rust", [WORDS.format(1, LONG[:40])]),
+    ("visual basic", "visual basic", []),
+    ("python ", "python", []),
+], ids=["known", "unknown", "long", "of-two-words", "space"])
+def test_words_after_the_language_of_code_are_said_not_to_be_written(
+    daemon: Daemon, fake: FakeNotion, op: str, dry_run: bool, info: str, language: str,
+    said: list[str]
+) -> None:
+    code = block("code", "x", caption=[], language="python")
+    _put(fake, P1, [code])
+    markdown = f"```{info}\ny\n```\n"
+
+    if op == "create_page":
+        answer = create(daemon, properties={"Name": "New"}, body=markdown, dry_run=dry_run)
+    elif op == "update_block":
+        answer = _update(daemon, code["id"], markdown, dry_run=dry_run)
+    else:
+        answer = (_append if op == "append_body" else _replace)(daemon, markdown, dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer.get("warning") == ("; ".join(said) or None), answer
+    if not dry_run:
+        written = fake._children[answer.get("id", P1)][-1]["code"]
+        assert written["language"] == language and written["caption"] == [], written
 
 
 def test_the_warning_of_an_edit_met_after_the_write_is_kept_beside_it(

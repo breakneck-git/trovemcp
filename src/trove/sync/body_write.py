@@ -555,7 +555,7 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
         raise Refused("invalid_value", f"block {block_id} is a {kind} and the markdown a "
                       f"{new['type']}: update_block does not change the type of a block; "
                       "delete_blocks it and append_body the new one after_block")
-    return {kind: new[kind]}, made.languages
+    return {kind: new[kind]}, made.fences
 
 
 # The changes to a markdown one answer names, each by its line; more are counted.

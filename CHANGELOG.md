@@ -188,6 +188,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version_conflict`. An `update_page` or a `create_page` whose answer was lost, and the repeat of
   an `add_comment` after one, no longer take their own text for another; so with a zero-width
   space (U+200B). README, *How writes behave*, says which they are.
+- Words after the language on the line that opens a block of code (`title="a.py"`, say) are not
+  written, for Notion has no place for them, and the `warning` of the answer now says so by the
+  line, that of a `dry_run` too. They were left out with an `ok` and no word.
 - A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
   "it may have landed", though a dry run sends no write to Notion.
 - `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was

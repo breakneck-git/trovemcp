@@ -1886,7 +1886,7 @@ the body of the page, and the write stops at one that is not; with no such wait 
 block was made this is not looked at, and a block moved to another page meanwhile gets
 the rest there.
 
-No text is left out of a write with an `ok`. A link of `file:`, `javascript:`, `vbscript:` or `data:`
+No text is left out of a write with an `ok` and no `warning`. A link of `file:`, `javascript:`, `vbscript:` or `data:`
 (an image's `data:` aside) is refused before any request, by its line, in a comment too,
 and so is a block nested deeper than 39 levels: Notion holds no more. A block of the top
 level is 1, and one of any type counts, a paragraph or code under a list item too. A body
@@ -1903,10 +1903,12 @@ under others count too), before anything is written, and has to be split into sh
 So is an `update_block` of that size. `create_page` sends the page and its body in one
 request, and refuses more: create the page without the body, then `append_body` it.
 
-Two things are written otherwise than the markdown says, and the answer's `warning`
+Three things are written otherwise than the markdown says, and the answer's `warning`
 names each by its line, that of a `dry_run` too. Code in a language Notion does not have
 is written as plain text: `append_body`, `replace_body`, `create_page`, `update_block`
-and a `revert` that writes markdown back say so. A numbered list that starts elsewhere
+and a `revert` that writes markdown back say so. Words after the language on the line that
+opens the code (`title="a.py"`, say) are not written, for Notion has no place for them, and
+the same tools say so. A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. The same tools say so, but for
 `update_block`, which writes one item where it stands and leaves its number alone. Of
