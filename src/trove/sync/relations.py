@@ -138,7 +138,7 @@ def _read_all(
             if not isinstance(item, dict) or kind not in item:
                 raise NotionIncomplete(f"a property item without {kind}")
             values.append(item[kind])
-        cursor = next_cursor(answer)
+        cursor = next_cursor(answer, cursor)
         if cursor is None:
             return values
     raise _OverLimit

@@ -115,7 +115,7 @@ class Reader:
         one after it (None: the last); a listing that does not say is `Failed`."""
         answer = self.get(partial(self._client.block_children, start_cursor=cursor), block_id)
         try:
-            return answer.get("results") or [], next_cursor(answer)
+            return answer.get("results") or [], next_cursor(answer, cursor)
         except NotionIncomplete as exc:
             raise failure(exc) from None
 

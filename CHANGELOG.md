@@ -102,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused `body_too_large` before anything is written.
 - The `warning` of a write of a body that is not as the write left it no longer says that the
   body was read after it.
+- A safeguard: should Notion answer a listing with the cursor it was just asked with, the read
+  ends in an error (`next_cursor is the cursor asked with`). It would have asked for the same
+  page without end, and the sync would have stood still. It has not been seen to happen.
 
 ### Fixed
 

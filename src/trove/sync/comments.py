@@ -598,7 +598,7 @@ def _listed(client: NotionClient, on: str, reader: body_read.Reader) -> Iterator
         page = reader.get(partial(client.list_comments, start_cursor=cursor), on)
         yield from page.get("results") or []
         try:
-            cursor = next_cursor(page)
+            cursor = next_cursor(page, cursor)
         except NotionIncomplete as exc:
             raise failure(exc) from None
         if cursor is None:

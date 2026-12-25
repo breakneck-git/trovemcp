@@ -169,8 +169,8 @@ def _network_cause(err: Exception) -> str:
 
 class NotionIncomplete(TroveError):
     """A listing cannot be trusted to be whole: Notion marked it incomplete, or said
-    has_more without a next_cursor, or left has_more out; or more rows than a query
-    gives were created in one minute (`NotionClient.iter_query_at`)."""
+    has_more without a next_cursor or with the one asked with, or left has_more out; or
+    more rows than a query gives were created in one minute (`NotionClient.iter_query_at`)."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"Notion returned an incomplete listing: {reason}")
@@ -577,8 +577,10 @@ class WriteTurn:
             self._changed.notify_all()
 
 
-def next_cursor(answer: dict) -> str | None:
-    """The cursor of the next page; None only when Notion says has_more is false."""
+def next_cursor(answer: dict, asked: str | None) -> str | None:
+    """The cursor of the next page; None only when Notion says has_more is false. `asked`
+    is the cursor the answer was asked for with, None for the first: given again, it would
+    bring the same page again, and the listing would never end."""
     has_more = answer.get("has_more")
     if has_more is False:
         return None
@@ -587,6 +589,8 @@ def next_cursor(answer: dict) -> str | None:
     cursor = answer.get("next_cursor")
     if not cursor:
         raise NotionIncomplete("has_more without next_cursor")
+    if cursor == asked:
+        raise NotionIncomplete("next_cursor is the cursor asked with")
     return cursor
 
 
@@ -793,7 +797,7 @@ class NotionClient:
                 if reason != RESULT_LIMIT:
                     raise NotionIncomplete(str(reason or "no reason given"))
                 cut = True
-            cursor = next_cursor(answer)
+            cursor = next_cursor(answer, cursor)
             if cursor is None:
                 if cut:
                     raise ResultLimit
@@ -933,7 +937,7 @@ class NotionClient:
                 query["start_cursor"] = cursor
             answer = self._call("GET", "/views?" + urlencode(query))
             ids.extend(item["id"] for item in answer.get("results") or [])
-            cursor = next_cursor(answer)
+            cursor = next_cursor(answer, cursor)
             if cursor is None:
                 return ids
 

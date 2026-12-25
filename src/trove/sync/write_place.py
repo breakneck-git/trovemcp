@@ -94,7 +94,7 @@ class Places:
         cursor of the next one (None after the last)."""
         try:
             answer = self._client.list_templates(source.data_source_id, after)
-            cursor = next_cursor(answer)
+            cursor = next_cursor(answer, after)
         except (NotionHTTPError, RateLimited, NotionUnavailable, NotionIncomplete,
                 Stopped) as exc:
             raise failure(exc) from None

@@ -110,7 +110,7 @@ def _users(client: NotionClient) -> list[dict]:
     for _ in range(GETS_MAX):
         try:
             answer = client.list_users(cursor)
-            cursor = next_cursor(answer)
+            cursor = next_cursor(answer, cursor)
         except NotionHTTPError as exc:
             if exc.status == 403:
                 raise Refused(
