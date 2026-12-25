@@ -35,7 +35,10 @@ each round after asks for one page not asked yet, until Notion answers for a bod
 none is left to ask for while the passes go through. It was no outage then, and each
 of these pages takes the failure it had (`Worker._blame`): left as they were, all of
 them would be asked again for each that failed. A tick with no pass gone through after
-it says that it was one, and none of them takes it. A read that failed so begins anew at
+it says that it was one, and none of them takes it. With `[sync] quiet_interval_s` an outage
+between two ticks that meets only pages that failed before, or the one page queued, brings no
+tick to tell it: each try in it counts, so they may wait past its end, `UNSERVED_CAP_S` at
+most. A read that failed so begins anew at
 its next try, `UNSERVED_CAP_S` later at most: under a page put in the trash meanwhile
 Notion gives the rest of it empty, and the two parts would make no body the page ever
 had. The same where no pass went through is Notion's own, and like a connection that
