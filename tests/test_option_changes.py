@@ -195,6 +195,33 @@ def test_an_option_a_person_changed_as_the_write_went_out_is_theirs_through_both
         assert [o["color"] for o in stage(fake)["options"]] == [colour, "pink"]
 
 
+def test_an_option_a_person_changed_as_the_revert_went_out_is_theirs_through_the_next(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row of a revert names the options it put back: one that differs since by the hand
+    of another, between its read and its PATCH, is none of them."""
+    stage(fake)["options"].append({"id": "st-b", "name": "Shut", "color": "gray"})
+    stage(fake)["groups"][0]["option_ids"].append("st-b")
+    first = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
+        {"id": "st-a", "color": "red"}]})
+    assert first["ok"] is True, first
+    patch = daemon.client.patch_data_source
+
+    def after_an_edit(ds_id: str, body: dict) -> dict:
+        stage(fake)["options"][1]["color"] = "pink"
+        return patch(ds_id, body)
+
+    with monkeypatch.context() as once:
+        once.setattr(daemon.client, "patch_data_source", after_an_edit)
+        back = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert back["ok"] is True, back
+
+    answer = daemon.call(op="revert", profile="owner", write_id=back["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert [o["color"] for o in stage(fake)["options"]] == ["red", "pink"]
+
+
 def lose_the_answer(notion: FakeNotion, *, applied: bool) -> None:
     """The answer to the next PATCH of the data source is lost; whether the
     write behind it was carried out."""
