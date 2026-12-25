@@ -1943,6 +1943,9 @@ and the configuration are as the view was made: one that someone changed since i
 `version_conflict`, with what changed, by a `dry_run` too. `delete_view` deletes it all the
 same.
 
+The configuration of a view names a property by its id, not by its name. The answer of
+`list_views` gives the ids in `property_ids`, by the name of each property.
+
 The `revert` of a `create_database` or a `restore_database` sends the database to the trash
 with every row in it, those that people made since too. Its answer, and that of its
 `dry_run`, says how many in `rows`, asked of Notion then. Only the first hundred are counted:

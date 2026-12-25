@@ -962,7 +962,9 @@ def register(tool: Register, tools: Tools) -> None:
         description=(
             "Every view of a collection as Notion holds it now — linked views in other "
             "pages too: id, name, type, filter, sorts, quick_filters, configuration "
-            "(level admin). Views are not in Trove's database: this reads Notion."
+            "(level admin). Views are not in Trove's database: this reads Notion. "
+            "'property_ids' gives the id of each property of the collection, by which a "
+            "configuration names it."
         ),
         annotations=LIVE_READ,
     )
@@ -975,7 +977,8 @@ def register(tool: Register, tools: Tools) -> None:
             "Make a view of a collection in the database that holds it (level admin). "
             "'type': table, board, list, calendar, timeline, gallery, form, chart or "
             "map. 'filter' in the form of a query filter of the Notion API, 'sorts' a "
-            "list of {property, direction}, 'configuration' the view type's layout, "
+            "list of {property, direction}, 'configuration' the view type's layout, which "
+            "names a property by its id (see 'property_ids' of list_views), "
             "'position' {type: start|end|after_view, view_id?}. A lost answer is not "
             "sent again: see list_views. revert deletes the view, if the collection it "
             "shows, its name, type, filter, sorts, quick_filters and configuration are as "
@@ -1004,7 +1007,8 @@ def register(tool: Register, tools: Tools) -> None:
             "Change a view's name, filter, sorts, quick_filters or configuration "
             "(level admin on the collection it shows). Only the fields given are "
             "written; 'clear' lists the fields to empty (filter, sorts, quick_filters, "
-            "configuration). revert puts back what it changed, if the view has not "
+            "configuration). A configuration names a property by its id (see "
+            "'property_ids' of list_views). revert puts back what it changed, if the view has not "
             "changed since. 'dry_run' returns the request it would send."
         ),
         annotations=WRITES,

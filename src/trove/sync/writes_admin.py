@@ -57,6 +57,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, NamedTuple
+from urllib.parse import unquote
 
 from trove import sources
 from trove.api_limits import check_change, check_new_status, check_size, refused
@@ -776,11 +777,15 @@ class AdminWrites:
 
     def _list_views(self, journal: Journal, profile: Profile, request: dict) -> dict:
         """Every view of the collection, linked ones elsewhere too: a read, which the
-        journal does not keep, refused or failed either (`READ_OPS`)."""
+        journal does not keep, refused or failed either (`READ_OPS`). `property_ids`: the id
+        of each property, by which a configuration names it, of the schema the sync holds.
+        Notion gives it encoded in a schema and as it is in a view: so here too."""
         source = self._collection(journal, profile, "list_views", request.get("collection"))
         ids = _read(self._client.list_views, source.data_source_id)
         views = [_view_shown(_read(self._client.get_view, view_id)) for view_id in ids]
-        return {"ok": True, "collection": source.name, "views": views}
+        held = write.stored_schema(self._conn, source).get("properties") or {}
+        return {"ok": True, "collection": source.name, "views": views,
+                "property_ids": {name: unquote(prop["id"]) for name, prop in held.items()}}
 
     def _create_view(self, journal: Journal, profile: Profile, request: dict) -> dict:
         source = self._collection(journal, profile, "create_view", request.get("collection"))

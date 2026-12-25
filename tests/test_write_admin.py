@@ -1317,6 +1317,25 @@ def test_list_views_reads_every_view_of_the_collection(daemon: Daemon, fake: Fak
     assert daemon.writes() == []
 
 
+def test_list_views_gives_the_ids_a_configuration_names_properties_by(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion gives the id of a property encoded in the schema and as it is in a view."""
+    held = json.loads(daemon.conn.execute(
+        "SELECT schema_json FROM data_sources WHERE id = ?", (DS_MAIN,)).fetchone()[0])
+    held["properties"]["Status"]["id"] = "%5C%60Sj"
+    daemon.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                        (json.dumps(held), DS_MAIN))
+    daemon.conn.commit()
+
+    answer = daemon.call(op="list_views", profile="owner", collection="example_db")
+
+    ids = answer["property_ids"]
+    assert ids["Status"] == "\\`Sj"
+    assert ids["Amount"] == "eamt"
+    assert set(ids) == set(held["properties"])
+
+
 @pytest.mark.parametrize(("profile", "collection", "code"), [
     ("keeper", "example_db", "forbidden"),
     ("owner", "no_such", "unknown_collection"),
