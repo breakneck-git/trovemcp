@@ -169,8 +169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a status, a checkbox and a rollup of a checkbox, and instead of `state="closed"`:
   `where={"any_of": [{"Status": {"in": ["Resolved"]}}, {"Shelved": true}, {"Place closed": {"contains": true}}]}`.
   They give the same items, those with no status and with an empty rollup among the live,
-  but an item with a value still of the type its property had before is in neither until the
-  collection is read again (`degraded` counts such values).
+  but an item whose status, checkbox or rollup is still of the type its property had before
+  is in neither until the collection is read again (`degraded` counts such values).
   A formula in `archived_fields` that gives a text, a date or a number takes other
   conditions: README, *Live items and finished ones*, has them, and more.
 - **Breaking:** a rollup that shows a relation of another page is followed with nothing in

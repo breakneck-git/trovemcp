@@ -1015,8 +1015,9 @@ the `sqlite3` command line tool.
      ([What is kept of a person](#how-writes-behave));
    - the tools `project_dossier` and `briefing` are gone: delete `[dossier]`,
      `[briefing]` and every `[[briefing.sections]]` from `trove.toml` before you start
-     the new version, for with any of them neither `trove-sync` nor `trove` starts, and
-     the refusal names all it found. For the first, [ask what points at a
+     the new version, for with any of them neither `trove-sync` nor `trove` starts; the
+     refusal names `[dossier]` and `[briefing]`, and not the sections, which are to go
+     with `[briefing]`. For the first, [ask what points at a
      page](#what-points-at-a-page). For the second, keep the sections as calls in the
      prompt or the skill that asked for the briefing: a section with a `group_by` is one
      call of `aggregate`, any other one of `query`. The arguments are the keys of the
@@ -1807,10 +1808,10 @@ A row shorter than a page of SQLite (4 KB) lies inside a page of the table;
 values taken out of it leave their space in that page, and new rows, which go at the
 end of the table, do not take it: the file grows on with each write. A longer row
 lies partly in the table and partly in pages of its own; taken out, those go to the
-file's free list and new values reuse them, but the part in the table, less than a
-page, stays: the file grows on by it with each write, by little for some lengths, by
-much for others, and by little beside whole bodies. Measured: 300,000 rows of two
-1,000-character values made a file of 1,203 MB, the same after `writes_keep_days`
+file's free list and new values reuse them, but the part in the table stays, and the
+file grows on by up to a page (4 KB) a row: little beside a whole body.
+Measured: 300,000 rows of two 1,000-character values made a file of 1,203 MB, the same
+after `writes_keep_days`
 took them out, and 1,323 MB after 30,000 rows more; 60,000 rows of two
 8,000-character values made 989 MB, the same after they were taken out, and 1,241 MB
 after as many were written again.
@@ -1917,9 +1918,10 @@ schema, needs no level on its target.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it (the first one for `append_body` and `replace_body`;
-counts or names in its place for `delete_blocks`, `attach_file` and, as a rule, the
-`revert` of a write of a body but `update_block`). The check is the daemon's, so a
-dry run needs `trove-sync` running too; without it the answer is `sync_down`. The socket path
+counts or names in its place for `delete_blocks`, for `attach_file` and its `revert`,
+and, as a rule, for the `revert` of a write of a body but `update_block`). The check is
+the daemon's, so a dry run needs `trove-sync` running too; without it the answer is
+`sync_down`. The socket path
 must fit a unix socket — at most 103 bytes — or the config is refused.
 
 Nothing deletes a page for good: `trash_page` moves it to Notion's trash,

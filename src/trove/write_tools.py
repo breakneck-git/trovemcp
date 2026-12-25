@@ -726,7 +726,7 @@ def register(tool: Register, tools: Tools) -> None:
             "attach_file, the name of the file it would take off and its block, or its "
             "property and in 'beside' the files that stay; for a delete_blocks and, as a "
             "rule, an append_body or a replace_body, counts and no request: 'restore', or "
-            "'trash' and 'left', with 'blocks' where it writes)."
+            "'trash' and 'left', with 'blocks' for a replace_body)."
         ),
         annotations=WRITES,
     )
