@@ -32,6 +32,7 @@ from test_attach_file_property import (
 )
 from test_revert_attach_file import _undo
 from test_server_write import CALLER, Session, _config, _payload, _session
+from test_write_create import MAIN_PARENT
 
 from trove.write_protocol import LATE_LIST
 
@@ -354,6 +355,32 @@ def test_the_same_list_of_links_alone_is_done_where_its_answer_is_lost(
     answer = update(daemon, [PLAN])
 
     assert answer["ok"] is True and _patched(daemon) == 1, answer
+
+
+@pytest.mark.parametrize("held", [[LINK]])
+def test_a_link_whose_name_notion_cut_is_done_where_its_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _loses(fake, applied=True)
+
+    answer = update(daemon, [PLAN, {**NEW, "name": "N\u200bew"}])
+
+    assert answer["ok"] is True and answer["page"]["Files"] == [PLAN, NEW], answer
+    assert _patched(daemon) == 1
+
+
+def test_a_page_made_with_a_link_whose_name_notion_cut_is_as_asked_where_its_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("^/v1/pages$", 502, times=1, method="POST", applied=True)
+
+    answer = daemon.call(
+        op="create_page", profile="editor", parent=MAIN_PARENT,
+        properties={"Name": "Made", "Files": [{**NEW, "name": "N\u200bew"}]},
+        idempotency_key="k-cut-name")
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    assert answer["page"]["Files"] == [NEW] and len(fake.posts()) == 1
 
 
 @pytest.mark.parametrize("applied", [False, True], ids=["not landed", "landed"])

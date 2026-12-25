@@ -31,6 +31,7 @@ from trove.write_base import (
     TEXT_OBJECTS_MAX,
     Refused,
     as_compared,
+    kept_text,
     line_breaks,
     named_by,
     option_key,
@@ -295,7 +296,14 @@ def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
         return _place(now) == _place(planned.flat)
     if planned.kind in ("relation", "people"):
         return sorted(bare(i) for i in now) == sorted(bare(i) for i in planned.flat)
+    if planned.kind == "files":
+        return _names_kept(now) == _names_kept(planned.flat)
     return now == planned.flat
+
+
+def _names_kept(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A list of files, each name without what Notion leaves out of it (`kept_text`)."""
+    return [{**one, "name": one["name"] and kept_text(one["name"])} for one in files]
 
 
 def plain(prop: Mapping[str, Any]) -> bool:
