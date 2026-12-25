@@ -22,6 +22,7 @@ import pytest
 from daemon import DS_OTHER, O21, P1, P2, PROFILES, Daemon, page_id
 from fake_notion import FakeNotion
 from mcp import types
+from support import link_hash
 from test_body import block
 from test_read_body import _put
 from test_server_write import Session, _config, _payload, _refusal, _session
@@ -337,7 +338,8 @@ def test_the_file_is_the_last_block_of_the_page(
     assert (row["op"], row["state"], row["collection"]) == ("attach_file", "done", "example_db")
     # No link to the file, nor its folder: only what a repeat and a revert ask for.
     assert json.loads(row["after_json"]) == {
-        "name": name, "size": len(data), "upload_id": upload_id, "block_id": last}
+        "name": name, "size": len(data), "upload_id": upload_id, "block_id": last,
+        "path_hash": link_hash(body[kind])}
     assert _uploads(daemon) == ALL_SENT
 
 

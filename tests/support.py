@@ -1,13 +1,16 @@
 """What test modules share beside the daemon: the API version, a client of the fake
-Notion, an empty fake, a port nobody listens on, a clock a test moves and a reader of
-bodies already under way."""
+Notion, an empty fake, a port nobody listens on, a clock a test moves, a reader of
+bodies already under way and what a file is known by."""
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from fake_notion import FakeNotion
@@ -38,6 +41,12 @@ def client_for(
     """A client of the fake that does not wait."""
     return NotionClient(token, version=NOTION_VERSION, base_url=fake.base_url, sleep=sleep,
                         clock=clock)
+
+
+def link_hash(shown: dict[str, Any]) -> str:
+    """What a row of the journal is to know a file Notion hosts by: the hash of the path of
+    its link. `shown`: an element of a files property, or what a block with a file shows."""
+    return hashlib.sha256(urlsplit(shown["file"]["url"]).path.encode()).hexdigest()
 
 
 @pytest.fixture(name="fake")

@@ -18,13 +18,13 @@ from urllib.parse import urlsplit
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FILES_HOST, FakeNotion
+from support import link_hash
 from test_attach_file import _uploads, folder, sender  # noqa: F401 - fixtures
 from test_attach_file_property import (  # noqa: F401 - a fixture
     FIELD,
     TO_PAGE,
     _by_hand,
     _files,
-    _hash,
     _links_of_the_last_read,
     _names,
     _patched,
@@ -96,7 +96,7 @@ def test_a_file_already_there_is_not_put_there_twice(
     dry, _ = _put(daemon, sender, dry_run=True)
     assert dry["created"] is False and dry["beside"] == [
         name for name, one in zip(before, _files(fake), strict=True)
-        if _hash(one) != _kept(daemon.writes()[0])["path_hash"]]
+        if link_hash(one) != _kept(daemon.writes()[0])["path_hash"]]
 
 
 def test_a_full_property_that_has_the_file_is_no_refusal(
@@ -193,7 +193,7 @@ def test_a_lost_answer_is_looked_into_by_the_call_itself(
     assert before == held and answer["created"] is True and "not_as_asked" not in answer
     assert _patched(daemon) == 1 and answer["version"] == daemon.version(P1)
     kept = _kept(daemon.writes()[-1])
-    assert kept["path_hash"] == _hash(ours) and "namesakes" not in kept
+    assert kept["path_hash"] == link_hash(ours) and "namesakes" not in kept
     assert kept["by_name"] is True and _by_its_name(answer, answer["write_id"], created=True)
     for dry_run in (True, False):
         assert _by_its_name(_put(daemon, sender, dry_run=dry_run)[0], answer["write_id"])
@@ -225,7 +225,7 @@ def test_a_lost_answer_and_a_repeat_leave_one_new_file(
     held = list(_files(fake))
     row = _lost(daemon, fake, sender, landed == "at once")
     kept = _kept(row)
-    assert kept["namesakes"] == [_hash(one) for one in held if one["name"] == "q3.pdf"]
+    assert kept["namesakes"] == [link_hash(one) for one in held if one["name"] == "q3.pdf"]
     if landed == "late":
         _lands_late(daemon, fake)
 
@@ -240,7 +240,7 @@ def test_a_lost_answer_and_a_repeat_leave_one_new_file(
     [done] = daemon.writes()
     assert done["state"] == "done" and _kept(done) == {
         "name": "q3.pdf", "size": kept["size"], "property": "efil",
-        "upload_id": kept["upload_id"], "path_hash": _hash(ours),
+        "upload_id": kept["upload_id"], "path_hash": link_hash(ours),
         **({"by_name": True} if found else {})}
     assert _by_its_name(answer, row["id"]) is found
     once_more, _ = _put(daemon, sender)
@@ -411,7 +411,7 @@ def test_a_namesake_put_there_before_the_list_went_last_is_told_from_the_file(
 
     assert _by_its_name(answer, answer["write_id"], created=True), answer
     assert _names(fake) == ["q3.pdf", "q3.pdf"]
-    assert _kept(daemon.writes()[0])["path_hash"] == _hash(_files(fake)[-1])
+    assert _kept(daemon.writes()[0])["path_hash"] == link_hash(_files(fake)[-1])
 
 
 def test_a_file_there_before_another_write_that_lost_its_answer_is_not_of_that_one(
@@ -532,7 +532,7 @@ def test_what_the_row_keeps_for_the_look_is_there_before_the_list_goes(
 
     [row] = seen
     assert row["state"] == "pending" and "unsent" not in _kept(row)
-    assert _kept(row)["namesakes"] == [_hash(_files(fake)[0])]
+    assert _kept(row)["namesakes"] == [link_hash(_files(fake)[0])]
 
 
 def test_a_journal_that_fails_once_the_file_is_there_is_settled_past_its_keep(
@@ -553,7 +553,7 @@ def test_a_journal_that_fails_once_the_file_is_there_is_settled_past_its_keep(
     answer, asked = _put(daemon, sender)
 
     assert (answer["write_id"], answer["created"], asked) == (row["id"], False, False), answer
-    assert _kept(daemon.writes()[0])["path_hash"] == _hash(_files(fake)[1])
+    assert _kept(daemon.writes()[0])["path_hash"] == link_hash(_files(fake)[1])
     assert _by_its_name(answer, row["id"])
 
 

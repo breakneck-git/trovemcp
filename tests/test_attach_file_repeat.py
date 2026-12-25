@@ -10,7 +10,6 @@ of type `file` (T4). Every id, name and value is invented.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -23,6 +22,7 @@ from urllib.parse import urlsplit
 import pytest
 from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, text
 from fake_notion import BOT_ID, FILES_HOST, PERSON_ID, FakeNotion
+from support import link_hash
 from test_attach_file import (  # noqa: F401 - fixtures
     ALL_SENT,
     PDF,
@@ -114,8 +114,7 @@ def _block(fake: FakeNotion, block_id: str) -> dict[str, Any]:
 def _path_of(fake: FakeNotion, block_id: str) -> str:
     """What the row is to know the file of the block by."""
     shown = _block(fake, block_id)
-    path = urlsplit(shown[shown["type"]]["file"]["url"]).path
-    return hashlib.sha256(path.encode()).hexdigest()
+    return link_hash(shown[shown["type"]])
 
 
 def _edited(fake: FakeNotion, block_id: str, by: str = PERSON_ID) -> dict[str, Any]:

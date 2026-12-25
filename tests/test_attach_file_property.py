@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import pytest
 from daemon import DS_OTHER, NOW, P1, PROFILES, Daemon, page_id, text
 from fake_notion import FILES_HOST, FakeNotion, _invalid
+from support import link_hash
 from test_attach_file import (  # noqa: F401 - fixtures
     PDF,
     TAKEN,
@@ -59,10 +60,6 @@ def _files(fake: FakeNotion) -> list[dict[str, Any]]:
 
 def _names(fake: FakeNotion) -> list[str]:
     return [one["name"] for one in _files(fake)]
-
-
-def _hash(element: dict[str, Any]) -> str:
-    return hashlib.sha256(urlsplit(element["file"]["url"]).path.encode()).hexdigest()
 
 
 def _put(daemon: Daemon, sender: Any, data: bytes = PDF,  # noqa: F811
@@ -111,7 +108,7 @@ def test_the_file_goes_last_and_those_of_the_property_stay(
     assert (row["op"], row["state"], row["target_id"], row["collection"]) == (
         "attach_file", "done", P1, "example_db")
     assert kept == {"name": "q3.pdf", "size": len(PDF), "property": "efil",
-                    "upload_id": kept["upload_id"], "path_hash": _hash(new)}
+                    "upload_id": kept["upload_id"], "path_hash": link_hash(new)}
     assert fake.upload(kept["upload_id"])["data"] == PDF
     assert [m for m, _ in daemon.sent()] == ["POST", "POST", "PATCH"]
     assert fake.block_ids(P1) == []
@@ -407,7 +404,7 @@ def test_a_file_that_is_gone_after_the_write_is_named(
     assert row["state"] == "done" and answer["not_as_asked"] == ["one.pdf", "Plan"], answer
     assert "one.pdf" in answer["warning"] and "person" in answer["warning"]
     assert _kept(row)["not_as_asked"] == ["one.pdf", "Plan"]
-    assert _kept(row)["path_hash"] == _hash(_files(fake)[-1])
+    assert _kept(row)["path_hash"] == link_hash(_files(fake)[-1])
     # Nothing is mended: another list could lose more.
     assert _patched(daemon) == 1
 

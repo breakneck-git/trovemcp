@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from daemon import P1, PROFILES, Daemon
 from fake_notion import FakeNotion
+from support import link_hash
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
 from test_attach_file_property import (  # noqa: F401 - a fixture
     FIELD,
@@ -23,7 +24,6 @@ from test_attach_file_property import (  # noqa: F401 - a fixture
     TO_PAGE,
     _by_hand,
     _files,
-    _hash,
     _links_of_the_last_read,
     _names,
     _patched,
@@ -55,7 +55,7 @@ def _off(daemon: Daemon, answer: dict[str, Any], made: dict[str, Any]) -> None:
     row, of = rows[answer["write_id"]], rows[made["write_id"]]
     assert (row["op"], row["state"], row["reverts"]) == ("revert", "done", of["id"])
     assert of["reverted_by"] == row["id"]
-    assert _kept(of)["path_hash"] not in map(_hash, _hosted(daemon.fake))
+    assert _kept(of)["path_hash"] not in map(link_hash, _hosted(daemon.fake))
     assert answer["version"] == daemon.version(P1) and answer["db_fresh"] is True
 
 
@@ -369,7 +369,7 @@ def test_the_files_of_its_name_are_told_from_it_by_what_the_row_of_the_revert_ke
     made, _ = _put(daemon, sender)
     first = _unknown(daemon, fake, made, landed=True)
     kept = _kept(daemon.writes()[-1])
-    assert kept["namesakes"] == [_hash(_by_hand("q3.pdf", 5))]
+    assert kept["namesakes"] == [link_hash(_by_hand("q3.pdf", 5))]
     beside = json.loads(json.dumps(_files(fake)))
     since(fake)
 
@@ -417,7 +417,7 @@ def test_a_daemon_stopped_as_the_list_went_leaves_the_files_of_its_name_told_fro
     after = start()
     left = after.writes()[-1]
     assert (left["state"], left["reason"]) == ("unknown", "daemon_stopped")
-    assert _kept(left)["namesakes"] == [_hash(_by_hand("q3.pdf", 5))]
+    assert _kept(left)["namesakes"] == [link_hash(_by_hand("q3.pdf", 5))]
 
     answer = _undo(after, made["write_id"])
 
@@ -454,7 +454,7 @@ def test_what_the_row_keeps_for_the_next_revert_is_there_before_the_list_goes(
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
     assert [row["state"] for row in seen] == ["pending", "pending"]
-    old, new = _hash(_by_hand("q3.pdf", 5)), _hash(_by_hand("q3.pdf", 6))
+    old, new = link_hash(_by_hand("q3.pdf", 5)), link_hash(_by_hand("q3.pdf", 6))
     assert [_kept(row)["namesakes"] for row in seen] == [[old], [old, new]]
 
 
@@ -613,7 +613,7 @@ def test_a_file_a_person_gave_the_name_of_ours_as_the_look_for_it_waited_stays(
     """It was in the property before the write, under another name: the answer does not say
     that it was not there."""
     _files(fake).append(_by_hand())
-    theirs = _hash(_files(fake)[0])
+    theirs = link_hash(_files(fake)[0])
 
     def person() -> None:
         _files(fake).pop()
@@ -627,7 +627,7 @@ def test_a_file_a_person_gave_the_name_of_ours_as_the_look_for_it_waited_stays(
     assert _by_its_name(made, made["write_id"], created=True), made
     assert "by its name alone" in _refused(daemon, _undo(daemon, made["write_id"]),
                                            "version_conflict")
-    assert [(_hash(one), one["name"]) for one in _files(fake)] == [(theirs, "q3.pdf")]
+    assert [(link_hash(one), one["name"]) for one in _files(fake)] == [(theirs, "q3.pdf")]
 
 
 # -- the file there again ------------------------------------------------------------------------------
