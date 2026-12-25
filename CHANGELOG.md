@@ -252,7 +252,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minute or more, and some were refused `busy`. Writes of bodies still go one at a time,
   and what changes a body and more waits for both: a template, a page or a database made
   under a page, a move, the trash and the way back. A write of properties still waits for
-  those, and for a page being made with its body. README says what waits for what.
+  those, and for a page being made with its body. An `attach_file` keeps none of them
+  waiting while it sends the file: that waits for the file before it alone, and the write to
+  the page then waits as any other. README says what waits for what.
 - A write refused `busy` names the last operation it waited for: `waited 60 s for the
   writes before it, the last of them update_block`.
 - **Breaking:** one `trove-sync` at a time works on a database: a second one is refused in one line
@@ -333,15 +335,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A full pass, every 15 minutes, no longer writes again to disk the pages that did not
   change: their `synced_at` stays when the sync last wrote them.
-- An edit of a large body made while other calls write too is answered. The server waits
-  180 s for the daemon, not 120, and an edit that would not end in time, by how slowly its
-  read of the body went, is refused `busy` with nothing written, and so is an `update_block`
-  that Notion asks to wait with for so long. What requests sent again took in that read
-  (after a 429 or a 529, another 5xx, a network error), the failed tries and the waits after
-  them, is time gone, not a sign that the rest will go as slowly. Before, an edit answered
-  late was said to have an unknown outcome (`outcome_unknown`) though it was done. It takes
-  a restart of the clients, whose servers do the waiting. Where the daemon is alive but
-  answers nothing, `read_body` gives the copy the sync keeps after 180 s too, not after 120.
+- An edit of a large body made while other calls write too is answered. The server waits 180
+  s for the daemon, not 120, and an edit that would not end in time, by how slowly its read
+  of the body went, is refused `busy` with nothing written, and so is an `update_block` that
+  would end too late because Notion asked to wait, failed or did not answer. What requests
+  sent again took in that read (after a 429 or a 529, another 5xx, a network error), the
+  failed tries and the waits after them, is time gone, not a sign that the rest will go as
+  slowly. Before, an edit answered late was said to have an unknown outcome
+  (`outcome_unknown`) though it was done. It takes a restart of the clients, whose servers
+  do the waiting. Where the daemon is alive but answers nothing, `read_body` gives the copy
+  the sync keeps after 180 s too, not after 120.
 - A path with a `~` the system knows no home folder for, in `TROVE_CONFIG`, `TROVE_DB` or
   `trove.toml`, is told in one line, and `trove` and `trove-sync` end with 2. So is a
   `~/.config/trove` closed to the account. Before, they ended with a traceback and 1.
@@ -420,7 +423,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the edit yet, it went on answering with its old copy, and the write made at that version
   was refused again, until the next pass; `with_ids` was the way around. A read of the
   body the sync had begun before the refusal is not kept as the copy, and the body is
-  read anew. (#142)
+  read anew. Where the `revert` of an `attach_file` is refused, it is for its block, not
+  for the body, and the old copy may go on answering until the next pass. (#142)
 - A page moved into a wiki database the sync does not read (`exclude`, or not shared with
   the integration) is no longer given as a live page of `pages`, or of the collection it
   was a row of: the next sweep of the pages outside databases, or full pass of the
@@ -435,8 +439,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection is still one to its rows alone, and the refusal says so. (#149)
 - A page under a row of a wiki database kept for its last days alone (`window_days`), once it
   leaves the window, is one of the `pages` at the next sweep of them: 60 seconds later, but
-  no sooner than `full_interval_s` after the last sweep. Before, it was in neither for up to
-  a day.
+  no sooner than `full_interval_s` after the last sweep, and later than that after sweeps
+  that failed one after another. Before, it was in neither for up to a day.
 - A relation changed on one page is seen at once on the page at its other side when that
   one is a row of a wiki database, or a page under such a row. Before, it waited for the
   next full pass of the wiki, as Notion does not name the data source of these pages. A page
@@ -455,8 +459,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new database whose first pass fails every time (5xx, no answer) no longer makes every
   tick read all the databases whole: it is tried again by itself on every tick, and the
   others go on by their edits.
-- Pages missing from a listing that a full pass could not confirm as deleted, past
-  `gone_check_max` or refused by Notion, were answered as live with no word of it.
+- Pages missing from a listing that a full pass could not confirm as deleted, such as those
+  past `gone_check_max` or refused by Notion, were answered as live with no word of it.
   `degraded` of the collection now counts them, in the answers and `problems`
   of `status`, and `sync_state` in `status` has `gone_unchecked`. The last full pass of each
   collection that passed stays in `sync_runs` past `runs_keep_days`, and so does the last
@@ -494,13 +498,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After a pass that met a 429 the sync waits only for what is left of the wait Notion
   asked for. Before, the whole of it was waited again, though the pass had waited it out
   before it repeated the request, and the next pass came up to 5 minutes late. (#144)
-- One request to Notion takes 30 s at the most, from the look-up of its name to the last
-  byte of its answer. Before, an answer that came a byte at a time, or a name the system
-  looked up for ever, held the sync, or the write that waited for it, for as long as it
-  went on, and SIGTERM did not end `trove-sync`. A read that was cut is tried again; a write
-  is `outcome_unknown` if it was sent, and is never sent later if it was not. Asked to
-  stop, `trove-sync` waits 10 s at the most for the answer to a write it sent, and for no
-  other. While 8 requests cut so still hang in the system, no new one is begun.
+- One request to Notion takes 30 s at the most, and the one that sends a file 60 s, from the
+  look-up of its name to the last byte of its answer. Before, an answer that came a byte at
+  a time, or a name the system looked up for ever, held the sync, or the write that waited
+  for it, for as long as it went on, and SIGTERM did not end `trove-sync`. A read that was
+  cut is tried again; a write may be `outcome_unknown` if it was sent, and is never sent
+  later if it was not. Asked to stop, `trove-sync` waits 10 s at the most for the answer to
+  a write it sent, and for no other. While 8 requests cut so still hang in the system, no
+  new one is begun.
 - A write whose connection to Notion was never made (refused, no name found, no TLS) is
   `notion_error`, `not sent`, and its `idempotency_key` is free again. Before, it was
   said to have maybe landed. One whose connection broke once made still is. Where an
@@ -510,24 +515,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `[bodies]` on, writing a page no longer takes longer the more bodies are still to
   be read. Before, each page looked through the whole queue of bodies, and the first sync
   of a large workspace, whose queue holds every page, took many times longer than without
-  bodies. The next start of `trove-sync` adds two indexes to the database; its schema stays
+  bodies. The next start of `trove-sync` adds three indexes to the database; its schema stays
   at 13, and 0.3.2 opens it as before. (#145)
 - With `[bodies]` on, a change of a property other than the title no longer puts the whole
   body of the page into the index of the search again. Before, every changed property did,
   and a pass over many edited pages took several times longer than without bodies. A new
   title is still found at once. (#146)
 - A database put in the trash, or no longer shared with the integration, no longer leaves
-  `describe`, `status` and `writes` stale for good, nor is it asked for by every pass.
-  Once a full pass has confirmed that it is gone, which takes up to `full_interval_s` for
-  the trash and twice that for the other, their `freshness` is that of the rest. A `query`
-  of it is refused as before, and for the trash says so: `the data source is gone: it is in
-  the trash in Notion`. `problems` in `status` names it, and `sync_state` has `gone_at`,
-  when that was confirmed. One restored in Notion or shared again is read again within
+  `describe`, `status` and `writes` stale for good, nor is it asked for by every pass. Once
+  a full pass has confirmed that it is gone, which takes up to `full_interval_s` for the
+  trash and twice that for the other, their `freshness` is that of the rest. A `query` of it
+  is refused as before, and for the trash says so: `the data source is gone: it is in the
+  trash in Notion`. `problems` in `status` names it, and `sync_state` has `gone_at`, when
+  that was confirmed. One restored in Notion or shared again is read again within
   `full_interval_s`, or at the next start of `trove-sync`; one that Trove brings back
-  (`restore_database`, or `revert` of its `trash_database`), by the next pass, until which the
-  refusal and `problems` say that Trove took it out of the trash. A database named in
-  `[[sources]]` is told of as before. The schema of the database stays at 13, and 0.3.2
-  opens it as before. (#148)
+  (`restore_database`, or `revert` of its `trash_database`), by the next pass. Where it is
+  still refused until then, the refusal and `problems` say that Trove took it out of the
+  trash. A database named in `[[sources]]` is told of as before. The schema of the database
+  stays at 13, and 0.3.2 opens it as before. (#148)
 - `problems` in `status`, and the `warning` of `freshness`, no longer name a refusal that is
   over for a late full pass, once a database is back from the trash or shared again.
   Before, one gone for more than twice the period of the full pass was named so until its
@@ -570,11 +575,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `append_body` and `replace_body` write a long text whose blocks together are more than the
   500 KB Notion takes in one request, and `revert` puts such a body back. Notion refused the
   request (`notion_error`, HTTP 413), and no `revert` of a `replace_body` of such a body could
-  put it back: now it does, that of a write made by an older version too. Letters other than Latin ones
-  took up to three times their bytes there: 100 paragraphs of 900 Cyrillic letters, refused
-  before, now go in one request. A single block of more than 500 KB is still not written: it is
-  refused `body_too_large` with its number and size, before anything is written. README, *How
-  writes behave*.
+  put it back: now it does, that of a write made by an older version too. Letters other than
+  Latin ones took up to three times their bytes there: 100 paragraphs of 900 Cyrillic letters,
+  refused before, now go in one request. A single block of more than 500 KB is still not
+  written: it is refused `body_too_large` with its number and size, before anything is
+  written. README, *How writes behave*.
 - An `update_page`, an `update_block`, a comment and a change of a schema, a database or a view
   of more than 500 KB are refused with the size before anything is sent, no longer by Notion with
   HTTP 413. The `revert` of an `update_page` that is too long for one request says in which write

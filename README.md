@@ -1151,10 +1151,12 @@ the `sqlite3` command line tool.
 
 ### Going back
 
-1. First `revert`, with the version you have, what you want undone of an `attach_file`, or of
-   an `update_page` that wrote a list with a file Notion hosts: 0.3.2 and older refuse the
-   revert of either. Then stop `trove-sync` and the clients that run the server. 0.3.2 and
-   older know no lock: see that the newer one has ended before you start one of them.
+1. First `revert`, with the version you have, what you want undone of an `attach_file`, of
+   an `update_page` that wrote a list with a file Notion hosts, or of a write to a body with
+   a numbered list that starts elsewhere than at 1 or is not counted in numbers: 0.3.2 and
+   older refuse the revert of all three. Then stop `trove-sync` and the clients that run
+   the server. 0.3.2 and older know no lock: see that the newer one has ended before you
+   start one of them.
 2. Make `trove.toml` one the older version reads, or it does not start. To the version
    you came from, put back the copy you made before you upgraded, and into it what you
    have changed since, but for `quiet_interval_s`:
@@ -1190,9 +1192,9 @@ the `sqlite3` command line tool.
    `TROVE_PROFILE`.
 3. **To 0.3.0, 0.3.1 or 0.3.2, leave the database as it is and go on to step 4.** Its
    schema is 13 there too: they open it, and the journal keeps every write, with its
-   `revert` but for the two of step 1, which is refused and writes nothing. An `attach_file`
-   that the newer version was killed in is `unknown` there, though its file may be on
-   no page. A copy put back would only lose the writes made after it. The names
+   `revert` but for the three of step 1, which is refused and writes nothing. An
+   `attach_file` that the newer version was killed in is `unknown` there, though its file
+   may be on no page. A copy put back would only lose the writes made after it. The names
    `trove-sync` gave stay in it, `日本` too, and the profile file may go on naming them.
 
    To a version older than 0.3.0, put the copy of the database back, as the account that
