@@ -229,6 +229,25 @@ def test_a_partial_answer_is_read_again(d: Daemon, fake: FakeNotion) -> None:
     assert answer["data_source_id"] == held["id"]
 
 
+def test_a_database_made_by_a_partial_answer_and_not_read_since_may_have_landed(
+    d: Daemon, fake: FakeNotion
+) -> None:
+    """Not `failed`: the call made again would make a second one."""
+    fake.partial_database_answer = True
+    fake.fail("^/v1/databases/", 403, times=9, method="GET")
+
+    answer = make(d, "star_admin")
+
+    assert len(posted(d)) == 1
+    may_have_landed(answer)
+    assert "see whether the database was made before making it again" in answer["error"], answer
+    (row,) = d.writes()
+    assert (row["state"], row["reason"]) == ("unknown", "outcome_unknown") and row["target_id"]
+    refused = d.revert(row["id"], profile="star_admin")
+    assert f"write {row['id']} is unknown: it may or may not have landed; look at the database" \
+        in refused["error"], refused
+
+
 def test_a_data_source_stored_keeps_its_name(d: Daemon) -> None:
     made = make(d, "star_admin")
 

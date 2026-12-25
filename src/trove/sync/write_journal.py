@@ -648,10 +648,15 @@ class Journal:
 
     @contextmanager
     def failed_once_sent(self) -> Iterator[None]:
-        """The part of a write after its request landed: whatever breaks it, a bug
-        of ours or a stop, ends the row by `fail` and is raised."""
+        """The part of a write after its request landed. A read of Notion that fails in it
+        (`Failed`) is raised `Unknown`, the row left open for the one that ends it so
+        (`outcome_unknown`): `failed` would say that the write did not land. Whatever else
+        breaks it, a bug of ours or a stop, ends the row by `fail` and is raised."""
         try:
             yield
+        except Failed as exc:
+            raise Unknown("Notion took the write, and a read after it failed "
+                          f"({exc.message})") from None
         except BaseException as exc:
             self.fail(exc, sent=True)
             raise
