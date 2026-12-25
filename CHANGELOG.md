@@ -335,8 +335,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A full pass, every 15 minutes, no longer writes again to disk the pages that did not
   change: their `synced_at` stays when the sync last wrote them.
-- An edit of a large body made while other calls write too is answered. The server waits 180
-  s for the daemon, not 120, and an edit that would not end in time, by how slowly its read
+- An edit of a large body made while other calls write too is answered. The server waits
+  180 s for the daemon, not 120, and an edit that would not end in time, by how slowly its read
   of the body went, is refused `busy` with nothing written, and so is an `update_block` that
   would end too late because Notion asked to wait, failed or did not answer. What requests
   sent again took in that read (after a 429 or a 529, another 5xx, a network error), the
@@ -597,9 +597,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new page outside databases, or an edit of one, is no longer left out where the page above
   it went from the answers and Notion would not give that one when Trove asked. It came a day
   later, or never, with nothing said; now Trove asks Notion about the page itself. Where Notion
-  does not give that one either, `full_error` of `pages` in `status` says so, with how many
+  fails to serve that one either, `full_error` of `pages` in `status` says so, with how many
   such pages there are and the id of one, and Trove looks for them again in 15 minutes, then in
-  twice as long each time, a day at most.
+  twice as long each time, a day at most. One that Notion refuses for itself, with a 403 say,
+  is named in the log alone.
 - On a host whose clock is ahead of Notion's by more than a minute or so, edits are read
   within a pass or two, as on any other. They were passed over, and came with the next full
   pass, 15 minutes by default, or, outside databases, with the daily one, with nothing said.
@@ -633,26 +634,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   made beside such a list by 0.3.2 or older, and nothing is written: finish a `revert` that
   goes in parts before you update, or set the list to start at 1 in numbers, revert, and set
   it back.
-- Pages whose body Notion does not serve no longer keep the others from being read. With 57
+- Pages whose body Notion does not serve no longer keep the others from being read. With 30
   of them or more, the first read of the bodies of a large base, or its weekly one, all but
   stood still: each was asked again and again before its failure was counted, and their
   tries again took all the time there was. In a model of the queue, of 1,000 bodies behind
-  70 such pages 240 were read in 6 hours; now all are in one hour.
+  70 such pages 8 were read in 6 hours; now all are in one hour.
 - A character Notion leaves out of a text (a line separator, U+2028, as a paste from a web page
   may hold; U+0000, U+0007, U+000B, U+000C and U+001B) is no longer taken for an edit by someone
   else. An `append_body`, a `replace_body` or an `update_block` with one landed, but answered
   `body_version` null with "someone edited it meanwhile", and its `revert` was refused
   `version_conflict`. An `update_page` or a `create_page` whose answer was lost, and the repeat of
   an `add_comment` after one, no longer take their own text for another; so with a zero-width
-  space (U+200B). README, *How writes behave*, says which they are.
+  space (U+200B) in a comment or in the body of a `create_page`. README, *How writes behave*,
+  says which they are.
 - Words after the language on the line that opens a block of code (`title="a.py"`, say) are not
   written, for Notion has no place for them, and the `warning` of the answer now says so by the
   line, that of a `dry_run` too. They were left out with an `ok` and no word.
 - A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
   "it may have landed", though a dry run sends no write to Notion.
 - `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was
-  read", as the other reads are. It was `outcome_unknown`, "it may have landed", and
-  `internal_error`, "nothing was written", though it only reads.
+  read", as the other reads are. Both were `outcome_unknown`, "it may have landed", though it
+  only reads.
 - The answer to a write whose outcome is unknown speaks of an `idempotency_key` only for
   `create_page` and `add_comment`, which take one. The others were told that "a retry without
   idempotency_key may do it twice"; it is "a retry may do it twice" now.
