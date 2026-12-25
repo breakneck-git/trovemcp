@@ -298,7 +298,7 @@ summary::before{content:"";width:9px;height:9px;border:solid;border-width:0 2.5p
   .part h3{font-size:26px}
   .p1{margin-right:5%}.p2{margin-right:9%}.p3{margin-right:3%}.p4{margin-right:14%}
   .part h3{margin-bottom:8px}
-  /* the first six tools stand, the other 27 lie in piles, so their names read left to right */
+  /* the first six tools stand, the other 28 lie in piles, so their names read left to right */
   .kit{display:block;margin-top:32px}
   .set+.set{margin-top:40px}
   /* the label is above its group here: a pile is too tall to wait for a label at the bottom */

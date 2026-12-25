@@ -99,7 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `limit` too, which the briefing did not read there and `aggregate` does not take.
   Where `"$today"` stood, or your own `today_token`, write `"today"` in a condition on a
   date, and the date itself, such as `"2026-10-21"`, in one on a text, where `"today"` is
-  a word like any other. A section took any `limit`: `query` takes 0 to 1,000.
+  a word like any other. A section took any `limit`: `query` takes 0 to 1,000, 50
+  without it.
 - **Breaking:** the sync fills no completion dates any more: `[sources.writeback]` and
   `[sync] writeback_max_per_pass` are removed. Delete them from `trove.toml` before you
   upgrade: with them the same two commands end with 2, and the line names every source
@@ -390,7 +391,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that reads as a date: a status named `2026-10-21` was found by a range, and is refused
   now as any status is. The refusal names the dates of the collection and, for a text, a
   `contains` that finds a month in it. As before, a title or a text such as `2026-10-21`
-  is compared as the date it is, and a field with no value on any page answers 0.
+  is compared as the date it is, and such a field with no value on any page answers 0.
 - Where `[sources.relations]` names a collection Trove does not have, what is refused for it
   says so: `trove.toml`, the collection and the field. Before, it was `unknown collection`
   alone, of a name the question did not have.
@@ -480,7 +481,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer marked gone until the next sweep.
 - A config that names no database is refused with the word to add `[sync] db_path`. Before,
   one with no `[hosts.<name>]` said to set `TROVE_HOST` to one of an empty list.
-- A database `trove-sync` cannot open is told in one line, not in a traceback.
+- A database `trove-sync` has no right to, or whose folder is not there, is told in one line,
+  not in a traceback.
 - **Breaking:** with `[bodies]` on and a SQLite that cannot build their index (before 3.43),
   `trove-sync` ends at its start with 2 and one line that says so, not with 1 and a
   traceback, whether or not a newer SQLite has begun the index. Run it on a Python whose
@@ -677,7 +679,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written, for Notion has no place for them, and the `warning` of the answer now says so by the
   line, that of a `dry_run` too. They were left out with an `ok` and no word.
 - Such words after a language of two words (`visual basic title=x`) no longer have the code
-  written as plain text, or as the language the first of the two names.
+  written as plain text.
 - A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
   "it may have landed", though a dry run sends no write to Notion.
 - `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was

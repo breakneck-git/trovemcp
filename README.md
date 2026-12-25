@@ -24,8 +24,9 @@ them.
 
 TroveMCP does that on a copy of your Notion databases that it keeps on your machine. A
 query or a count runs over its whole copy of a database, not over a page of results, and
-returns **the answer**, with how fresh the copy is. Queries, counts and searches never
-call the Notion API, and go on working while it is unreachable.
+returns **the answer**, with how fresh the copy is. By default, queries, counts and
+searches never call the Notion API, and they go on working while it is unreachable;
+[a key of `trove.toml`](#reading-notion-when-you-ask) has questions look for edits first.
 
 ```
 > which imprints sign authors but have nothing in the works?
@@ -154,6 +155,9 @@ the shape a real one has. From the clone:
 ```bash
 uv run python examples/make_demo_db.py        # writes examples/demo.db
 ```
+
+The warning it prints, that the database is new and a journal of writes there before is
+gone, is as it should be.
 
 Add it to Claude Code (run in the clone, so `$PWD` is its root):
 
@@ -1609,7 +1613,7 @@ the files put in another order, with the files Notion hosts left there.
 |---|---|
 | `ambiguous_retry` | a repeat with an `idempotency_key` found a page or comment that may be someone else's; nothing was made |
 | `api_unsupported` | the Notion API cannot do this at any level |
-| `body_not_kept` | Trove has no body of this page to answer with |
+| `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, or one block of it more bytes than one request: made again, the call is refused again |
 | `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again, with fewer blocks where the refusal says so |
 | `config_invalid` | the profile file cannot be used |
@@ -1624,15 +1628,16 @@ the files put in another order, with the files Notion hosts left there.
 | `read_only_property` | Notion computes this property |
 | `sync_down` | `trove-sync` cannot be reached, is stopping, or did not answer a read or a dry run |
 | `too_many_comments` | the comments of one page or block take more requests than one call has |
-| `unknown_collection` | Trove has no such collection, or the page is in none |
+| `unknown_collection` | Trove has no such collection, the page is in none, or Trove has not read the page yet |
 | `unknown_option` | the property has no such option |
 | `unknown_property` | the collection has no such property |
 | `unsupported_type` | Trove does not write properties of this type, or the call needs a schema and `pages` has none |
 | `version_conflict` | it changed since you read it; read it again |
 
 A refusal with a code begins with it: `<code>: <what is wrong>`. Some refusals of
-`query`, `aggregate` and the other reading tools have no code, only text for people. New
-codes may come: take one you do not know for a refusal.
+`query`, `aggregate` and the other reading tools have no code, only text for people. Nor
+has a write refused because the server cannot read the database. New codes may come: take
+one you do not know for a refusal.
 
 `outside_window`: the page is older than the window of its collection
 (`window_days`), so Trove does not hold it, and nothing was written. The message names
@@ -1704,8 +1709,9 @@ before it, and up to another in its line.
 A write whose answer was lost may land late, after the last time the daemon looked for
 it: the answer then says it failed (it "did not land when last read"), has no known
 outcome or left a block, though it lands a moment later. The next call that names the version read before it is refused
-`version_conflict` and asks to read the page or its body again: nothing is written twice,
-and the new read shows whether the first write is there. A copy of the body the sync
+`version_conflict` and asks to read the page or its body again, and the new read shows
+whether the first write is there. A call made again before the first write lands is not
+refused: an `append_body` repeated so may be there twice. A copy of the body the sync
 keeps is not that new read: refused for a changed body, `read_body` reads it live until
 the sync has read it anew. Only where Trove's database was locked at the refusal, which
 the log of the sync says, may the old copy answer until the sync sees the edit itself.
@@ -1756,8 +1762,9 @@ integration of its own for each install rules that out.
 
 A key repeated with another request — a client that retries may regenerate its
 text — is taken the same way by both. Its write done or failed: refused
-`idempotency_mismatch`. Left without an outcome: once Notion lists one that fresh,
-what the earlier request asked is looked for; found, the answer is that page or
+`idempotency_mismatch`. One that Notion refused, or whose connection was never made,
+leaves its key free for another request. Left without an outcome: once Notion lists one
+that fresh, what the earlier request asked is looked for; found, the answer is that page or
 comment with `input_differed: true`; none, it did not land, and the key goes to the
 new request. A row that keeps no request, and a comment on another page than the
 earlier one, are refused `idempotency_mismatch`.
@@ -1857,7 +1864,7 @@ system, OpenBSD among them, `trove-sync` with `[write]` does not start.
 
 Reads through the socket (`read_body`, `comments`, `list_templates`) are not
 checked: who may open the socket may read. The daemon makes the socket `0660`:
-its owner and group can connect, and so can anyone the socket's directory lets
+its owner and group can connect, where the socket's directory lets them
 through to it — give the group, and the directory, only to accounts that may
 read all that the integration sees. Within one account a profile is no
 boundary against code with a shell: it may name any profile the account is
@@ -1939,7 +1946,7 @@ request is sent again, or sent the first time once a read of the call had to wai
 a 5xx, a network error). With the place they look at what else the write goes by: the
 version of the page, where the write names one, the body to erase, the place a page is
 moved to, the block a comment is on. What changed meanwhile stops the write. A look that
-had to wait itself is taken again, three times at most, then the write stops. So it is for
+had to wait itself is taken anew, three times in all at most, then the write stops. So it is for
 `create_page`, with the place the page is made in, and for the writes of level `admin`,
 with the schema, the database and every data source in it, the view, or the place a
 database is made in.
@@ -1957,8 +1964,8 @@ their first request, and again before a request is sent again (after a 429, or a
 lost answer), or sent the first time once a read had to wait (a 429, a 5xx, a network
 error): blocks changed meanwhile are left as they are, and the write stops. Every write
 of a body looks at the place of the page and the rights there at the same moments: a
-page moved meanwhile gets nothing more. A look that had to wait itself is taken again,
-three times at most, then the write stops.
+page moved meanwhile gets nothing more. A look that had to wait itself is taken anew,
+three times in all at most, then the write stops.
 An edit made in Notion while the call runs with no such wait, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.
 So does an old block moved to another page while `replace_body` runs with no such wait,
@@ -1975,12 +1982,13 @@ the rest there.
 
 No text is left out of a write with an `ok` and no `warning`, but for the characters Notion
 does not keep, named below where `revert` is told of. A link of `file:`, `javascript:`,
-`vbscript:` or `data:` (an image's `data:` aside), or one longer than 2000 signs, is refused
-before any request, by its line, in a comment too, and so is an empty line inside a block (one
-of spaces, or of signs Notion does not keep, a zero-width space say: a `revert` could not put
-it back), and a block nested deeper than 39 levels: Notion holds no more. A block of the top
-level is 1, and one of any type counts, a paragraph or code under a list item too. A body
-that holds one of these reads as `lossless: false`, and `replace_body` does not take it.
+`vbscript:` or `data:` (an image's `data:` of a GIF, PNG, JPEG or WebP aside), or one
+longer than 2000 signs, is refused before any request that writes, by its line, in a
+comment too, and so is an empty line inside a block (one of spaces, or of signs Notion does
+not keep, a zero-width space say: a `revert` could not put it back), and a block nested
+deeper than 39 levels: Notion holds no more. A block of the top level is 1, and one of any
+type counts, a paragraph or code under a list item too. A body that holds one of these reads
+as `lossless: false`, and `replace_body` does not take it.
 A level takes requests of its own: 39 fit one call to an empty page, and may not where
 the body has many blocks with children (20, say): that is `body_too_large`, nothing
 written. A `revert` there goes in parts, as told below.
@@ -2005,7 +2013,9 @@ and a `revert` that writes markdown back say so. Words after the language on the
 opens the code (`title="a.py"`, say) are not written, for Notion has no place for them, and
 the same tools say so. A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
-on from the numbered items right before it. The same tools say so, but for
+on from the numbered items right before it. A list that starts at 1 right after another
+numbered list goes on with its count too, and no warning says so. The start not kept is
+told by the same tools, but for
 `update_block`, which writes one item where it stands and leaves its number alone. Of
 more than ten such changes the first ten are named and the rest counted. A body with
 code in a language the API does not take reads as `lossless: false`, and `replace_body`
@@ -2061,7 +2071,7 @@ not be read), and its `revert` is refused
 writing again. A page in the body renamed meanwhile, by an `update_page` through Trove
 too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
-to do by hand. The `revert` of a `replace_body`, an `update_block` or a
+to do by hand. The `revert` of a `replace_body` or a
 `delete_blocks` is such a write itself; an edit made inside a block that the last
 one brought back is not seen. The `body_version` of that `revert` then holds the edit, so
 the next write by it is no `version_conflict` and may erase the edit: `read_body` first, where
@@ -2076,7 +2086,7 @@ their place, so two words with only a U+2028 or a U+000B between them become one
 quote, or a paragraph or a heading with no children (with children they are seen, and
 in a toggle heading with or without them).
 
-After an `update_block` the body is not read again: its `body_version` is reckoned from the
+After an `update_block`, or its `revert`, the body is not read again: its `body_version` is reckoned from the
 body read before the write and the block as Notion answered it. Where that block is not
 as the write left it, the answer has `body_version` null and the same `warning`, and the
 `revert` is refused `version_conflict`. An edit made meanwhile elsewhere in the body, a page
