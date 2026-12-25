@@ -243,7 +243,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   link, or 500 KB), as a person may make in Notion, reads as `lossless: false`, and `replace_body`
   and `update_block` refuse to write over it. Before, the write went through, and its `revert`
   was refused. Edit such a block in Notion, or split it there into shorter ones; `append_body`
-  works beside it.
+  works beside it. So does `update_block` refuse a row of a table with a cell of more than those
+  100 texts, or of more than 500 KB in all.
 - A page on the way of a path that was not read since a text of it, empty there, became a
   relation has no link: `aggregate` counts the item in `without_value`, and `null` finds it.
   Before, it was a lost link, counted in `unresolved`.

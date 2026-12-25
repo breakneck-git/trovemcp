@@ -576,9 +576,36 @@ def _fits(kind: str, lines: Sequence[Sequence[_Run]], payload: Mapping[str, Any]
     """Whether one write carries a block of these lines, as `parse` cuts them, and what else
     `payload` holds: a person's block may hold more texts, or more bytes, than a request may."""
     # Every block of every body comes here: one far from both bounds is not cut.
-    if len(lines) + sum(1 + (len(r.text) + len(r.href or "")) // 500
-                        for line in lines for r in line) <= TEXT_OBJECTS_MAX:
+    if _few(lines):
         return True
+    try:
+        written = _block(kind, _spans(lines), **_beside_text(kind, payload))
+    except Refused:
+        return False
+    return _bare_bytes(written) <= REQUEST_BYTES_MAX - AROUND_BYTES
+
+
+def _row_fits(cells: Sequence[Sequence[Sequence[_Run]]]) -> bool:
+    """`_fits` of a row of a table, given the lines of each of its cells: the texts are
+    counted by the cell, the bytes by the row, as `row` writes it."""
+    if _few([line for lines in cells for line in lines]):
+        return True
+    try:
+        written = [rich_text("cell", _spans(lines)) for lines in cells]
+    except Refused:
+        return False
+    return _bare_bytes({"object": "block", "type": "table_row", "table_row": {"cells": written}}) \
+        <= REQUEST_BYTES_MAX - AROUND_BYTES
+
+
+def _few(lines: Sequence[Sequence[_Run]]) -> bool:
+    """Whether the lines are far from the most texts, and the most bytes, of one write."""
+    return len(lines) + sum(1 + (len(r.text) + len(r.href or "")) // 500
+                            for line in lines for r in line) <= TEXT_OBJECTS_MAX
+
+
+def _spans(lines: Sequence[Sequence[_Run]]) -> list[Span]:
+    """The text of the lines as `parse` cuts it."""
     spans: list[Span] = []
     for n, line in enumerate(lines):
         for run in [*([_Run("\n")] if n else []), *line]:
@@ -587,11 +614,7 @@ def _fits(kind: str, lines: Sequence[Sequence[_Run]], payload: Mapping[str, Any]
                 spans[-1] = Span(spans[-1].text + run.text, own, run.href)
             else:
                 spans.append(Span(run.text, own, run.href))
-    try:
-        written = _block(kind, spans, **_beside_text(kind, payload))
-    except Refused:
-        return False
-    return _bare_bytes(written) <= REQUEST_BYTES_MAX - AROUND_BYTES
+    return spans
 
 
 def _counted(block: Mapping[str, Any]) -> bool:
@@ -627,7 +650,8 @@ def own(block: Mapping[str, Any]) -> tuple[str, bool]:
     out = _Out()
     if block.get("type") == "table_row":
         cells = (block.get("table_row") or {}).get("cells") or []
-        return _row([out.cell(c) for c in cells]), out.lossless
+        line = _row([out.cell(c) for c in cells])
+        return line, out.lossless and _row_fits([_lines(c) for c in cells])
     return "\n".join(out.block(_alone(block))), out.lossless
 
 

@@ -418,6 +418,50 @@ def test_a_row_whose_cell_markdown_does_not_carry_is_refused(
     assert fake.block_updates() == []
 
 
+def _runs(count: int) -> list[dict[str, Any]]:
+    """A cell of `count` texts, bold and plain in turn."""
+    return [text(f"t{i}", bold=bool(i % 2)) for i in range(count)]
+
+
+def _row_of(*cells: list[dict[str, Any]]) -> dict[str, Any]:
+    table = _table([""] * len(cells), header=False)
+    table["children"][0]["table_row"]["cells"] = list(cells)
+    return table
+
+
+@pytest.mark.parametrize("cells", [
+    pytest.param([_runs(101), [text("b")]], id="101 texts in a cell"),
+    pytest.param([[text("\u5b57" * 90_000)], [text("\u5b57" * 90_000)]], id="more than 500 KB"),
+])
+def test_a_row_of_more_text_than_one_write_carries_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion, cells: list[list[dict[str, Any]]]
+) -> None:
+    """A person's row may hold more than a write does: its revert would be refused."""
+    table = _row_of(*cells)
+    _put(fake, P1, [table])
+
+    answer = _update(daemon, table["children"][0]["id"], "| new | new |")
+
+    assert answer["code"] == "invalid_value", str(answer)[:600]
+    assert "more text in one block than one write carries" in answer["error"]
+    assert fake.block_updates() == []
+
+
+def test_a_row_of_as_many_texts_as_one_write_carries_is_written_and_put_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The bound of 100 texts is that of a cell, not of the row."""
+    table = _row_of(_runs(100), _runs(100))
+    _put(fake, P1, [table])
+    before = daemon.read_ok()["body_version"]
+
+    done = _update(daemon, table["children"][0]["id"], "| new | new |")
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is True, str(back)[:600]
+    assert daemon.read_ok()["body_version"] == before
+
+
 # -- (e) revert -------------------------------------------------------------------
 
 
