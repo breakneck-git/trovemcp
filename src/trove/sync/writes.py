@@ -158,6 +158,7 @@ from trove.sync.page_move import PageMoves
 from trove.sync.page_revert import REVERSE_LEVEL, PageReverts
 from trove.sync.page_write import PageWrites
 from trove.sync.write_journal import (
+    TEMPLATE_FILL_S,
     UNKNOWN,
     close_stopped,
     outcome_unknown,
@@ -227,9 +228,6 @@ OPS = (*KEYS, *READ_KEYS)
 # The level of a profile each operation needs: the profile file's table, which
 # the MCP server offers its tools by. Every operation but `revert` has one.
 LEVEL: Mapping[str, str] = OP_LEVEL
-# Notion fills a template into the page after it answers: the sync's copy of the
-# body is read again no sooner than this, or it may keep the body still empty.
-TEMPLATE_FILL_S = 60
 
 
 def _check_tables() -> None:

@@ -2212,7 +2212,8 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   page's body too, read between its passes within `[bodies] rpm` requests a
   minute, even when a pass takes longer than the interval (see
   `trove.example.toml`). A body is read again when its page is
-  edited or its body written through the daemon, once more after the minute
+  edited or its body written through the daemon (or may have been, by a write the daemon
+  was stopped in), once more after the minute
   of an edit (Notion stamps edits to the minute), and in any case a week after
   its last read, or up to an hour later (those due are looked for once an hour):
   an edit deep inside a body may not mark the page edited.

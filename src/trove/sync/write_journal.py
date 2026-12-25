@@ -30,7 +30,7 @@ from trove.notion import (
 )
 from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same
-from trove.sync import write
+from trove.sync import body_queue, write
 from trove.sync.rewrite import rewrite
 from trove.version import canonical_json
 from trove.write_base import (
@@ -48,6 +48,17 @@ LANDED_THEN_FAILED = "after the write landed"
 # The reason of a row an earlier daemon left `pending`: stopped in the middle of
 # the write, it may have sent its request and never ended the row.
 STOPPED = "daemon_stopped"
+# Notion fills a template into the page after it answers: the sync's copy of the
+# body is read again no sooner than this, or it may keep the body still empty.
+TEMPLATE_FILL_S = 60
+# The operations that may have changed the body of the page their row names, each with the
+# seconds the sync waits before it reads that body anew. Of a `revert` its row alone does
+# not say what it reverts: a body read once too often is safe.
+_BODY_READ_AFTER_S = {
+    "append_body": 0, "replace_body": 0, "update_block": 0, "delete_blocks": 0,
+    "attach_file": 0, "revert": 0,
+    "apply_template": TEMPLATE_FILL_S, "apply_template_destructive": TEMPLATE_FILL_S,
+}
 # The key of `after_json` a revert of a body, and an attach_file whose file is still
 # on its way to Notion, open their row with: no request that changes the page has gone
 # yet. Taken off before the first goes (`Journal.sending`): a row stopped with it
@@ -444,12 +455,23 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     write may have landed. Called once the write socket is this process's and
     before it takes a call (`WriteServer.start`): no other daemon takes writes on
     the database then, and no row of this process is pending yet; once more
-    closes none. The number closed."""
+    closes none. The body of a page such a write may have changed is queued with it to be
+    read anew, as at the end of any write of a body (`body_write.then_queued`): Notion may
+    not mark the page edited by it. The number closed."""
+    now = db.now_utc()
     with write.transaction(conn):
-        cursor = conn.execute(
+        stopped = conn.execute(
+            "SELECT op, target_id FROM writes WHERE state = 'pending' ORDER BY id").fetchall()
+        conn.execute(
             f"UPDATE writes SET state = '{UNKNOWN}', reason = ?, finished_at = ? "
             "WHERE state = 'pending'", (STOPPED, db.utc_now()))
-    return cursor.rowcount
+        for op, page_id in stopped:
+            after_s = _BODY_READ_AFTER_S.get(op)
+            if after_s is not None and page_id is not None:
+                body_queue.refresh(
+                    conn, page_id, db.stamp(now),
+                    db.stamp(now + timedelta(seconds=after_s)) if after_s else None)
+    return len(stopped)
 
 
 def outcome_unknown(journal: Journal, exc: Unknown) -> dict:

@@ -4,7 +4,8 @@ Its one writer is the sync process (the daemon's writes are in it): a page writt
 a new `last_edited_time` is queued in the transaction that writes it (`edited`); the
 pages with no body that a start or the end of a full pass finds, or that move in from a
 collection that keeps none, are queued `first`; a body written through the daemon, or
-found by a write it refused at another version than the copy's (`behind`), is queued
+found by a write it refused at another version than the copy's (`behind`), or that a
+write a daemon was stopped in may have changed (`write_journal.close_stopped`), is queued
 `refresh`; a body read a week ago is queued `sweep`, one made by an older render
 `render`, as is one kept too large under other bounds of a read (`bounds`);
 `sync/bodies.py` takes them off once read. A page gone, out of the window or in a
