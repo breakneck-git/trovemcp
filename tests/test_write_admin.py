@@ -218,6 +218,25 @@ def test_a_schema_change_with_another_type_where_a_text_goes_is_refused(
     assert source_patches(fake) == []
 
 
+@pytest.mark.parametrize("spelled", [DS_PEOPLE.replace("-", ""), DS_PEOPLE.upper()],
+                         ids=["no dashes", "capitals"])
+def test_a_relation_pointed_where_it_points_is_the_safe_change_in_any_spelling(
+    daemon: Daemon, fake: FakeNotion, spelled: str
+) -> None:
+    change = {"op": "set_config", "property": "Owner", "config": {"data_source_id": spelled}}
+
+    refused = schema_call(daemon, [change], op=DESTRUCTIVE, profile="owner_and_people")
+    assert refused["code"] == "invalid_value" and "loses nothing" in refused["error"], refused
+    assert source_patches(fake) == []
+
+    # The answer to the PATCH is lost: the read after it finds the target it asked for.
+    fake.fail(SOURCE, 503, times=1, method="PATCH", applied=True)
+    answer = schema_call(daemon, [change], profile="owner_and_people")
+    assert answer["ok"] is True, answer
+    assert source_patches(fake) == [
+        {"properties": {"eown": {"relation": {"data_source_id": DS_PEOPLE}}}}]
+
+
 def test_two_changes_of_one_property_are_refused(daemon: Daemon, fake: FakeNotion) -> None:
     answer = schema_call(daemon, [
         {"op": "rename_property", "property": "Notes", "name": "A"},

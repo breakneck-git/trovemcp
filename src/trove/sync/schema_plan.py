@@ -15,7 +15,7 @@ from trove.api_limits import check_change
 from trove.body import same_text
 from trove.flatten import strip_file
 from trove.schema_map import with_name
-from trove.settings import bare
+from trove.settings import bare, canonical_id
 from trove.write_base import (
     OPTION_KINDS,
     Refused,
@@ -293,6 +293,9 @@ def _plan_config(plan: Plan, name: str, prop: dict, config: Any, *,
         )
     if kind == "relation":
         check_relation(name, config)
+        if target := canonical_id(config.get("data_source_id", "")):
+            # As the API spells it: so the schema read holds it, here and after the PATCH.
+            config = {**config, "data_source_id": target}
     held = prop.get("relation") or {}
     elsewhere = kind == "relation" and (
         ("data_source_id" in config and config["data_source_id"] != held.get("data_source_id"))
