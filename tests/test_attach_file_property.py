@@ -112,6 +112,11 @@ def test_the_file_goes_last_and_those_of_the_property_stay(
     assert fake.upload(kept["upload_id"])["data"] == PDF
     assert [m for m, _ in daemon.sent()] == ["POST", "POST", "PATCH"]
     assert fake.block_ids(P1) == []
+    # Each of them is sent once: Notion takes a file it hosts out where it is listed again,
+    # and the property would not show it.
+    ((_, body),) = fake.patches()
+    assert [one["name"] for one in body["properties"]["efil"]["files"]] == [
+        "notes.pdf", "Plan", "q3.pdf"]
     # The database gives it at once, as after an update_page.
     assert [f["name"] for f in daemon.props(P1)["efil"]["files"]] == _names(fake)
 
