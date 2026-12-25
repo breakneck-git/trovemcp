@@ -60,6 +60,13 @@ def posted(d: Daemon) -> list[dict]:
             if m == "POST" and p == "/v1/databases"]
 
 
+def test_a_database_longer_than_one_request_is_refused_unsent(d: Daemon) -> None:
+    answer = make(d, "star_admin", title="\u5b57" * 170_000)
+
+    assert answer["code"] == "invalid_value", str(answer)[:300]
+    assert "500000 bytes" in answer["error"] and posted(d) == [], str(answer)[:300]
+
+
 def test_a_database_is_made_under_a_page_and_taken_into_trove(d: Daemon) -> None:
     answer = make(d, "star_admin")
 

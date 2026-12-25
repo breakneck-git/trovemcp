@@ -34,6 +34,14 @@ def _rows(daemon: Daemon) -> list[dict]:
     return [r for r in daemon.writes() if r["op"] in ("add_comment", "revert")]
 
 
+def test_a_comment_longer_than_one_request_is_refused_unsent(daemon: Daemon) -> None:
+    """Within the 200 000 signs a text may be, and 510 KB of them."""
+    answer = _comment(daemon, "\u5b57" * 170_000)
+
+    assert answer["code"] == "invalid_value", str(answer)[:300]
+    assert "500000 bytes" in answer["error"] and daemon.sent() == [], answer
+
+
 def test_a_comment_is_made_on_the_page_and_its_text_kept_in_the_journal(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

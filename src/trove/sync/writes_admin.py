@@ -58,7 +58,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from trove import sources
-from trove.api_limits import check_change, check_new_status, refused
+from trove.api_limits import check_change, check_new_status, check_size, refused
 from trove.body import same_text
 from trove.flatten import hosted, strip_file
 from trove.notion import (
@@ -358,6 +358,7 @@ class AdminWrites:
 
         def planned() -> schema_plan.Plan:
             plan = planner(look())
+            check_size("the change of the schema", plan.body)
             journal.update(before_json=canonical_json(plan.before), version_before=expected)
             return plan
 
@@ -547,6 +548,7 @@ class AdminWrites:
             "title": rich_text("title", title),
             "initial_data_source": {"properties": properties},
         }
+        check_size("the database asked for", body)
         journal.open("pending", before_json=canonical_json({}))
         if request.get("dry_run"):
             return journal.dry_run(
@@ -794,6 +796,7 @@ class AdminWrites:
             follows = position.get("view_id")
             body["position"] = position if not isinstance(follows, str) else {
                 **position, "view_id": hyphenated(follows)}
+        check_size("the view asked for", body)
         if request.get("dry_run"):
             return journal.dry_run(
                 notion_request={"method": "POST", "path": "/v1/views", "body": body})
@@ -867,6 +870,7 @@ class AdminWrites:
         """PATCH a database or a view (`target`) with `body`: what it held before is
         taken by each look, the write is looked for where its answer is lost, and the
         answer gives it as it is after and the `diff` of each field written."""
+        check_size(f"what is to be written to the {target.kind}", body)
         target_id = look.first["id"]
         before = _Before(journal, look,
                          lambda seen: {key: target.taken(seen, key) for key in body},

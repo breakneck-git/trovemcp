@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 
 from trove import body as body_blocks
 from trove import db, sources, write_protocol
-from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
+from trove.api_limits import check_size
 from trove.flatten import PageMeta, flatten_page, page_url, strip_file
 from trove.notion import (
     NotionClient,
@@ -264,8 +264,7 @@ class PageCreates:
         body_read.readable(form.tree, "create")
         if children:
             api["children"] = children
-        if (size := len(wire(api))) > REQUEST_BYTES_MAX:
-            raise too_long("the page asked for", size)
+        check_size("the page asked for", api)
         return _Create(**vars(form), api=api, planned=planned, people=people)
 
     def _allow_parent(self, profile: Profile, create: _Create) -> None:

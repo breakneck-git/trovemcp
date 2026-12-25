@@ -64,6 +64,12 @@ def too_long(what: str, size: int, *, block: bool = False, around: int = 0) -> R
                    + "; nothing was written")
 
 
+def check_size(what: str, body: Mapping[str, Any]) -> None:
+    """Refused (`too_long`) if `body`, the whole of a request, is more than one carries."""
+    if (size := len(wire(body))) > REQUEST_BYTES_MAX:
+        raise too_long(what, size)
+
+
 def refused(limit: str, subject: str) -> Refused:
     """The refusal `api_unsupported` of `subject` by one of LIMITS."""
     instead = "" if limit in _SAYS_INSTEAD else (

@@ -47,6 +47,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from trove import body
+from trove.api_limits import check_size
 from trove.naming import spelled
 from trove.notion import (
     NotionClient,
@@ -112,6 +113,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         named = f"page {page_id}" if block_id is None else f"block {block_id} of page {page_id}"
         payload = {"discussion_id": _discussion(client, on, named, discussion),
                    "rich_text": rich}
+    check_size("the comment", payload)
     where = {} if block_id is None else {"block_id": block_id, "anchor": anchor}
     request_hash = hashlib.sha256(canonical_json({
         "op": "add_comment", "page_id": page_id, "block_id": block_id,

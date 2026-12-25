@@ -81,6 +81,9 @@ def test_admin_on_a_collection_writes_and_trashes_its_pages(
 # -- update_schema -------------------------------------
 
 
+LONG = "x" * 500_000
+
+
 def schema_call(d: Daemon, changes: list[dict], *, profile: str = "owner",
                 op: str = "update_schema", **request: object) -> dict:
     request.setdefault("expected_schema_hash", stored_hash(d))
@@ -138,6 +141,23 @@ def test_update_schema_patches_the_data_source_and_writes_it_through(
     assert kept["properties"]["enot"]["name"] == "Notes"
     assert kept["properties"]["etot"]["formula"] == {"expression": "1 + 1"}
     assert kept["title"] == [] and kept["icon"] is None
+
+
+@pytest.mark.parametrize("asked", [
+    lambda d: {"op": "update_schema", "expected_schema_hash": stored_hash(d), "changes": [
+        {"op": "add_property", "name": "Long", "type": "formula",
+         "config": {"expression": LONG}}]},
+    lambda d: {"op": "update_database", "description": "\u5b57" * 170_000},
+    lambda d: {"op": "create_view", "name": "Open", "type": "table",
+               "filter": {"property": "Notes", "rich_text": {"contains": LONG}}},
+], ids=["update_schema", "update_database", "create_view"])
+def test_a_request_longer_than_notion_takes_is_refused_unsent(
+    daemon: Daemon, asked: Callable[[Daemon], dict]
+) -> None:
+    answer = daemon.call(profile="owner", collection="example_db", **asked(daemon))
+
+    assert answer["code"] == "invalid_value", str(answer)[:300]
+    assert "500000 bytes" in answer["error"] and daemon.sent() == [], str(answer)[:300]
 
 
 def test_update_schema_at_another_hash_is_a_version_conflict(

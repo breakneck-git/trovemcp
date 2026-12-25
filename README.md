@@ -1976,7 +1976,8 @@ under others count too), before anything is written, and has to be split into sh
 So is an `update_block` of that size. A block a person made may hold more than one write
 carries, those 500 KB or 100 texts of their own marks or link, of 2000 signs each: such a
 body reads as `lossless: false`, and `replace_body` and `update_block` do not write over the
-block, for their `revert` could not put it back. `create_page` sends the page and its body in one
+block, for their `revert` could not put it back. A comment, the fields of a page, a schema, a
+database or a view of more than that is refused `invalid_value` before it is sent. `create_page` sends the page and its body in one
 request, and refuses more: create the page without the body, then `append_body` it.
 
 Three things are written otherwise than the markdown says, and the answer's `warning`
