@@ -18,6 +18,7 @@ writes: the server refuses to start.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -28,8 +29,8 @@ import struct
 import sys
 import threading
 import time
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -40,13 +41,14 @@ from trove.write_protocol import GO, MAX_REQUEST, json_line, request_line
 
 log = logging.getLogger("trove.sync.write")
 
-# How long a connection may take to send its line.
+# How long a connection may take to send its line, all of it.
 READ_TIMEOUT_S = 10.0
 # How long all the bytes of a file may take to come, once asked for: the next file waits.
 RECEIVE_S = 20.0
 # The most of them taken at a time.
 _CHUNK = 1 << 20
 _TAKEN = "another process takes writes on it; give each sync a socket of its own"
+_STOPPING = "the daemon is stopping; nothing was written"
 # The name of the thread a call is carried out in.
 CALL_THREAD = "trove-sync-call"
 
@@ -120,50 +122,98 @@ def no_file(_size: int) -> bytes:
 
 class _Handler(socketserver.StreamRequestHandler):
     timeout = READ_TIMEOUT_S
+    rfile: io.BufferedReader  # as `rbufsize` has it made: `peek` is of no other
 
     def handle(self) -> None:
         server: _Server = self.server  # type: ignore[assignment]
         # Asked before the line is read: nothing the caller sends comes first.
         peer_uid = server.peer(self.request)
-        answer = server.answer(self.rfile.readline(MAX_REQUEST + 1), peer_uid, self._received)
+        try:
+            line = self._line()
+        except Refused as exc:
+            answer = refusal(exc.code, exc.message)
+        else:
+            answer = server.answer(line, peer_uid, self._received)
         try:
             self.wfile.write(json_line(answer))
         except OSError:
             # The caller went away: the write stands in the journal either way.
             log.warning("the caller left before its answer")
 
+    def _line(self) -> bytes:
+        """The line of the call, no more than a byte past `MAX_REQUEST`; what came of it
+        where the caller ended it so. Refused where it does not come within
+        `READ_TIMEOUT_S`, or the server closes meanwhile (`_Server.stop_receiving`)."""
+        server: _Server = self.server  # type: ignore[assignment]
+        line = bytearray()
+        until = time.monotonic() + READ_TIMEOUT_S
+        try:
+            with self._waiting():
+                while len(line) <= MAX_REQUEST and not line.endswith(b"\n"):
+                    came = self._before(until).peek()
+                    if not came:
+                        if server.stopping:
+                            raise ConnectionError
+                        break
+                    end = came.find(b"\n") + 1 or len(came)
+                    line += self.rfile.read(min(end, MAX_REQUEST + 1 - len(line)))
+        except OSError as exc:
+            if server.stopping:
+                raise Refused("sync_down", _STOPPING) from None
+            why = (f"in {READ_TIMEOUT_S:g} s" if isinstance(exc, TimeoutError)
+                   else "before the connection was closed")
+            raise Refused("invalid_value", f"the line of the request did not come {why}; "
+                          "nothing was written") from None
+        return bytes(line)
+
+    @contextmanager
+    def _waiting(self) -> Iterator[None]:
+        """What the caller sends is waited for: `_Server.stop_receiving` ends the wait."""
+        server: _Server = self.server  # type: ignore[assignment]
+        server.receiving.add(self.connection)
+        try:
+            yield
+        finally:
+            server.receiving.discard(self.connection)
+            self.connection.settimeout(self.timeout)
+
+    def _before(self, until: float) -> io.BufferedReader:
+        """The connection to read once from, no longer than `until`; ConnectionError where
+        the server closes. A timeout of the connection is of one read: a slow sender
+        passes each."""
+        server: _Server = self.server  # type: ignore[assignment]
+        if server.stopping:
+            raise ConnectionError
+        left = until - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        self.connection.settimeout(left)
+        return self.rfile
+
     def _received(self, size: int) -> bytes:
         """The `size` bytes the caller sends once told to; what it sends past them is not
         read. Refused where they do not all come, or not within `RECEIVE_S`, or the server
         closes meanwhile (`_Server.stop_receiving`)."""
         server: _Server = self.server  # type: ignore[assignment]
-        server.receiving = self.connection
         data = bytearray()
         until = time.monotonic() + RECEIVE_S
         try:
-            self.wfile.write(json_line(GO))
-            while len(data) < size and not server.stopping:
-                left = until - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError
-                # A timeout of the connection is of one read: a slow sender passes each.
-                self.connection.settimeout(left)
-                chunk = self.rfile.read1(min(size - len(data), _CHUNK))
-                if not chunk:
-                    raise ConnectionError
-                data += chunk
+            with self._waiting():
+                self.wfile.write(json_line(GO))
+                while len(data) < size:
+                    chunk = self._before(until).read1(min(size - len(data), _CHUNK))
+                    if not chunk:
+                        raise ConnectionError
+                    data += chunk
             if server.stopping:
                 raise ConnectionError
         except OSError as exc:
             if server.stopping:
-                raise Refused("sync_down", "the daemon is stopping; nothing was written") from None
+                raise Refused("sync_down", _STOPPING) from None
             why = (f"came in {RECEIVE_S:g} s" if isinstance(exc, TimeoutError)
                    else "came before the connection was closed")
             raise Refused("invalid_value", f"{len(data)} of {size} bytes of the file {why}; "
                           "nothing was written: call again") from None
-        finally:
-            server.receiving = None
-            self.connection.settimeout(self.timeout)
         return bytes(data)
 
 
@@ -179,15 +229,15 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self._handle = handle
         self.peer = peer
         self.stopping = False
-        # The connection a file comes by: one at a time, for the service takes them so.
-        self.receiving: socket.socket | None = None
+        # The connections a line or a file is waited for by.
+        self.receiving: set[socket.socket] = set()
         super().__init__(path, _Handler)
 
     def stop_receiving(self) -> None:
-        """Have the call that waits for the bytes of a file end, and none wait after it:
-        `close` waits for the calls, and a caller may send nothing."""
+        """Have the calls that wait for their line or for the bytes of a file end, and none
+        wait after them: `close` waits for the calls, and a caller may send nothing."""
         self.stopping = True
-        if (conn := self.receiving) is not None:
+        for conn in tuple(self.receiving):
             with suppress(OSError):  # the caller left, or the call ended meanwhile
                 conn.shutdown(socket.SHUT_RD)
 

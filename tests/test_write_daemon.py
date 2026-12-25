@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +55,7 @@ from fake_notion import FakeNotion
 
 from trove import db, sources
 from trove.notion import Stopped
-from trove.sync import discover, passes, relations, write
+from trove.sync import discover, passes, relations, write, write_socket
 from trove.sync.write_socket import CALL_THREAD, WriteServer, no_file
 from trove.write_access import Access, _ask
 from trove.write_base import (
@@ -737,6 +737,60 @@ def test_a_request_is_answered_however_deep_it_is_nested(daemon: Daemon, depth: 
     answer = daemon.server._server.answer(deep, os.getuid(), no_file)
 
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+
+
+@contextmanager
+def _dripping(daemon: Daemon) -> Iterator[socket.socket]:
+    """A connection whose line comes a byte at a time and never ends."""
+    over = threading.Event()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(10)
+        sock.connect(str(daemon.socket_path))
+
+        def drip() -> None:
+            with suppress(OSError):  # the daemon stops listening before the last of them
+                while not over.wait(0.05):
+                    sock.sendall(b" ")
+
+        thread = threading.Thread(target=drip)
+        thread.start()
+        try:
+            yield sock
+        finally:
+            over.set()
+            thread.join(10)
+
+
+def _told(sock: socket.socket) -> dict:
+    given = sock.makefile("rb").readline()
+    assert given, "the connection was closed with no answer"
+    return json.loads(given)
+
+
+def test_a_line_that_comes_too_slowly_is_given_up_whatever_each_read_takes(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(write_socket, "READ_TIMEOUT_S", 0.5)
+    with _dripping(daemon) as sock:
+        answer = _told(sock)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "0.5 s" in answer["error"] and "nothing was written" in answer["error"], answer
+    assert daemon.since_mark() == [] and daemon.writes() == []
+
+
+def test_a_daemon_that_stops_does_not_wait_for_a_line_that_does_not_end(daemon: Daemon) -> None:
+    with _dripping(daemon) as sock:
+        time.sleep(0.5)  # some of it came, and the call waits for the rest
+        closing = threading.Thread(target=daemon.server.close, daemon=True)
+        closing.start()
+        closing.join(write_socket.READ_TIMEOUT_S / 2)
+        stopped = not closing.is_alive()
+        answer = _told(sock) if stopped else {}
+
+    assert stopped, "close waits for the line"
+    assert answer["ok"] is False and answer["code"] == "sync_down", answer
+    assert "stopping" in answer["error"] and daemon.writes() == []
 
 
 @pytest.mark.parametrize("profile", [{"name": "editor"}, ["editor"], 7])
