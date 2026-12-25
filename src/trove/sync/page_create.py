@@ -9,7 +9,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
@@ -64,6 +64,11 @@ from trove.sync.write_place import Places
 from trove.version import canonical_json, stored_version
 from trove.write_base import Refused
 from trove.write_values import Planned, emoji_icon
+
+
+def _names(schema: Mapping[str, Any]) -> dict[str, str]:
+    """The names of the properties by id."""
+    return {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
 
 
 @dataclass(frozen=True)
@@ -231,7 +236,7 @@ class PageCreates:
         made = parse(body) if body else body_blocks.Parsed([])
         return _Form(
             source=source, schema=schema,
-            names={p["id"]: n for n, p in (schema.get("properties") or {}).items()},
+            names=_names(schema),
             parent=api_parent, icon=icon_object, body=body, tree=made.blocks,
             changed=made.changed,
             template=template,
@@ -243,6 +248,17 @@ class PageCreates:
 
     def _valued(self, profile: Profile, form: _Form,
                 people: Mapping[str, str] | None = None) -> _Create:
+        """`_with_values`, by the schema read again where the one held lacks a property or
+        an option asked for (`PageWrites.schema_anew`)."""
+        try:
+            return self._with_values(profile, form, people)
+        except Refused as exc:
+            schema = self._page_writes.schema_anew(form.source, exc)
+        return self._with_values(profile, replace(form, schema=schema, names=_names(schema)),
+                                 people)
+
+    def _with_values(self, profile: Profile, form: _Form,
+                     people: Mapping[str, str] | None) -> _Create:
         """The page asked with the values of its properties, checked against the
         collection's schema, and the request that makes it. `people`: the ids an earlier
         call of the same request found for the people it names; any other name is looked

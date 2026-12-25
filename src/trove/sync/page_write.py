@@ -130,7 +130,17 @@ class PageWrites:
         page_values.at_version(page, read, expected, lambda: conflict(read), Refused, beside)
         version = expected
 
-        planned = planner(schema, live, page.get("icon"))
+        try:
+            planned = planner(schema, live, page.get("icon"))
+        except Refused as exc:
+            schema = self.schema_anew(source, exc)
+            names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+            # An edit made while the schema was read is held to `expected` too.
+            page = self._places.at_place(profile, level, page_id, source)
+            read = self.read_whole(page)
+            page_values.at_version(page, read, expected, lambda: conflict(read), Refused, beside)
+            live = by_id(page["properties"])
+            planned = planner(schema, live, page.get("icon"))
         if refuse_lost is not None:
             refuse_lost(page_values.icon_lost(icon, page.get("icon")))
         whole = page_values.check_cut(page, planned, read)
@@ -614,6 +624,15 @@ class PageWrites:
         return passes.write_through(
             self._conn, self._client, self._settings, source, schema, page, fetched_at, stored
         )
+
+    def schema_anew(self, source: Source, refused: Refused) -> dict:
+        """The schema of the collection read again, for values `refused` for a property or
+        an option it lacks: Notion may have it since the last full pass. Any other refusal
+        stands, and so does this one where the schema cannot be read."""
+        if (refused.code not in ("unknown_property", "unknown_option")
+                or not passes.schema_read_again(self._conn, self._client, source)):
+            raise refused
+        return write.stored_schema(self._conn, source)
 
     def learn(self, source: Source, schema: dict, planned: list[Planned], page: dict) -> dict:
         """The options the write made, from `page` as Notion answered with it,

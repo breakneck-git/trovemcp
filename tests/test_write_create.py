@@ -348,6 +348,8 @@ def test_a_retry_refused_for_its_values_leaves_the_row_of_the_key_as_it_was(
     lost = create(daemon, properties={"Name": "Lost", "Status": "Beta"}, idempotency_key="k-left")
     assert lost["code"] == "outcome_unknown", lost
     gone_from_schema(daemon, "Status", "Beta")
+    options = fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"]
+    options[:] = [option for option in options if option["name"] != "Beta"]
     age(daemon, lost["write_id"], 61)
     (before,) = daemon.writes()
 

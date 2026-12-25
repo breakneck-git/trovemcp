@@ -618,6 +618,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deleted, no longer keeps the others missing from the listing from being read in that pass:
   five such pages end it. Before, the first ended it, and pages deleted in Notion could stay in
   the answers longer.
+- `create_page` and `update_page` take a property or an option added in Notion since the last
+  full pass, and so does the `revert` of a change of properties: Trove reads the schema of the
+  database once before it refuses one as `unknown_property` or `unknown_option`. Before, they
+  refused it until that pass, up to 15 minutes by default.
 - With one database synced and `pages` left out, a body Notion does not serve no longer keeps
   the other bodies from being read while the full pass of the database fails and its edits
   are read.
