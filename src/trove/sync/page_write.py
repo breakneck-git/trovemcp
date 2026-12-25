@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
 from trove import db
-from trove.flatten import strip_file, strip_volatile
+from trove.flatten import link_path, strip_file, strip_volatile
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -43,6 +44,32 @@ from trove.write_base import Refused
 from trove.write_values import Planned, landed
 
 log = logging.getLogger("trove.sync.write")
+
+
+_LINK = re.compile(r"://|%3A%2F%2F|:\\/\\/|X-Amz-", re.IGNORECASE)
+# A shorter part of a path is no id, and may be a word.
+_ID_CHARS_MIN = 8
+
+
+def _linkless(words: str, files: Iterable[Mapping[str, Any]]) -> str:
+    """Notion's `words` on a list it refused, without a link or a part of one: it may say
+    again what it was sent. The last part of a path is the name of the file."""
+    ids = {part for one in files for part in (link_path(one) or "").split("/")[:-1]
+           if len(part) >= _ID_CHARS_MIN}
+    return " ".join("<link>" if _LINK.search(word) or any(part in word for part in ids) else word
+                    for word in words.split())
+
+
+def patch_page(client: NotionClient, page_id: str, body: dict) -> dict:
+    """The page as a PATCH of its properties answers it. What Notion says of one it refuses is
+    given on without the links of the files it was sent (`_linkless`): one it hosts goes back
+    with its signed link."""
+    try:
+        return client.patch_page(page_id, body)
+    except NotionHTTPError as exc:
+        files = [one for value in (body.get("properties") or {}).values()
+                 for one in value.get("files") or ()]
+        raise NotionHTTPError(exc.status, exc.code, _linkless(exc.message or "", files)) from None
 
 
 class PageWrites:

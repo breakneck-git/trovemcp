@@ -4,6 +4,7 @@ option are named."""
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -92,6 +93,12 @@ def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str,
     if isinstance(by_name, dict):
         return key, by_name
     return by_id
+
+
+def as_compared(text: str) -> str:
+    """A text as a look for a lost POST, or for a file by its name, compares it: composed
+    (NFC), without the blanks at its ends."""
+    return unicodedata.normalize("NFC", text).strip()
 
 
 def option_key(name: str) -> str:

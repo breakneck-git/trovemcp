@@ -66,7 +66,6 @@ from trove.sync.write_journal import (
     Journal,
     Unknown,
     after_of,
-    as_compared,
     before_repeat,
     failure,
     held_to_asked,
@@ -82,6 +81,7 @@ from trove.sync.write_journal import (
 from trove.version import canonical_json
 from trove.write_base import (
     Refused,
+    as_compared,
 )
 from trove.write_protocol import SECOND_COMMENT
 

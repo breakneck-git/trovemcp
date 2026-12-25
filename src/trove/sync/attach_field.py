@@ -5,33 +5,31 @@ So the list is made only of a page just read, and anew of another read before ea
 goes again (`FileList`): a person may have added or removed a file meanwhile, and the link
 a hosted file is sent back with lives an hour. No name tells a file from another. The path
 of its link does, the same in every read: its sha256 is kept (`path_hash`), never the link
-nor the path, which no answer, row or log says (`_linkless`).
+nor the path, which no answer, row or log says (`patch_page`).
 """
 
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any, NamedTuple
 
-from trove.flatten import file_url, hosted, link_path, path_hash
-from trove.notion import NotionClient, NotionHTTPError, WriteUncertain
+from trove.flatten import file_url, hosted, path_hash
+from trove.notion import NotionClient, WriteUncertain
 from trove.settings import Source
-from trove.sync.page_write import PageWrites
+from trove.sync.page_write import PageWrites, patch_page
 from trove.sync.pages import by_id
 from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
-    as_compared,
     before_repeat,
 )
 from trove.version import canonical_json
-from trove.write_base import Refused
+from trove.write_base import Refused, as_compared
 from trove.write_values import FILES_MAX, resolve
 
 Files = list[dict[str, Any]]
@@ -136,29 +134,11 @@ class FileList:
     def patch(self) -> tuple[dict, Files]:
         """The page as the PATCH answers it, and what the property holds there."""
         body = {"properties": {self._field.pid: {"files": self.sent}}}
-        try:
-            page = self._client.patch_page(self._page_id, body)
-        except NotionHTTPError as exc:
-            raise NotionHTTPError(exc.status, exc.code,
-                                  _linkless(exc.message or "", self.sent)) from None
+        page = patch_page(self._client, self._page_id, body)
         try:
             return page, self._field.files(page)
         except Refused:
             raise WriteUncertain("it does not give the files property") from None
-
-
-_LINK = re.compile(r"://|%3A%2F%2F|:\\/\\/|X-Amz-", re.IGNORECASE)
-# A shorter part of a path is no id, and may be a word.
-_ID_CHARS_MIN = 8
-
-
-def _linkless(words: str, files: Files) -> str:
-    """Notion's `words` on a list it refused, without a link or a part of one: it may say
-    again what it was sent. The last part of a path is the name of the file."""
-    ids = {part for one in files for part in (link_path(one) or "").split("/")[:-1]
-           if len(part) >= _ID_CHARS_MIN}
-    return " ".join("<link>" if _LINK.search(word) or any(part in word for part in ids) else word
-                    for word in words.split())
 
 
 class Row(NamedTuple):

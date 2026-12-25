@@ -48,7 +48,6 @@ from trove.sync.write_journal import (
     Ambiguous,
     Failed,
     after_of,
-    as_compared,
     made_since,
     once_sent,
     one_made,
@@ -57,7 +56,7 @@ from trove.sync.write_journal import (
 )
 from trove.upload_files import block_of
 from trove.version import canonical_json
-from trove.write_base import Refused
+from trove.write_base import Refused, as_compared
 
 
 class Asked(NamedTuple):

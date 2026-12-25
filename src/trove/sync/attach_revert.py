@@ -57,7 +57,6 @@ from trove.sync.write_journal import (
     NotLanded,
     Unknown,
     after_of,
-    as_compared,
     before_repeat,
     once_sent,
     outcome_unknown,
@@ -65,7 +64,7 @@ from trove.sync.write_journal import (
 )
 from trove.upload_files import block_of
 from trove.version import canonical_json
-from trove.write_base import Refused
+from trove.write_base import Refused, as_compared
 
 # What it does, as the table of reverses names it (`page_revert.REVERSE`).
 TAKE_OFF = "take_file_off"

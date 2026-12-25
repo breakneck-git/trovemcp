@@ -9,7 +9,6 @@ import logging
 import math
 import sqlite3
 import threading
-import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -193,12 +192,6 @@ def made_since(conn: sqlite3.Connection, row_id: int | None, listed: Iterable[di
             "SELECT 1 FROM writes WHERE op = ? AND id != ? AND json_extract(after_json, ?) = ?",
             (op, row_id, f"$.{key}", one["id"])).fetchone()
     ]
-
-
-def as_compared(text: str) -> str:
-    """A text as a look for a lost POST compares it: composed (NFC), without the
-    blanks at its ends."""
-    return unicodedata.normalize("NFC", text).strip()
 
 
 def held_to_asked(found: dict, not_as_asked: list[str], lost_at: datetime | None,
