@@ -15,6 +15,8 @@ import pytest
 from daemon import DS_MAIN, P1
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
+from test_body import block
+from test_read_body import _put
 
 from trove.notion import NotionClient, NotionHTTPError
 
@@ -200,6 +202,28 @@ def test_a_page_in_the_trash_takes_no_write_until_it_is_out_of_it(
     assert fake.page(P1)["properties"] == before
     assert fake.block_ids(P1) == []
     client.patch_page(P1, {"properties": NAME})
+
+
+def test_the_first_item_of_a_list_keeps_its_start_and_format_and_the_next_takes_neither(
+    fake: FakeNotion, client: NotionClient,
+) -> None:
+    """As live Notion answered: an update of its text, its trash and its return."""
+    number: dict[str, Any] = {"list_start_index": 5, "list_format": "roman"}
+    first, second = block("numbered_list_item", "one", **number), block("numbered_list_item", "two")
+    _put(fake, P1, [first, second])
+
+    def listed() -> list[dict]:
+        return [{k: b["numbered_list_item"][k] for k in number if k in b["numbered_list_item"]}
+                for b in client.block_children(P1)["results"]]
+
+    edited = client.update_block(first["id"], {"numbered_list_item": {"rich_text": [
+        {"type": "text", "text": {"content": "ONE"}}]}})
+    assert number.items() <= edited["numbered_list_item"].items()
+    assert listed() == [number, {}]
+    client.delete_block(first["id"])
+    assert listed() == [{}]
+    client.update_block(first["id"], {"in_trash": False})
+    assert listed() == [{}, number]
 
 
 def test_a_page_under_a_row_in_the_trash_is_served_in_the_trash(

@@ -382,28 +382,6 @@ def test_writes_that_leave_the_list_go_on_a_page_that_holds_one(
     assert asked["ok"] is True, asked  # named by its id: it is what was asked
 
 
-@pytest.mark.parametrize("dry_run", [False, True])
-@pytest.mark.parametrize("nested", [False, True], ids=["top", "nested"])
-@pytest.mark.parametrize("op", ["append_body", "replace_body"])
-def test_a_revert_does_not_erase_a_start_given_in_notion_since(
-    daemon: Daemon, fake: FakeNotion, op: str, nested: bool, dry_run: bool
-) -> None:
-    """The version of the body does not hold the start: it is looked at apart."""
-    _put(fake, P1, [block("paragraph", "old")])
-    written = "- top\n\n  1. x\n" if nested else "1. x\n"
-    done = (_append if op == "append_body" else _replace)(daemon, written)
-    last = fake._children[P1][-1]
-    item = fake._children[last["id"]][0] if nested else last
-    item["numbered_list_item"]["list_start_index"] = 5
-    daemon.mark = len(fake.requests)
-
-    back = daemon.revert(done["write_id"], dry_run=dry_run)
-
-    assert back["ok"] is False and back["code"] == "invalid_value", back
-    assert "a numbered list that starts elsewhere than 1" in back["error"], back
-    assert daemon.sent() == []
-
-
 def test_the_revert_of_a_replace_that_erased_such_a_list_before_goes_through(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -418,9 +396,6 @@ def test_the_revert_of_a_replace_that_erased_such_a_list_before_goes_through(
 
     assert back["ok"] is True, back
     assert daemon.read_ok()["markdown"] == "1. five\n\n1. six\n"
-
-
-FROM_1 = "set the list to start at 1 in numbers, and revert again"
 
 
 def _says_the_way_by_hand(back: dict, write_id: int) -> None:
@@ -438,6 +413,7 @@ def _broken_off_before(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.Mon
     fake.fail(f"/v1/blocks/{held[0]['id']}$", 400, 1, method="DELETE")
     with monkeypatch.context() as earlier:
         earlier.setattr("trove.sync.body_write.carries_all", lambda *_a, **_k: None)
+        earlier.setattr(body, "_counted", lambda _block: False)
         failed = _replace(daemon, "new")
     assert failed["code"] == "partial_write", failed
     daemon.mark = len(fake.requests)
@@ -445,16 +421,15 @@ def _broken_off_before(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.Mon
 
 
 @pytest.mark.parametrize("first", COUNTED)
-def test_the_revert_of_a_replace_broken_off_at_such_a_list_says_what_lets_it_through(
+def test_the_revert_of_a_replace_broken_off_at_such_a_list_waits_for_the_list_from_1(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, first: dict
 ) -> None:
-    held = numbered(first)
-    write_id = _broken_off_before(daemon, fake, monkeypatch, held)
+    """The version its row holds is that of the body with the list as usual."""
+    write_id = _broken_off_before(daemon, fake, monkeypatch, numbered(first))
 
     back = daemon.revert(write_id)
 
-    _says_the_way_by_hand(back, write_id)
-    assert f"block {held[0]['id']} begins" in back["error"] and FROM_1 in back["error"], back
+    assert back["ok"] is False and back["code"] == "version_conflict", back
     assert daemon.sent() == []
     fake._children[P1][0]["numbered_list_item"].update(list_start_index=1, list_format="numbers")
     again = daemon.revert(write_id)
@@ -462,7 +437,7 @@ def test_the_revert_of_a_replace_broken_off_at_such_a_list_says_what_lets_it_thr
     assert daemon.read_ok()["markdown"] == "top\n\n1. five\n\n1. six\n"
 
 
-def test_the_revert_of_a_replace_broken_off_at_a_colour_says_nothing_of_a_list(
+def test_the_revert_of_a_replace_broken_off_at_a_colour_says_the_way_by_hand(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id = _broken_off_before(daemon, fake, monkeypatch,
@@ -471,15 +446,13 @@ def test_the_revert_of_a_replace_broken_off_at_a_colour_says_nothing_of_a_list(
     back = daemon.revert(write_id)
 
     _says_the_way_by_hand(back, write_id)
-    assert "revert again" not in back["error"], back
     assert daemon.sent() == []
 
 
-def test_the_revert_of_an_append_kept_without_its_blocks_says_what_lets_it_through(
+def test_the_revert_of_an_append_kept_without_its_blocks_does_not_erase_such_a_list(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    held = numbered({"list_start_index": 5})
-    _put(fake, P1, held)
+    _put(fake, P1, numbered({"list_start_index": 5}))
     done = _append(daemon, "tail")
     with daemon.conn:  # a row written before the ids were kept
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
@@ -489,9 +462,4 @@ def test_the_revert_of_an_append_kept_without_its_blocks_says_what_lets_it_throu
     back = daemon.revert(done["write_id"])
 
     _says_the_way_by_hand(back, done["write_id"])
-    assert f"block {held[0]['id']} begins" in back["error"] and FROM_1 in back["error"], back
     assert daemon.sent() == []
-    fake._children[P1][0]["numbered_list_item"]["list_start_index"] = 1
-    again = daemon.revert(done["write_id"])
-    assert again["ok"] is True, again
-    assert daemon.read_ok()["markdown"] == "1. five\n\n1. six\n"

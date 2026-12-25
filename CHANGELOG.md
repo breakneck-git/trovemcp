@@ -149,6 +149,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `outside_window` counts the ids too that a condition on a relation could not read: a page that
   points at an entry older than the window is not found by the title of that entry, and the answer
   now says so. Before, it counted only those of the items answered, and an answer of none said 0.
+- The start or the format of a numbered list (from 5, in letters) set in Notion after the body
+  was read, or while a write waited to be sent again, is an edit as any other: the write is
+  refused `version_conflict`, or stops. `body_version` did not hold them, and `replace_body`,
+  `delete_blocks`, `apply_template_destructive` and `revert` could send such a list to the
+  trash with an `ok`. **The `body_version` of a body with such a list changes once with this
+  version**: one read before is refused, read the body again. So is the `revert` of a write
+  made beside such a list by 0.4.0 or older, and nothing is written: finish a `revert` that
+  goes in parts before you update, or set the list to start at 1 in numbers, revert, and set
+  it back.
 - Pages whose body Notion does not serve no longer keep the others from being read. With 57
   of them or more, the first read of the bodies of a large base, or its weekly one, all but
   stood still: each was asked again and again before its failure was counted, and their

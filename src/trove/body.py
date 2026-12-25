@@ -31,8 +31,9 @@ children attached under its own key `children`, and answers three things:
   edit of the content of any block. It holds the type, the text by runs of the
   same marks and link, colour and underline too, a mention or an equation by
   what it names as Notion gives it, a to-do's tick, code's language and its
-  text whole, every space kept, the nesting; a block rendered only to be read,
-  or a placeholder, by its id, its content as Notion gives it, less the signed
+  text whole, every space kept, the nesting, and the start and the format of a
+  numbered list where they are not the usual ones (`_counted`); a block rendered only
+  to be read, or a placeholder, by its id, its content as Notion gives it, less the signed
   link of a file Notion hosts and when that link expires, and its children.
   It holds no time and no other id.
 
@@ -61,7 +62,11 @@ from trove.write_base import Refused, Span, rich_text
 
 # The version of `render` the sync's stored bodies were made by: raised when
 # a change to it changes the markdown or the version of a tree already
-# rendered, so the stored ones are read and rendered again.
+# rendered, so the stored ones are read and rendered again. Not raised when the start and
+# the format of a numbered list went into the version: that moved the few bodies that
+# hold such a list, and raising it reads every body from Notion again. A stored copy of one
+# of the few gives the version from before: a write by it is refused `version_conflict`,
+# which has that copy read anew, as the weekly look at the bodies does the rest.
 RENDER_REV = 4
 # The version of `visible`: raised when a change to it changes the text of a
 # markdown already read, or the way an index spells it (`naming.folded`), so an index of
@@ -280,6 +285,9 @@ def _normal(block: Mapping[str, Any]) -> dict[str, Any]:
         node["runs"] = [run.dump() for run in _merged(runs)]
     elif kind != "divider":
         node["lines"] = [[run.dump() for run in line] for line in _lines(payload.get("rich_text") or [])]
+    if _counted(block):
+        # Of such an item alone: the version of any other body is as it was before.
+        node["counted"] = _number(block)
     if kind == "to_do":
         node["checked"] = bool(payload.get("checked"))
     if kind == "code":
@@ -537,19 +545,18 @@ class _Out:
 def _counted(block: Mapping[str, Any]) -> bool:
     """Whether the block is an item that says its numbered list starts elsewhere than
     1 (0 too) or is counted otherwise than in numbers. Notion says so on the first item
-    of the list alone, and takes neither field in a write: once gone it is not put back."""
+    of the list alone, and takes neither field in a write: once gone it is not put back.
+    They are the item's own: with it in the trash the next one has neither, and an update
+    of its text leaves them, the answer to it holding both (as live Notion answered)."""
+    return _number(block) != [1, "numbers"]
+
+
+def _number(block: Mapping[str, Any]) -> list[Any]:
+    """The start and the format of the numbered list the block begins, the usual ones
+    where it says none."""
     item = block.get("numbered_list_item") or {}
-    return item.get("list_start_index") not in (None, 1) \
-        or item.get("list_format") not in (None, "", "numbers")
-
-
-def counted_in(blocks: Sequence[Mapping[str, Any]]) -> str | None:
-    """The id of the first block of the tree that is `_counted`; None where none is."""
-    for block in blocks:
-        found = block.get("id") if _counted(block) else counted_in(block.get("children") or [])
-        if found is not None:
-            return str(found)
-    return None
+    start = item.get("list_start_index")
+    return [1 if start is None else start, item.get("list_format") or "numbers"]
 
 
 def _anchor(block: Mapping[str, Any]) -> str:

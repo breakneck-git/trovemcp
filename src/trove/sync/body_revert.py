@@ -342,26 +342,10 @@ def _unreplace_open(
     with or_else(by_hand(began)):
         writer.of = sized(blocks, "a revert", "the body before")
     # The markdown of this body is what a revert of this one writes back.
-    carries_all(body.render(live), "the revert", _past_the_list(live, by_hand(began)))
+    carries_all(body.render(live), "the revert", by_hand(began))
     return warned(_copy_then_trash(
         conn, client, journal, page_id, live, blocks, expected, writer, admit=admit,
         dry_run=dry_run, arrived=arrived, waited=waited, pace=pace, began=began), made.changed)
-
-
-# What lets a revert through that a numbered list set in Notion to start elsewhere
-# than 1, or to count otherwise than in numbers, stops: the version of the body
-# holds neither, so the body stays at the one the revert is for.
-_FROM_1 = "set the list to start at 1 in numbers, and revert again"
-
-
-def _past_the_list(live: list[dict[str, Any]], way: str) -> str:
-    """What to do where the body `live` holds what markdown does not carry: `way`,
-    and before it `_FROM_1` where such a list is in it. The body may hold more of
-    the kind, which that does not help: the text says so."""
-    counted = body.counted_in(live)
-    return way if counted is None else (
-        f"where it is only the numbered list that block {counted} begins, {_FROM_1}; "
-        f"else {way}")
 
 
 def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
@@ -516,13 +500,6 @@ def _trash_some(
     a revert that may write (`unreplace`); None: it says nothing of it."""
     there = {bare(b["id"]): b for b in live}
     targets = [there[bare(block_id)] for block_id in ours]
-    # The version of the body holds neither: a write of Trove makes no such list.
-    if (counted := body.counted_in(targets)) is not None:
-        raise Refused("invalid_value", f"block {counted} begins a numbered list that starts "
-                      "elsewhere than 1 or is counted in letters or roman numerals, as set in "
-                      "Notion: the revert would take it to the trash, and no write puts it "
-                      f"back; nothing was written: {_FROM_1}, or delete_blocks the blocks "
-                      "that may go")
     above = admit_trash(targets, admit)
     # Not one fits: the read of the body alone takes the call.
     with or_else(FROM_HISTORY):

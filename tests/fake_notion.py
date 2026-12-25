@@ -1448,8 +1448,10 @@ class FakeNotion:
         out of the trash to the end of its parent's children, not where it stood,
         its children with it (as Notion did live: A B C D, B and C trashed, then
         restored B first, reads A D B C); `{<its type>: {...}}` replaces the fields given of
-        its own content, its children left alone. Another type than the block's
-        is refused (ASSUMPTION: the reference updates a block's content by its
+        its own content, its children and the fields not given left alone: the first item of
+        a numbered list keeps `list_start_index` and `list_format`, and the answer holds
+        both, in the trash and out of it too, the next item never (read live). Another
+        type than the block's is refused (ASSUMPTION: the reference updates a block's content by its
         own type and names no change of type); the cells of a row are as many
         as it has (ASSUMPTION: a table keeps its width)."""
         if not isinstance(body, dict) or not body:

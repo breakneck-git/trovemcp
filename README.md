@@ -1898,7 +1898,9 @@ does not take it.
 
 So it is with a body that holds a numbered list set in Notion to start elsewhere than 1,
 or to count in letters or roman numerals: `read_body` gives each of its items as `1.`, and
-no write puts the start or the format back. `replace_body` and `apply_template_destructive`
+no write puts the start or the format back. Setting either in Notion is an edit like that of
+the text: `body_version` moves, and a write by the one read before, or the `revert` of an
+earlier write, is refused `version_conflict`. `replace_body` and `apply_template_destructive`
 refuse such a body, and a `revert` refuses to erase such a list, before any request that
 writes. `append_body`, `update_block` and `delete_blocks` go on beside it; `delete_blocks`
 of an item takes it away, as asked.
