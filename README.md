@@ -1917,7 +1917,7 @@ level is 1, and one of any type counts, a paragraph or code under a list item to
 that holds one of these reads as `lossless: false`, and `replace_body` does not take it.
 A level takes requests of its own: 39 fit one call to an empty page, and may not where
 the body has many blocks with children (20, say): that is `body_too_large`, nothing
-written, by a `revert` too.
+written. A `revert` there goes in parts, as told below.
 
 Notion takes at most 500 KB in one request and counts bytes, not letters: a Cyrillic letter
 is two, a Chinese one three. A longer body goes in several requests, as many as one call has
