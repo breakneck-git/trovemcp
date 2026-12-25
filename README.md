@@ -1011,7 +1011,7 @@ the `sqlite3` command line tool.
    - `trove` ends with 2, not 1, when it cannot begin: no config, one it cannot take, no
      database, or with `TROVE_PROFILE` a profile file it cannot use.
 
-   After 0.4.0:
+   In 0.5.0:
    - `upload_from` is a new key of a profile, for `attach_file`. Install the new version for
      `trove-sync` and the server (step 3), restart both, the servers of sessions already open
      too (step 4), and only then put the key into the profile file. 0.4.0 and older take a
