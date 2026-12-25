@@ -349,6 +349,15 @@ def _string_or_null(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     return value, value
 
 
+def _url(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    """The value of a `url`. The limit is seen live on this kind alone, not on an email or
+    a phone number."""
+    held = _string_or_null(prop, value)
+    _expect(value is None or units(value) <= LINK_MAX, prop,
+            f"a link of at most {LINK_MAX} characters, or null")
+    return held
+
+
 # Whether a write may make options, and the names it made so far.
 _Making = tuple[bool, list[str]]
 
@@ -522,7 +531,7 @@ _CONVERT = {
     "rich_text": _text,
     "number": _number,
     "checkbox": _checkbox,
-    "url": _string_or_null,
+    "url": _url,
     "email": _string_or_null,
     "phone_number": _string_or_null,
     "date": _date,

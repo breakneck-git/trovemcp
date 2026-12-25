@@ -1447,3 +1447,27 @@ def test_requests_since_a_mark_of_a_cleared_log_are_refused_not_empty(
 
     with pytest.raises(AssertionError, match="lost entries"):
         daemon.sent()
+
+
+@pytest.mark.parametrize(("link", "units"), [
+    ("https://example.test/" + "a" * 1979, 2000),
+    ("https://example.test/" + "a" * 1980, 2001),
+    ("https://example.test/a" + "\U0001f600" * 989, 2000),
+    ("https://example.test/" + "\U0001f600" * 990, 2001),
+], ids=["2000", "2001", "2000 with emoji", "2001 with emoji"])
+def test_a_link_longer_than_notion_takes_is_refused_unsent(
+    daemon: Daemon, fake: FakeNotion, link: str, units: int
+) -> None:
+    """Counted as Notion counts it, in UTF-16 units: an emoji is two."""
+    assert len(link.encode("utf-16-le")) // 2 == units
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Site": link})
+
+    if units == 2000:
+        assert answer["ok"] is True, answer
+        assert len(fake.patches()) == 1
+        return
+    assert answer["code"] == "invalid_value", str(answer)[:300]
+    assert "Site" in answer["error"] and "2000 characters" in answer["error"]
+    assert fake.patches() == []

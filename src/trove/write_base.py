@@ -21,8 +21,8 @@ OPTION_KINDS = ("select", "multi_select", "status")
 TEXT_CHUNK = 2000
 TEXT_OBJECTS_MAX = 100
 TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
-# A link, of a text or of a file, holds at most 2000 characters counted in UTF-16 units
-# (`units`): seen live at API 2026-03-11 on the link of a text, 2000 taken, 2001 a 400.
+# A link, of a text, of a file or of a property `url`, holds at most 2000 characters counted
+# in UTF-16 units (`units`): seen live at API 2026-03-11 on each, 2000 taken, 2001 a 400.
 LINK_MAX = 2000
 # The most of the caller a write names that the journal keeps (`cut`); the
 # `writes` tool cuts the caller it looks for alike.
