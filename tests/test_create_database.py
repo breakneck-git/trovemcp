@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from fake_notion import FakeNotion
 from test_write_outside import CHILD, ROOT, STRAY, _id, outside_daemon  # noqa: F401 - fixtures
 
 from trove import sources
-from trove.sync import discover
+from trove.sync import discover, writes_admin
 
 ADMIN = f"""
 [profiles.star_admin]
@@ -272,6 +273,65 @@ def test_rows_that_cannot_be_counted_do_not_hold_the_revert(
                                  "Notion did not say")
     assert d.fake.database(made["database"]["id"])["in_trash"] is True
     assert len(counted(d)) == asked
+
+
+def test_rows_whose_count_failed_once_are_counted(d: Daemon) -> None:
+    """A failure that comes at once is asked again: the number is worth that."""
+    made = make(d, "star_admin")
+    fill(d, made["data_source_id"], 3)
+    d.mark = len(d.fake.requests)
+    d.fake.fail("/query$", 502, 1)
+
+    answer = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+
+    assert (answer["ok"], answer["rows"], "warning" in answer) == (True, 3, False), answer
+    assert len(counted(d)) == 2
+
+
+def test_a_count_whose_time_is_over_is_not_asked_again(
+    d: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three requests that never end, on each of three data sources, would outlast the
+    call, and the database would be in the trash with nobody told."""
+    made = make(d, "star_admin")
+    d.mark = len(d.fake.requests)
+    over = threading.Event()
+    d.fake.fail("/query$", 502, 9, then=lambda: over.wait(30))
+    query = d.client.query_data_source
+
+    def cut_soon(*args: Any, **kwargs: Any) -> dict:
+        with monkeypatch.context() as short:
+            short.setattr(d.client, "_request_s", 0.3)
+            return query(*args, **kwargs)
+
+    monkeypatch.setattr(d.client, "query_data_source", cut_soon)
+    monkeypatch.setattr(writes_admin, "COUNT_S", 0.1, raising=False)
+    try:
+        answer = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+        asked = len(counted(d))
+    finally:
+        over.set()
+
+    assert answer["ok"] is True and answer["rows"] is None, answer
+    assert "is not known: Notion did not say" in answer["warning"]
+    assert d.fake.database(made["database"]["id"])["in_trash"] is True
+    assert asked == 1
+
+
+def test_past_the_time_of_the_count_the_next_data_source_is_not_asked(
+    d: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = together(d, [1, 1])
+    d.mark = len(d.fake.requests)
+    d.fake.fail("/query$", 200, 1, raw=b'{"object": "list", "results": [], "has_more": false}',
+                then=lambda: time.sleep(0.2))
+    monkeypatch.setattr(writes_admin, "COUNT_S", 0.1, raising=False)
+
+    answer = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+
+    assert answer["ok"] is True and answer["rows"] is None, answer
+    assert "is not known: Notion did not say" in answer["warning"]
+    assert len(counted(d)) == 1
 
 
 @pytest.mark.parametrize("cut", ["said to be incomplete", "no word of more"])

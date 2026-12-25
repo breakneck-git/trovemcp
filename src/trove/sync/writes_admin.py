@@ -52,6 +52,7 @@ by add_options, without the values the pages held.
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -153,6 +154,10 @@ REVERSE: Mapping[str, str] = {
 LOST_PAGES_SHOWN = 20
 # Of how many data sources of one database the rows are counted, a request each.
 COUNTED_SOURCES_MAX = 3
+# How long the count of the rows goes on asking, over all of them: past it no request is
+# sent again and no other data source is asked, so that the count, with the request then
+# under way (`notion.REQUEST_S`), ends well within the wait for the answer to the call.
+COUNT_S = 10.0
 # Whether a relation is two-way, as writes of pages read it here: the plan's rule.
 two_way = schema_plan.two_way
 
@@ -732,7 +737,8 @@ class AdminWrites:
         there are more, for no more than the first page of each data source is asked for.
         None go of a database in the trash already, which is not asked. Null where the
         number is not known. The write waits for the count to end, and goes on without it
-        where it failed; a 429 is not waited out for it."""
+        where it failed; a 429 is not waited out for it, nor is it gone on with past
+        `COUNT_S`."""
         def unknown(why: str) -> dict[str, Any]:
             return {"rows": None, "warning": "how many rows go to the trash with the database "
                     f"is not known: {why}"}
@@ -744,9 +750,13 @@ class AdminWrites:
             return unknown(f"it holds {len(held)} data sources, and those of more than "
                            f"{COUNTED_SOURCES_MAX} are not counted")
         rows, more = 0, False
-        for source in held:
+        until = time.monotonic() + COUNT_S
+        for nth, source in enumerate(held):
+            left = until - time.monotonic()
+            if nth and left <= 0:
+                return unknown("Notion did not say")
             try:
-                with self._client.raising_429():
+                with self._client.raising_429(repeat_s=left):
                     answer = self._client.query_data_source(source["id"], filter=None)
                 more = next_cursor(answer, None) is not None
             except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped):

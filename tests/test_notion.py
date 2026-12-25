@@ -301,6 +301,27 @@ def test_raising_429_holds_past_the_end_of_one_inside_it(
     assert (len(fake.requests), time_.sleeps) == (1, [])
 
 
+def test_with_repeat_s_no_repeat_begins_once_that_time_is_out(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """Counted from the entry, over every request sent inside: the second one's first
+    pause ends at 1.5 s already."""
+    fake.fail(r"/query$", 500, times=10)
+    client = timed_client(fake, time_)
+
+    with client.raising_429(repeat_s=1.2):
+        with pytest.raises(NotionUnavailable):
+            client.query_data_source(DS, filter=None)
+        assert (len(fake.requests), time_.sleeps) == (2, [0.5])
+        time_.sleep(0.5)
+        with pytest.raises(NotionUnavailable):
+            client.query_data_source(DS, filter=None)
+        assert len(fake.requests) == 3
+    with pytest.raises(NotionUnavailable):
+        client.query_data_source(DS, filter=None)
+    assert len(fake.requests) == 6
+
+
 def test_under_raising_429_a_5xx_is_retried_as_ever(fake: FakeNotion, time_: FakeTime) -> None:
     fake.fail(r"/query$", 500, times=10)
     client = timed_client(fake, time_)

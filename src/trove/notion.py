@@ -984,16 +984,22 @@ class NotionClient:
             return self._calls
 
     @contextmanager
-    def raising_429(self) -> Iterator[None]:
+    def raising_429(self, repeat_s: float | None = None) -> Iterator[None]:
         """A request this thread sends inside is not sent again after a 429 or 529:
         RateLimited at the first, for a caller that waits itself
-        (`wait_left_since`). A 5xx and a network error are retried as ever."""
+        (`wait_left_since`). A 5xx and a network error are retried as ever; with
+        `repeat_s`, only while the repeat would begin within so many seconds of the entry,
+        else NotionUnavailable. The time of one outside holds inside too."""
         before = getattr(self._mine, "raising_429", False)
+        until = getattr(self._mine, "repeat_until", math.inf)
         self._mine.raising_429 = True
+        if repeat_s is not None:
+            self._mine.repeat_until = min(until, self._clock() + repeat_s)
         try:
             yield
         finally:
             self._mine.raising_429 = before
+            self._mine.repeat_until = until
 
     @contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
@@ -1219,6 +1225,8 @@ class NotionClient:
             except _Retry as retry:
                 if attempt + 1 == attempts or (
                     retry.limited and getattr(self._mine, "raising_429", False)
+                ) or self._clock() + retry.pause_s >= getattr(
+                    self._mine, "repeat_until", math.inf
                 ):
                     if retry.limited:
                         raise RateLimited(retry.pause_s) from None
