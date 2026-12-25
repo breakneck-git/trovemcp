@@ -373,7 +373,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rollup whose every element is empty, a number, a date or a text not filled in on any of the
   related pages, has no value to every condition and to `sort`, as `aggregate` counts it:
   `{"exists": false}` finds it, and it comes last, `asc` and `desc` alike. Before,
-  `{"exists": true}` kept it, and with `desc` it came first.
+  `{"exists": true}` kept it, and `sort` could put it first.
 - **Breaking:** an empty test of a field, such as `{"Name": {}}`, is refused, as an empty
   alternative of `any_of` is. Before, it matched every item. An empty `where` is every
   item as before.
