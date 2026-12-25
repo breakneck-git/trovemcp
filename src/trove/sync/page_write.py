@@ -41,7 +41,7 @@ from trove.sync.write_journal import (
 from trove.sync.write_place import Places
 from trove.version import CAPPED, canonical_json, normalize_whole, stored_version
 from trove.write_base import Refused
-from trove.write_values import Planned, landed
+from trove.write_values import Planned, landed, with_kept
 
 log = logging.getLogger("trove.sync.write")
 
@@ -62,13 +62,15 @@ def _linkless(words: str, files: Iterable[Mapping[str, Any]]) -> str:
 
 def patch_page(client: NotionClient, page_id: str, body: dict) -> dict:
     """The page as a PATCH of its properties answers it. What Notion says of one it refuses is
-    given on without the links of the files it was sent (`_linkless`): one it hosts goes back
-    with its signed link."""
+    given on without the links of the files it was sent (`_linkless`), where one it hosts is
+    among them: that goes back with its signed link."""
     try:
         return client.patch_page(page_id, body)
     except NotionHTTPError as exc:
         files = [one for value in (body.get("properties") or {}).values()
                  for one in value.get("files") or ()]
+        if not any(map(link_path, files)):
+            raise
         raise NotionHTTPError(exc.status, exc.code, _linkless(exc.message or "", files)) from None
 
 
@@ -148,7 +150,11 @@ class PageWrites:
             version_before=version,
         )
         if dry_run:
-            notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
+            told = dict(body)
+            if planned:
+                told["properties"] = {p.pid: {p.kind: [strip_file(one) for one in p.api]
+                                              if p.kind == "files" else p.api} for p in planned}
+            notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": told}
             return journal.dry_run(version=version, notion_request=notion_request, diff=diff,
                                    **page_values.made_key(page_values.to_make(planned)))
 
@@ -184,13 +190,20 @@ class PageWrites:
             was. The version does not cover the icon either: the one the page holds
             now is what is before the write, unless it is the one sent, which a
             request whose answer was `lost` may have left. After such a request
-            another icon stops the write: it may have been put over the one sent."""
+            another icon stops the write: it may have been put over the one sent.
+            A list of files is made anew of the page as it is now, in place, for the client
+            encodes the body anew each time: a person may have put another file under the
+            name of one Notion hosts, which no version tells, and its link lives an hour."""
             nonlocal icon_before
             seen, read = self._still_at(profile, level, page_id, source, expected, seen,
                                         conflict, beside)
             if refuse_lost is not None:
                 refuse_lost(page_values.icon_lost(icon, seen.get("icon")))
             page_values.check_cut(seen, planned, read)
+            now_held = by_id(seen["properties"])
+            for p in planned:
+                if p.kind == "files":
+                    p.api[:] = with_kept(p, now_held.get(p.pid))[0].api
             if not page_values.icon_landed(seen, body):
                 now = strip_file(seen.get("icon"))
                 if lost and now != icon_before:
@@ -524,7 +537,7 @@ class PageWrites:
 
         def send() -> tuple[dict, str | None]:
             with before_repeat(self._client, look_again, since=since):
-                return self._client.patch_page(page_id, body), self._client.received_at()
+                return patch_page(self._client, page_id, body), self._client.received_at()
 
         def landed(reason: str) -> tuple[dict, str | None] | None:
             nonlocal lost, since, last_read

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Mapping
 from functools import partial
 from typing import Any
@@ -622,9 +623,11 @@ def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
 
 
 def _lost(row: sqlite3.Row) -> str:
-    """The files Notion hosts that a row's write replaced, from its before."""
+    """The files Notion hosts that a row's write lost, from its before and its after."""
     held = page_values.read_record(row)
-    names = [repr(n) for raw in (held[0] if held else {}).values() for n in hosted_names(raw)]
+    after = (after_of(row) or {}).get("properties") or {}
+    names = [repr(n) for pid, raw in (held[0] if held else {}).items()
+             for n in (Counter(hosted_names(raw)) - Counter(hosted_names(after.get(pid)))).elements()]
     if held and hosted(held[1]):
         names.append("the icon")
     return ", ".join(names)

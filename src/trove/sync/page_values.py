@@ -36,7 +36,7 @@ from trove.version import (
     page_version,
 )
 from trove.write_base import Refused, option_key
-from trove.write_values import Planned, hosted_names, landed, plain, plan, resolve
+from trove.write_values import Planned, landed, plain, plan, resolve, with_kept
 
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 KEEP = object()
@@ -219,14 +219,17 @@ def icon_lost(icon: Any, icon_now: Any) -> list[str]:
     return ["the icon"] if icon is not KEEP and hosted(icon_now) else []
 
 
-def refuse_lost(replaced: list[str]) -> None:
-    """Refused if the write replaces files Notion hosts, named in `replaced`."""
+def refuse_lost(replaced: list[str], *, files: bool = False) -> None:
+    """Refused if the write replaces files Notion hosts, named in `replaced`; `files`: one
+    of a files property is among them, which its list may keep."""
     if replaced:
         raise Refused(
             "invalid_value",
             f"the write replaces files Notion hosts ({'; '.join(replaced)}), which no "
-            "link puts back: they are lost, with no revert. It is a write of "
-            "update_page_destructive, which a person confirms",
+            "link puts back: they are lost, with no revert. "
+            + ("To keep a file, name it in the list as query shows it, {name, url: null}. "
+               if files else "")
+            + "To lose them is a write of update_page_destructive, which a person confirms",
         )
 
 
@@ -337,7 +340,7 @@ def plan_values(
     `destructive`: an update_page_destructive, which may replace what is lost."""
     planned: list[Planned] = []
     seen: dict[str, str] = {}
-    # The files Notion hosts that the write replaces: a link cannot put them back.
+    # The files Notion hosts that the write loses: a link cannot put them back.
     replaced: list[str] = []
     for key, value in properties.items():
         prop = resolve(schema, key)
@@ -349,10 +352,9 @@ def plan_values(
         seen[prop["id"]] = key
         one = plan(prop, value, create=prop["name"] in option_fields)
         current = live.get(one.pid)
-        if one.kind == "files":
-            lost = hosted_names(current)
-            if lost:
-                replaced.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
+        one, lost = with_kept(one, current)
+        if lost:
+            replaced.append(f"{one.name}: {', '.join(repr(n) for n in lost)}")
         if (
             one.kind in ("title", "rich_text")
             and isinstance(current, dict)
@@ -365,10 +367,10 @@ def plan_values(
                 "wipe; pass allow_flatten: true to write it as plain text",
             )
         planned.append(one)
-    icon = request.get("icon")
+    icon, files = request.get("icon"), bool(replaced)
     replaced += icon_lost(KEEP if icon is None else icon, icon_now)
     if not destructive:
-        refuse_lost(replaced)
+        refuse_lost(replaced, files=files)
     if destructive and not replaced:
         raise Refused(
             "invalid_value",

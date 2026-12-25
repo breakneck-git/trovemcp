@@ -680,7 +680,8 @@ class FakeNotion:
                 "code": exc.code,
                 "message": exc.message,
             }
-        self._reply(handler, status, self._signed(payload) if self._uploads else payload)
+        self._reply(handler, status, self._signed(payload)
+                    if self._uploads or self.last_links_only else payload)
 
     def _next_failure(self, method: str, path: str) -> dict | None:
         for rule in self._failures:

@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,6 +29,7 @@ from trove.version import verification_state
 from trove.write_base import (
     TEXT_OBJECTS_MAX,
     Refused,
+    as_compared,
     line_breaks,
     named_by,
     option_key,
@@ -114,6 +116,8 @@ class Planned:
     flat: Any
     # The names of the options the write makes, as sent.
     created: tuple[str, ...] = ()
+    # A list of files as asked for, each `Kept` in it: what `with_kept` makes `api` of.
+    asked: tuple[Any, ...] | None = None
 
 
 def resolve(schema: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -199,6 +203,44 @@ def _link(name: str, element: Mapping[str, Any]) -> dict[str, Any]:
         raise _hosted(name, element.get("name"))
     url = file_url(element)
     return {"name": element.get("name"), "type": "external", "external": {"url": url}}
+
+
+@dataclass(frozen=True)
+class Kept:
+    """A file Notion hosts that a write of its property leaves there, in its place of the
+    list: known by the name `query` shows, for no more of it is given out. It has no JSON,
+    so one that no file was put in place of (`with_kept`) never goes to Notion."""
+
+    name: str
+
+
+def with_kept(planned: Planned, held: Mapping[str, Any] | None) -> tuple[Planned, list[Any]]:
+    """`planned` with each `Kept` of a list of files as the property holds it in the page just
+    read (`held`), its link too: Notion takes the file back in no other form. And the names of
+    the files Notion hosts there that the write loses. Nothing given out tells files of one
+    name apart, so all of them are kept, in the order they have, or none."""
+    if planned.kind != "files":
+        return planned, []
+    asked = tuple(planned.api) if planned.asked is None else planned.asked
+    there: dict[str, list[Mapping[str, Any]]] = {}
+    for one in (held or {}).get("files") or []:
+        if hosted(one):
+            there.setdefault(as_compared(one.get("name") or ""), []).append(one)
+    named = Counter(as_compared(one.name) for one in asked if isinstance(one, Kept))
+    for name, times in named.items():
+        found = len(there.get(name, ()))
+        holds = (f"{planned.name} holds {found or 'no'} file{'s' * (found > 1)} named {name!r} "
+                 f"that Notion hosts, and the list names {times}")
+        if times > found:
+            raise refused("hosted_file", holds)
+        if times < found:
+            raise Refused("invalid_value", f"{holds}: which to keep cannot be told; name it "
+                          f"{found} times to keep them all, or take one out in Notion")
+    api = [there[as_compared(one.name)].pop(0) if isinstance(one, Kept) else one
+           for one in asked]
+    lost = [one.get("name") for left in there.values() for one in left]
+    return replace(planned, api=api, asked=asked,
+                   flat=flatten_value({"type": "files", "files": api})), lost
 
 
 def hosted_names(raw: Any) -> list[Any]:
@@ -452,21 +494,25 @@ def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
 
 def _files(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     """A list of {name, url} as links (external files), in its order; a url of
-    null, as query shows a file Notion hosts, is refused api_unsupported."""
-    form = "a list of {name, url}, each url an https link"
+    null, as query shows a file Notion hosts, is that file, left there (`Kept`)."""
+    form = ("a list of {name, url}, each url an https link, or null for a file Notion hosts "
+            "that the property holds")
     _expect(isinstance(value, list), prop, form)
     if len(value) > FILES_MAX:
         raise Refused(
             "invalid_value", f"{prop['name']}: {len(value)} files; a write takes at most {FILES_MAX}"
         )
-    api, flat = [], []
+    api: list[dict[str, Any] | Kept] = []
+    flat = []
     for item in value:
         _expect(isinstance(item, dict), prop, form)
         only(prop["name"], item, ("name", "url"))
         name, url = item.get("name"), item.get("url")
+        if "url" in item and url is None and (name is None or isinstance(name, str)):
+            api.append(Kept(name or ""))
+            flat.append({"name": name, "url": None})
+            continue
         _expect(isinstance(name, str) and name != "", prop, f"{form}, and a name to each")
-        if "url" in item and url is None:
-            raise _hosted(prop["name"], name)
         _expect(isinstance(url, str) and url.startswith("https://"), prop, form)
         _expect(len(url) <= URL_MAX, prop, f"{form} of at most {URL_MAX} characters")
         api.append({"name": name, "type": "external", "external": {"url": url}})

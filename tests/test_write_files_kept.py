@@ -1,0 +1,314 @@
+"""The files Notion hosts in a files property that `update_page` writes: they stay.
+
+Notion takes the property as a whole list and a file it hosts back only as it was just read,
+so a list names such a file as `query` shows it, `{name, url: null}`, and the daemon puts the
+one of the page there. The fake Notion refuses a file given by a link of an older read, and
+one the property does not hold. Every id, name and link is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import unicodedata
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+from daemon import DS_MAIN, P1, Daemon, main_page
+from fake_notion import FakeNotion, _invalid
+from support import link_hash
+from test_attach_file import folder, sender  # noqa: F401 - fixtures
+from test_attach_file_property import (
+    LINK,
+    TO_PAGE,
+    _by_hand,
+    _files,
+    _names,
+    _patched,
+    _put,
+)
+from test_revert_attach_file import _undo
+
+A, Q3, OTHER_Q3 = _by_hand("a.pdf", 1), _by_hand("q3.pdf", 2), _by_hand("q3.pdf", 3)
+PLAN = {"name": LINK["name"], "url": LINK["external"]["url"]}
+NEW = {"name": "New", "url": "https://files.example.test/new"}
+
+
+def keep(name: str | None) -> dict[str, Any]:
+    """A file Notion hosts, as `query` shows it."""
+    return {"name": name, "url": None}
+
+
+# What the property holds, as `query` shows it.
+ALL = [keep("a.pdf"), PLAN, keep("q3.pdf"), keep("q3.pdf")]
+
+
+@pytest.fixture
+def held() -> list[dict[str, Any]]:
+    """What the property holds as the daemon starts."""
+    return [A, LINK, Q3, OTHER_Q3]
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion, held: list[dict[str, Any]]) -> Iterator[Daemon]:
+    page = main_page(1)
+    page["properties"]["Files"]["files"] = [dict(one) for one in held]
+    fake.put_page(DS_MAIN, page)
+    fake.last_links_only = True
+    d = Daemon(short_dir, fake)
+    yield d
+    d.close()
+
+
+def update(d: Daemon, files: Any, op: str = "update_page", **more: Any) -> dict[str, Any]:
+    """The answer to a write of the property; the requests before it are counted no more."""
+    version = d.version(P1)
+    d.mark = len(d.fake.requests)
+    return d.call(op=op, profile="editor", page_id=P1, expected_version=version,
+                  properties={"Files": files}, **more)
+
+
+def held_now(fake: FakeNotion) -> list[str]:
+    """What tells each file of the property from the others: the path of one Notion hosts,
+    the address of a link."""
+    return [link_hash(one) if one["type"] == "file" else one["external"]["url"]
+            for one in _files(fake)]
+
+
+# -- what is named stays, in the order asked ------------------------------------------------
+
+
+@pytest.mark.parametrize(("files", "order"), [
+    ([*ALL, NEW], [0, 1, 2, 3, NEW["url"]]),
+    ([NEW, keep("q3.pdf"), PLAN, keep("q3.pdf"), keep("a.pdf")], [NEW["url"], 2, 1, 3, 0]),
+    ([keep("a.pdf"), keep("q3.pdf"), keep("q3.pdf")], [0, 2, 3]),
+], ids=["a link added", "put in another order", "a link taken out"])
+def test_the_files_notion_hosts_stay_where_the_list_names_them(
+    daemon: Daemon, fake: FakeNotion, files: list[dict], order: list[Any]
+) -> None:
+    was = held_now(fake)
+
+    answer = update(daemon, files)
+
+    assert answer["ok"] is True, answer
+    assert held_now(fake) == [was[one] if isinstance(one, int) else one for one in order]
+    assert answer["page"]["Files"] == files and answer["diff"]["Files"] == [ALL, files]
+    assert _patched(daemon) == 1
+
+
+@pytest.mark.parametrize("op", ["update_page", "update_page_destructive"])
+@pytest.mark.parametrize(("files", "code", "said"), [
+    ([keep("a.pdf"), PLAN, keep("q3.pdf")], "invalid_value", "holds 2 files named 'q3.pdf'"),
+    ([keep("q3.pdf")], "invalid_value", "holds 2 files named 'q3.pdf'"),
+    ([*ALL, keep("q3.pdf")], "api_unsupported", "holds 2 files named 'q3.pdf'"),
+    ([*ALL, keep("a.pdf")], "api_unsupported", "holds 1 file named 'a.pdf'"),
+    ([*ALL, keep("b.pdf")], "api_unsupported", "holds no file named 'b.pdf'"),
+    # A link is no file of Notion's.
+    ([*ALL, keep("Plan")], "api_unsupported", "holds no file named 'Plan'"),
+    ([*ALL, {"name": "a.pdf"}], "invalid_value", "takes a list of {name, url}"),
+    (None, "invalid_value", "takes a list of {name, url}"),
+])
+def test_files_of_one_name_are_named_as_many_times_as_they_are_or_not_at_all(
+    daemon: Daemon, fake: FakeNotion, op: str, files: Any, code: str, said: str
+) -> None:
+    was = held_now(fake)
+
+    answer = update(daemon, files, op)
+
+    assert (answer["ok"], answer["code"]) == (False, code), answer
+    assert "Files" in answer["error"] and said in answer["error"], answer
+    assert _patched(daemon) == 0 and held_now(fake) == was
+
+
+NFC, NFD = (unicodedata.normalize(form, "\u0439.pdf") for form in ("NFC", "NFD"))
+
+
+@pytest.mark.parametrize(("held", "named"), [
+    ([_by_hand(NFD)], NFC), ([_by_hand(NFC)], NFD), ([_by_hand(" b.pdf ")], "b.pdf"),
+    ([_by_hand("")], ""), ([_by_hand("")], None),
+])
+def test_a_name_is_compared_composed_and_without_the_blanks_at_its_ends(
+    daemon: Daemon, fake: FakeNotion, named: str | None
+) -> None:
+    assert NFC != NFD
+    [was], [called] = held_now(fake), _names(fake)
+
+    answer = update(daemon, [NEW, keep(named)])
+
+    assert answer["ok"] is True, answer
+    assert held_now(fake) == [NEW["url"], was] and _names(fake) == ["New", called]
+
+
+# -- what is not named is lost ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("files", "lost", "stay"), [
+    (ALL[1:], "'a.pdf'", "q3.pdf"), (ALL[:2], "'q3.pdf', 'q3.pdf'", "a.pdf")])
+def test_a_file_left_out_is_lost_only_with_a_person_asked(
+    daemon: Daemon, fake: FakeNotion, files: list[dict], lost: str, stay: str
+) -> None:
+    was = held_now(fake)
+
+    refused = update(daemon, files)
+
+    assert refused["code"] == "invalid_value" and f"(Files: {lost})" in refused["error"], refused
+    assert stay not in refused["error"]
+    assert "{name, url: null}" in refused["error"]
+    assert "update_page_destructive" in refused["error"]
+    assert _patched(daemon) == 0 and held_now(fake) == was
+
+    answer = update(daemon, files, "update_page_destructive")
+
+    assert answer["ok"] is True, answer
+    assert held_now(fake) == [one for one, shown in zip(was, ALL, strict=True) if shown in files]
+    # Its revert is refused and names what was lost alone.
+    back = daemon.revert(answer["write_id"])
+    assert back["code"] == "invalid_value" and f"({lost})" in back["error"], back
+
+
+def test_an_empty_list_loses_them_all(daemon: Daemon, fake: FakeNotion) -> None:
+    refused = update(daemon, [])
+
+    assert refused["code"] == "invalid_value", refused
+    assert "'a.pdf', 'q3.pdf', 'q3.pdf'" in refused["error"] and _patched(daemon) == 0
+    assert update(daemon, [], "update_page_destructive")["ok"] is True and _files(fake) == []
+
+
+def test_update_page_destructive_that_keeps_every_file_is_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = update(daemon, [NEW, *ALL], "update_page_destructive")
+
+    assert answer["code"] == "invalid_value" and "loses nothing" in answer["error"], answer
+    assert _patched(daemon) == 0
+
+
+# -- what a person does before the list goes again -------------------------------------------
+
+
+def _waits(fake: FakeNotion, then: Any) -> None:
+    fake.fail(TO_PAGE, 429, times=1, method="PATCH", code="rate_limited", retry_after="1",
+              then=then)
+
+
+def test_a_file_put_in_place_of_its_namesake_during_a_429_is_the_one_that_stays(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """No version tells it: that of a file Notion hosts is its name."""
+    theirs = _by_hand("a.pdf", 77)
+    _waits(fake, lambda: _files(fake).__setitem__(0, theirs))
+    was = held_now(fake)
+
+    answer = update(daemon, [*ALL[1:], NEW, keep("a.pdf")])
+
+    assert answer["ok"] is True, answer
+    assert held_now(fake) == [*was[1:], NEW["url"], link_hash(theirs)] and _patched(daemon) == 2
+
+
+def test_a_file_added_during_a_429_stops_the_write(daemon: Daemon, fake: FakeNotion) -> None:
+    _waits(fake, lambda: _files(fake).append(_by_hand("added.pdf", 78)))
+    was = held_now(fake)
+
+    answer = update(daemon, [*ALL, NEW])
+
+    assert answer["code"] == "version_conflict" and "Files" in answer["error"], answer
+    assert held_now(fake)[:-1] == was and _names(fake)[-1] == "added.pdf"
+    assert _patched(daemon) == 1
+
+
+# -- the files of an attach_file --------------------------------------------------------------
+
+
+def test_an_attach_file_knows_its_file_after_the_list_was_written(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _put(daemon, sender)
+    assert update(daemon, [*[keep("q3.pdf")] * 3, NEW, keep("a.pdf")])["ok"] is True
+    ours = daemon.writes()[0]
+    assert json.loads(ours["after_json"])["path_hash"] == held_now(fake)[2]
+
+    again, asked = _put(daemon, sender)
+
+    assert (again["ok"], again["created"], asked) == (True, False, False), again
+    assert _undo(daemon, made["write_id"])["ok"] is True
+    assert held_now(fake) == [link_hash(Q3), link_hash(OTHER_Q3), NEW["url"], link_hash(A)]
+
+
+# -- no link leaves the daemon ----------------------------------------------------------------
+
+
+def _no_link(fake: FakeNotion, *told: Any) -> None:
+    """Neither the link of a file Notion hosts nor its path is in what was `told`."""
+    parts = {part for one in (A, Q3, OTHER_Q3)
+             for part in urlsplit(one["file"]["url"]).path.split("/")[1:3]}
+    for part in ("X-Amz", "expiry_time", *parts):
+        assert part not in "".join(map(str, told)), part
+
+
+def test_neither_the_link_of_a_kept_file_nor_its_path_is_kept_or_told(
+    daemon: Daemon, fake: FakeNotion, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        dry = update(daemon, [*ALL, NEW], dry_run=True)
+        assert _patched(daemon) == 0
+        done = update(daemon, [*ALL, NEW])
+
+    assert dry["ok"] is True and done["ok"] is True, (dry, done)
+    assert dry["diff"] == done["diff"]
+    sent = dry["notion_request"]["body"]["properties"]["efil"]["files"]
+    assert sent == [{"name": "a.pdf", "type": "file", "file": {}}, LINK,
+                    *[{"name": "q3.pdf", "type": "file", "file": {}}] * 2,
+                    {"name": "New", "type": "external", "external": {"url": NEW["url"]}}]
+    disk = b"".join(p.read_bytes() for p in daemon.root.glob("t.db*"))
+    _no_link(fake, dry, done, caplog.text, disk.decode("latin-1"))
+
+
+@pytest.mark.parametrize("files", [[*ALL, NEW], [NEW, keep("a.pdf")]], ids=["kept", "lost"])
+def test_what_notion_refuses_is_said_without_the_links_it_was_sent(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, files: list[dict]
+) -> None:
+    def refused(_name: str, value: list[dict], _held: list[dict]) -> list[dict]:
+        [url] = [one["file"]["url"] for one in value if one["name"] == "a.pdf"]
+        raise _invalid(f"body.files: '{url}' ({urlsplit(url).path}) is not taken")
+
+    monkeypatch.setattr(fake, "_files", refused)
+    with caplog.at_level(logging.DEBUG):
+        answer = update(daemon, files, "update_page" if len(files) > 2 else
+                        "update_page_destructive")
+
+    assert answer["code"] == "notion_error" and "is not taken" in answer["error"], answer
+    assert "<link>" in answer["error"]
+    _no_link(fake, answer, daemon.writes()[-1], caplog.text)
+
+
+@pytest.mark.parametrize("held", [[LINK]])
+def test_what_notion_says_of_a_list_of_links_alone_is_given_whole(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The links are the caller's own."""
+    def refused(_name: str, value: list[dict], _held: list[dict]) -> list[dict]:
+        raise _invalid(f"body.files: {value[0]['external']['url']} is not taken")
+
+    monkeypatch.setattr(fake, "_files", refused)
+
+    answer = update(daemon, [NEW])
+
+    assert f"body.files: {NEW['url']} is not taken" in answer["error"], answer
+
+
+# -- a page that is not made yet ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["a.pdf", "", None])
+def test_a_new_page_holds_no_file_to_keep(daemon: Daemon, name: str | None) -> None:
+    daemon.mark = len(daemon.fake.requests)
+
+    answer = daemon.call(op="create_page", profile="editor", parent={"collection": "example_db"},
+                         properties={"Name": "Fresh", "Files": [NEW, keep(name)]})
+
+    assert answer["code"] == "api_unsupported" and "holds no file named" in answer["error"], answer
+    assert daemon.since_mark() == []
