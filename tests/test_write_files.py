@@ -86,6 +86,18 @@ def test_create_page_tool_writes_links(daemon: Daemon, fake: FakeNotion) -> None
     assert done["ok"] is True and done["page"]["Files"] == [BRIEF], done
 
 
+def test_a_link_of_as_many_signs_as_notion_takes_is_written(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """An emoji is two of the 2000."""
+    url = "https://files.example.test/a" + "\U0001f600" * 986
+
+    answer = update(daemon, [{"name": "a.pdf", "url": url}])
+
+    assert answer["ok"] is True, answer
+    assert fake.patches()[-1][1]["properties"]["efil"]["files"][0]["external"]["url"] == url
+
+
 def test_an_empty_list_clears_the_files(daemon: Daemon, fake: FakeNotion) -> None:
     assert update(daemon, [BRIEF])["ok"] is True
     answer = update(daemon, [])
@@ -103,6 +115,7 @@ def test_an_empty_list_clears_the_files(daemon: Daemon, fake: FakeNotion) -> Non
     ([{"name": "a.pdf", "url": "http://files.example.test/a.pdf"}], "https"),
     ([{"name": "a.pdf", "url": "files.example.test/a.pdf"}], "https"),
     ([{"name": "a.pdf", "url": "https://files.example.test/" + "a" * 2000}], "2000"),
+    ([{"name": "a.pdf", "url": "https://files.example.test/" + "\U0001f600" * 987}], "2000"),
     ([{**BRIEF, "type": "external"}], "type"),
     ([{"name": "a.pdf", "file_upload": {"id": "upload-1"}}], "file_upload"),
     ([BRIEF] * 101, "100"),

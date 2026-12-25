@@ -60,6 +60,7 @@ from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.flatten import file_url, hosted, strip_file
 from trove.version import canonical_json, normalize_writable
 from trove.write_base import (
+    LINK_MAX,
     TEXT_CHUNK,
     TEXT_OBJECTS_MAX,
     Refused,
@@ -99,9 +100,6 @@ DEPTH_MAX = 39
 # are too deep: more than `DEPTH_MAX`, or the reader would drop what stands
 # deeper with no word, and few enough for Python, which goes down by calls.
 READER_DEPTH = 100
-# The signs of a link Notion takes, an emoji being two: it answers 400 to one more, seen
-# live at API 2026-03-11.
-LINK_MAX = 2000
 # What a body `lossless` is false of may hold, as the tools and the refusals name it.
 NOT_CARRIED = (
     "a placeholder, a sub-page, a database, a colour, underline, a mention, code in a "

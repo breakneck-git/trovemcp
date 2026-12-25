@@ -27,6 +27,7 @@ from trove.schema_map import with_name
 from trove.settings import bare, canonical_id, named_zone
 from trove.version import verification_state
 from trove.write_base import (
+    LINK_MAX,
     TEXT_OBJECTS_MAX,
     Refused,
     as_compared,
@@ -34,6 +35,7 @@ from trove.write_base import (
     named_by,
     option_key,
     rich_text,
+    units,
 )
 
 # The kinds whose options a page write makes (page-property-values: "A new option
@@ -48,12 +50,11 @@ EXTRA_KEYS_SHOWN = 10
 DATE_KEYS = ("start", "end", "time_zone")
 # A relation write takes at most 100 pages.
 RELATION_MAX = 100
-# A files write: at most 100 links, each https and at most 2000 characters.
+# A files write: at most 100 links, each https and at most LINK_MAX long.
 # Notion-Version 2026-12-01 refuses more than one file in a write to a files
 # property limited to one file (changelog of 2026-11-30); one not limited keeps
 # FILES_MAX. Look again when settings.py sends that version.
 FILES_MAX = 100
-URL_MAX = 2000
 # An icon is sent as an emoji. Which emoji there are is Notion's to judge; refused
 # here is only what is plainly none: a space, a link, a word, a number, or
 # more than the longest emoji sequence takes. A keycap starts with an ASCII
@@ -510,7 +511,7 @@ def _files(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
             continue
         _expect(isinstance(name, str) and name != "", prop, f"{form}, and a name to each")
         _expect(isinstance(url, str) and url.startswith("https://"), prop, form)
-        _expect(len(url) <= URL_MAX, prop, f"{form} of at most {URL_MAX} characters")
+        _expect(units(url) <= LINK_MAX, prop, f"{form} of at most {LINK_MAX} characters")
         api.append({"name": name, "type": "external", "external": {"url": url}})
         flat.append({"name": name, "url": url})
     return api, flat
