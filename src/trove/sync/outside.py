@@ -483,9 +483,6 @@ def _write_held(
 # The most held pages a pass reads by id. Not `gone_check_max`, which bounds the reads that
 # confirm deletions and may be 0: a page left out here is in no answer.
 HELD_READS_MAX = 25
-# The most of them Notion may answer with a 5xx in a pass, which reads no more after the
-# last: each costs every try of a request, and so many are no trouble of a page or two.
-HELD_UNSERVED_MAX = 5
 # How the reason begins that a sweep brought none of the held pages left (`_read_held`).
 _UNREAD = "new or edited pages are not read, for neither they nor the page above can be read by id"
 
@@ -507,7 +504,7 @@ def _read_held(
     not one marked gone there: what is not known brings nothing back.
 
     A page Notion answers with a 5xx keeps none after it from being read, for it may do so
-    for good, up to `HELD_UNSERVED_MAX` of them; 429, the network or a refusal of every page
+    for good, up to `passes.UNSERVED_MAX` of them; 429, the network or a refusal of every page
     ends the reads. So a page served again comes with the next sweep, for as long as fewer
     than that many are not served, no more than `HELD_READS_MAX` are to be read, and nothing
     ends the reads; else when its turn comes (`passes.in_turn`), which may take any time.
@@ -543,7 +540,7 @@ def _read_held(
             if told is None or not told.unserved:
                 break
             unserved += 1
-            if unserved == HELD_UNSERVED_MAX:
+            if unserved == passes.UNSERVED_MAX:
                 break
             continue
         if told.refused is not None:

@@ -438,7 +438,42 @@ def test_gone_check_capped(fake, conn) -> None:
     assert state(conn)["pages_live"] == 1
 
 
-def test_get_error_stops_checks_not_pass(fake, conn) -> None:
+def test_a_candidate_not_served_leaves_the_others_to_be_checked(fake, conn) -> None:
+    fill(fake, 4)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    deleted = [page_id(n) for n in (1, 2, 3)]
+    for pid in deleted:
+        fake.delete(pid)
+    first = min(deleted, key=lambda i: hashlib.sha256((T1 + i).encode()).hexdigest())
+    fake.fail(rf"^/v1/pages/{first}$", 503, times=100)
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    for pid in deleted:
+        row = conn.execute("SELECT gone_at FROM pages WHERE id = ?", (pid,)).fetchone()
+        assert row[0] == (None if pid == first else T1), pid
+    assert (counters.pages_gone, counters.gone_unchecked) == (2, 1)
+    assert runs(conn)[-1]["ok"] == 1
+
+
+def test_five_candidates_not_served_end_the_checks_not_the_pass(fake, conn) -> None:
+    fill(fake, 9)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    for n in range(1, 9):
+        fake.delete(page_id(n))
+    fake.fail(r"^/v1/pages/[^/]+$", 503, times=1000)
+
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert len(set(page_gets(fake))) == 5
+    assert (counters.pages_gone, counters.gone_unchecked) == (0, 8)
+    assert runs(conn)[-1]["ok"] == 1
+    assert state(conn)["full_success_at"] == T1
+
+
+def test_a_candidate_not_served_for_a_moment_waits_for_the_next_pass(fake, conn) -> None:
     fill(fake, 5)
     client = client_for(fake)
     passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
@@ -451,12 +486,12 @@ def test_get_error_stops_checks_not_pass(fake, conn) -> None:
 
     checked = page_gets(fake)
     first, failed = checked[0], checked[1]
-    assert checked == [first] + [failed] * 3  # the third is never read
+    assert checked[:4] == [first] + [failed] * 3
     for n in (1, 2, 3):
-        assert page_row(conn, n)["gone_at"] == (T1 if page_id(n) == first else None)
-    assert counters.pages_gone == 1 and counters.gone_unchecked == 2
+        assert page_row(conn, n)["gone_at"] == (None if page_id(n) == failed else T1)
+    assert counters.pages_gone == 2 and counters.gone_unchecked == 1
     run = runs(conn)[-1]
-    assert (run["ok"], run["error"], run["pages_gone"], run["gone_unchecked"]) == (1, None, 1, 2)
+    assert (run["ok"], run["error"], run["pages_gone"], run["gone_unchecked"]) == (1, None, 2, 1)
     st = state(conn)
     assert st["full_success_at"] == T1
     assert st["full_error"] is None and st["attempt_error"] is None

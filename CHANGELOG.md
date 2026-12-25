@@ -614,6 +614,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pass, 15 minutes by default, or, outside databases, with the daily one, with nothing said.
   Trove now goes by the time in Notion's answers, and the log says once by how much the clock
   is ahead.
+- A page that Notion answers with a 5xx when Trove reads it by its id, to learn whether it was
+  deleted, no longer keeps the others missing from the listing from being read in that pass:
+  five such pages end it. Before, the first ended it, and pages deleted in Notion could stay in
+  the answers longer.
 - With one database synced and `pages` left out, a body Notion does not serve no longer keeps
   the other bodies from being read while the full pass of the database fails and its edits
   are read.

@@ -879,6 +879,12 @@ def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> dic
     return None if block is None else seen_of(block)
 
 
+# The most of the pages a pass reads by id one after another that Notion may answer with a
+# 5xx: it reads no more after the last. Each costs every try of a request, and so many are
+# no trouble of a page or two.
+UNSERVED_MAX = 5
+
+
 @dataclass(frozen=True)
 class ById:
     """What a read of a page by id told (`read_by_id`): the page; or what is told of one
@@ -965,12 +971,13 @@ def _confirmed_gone(
     before the window left it: it is cut, not refuted and not gone.
     At most `limit` are read, in an order that changes with the start of the
     pass, so no candidate holds a place for good; the rest, and everything
-    after a read that fails for a reason that is not the page's own (5xx, the
+    after a read that fails for a reason that is not the page's own (the
     network, 429, a token refused with 401, a 408 or 409 of the moment), wait for
-    the next full pass. A page Notion refuses for itself (another 4xx, 403 too) is not gone
-    either; it stays unchecked, is logged, and the candidates after it are read,
-    unless refusals alike come in a row: then they answer every page
-    (`PageRefusals`), and the rest wait as well.
+    the next full pass. So does a page Notion answers with a 5xx, which it may do for that
+    page for good, but those after it are read, until `UNSERVED_MAX` were not served.
+    A page Notion refuses for itself (another 4xx, 403 too) is not gone either; it stays
+    unchecked, is logged, and the candidates after it are read, unless refusals alike
+    come in a row: then they answer every page (`PageRefusals`), and the rest wait as well.
     """
     order = in_turn(candidates, now)
     found = _Checked()
@@ -981,10 +988,14 @@ def _confirmed_gone(
     # Counted down as each is read, so an interrupt partway leaves the true count.
     counters.gone_unchecked = len(order)
     refusals = PageRefusals(probe)
+    unserved = 0
     for page_id in order[:limit]:
         told = read_by_id(client, page_id, refusals)
         if told.failed:
-            break
+            unserved += told.unserved
+            if not told.unserved or unserved == UNSERVED_MAX:
+                break
+            continue
         if told.refused is not None:
             # Refused for the page itself, and on every read: not gone, and no
             # reason to leave the rest unread. It stays unchecked, and is said.
