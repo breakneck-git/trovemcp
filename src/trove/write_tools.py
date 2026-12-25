@@ -539,6 +539,7 @@ def register(tool: Register, tools: Tools) -> None:
             "captioned or moved in the page: where that does not tell it from another file a person "
             "may have put in its block, or from one of its name in the property, the call is "
             "version_conflict and writes nothing: look there. "
+            "'warning' says where a revert of it whose outcome is unknown may still take it off. "
             "In a property the file goes last, and the files there stay, one of the same name "
             "too; it holds at most 100. The answer then has 'property'; that of a call "
             "that wrote it, or found what an earlier one without an outcome wrote, also the "

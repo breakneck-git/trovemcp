@@ -79,17 +79,26 @@ class Asked(NamedTuple):
 
 class There(NamedTuple):
     """The file is on the page: what the write of `row` made there, as its row keeps it;
-    `page`: as read to find it, where it was."""
+    `page`: as read to find it, where it was; `leaving`: the revert of that write left without
+    an outcome."""
 
     row: sqlite3.Row
     made: Mapping[str, Any]
     page: dict[str, Any] | None = None
+    leaving: sqlite3.Row | None = None
 
     def warned(self) -> dict:
-        """What the answer says beside of a file known `BY_NAME`."""
+        """What the answer says beside of a file that a revert may yet take off, or that is
+        known `BY_NAME`: of no file both, for what is known so has no revert that is sent."""
+        write_id = self.row["id"]
+        if self.leaving is not None:
+            return {"warning": (
+                f"the file is there now, but the outcome of write {self.leaving['id']}, the "
+                "revert of it, is not known: its request may still land and take the file off. "
+                "If the file is needed, call attach_file again later; if not, revert write "
+                f"{write_id} again")}
         if BY_NAME not in self.made:
             return {}
-        write_id = self.row["id"]
         return {"warning": (
             f"the file of write {write_id} is known by its name alone: it was not there under "
             "that name before that write, but a person may have put it there; the revert of "
@@ -146,9 +155,9 @@ class Earlier:
         if asked.field is not None:
             held = self.in_field(row, asked.field, asked.field.files(live),
                                  _LOOK.format("property"))
-            return None if held is None else There(row, after_of(row))
+            return None if held is None else self._there(row)
         try:
-            return There(row, after_of(row)) if self._in_place(row, asked, arrived) else None
+            return self._there(row) if self._in_place(row, asked, arrived) else None
         except Failed as exc:
             raise Failed(exc.code, f"write {row['id']} put this file on the page, and whether it "
                          f"is still there could not be read ({exc.message}); nothing was written",
@@ -177,6 +186,9 @@ class Earlier:
         return {path for (path,) in self._conn.execute(
             "SELECT json_extract(after_json, '$.path_hash') FROM writes "
             "WHERE target_id = ? AND op = 'attach_file'", (page_id,)) if path is not None}
+
+    def _there(self, row: sqlite3.Row) -> There:
+        return There(row, after_of(row), leaving=self.left_open(row["id"]))
 
     def left_open(self, write_id: int) -> sqlite3.Row | None:
         """The last revert of the write that was left without an outcome."""

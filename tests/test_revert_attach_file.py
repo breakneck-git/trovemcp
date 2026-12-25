@@ -555,6 +555,34 @@ def test_a_revert_refused_leaves_the_one_before_it_unknown(
     assert answer["write_id"] == lost and daemon.sent() == []
 
 
+def _there_for_now(answer: dict[str, Any], made: dict[str, Any], lost: int) -> bool:
+    """Whether the answer is that of a file there since the write that answered `made`, which
+    the revert `lost`, its outcome not known, may yet take off."""
+    said = answer.get("warning", "")
+    return ((answer["ok"], answer["created"]) == (True, False)
+            and f"the outcome of write {lost}" in said and "may still land" in said
+            and "attach_file again later" in said and f"revert write {made['write_id']}" in said)
+
+
+def test_a_file_whose_revert_may_still_land_is_said_to_be_there_for_now(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+
+    for dry_run in (True, False):
+        answer, asked = _again(daemon, sender, dry_run=dry_run)
+        assert _there_for_now(answer, made, lost) and not asked, answer
+        assert answer["block_id"] == made["block_id"] and daemon.sent() == []
+    assert daemon.writes()[1]["state"] == "unknown"
+
+    daemon.client.delete_block(made["block_id"])  # it lands
+    anew, asked = _again(daemon, sender)
+    assert (anew["created"], asked) == (True, True) and "warning" not in anew
+    assert fake.block_ids(P1) == [anew["block_id"]]
+    assert _again(daemon, sender) == ({**anew, "created": False}, False)
+
+
 @pytest.mark.parametrize("landed", [True, False])
 def test_a_daemon_stopped_as_it_took_the_file_off_is_followed_by_one_that_settles_it(
     daemon: Daemon, fake: FakeNotion, sender: Any, stopped_at: Any, landed: bool  # noqa: F811

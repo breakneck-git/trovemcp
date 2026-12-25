@@ -39,7 +39,7 @@ from test_attach_file_property_repeat import (
     _there,
 )
 from test_attach_file_repeat import _gets, _kept, stopped_at  # noqa: F401 - a fixture
-from test_revert_attach_file import _refused, _revert, _undo
+from test_revert_attach_file import _refused, _revert, _there_for_now, _undo
 from test_server_write import _payload
 
 from trove import write_protocol
@@ -318,6 +318,44 @@ def test_a_list_notion_refused_leaves_nothing_of_the_files_beside_it_in_the_jour
 
 def _one_more(fake: FakeNotion) -> None:
     _files(fake).append(_by_hand("q3.pdf", 6))
+
+
+def test_a_file_whose_revert_may_still_land_is_said_to_be_there_for_now(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _put(daemon, sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+
+    for dry_run in (True, False):
+        answer, asked = _put(daemon, sender, dry_run=dry_run)
+        assert _there_for_now(answer, made, lost) and not asked, answer
+        assert daemon.sent() == [] and _names(fake) == ["q3.pdf"]
+
+    _lands_late(daemon, fake)
+    anew, asked = _put(daemon, sender)
+    assert (anew["created"], asked) == (True, True) and "warning" not in anew, anew
+    assert _names(fake) == ["q3.pdf"]
+
+
+def test_a_file_known_by_its_name_alone_never_has_a_revert_that_may_still_land(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Before the look its write has no known outcome and after it no revert: neither sends
+    anything, so the two warnings never meet."""
+    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=True)
+    fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
+    lost, _ = _put(daemon, sender)
+    fake.clear_failures()
+
+    before = _undo(daemon, lost["write_id"])
+    assert before["ok"] is False and daemon.sent() == [], before
+    assert _by_its_name(_put(daemon, sender)[0], lost["write_id"])
+    _refused(daemon, _undo(daemon, lost["write_id"]), "version_conflict")
+
+    answer, _ = _put(daemon, sender)
+    assert _by_its_name(answer, lost["write_id"]) and "may still land" not in answer["warning"]
+    assert [row["state"] for row in daemon.writes() if row["op"] == "revert"] == [
+        "refused", "refused"]
 
 
 @pytest.mark.parametrize("since", [_one_more, _new_format])
