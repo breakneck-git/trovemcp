@@ -537,7 +537,7 @@ class WriteService:
         try:
             # Before the turns: a large body takes seconds to parse, no other write waits.
             parse = body_write.parsed_ahead(call.op, call.args)
-            with self._in_turn(call) as kept_by:
+            with self._in_turn(call) as kept_by, journal.by_this_call(self._client):
                 return self._journaled(call, journal, kept_by=kept_by, arrived=arrived,
                                        parse=parse, receive=receive)
         except Exception as exc:  # noqa: BLE001 - logged and answered there

@@ -33,7 +33,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.message import Message
@@ -1039,6 +1039,39 @@ class NotionClient:
             if not also:
                 self._mine.looked_at = looked_at
 
+    @contextmanager
+    def telling(self, going: Callable[[], object], nothing_done: Callable[[], object]
+                ) -> Iterator[None]:
+        """Each request that writes and that this thread sends inside is told of, one sent
+        again too: `going` right before it goes, past every look, and `nothing_done` as soon
+        as it is known to have done nothing: Notion refused it, a 429 before its pause is
+        waited out, or it never went. Notion took it, or its answer was lost: nothing more is
+        told."""
+        before = getattr(self._mine, "told", None)
+        self._mine.told = (going, nothing_done)
+        try:
+            yield
+        finally:
+            self._mine.told = before
+
+    @contextmanager
+    def _told_of(self) -> Iterator[None]:
+        """One request that writes, sent inside, as `telling` tells of it."""
+        told = getattr(self._mine, "told", None)
+        if told is None:
+            yield
+            return
+        going, nothing_done = told
+        going()
+        sent = self.writes_sent()
+        try:
+            yield
+        except BaseException as exc:
+            # A write is a `_Retry` after a 429 alone (`_send`).
+            if isinstance(exc, (_Retry, NotionHTTPError)) or self.writes_sent() == sent:
+                nothing_done()
+            raise
+
     def look_before_repeat(self) -> None:
         """Take the look this thread declared (`before_repeat`), for a caller that
         sends a write again itself: what it raises is the caller's. RuntimeError
@@ -1221,7 +1254,8 @@ class NotionClient:
         for attempt in range(attempts):
             self._mine.sent = None
             try:
-                return self._send(method, path, body, attempt, write)
+                with self._told_of() if write else nullcontext():
+                    return self._send(method, path, body, attempt, write)
             except _Retry as retry:
                 if attempt + 1 == attempts or (
                     retry.limited and getattr(self._mine, "raising_429", False)

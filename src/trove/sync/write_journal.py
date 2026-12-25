@@ -314,8 +314,7 @@ def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, ma
             f"is the one it made; Notion may not list a {made} that fresh yet: retry not "
             f"before {math.ceil(wait)} s from now with the same idempotency_key"
         )
-    journal.update(state="pending", reason=None, finished_at=db.utc_now(),
-                   **journal.by_this_call())
+    journal.update(state="pending", reason=None, finished_at=db.utc_now())
     return send()
 
 
@@ -499,6 +498,8 @@ class Journal:
         # Whether a request of the row went before this call took it up: all but
         # one a bug ended before any went (`UNSENT`).
         self.sent_before = False
+        # Whose call a taken row was of when it was taken (`by_this_call`).
+        self._was_by: dict[str, Any] = {}
 
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
@@ -524,29 +525,38 @@ class Journal:
         # Of a row `unknown` or `failed`: no POST of it went after it ended.
         self.lost_at = ended_at(row)
         self.sent_before = not _sent_none(row)
+        self._was_by = {key: row[key] for key in _CALLED_BY}
 
-    def by_this_call(self) -> dict[str, Any]:
-        """Who makes this call, for a taken row (`take`) that is `pending` again for a
-        request of this call: the row names the one whose request to make it went last. One
-        that only finds what the request before made leaves the row as it was."""
-        return {key: self._fields[key] for key in _CALLED_BY if key in self._fields}
+    @contextmanager
+    def by_this_call(self, client: NotionClient) -> Iterator[None]:
+        """Whose call a taken row (`take`) is of, whichever write this call makes inside: that
+        of the one whose request made what it is of, or may have. So it names this call while
+        a request of it is on its way, should the daemon stop then, and stays so once Notion
+        took it or its answer was lost. Refused, a 429 too, or never sent, the request did
+        nothing: the row is of the call it was of before, whose request may land yet; as it
+        is where this call only finds what that one made. A row of its own names it from the
+        start."""
+        def named(by: Mapping[str, Any]) -> None:
+            if self._was_by:
+                self.update(**{key: by[key] for key in self._was_by})
+
+        with client.telling(lambda: named(self._fields), lambda: named(self._was_by)):
+            yield
 
     def again_unsent(self, row: sqlite3.Row) -> bool:
         """Whether the taken row `row` (`take`) ended `failed` before any request of
         it went (`UNSENT`, `sent_none`): then it made nothing, and it is `pending`
         again, no longer saying so, in one UPDATE, so the call sends its request at
-        once, with no look and no wait, and names this call's account (`by_this_call`).
-        No lost answer of it has a time a later one keeps."""
+        once, with no look and no wait. No lost answer of it has a time a later one
+        keeps."""
         if row["state"] != "failed" or not _sent_none(row):
             return False
-        by = self.by_this_call()
         with write.transaction(self._conn):
             again = self._conn.execute(
                 "UPDATE writes SET state = 'pending', reason = NULL, finished_at = ?, "
-                f"{''.join(f'{key} = ?, ' for key in by)}"
                 "after_json = json_remove(after_json, ?) WHERE id = ? AND state = 'failed' "
                 "AND json_extract(after_json, ?)",
-                (db.utc_now(), *by.values(), f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
+                (db.utc_now(), f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
             ).rowcount
         if again:
             self.keeps_lost_at = False
@@ -554,9 +564,8 @@ class Journal:
 
     def send_again(self) -> None:
         """The taken row (`take`), whose lost request made nothing so far, is `pending`
-        again: its request goes now, by this call's account (`by_this_call`), and a lost
-        answer to it has a time of its own."""
-        self.update(state="pending", reason=None, **self.by_this_call())
+        again: its request goes now, and a lost answer to it has a time of its own."""
+        self.update(state="pending", reason=None)
         self.keeps_lost_at = False
         self.lost_at = None
 
@@ -569,6 +578,7 @@ class Journal:
         self.keeps_lost_at = False
         self.lost_at = None
         self.sent_before = False
+        self._was_by = {}
 
     def note(self, **fields: Any) -> None:
         """Fields of the row learnt along the way, written with it."""

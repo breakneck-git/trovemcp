@@ -610,6 +610,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "priority",
         "calls_under_way",
         "before_repeat",
+        "telling",
         "look_before_repeat",
         "look_if_paused",
         "looked_at",

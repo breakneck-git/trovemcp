@@ -1849,8 +1849,9 @@ the kernel for the uid of the account on the other end of each connection,
 before it reads the request, and keeps it in the call's row of the journal
 (`peer_uid` in `writes`; no field of a request can set it). A call that goes on with the
 row of an earlier one, by its `idempotency_key` or with the same file, puts its own account,
-`caller` and profile there once it sends a write of its own; where it only finds what the
-earlier call made, the row stays that one's. An account writes
+`caller` and profile there where its own write made it, or may have, its answer lost; where it
+only finds what the earlier call made, or Notion refused its write, the row stays that one's.
+An account writes
 only with the profiles `[write.accounts]` gives it — an empty table gives none,
 so nobody writes; with no such table, only
 the account that owns the profile file writes — it could give itself any
