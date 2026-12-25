@@ -458,6 +458,7 @@ class PageReverts:
                 lambda schema, live, icon_now: _planned_before(before, schema, live),
                 profile=profile, level=REVERSE_LEVEL[reverse], icon=icon, dry_run=dry_run,
                 refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
+                back_of=write_id,
             )
 
     def _file_unknown(self, row: sqlite3.Row) -> None:

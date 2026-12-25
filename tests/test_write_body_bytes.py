@@ -148,6 +148,21 @@ def test_a_block_no_request_holds_is_refused_before_anything_is_written(
     assert daemon.read_ok()["markdown"] == "kept\n"
 
 
+def test_a_block_within_the_last_bytes_of_a_request_is_refused_by_the_number_it_passes(
+    daemon: Daemon
+) -> None:
+    """The keys around the blocks take some of a request: a block of a little less than
+    500 KB is refused too, and the refusal names the bytes a block may be."""
+    markdown = IDEOGRAPH * 165_300
+
+    error = _refused_unsent(daemon, _write(daemon, "append_body", markdown))
+
+    size = re.search(r"is (\d+) bytes", error)
+    most = re.search(r"at most (\d+) for a block", error)
+    assert size is not None and most is not None, error
+    assert int(most[1]) < int(size[1]) < TROVE_BYTES_LIMIT, error
+
+
 def test_an_append_with_such_a_block_says_whether_a_piece_of_it_goes(daemon: Daemon) -> None:
     some = _refused_unsent(daemon, _write(daemon, "append_body", f"small\n\n{HUGE}"))
     none = _refused_unsent(daemon, _write(daemon, "append_body", HUGE))
@@ -288,6 +303,27 @@ def test_fields_longer_than_one_request_are_refused(daemon: Daemon) -> None:
         properties=properties), "invalid_value")
 
     assert re.search(r"\b8\d{5} bytes", error) and str(TROVE_BYTES_LIMIT) in error, error
+
+
+def test_the_revert_of_fields_longer_than_one_request_says_where_their_text_is(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Written one at a time, they go back in one request."""
+    def write(properties: dict[str, str]) -> dict:
+        answer = daemon.call(op="update_page", profile="editor", page_id=P1,
+                             expected_version=daemon.version(P1), properties=properties)
+        assert answer["ok"] is True, str(answer)[:600]
+        return answer
+
+    write({"Name": ZHE * 200_000})
+    write({"Notes": ZHE * 200_000})
+    updated = write({"Name": "new", "Notes": "new"})
+    daemon.mark = len(fake.requests)
+
+    error = _refused_unsent(daemon, daemon.revert(updated["write_id"]), "invalid_value")
+
+    assert str(TROVE_BYTES_LIMIT) in error, error
+    assert f"the text before is in 'before' of write {updated['write_id']}" in error, error
 
 
 # -- half of a character ---------------------------------------------------------------

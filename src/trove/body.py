@@ -1427,7 +1427,7 @@ def next_request(blocks: Sequence[Mapping[str, Any]],
                 break
             tree = blocks if of is None else of
             raise _block_too_long(
-                next(n for n, one in enumerate(_each(tree), 1) if one is block), block)
+                next(n for n, one in enumerate(_each(tree), 1) if one is block), block, around)
         payload.append(api)
         later += rest
         count += n
@@ -1452,10 +1452,10 @@ def _bare_bytes(block: Mapping[str, Any]) -> int:
     return _bytes(_in_request(block, 0, ())[0])
 
 
-def _block_too_long(number: int, block: Mapping[str, Any]) -> Refused:
+def _block_too_long(number: int, block: Mapping[str, Any], around: int = 0) -> Refused:
     """The refusal of a block no request holds, the `number`th of its tree from 1."""
     return too_long(f"block {number} ({block['type']}; nested blocks count too)",
-                    _bare_bytes(block), block=True)
+                    _bare_bytes(block), block=True, around=around)
 
 
 def _in_request(

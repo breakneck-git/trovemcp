@@ -10,7 +10,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from trove import db
@@ -102,6 +102,7 @@ class PageWrites:
         icon: Any,
         dry_run: bool,
         refuse_lost: Callable[[list[str]], None] | None,
+        back_of: int | None = None,
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
@@ -109,7 +110,8 @@ class PageWrites:
         the page's icon object to write (None clears it), or `page_values.KEEP`. `page`: the
         page as `Places.allow_held` read it. `refuse_lost`: called at each look with what
         the icon written would lose (`page_values.icon_lost`), it refuses if that is anything;
-        None lets it be lost."""
+        None lets it be lost. `back_of`: the write this one reverts, whose row says what the
+        page held (`kept_before`)."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
@@ -140,7 +142,8 @@ class PageWrites:
         if not body:
             raise Refused("invalid_value", "nothing to write")
         if (size := len(wire(body))) > REQUEST_BYTES_MAX:
-            raise too_long("what is to be written to the page", size)
+            with nullcontext() if back_of is None else body_write.kept_before(back_of):
+                raise too_long("what is to be written to the page", size)
         # A list of 25 or more goes in whole, as read before the write: a revert
         # puts back every member, not the 25 the page shows.
         before = strip_volatile({p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned})

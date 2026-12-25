@@ -51,12 +51,15 @@ def wire(body: Mapping[str, Any]) -> bytes:
     return json.dumps(body, ensure_ascii=False).encode()
 
 
-def too_long(what: str, size: int, *, block: bool = False) -> Refused:
+def too_long(what: str, size: int, *, block: bool = False, around: int = 0) -> Refused:
     """The refusal of `what`, `size` bytes of a request, more than one carries. A `block` of
-    a body is `body_too_large`: no way of cutting the body into requests takes it."""
+    a body is `body_too_large`: no way of cutting the body into requests takes it. `around`:
+    the bytes of the request kept for what goes around it."""
     return Refused("body_too_large" if block else "invalid_value",
                    f"{what} is {size} bytes; Notion takes at most 500 KB ({REQUEST_BYTES_MAX} "
                    "bytes) in one request"
+                   + (f", at most {REQUEST_BYTES_MAX - around} for a block"
+                      if around else "")
                    + (": split the block into shorter ones" if block else "")
                    + "; nothing was written")
 
