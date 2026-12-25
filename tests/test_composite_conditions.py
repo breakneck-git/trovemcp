@@ -8,6 +8,7 @@ rows, or every row, only where that is so. The database is a synthetic file
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ _KINDS = {
     "Fx mixed": "formula", "Fx none": "formula",
     "Sum": "rollup", "Latest": "rollup", "Rl number": "rollup", "Rl text": "rollup",
     "Rl check": "rollup", "Rl date": "rollup", "Rl made": "rollup", "Rl file": "rollup",
-    "Rl ticket": "rollup",
+    "Rl ticket": "rollup", "Rl place": "rollup",
 }
 _EXTRA = {name: (f"z{n:03}", kind) for n, (name, kind) in enumerate(_KINDS.items())}
 
@@ -48,13 +49,17 @@ def _rolled(*values: dict[str, Any]) -> dict[str, Any]:
     return {**_given("array", list(values)), "function": "show_original"}
 
 
+def _place(number: int) -> dict[str, Any]:
+    return {"lat": 1.5, "lon": 2.5, "name": f"Hill {number}", "address": None}
+
+
 def _row(number: int, day: str, file: str, *, text: str, check: bool) -> dict[str, Any]:
     """The API's value of every field, for a row told apart by its number, day and file."""
     made = f"{day}T09:00:00.000Z"
     return {
         "Ticket": {"prefix": "TK", "number": number}, "Bare": {"prefix": None, "number": number},
         "Files": [_file(file), _file("all.txt", "https://example.test/all.txt")],
-        "Place": {"lat": 1.5, "lon": 2.5, "name": f"Hill {number}", "address": None},
+        "Place": _place(number),
         "Verified": {"state": "verified" if check else "expired", "verified_by": None, "date": None},
         "Made": made,
         "Fx text": _given("string", text), "Fx number": _given("number", number),
@@ -70,6 +75,7 @@ def _row(number: int, day: str, file: str, *, text: str, check: bool) -> dict[st
         "Rl made": _rolled(_given("created_time", made)),
         "Rl file": _rolled(_given("files", [_file(file)])),
         "Rl ticket": _rolled(_given("unique_id", {"prefix": "TK", "number": number})),
+        "Rl place": _rolled(_given("place", _place(number)))
     }
 
 
@@ -384,6 +390,108 @@ def test_null_and_the_empty_text_ask_of_no_value_whatever_the_field_holds(
     assert _of_field(tools, field, {"not_in": [None, ""]}) == "AB"
 
 
+# --- what a refusal says to write --------------------------------------------------
+
+
+def _forms(said: str) -> list[dict[str, Any]]:
+    """The tests a refusal gives as JSON."""
+    found, at = [], said.find("{")
+    while at >= 0:
+        try:
+            form, length = json.JSONDecoder().raw_decode(said[at:])
+        except ValueError:
+            form, length = None, 1
+        found += [form] if form else []
+        at = said.find("{", at + length)
+    return found
+
+
+@pytest.mark.parametrize("field, test, form", [
+    ("Place", "Hill 10", "eq"), ("Verified", {"contains": "verified"}, "eq"),
+    ("Rl place", "Hill 10", "contains"), ("Fx number", {"contains": 10}, "eq"),
+    ("Place", {"contains": {"name": "Hill 10"}}, "eq"),
+    ("Ticket", {"contains": {"prefix": "TK", "number": 10}}, "eq"),
+    ("Fx date", {"contains": {"start": "2026-10-10"}}, "eq"),
+    ("Files", "plan.pdf", "contains"), ("Files", "plënka.pdf", "contains"), ("Files", "", "exists"),
+    ("Rl date", {"eq": {"start": "2026-10-10"}}, "contains"), ("Rl ticket", "TK-10", "contains"),
+    ("Rl number", None, "exists"),
+    ("Loans", ["Ada Corran"], "contains"), ("Loans", ["Zoë"], "contains"),
+    ("Loans", [""], "exists"), ("Loans", {"not": [""]}, "exists"),
+    ("Made", "2026-10-10", "on_or_after"), ("Made", "2026-99-99", "on_or_after"),
+    ("created_time", "2026-02-30", "on_or_after"), ("created_time", {"contains": "today"}, "on_or_after"),
+], ids=str)
+def test_what_a_refusal_says_to_write_is_taken(
+    tools: Tools, field: str, test: Any, form: str
+) -> None:
+    with pytest.raises(BadCondition, match=field) as said:
+        tools.query("members", {field: test})
+    forms = _forms(str(said.value))
+    assert form in [operator for each in forms for operator in each]
+    for each in forms:
+        tools.query("members", {field: each})
+
+
+@pytest.mark.parametrize("field, test", [
+    ("Made", "2026-10-10"), ("Made", "2026-99-99"), ("Made", {"contains": "today"}),
+    ("Place", "Hill 10"), ("Rl place", "Hill 10"), ("Verified", {"not": "verified"}),
+], ids=str)
+def test_what_a_refusal_at_the_end_of_a_path_says_to_write_finds_the_page(
+    tools: Tools, field: str, test: Any
+) -> None:
+    with pytest.raises(BadCondition, match=f"Member.{field}") as said:
+        tools.query("loans", {f"Member.{field}": test})
+    form = _forms(str(said.value))[0]
+    assert list(form) == ["contains"]
+    assert _of_path(tools, field, form) == "A"
+
+
+def test_a_refusal_writes_the_letters_as_they_were_given(tools: Tools) -> None:
+    for field, value in (("Files", "plënka.pdf"), ("Loans", ["Zoë"])):
+        with pytest.raises(BadCondition, match="plënka.pdf|Zoë"):
+            tools.query("members", {field: value})
+
+
+@pytest.mark.parametrize("test", [
+    "10", {"eq": "10"}, {"in": ["10"]}, {"not": "10"}, {"not_in": ["TK-1", "10"]}], ids=str)
+@pytest.mark.parametrize("field", ["Ticket", "Rl ticket"])
+@everywhere
+def test_the_number_alone_of_an_id_is_refused_as_a_text_too(
+    tools: Tools, ask: Ask, field: str, test: Any
+) -> None:
+    with pytest.raises(BadCondition, match=f'{field}.*"TK-10"'):
+        ask(tools, field, test)
+
+
+def test_a_part_of_an_id_may_be_digits_alone(tools: Tools) -> None:
+    for ask in (_of_field, _of_path, _of_alternative):
+        assert ask(tools, "Ticket", {"contains": "10"}) == "A"
+    with pytest.raises(BadCondition, match='Rl ticket.*"TK-10"'):
+        _of_field(tools, "Rl ticket", {"contains": "10"})  # one whole element of a list
+
+
+def test_a_lone_value_on_a_rollup_empty_on_every_page_is_refused_as_on_a_list(
+    tmp_path: Path
+) -> None:
+    tools = _tools_over(tmp_path / "empty.db", {"A": {}, "B": {}})
+    with pytest.raises(BadCondition, match="Rl number holds a list"):
+        _of_field(tools, "Rl number", 10)
+    assert _of_field(tools, "Rl number", {"contains": 10}) == ""
+
+
+@pytest.mark.parametrize("test, names", [
+    ({"contains": "noon"}, ""), ("2026-10-10", ""), ({"not": "2026-10-10"}, "AB"),
+    ({"contains": "2026-10-10"}, "A"),
+], ids=str)
+@everywhere
+def test_a_formula_whose_texts_are_all_times_is_compared_as_a_text(
+    tmp_path: Path, ask: Ask, test: Any, names: str
+) -> None:
+    tools = _tools_over(tmp_path / "stamps.db", {
+        "A": {"Fx text": _given("string", "2026-10-10T09:00:00.000Z")},
+        "B": {"Fx text": _given("string", "2026-10-02T09:00:00.000Z")}})
+    assert ask(tools, "Fx text", test) == names
+
+
 # --- a day against the time a page was made ---------------------------------------
 
 
@@ -400,6 +508,17 @@ def test_a_time_a_page_was_made_takes_a_whole_time_and_says_how_to_ask_for_a_day
             ask(tools, field, test)
     with pytest.raises(BadCondition, match=f'{field}.*{{"contains": "2026-10-10"}}'):
         _of_path(tools, field, test)
+
+
+@pytest.mark.parametrize("test, names", [
+    ("", ""), ({"eq": ""}, ""), ({"not": ""}, "ABC"), ({"in": [None, ""]}, "C"),
+    ({"not_in": [None, ""]}, "AB"),
+], ids=str)
+@everywhere
+def test_the_empty_text_asks_a_time_of_no_value(
+    tools: Tools, ask: Ask, test: Any, names: str
+) -> None:
+    assert ask(tools, "Made", test) == names
 
 
 def test_what_the_refusal_of_a_day_says_to_use_finds_the_day(tools: Tools) -> None:

@@ -30,7 +30,6 @@ A path works in `where` and in `group_by`; a date at the end of one can be cut b
 
 from __future__ import annotations
 
-import json
 from collections.abc import Container, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -48,6 +47,7 @@ from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
 from trove.naming import spelled_in
 from trove.query import (
+    asked,
     compared_whole,
     condition_fields,
     name_in_list,
@@ -285,9 +285,10 @@ def narrow(
                 where, each, lists_as_written=named and path is not None)
         if path is None:
             if named and (title := name_in_list(where, each)) is not None:
+                how = (f"{asked('contains', title)} to ask for one by name" if title
+                       else f"{asked('exists', False)} to ask for none")
                 raise BadCondition(each, f"{each} holds a list of ids, which no list with a name "
-                                         f'equals; use {{"contains": {json.dumps(title, ensure_ascii=False)}}} '
-                                         "to ask for one by name, or a list of all the ids")
+                                         f"equals; use {how}, or a list of all the ids")
             where = with_sorted_lists(where, each, answer.kind(name, each))
     alone_here = [each for each in fields if each not in paths and answer.by_id_alone(name, each)]
     # In the order of a list given whole (`with_sorted_lists`): one of the letters as the page

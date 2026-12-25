@@ -40,14 +40,19 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "BODY_TEXT_MAX", "QueryResult", "body_texts", "compared_whole", "condition_fields", "name_in_list",
-    "named_by", "names_no_id", "range_on", "refuse_mistyped", "run_query", "shown",
+    "BODY_TEXT_MAX", "QueryResult", "asked", "body_texts", "compared_whole", "condition_fields",
+    "name_in_list", "named_by", "names_no_id", "range_on", "refuse_mistyped", "run_query", "shown",
     "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
 # which is enough. A field of this name is shadowed by it.
 ANY_OF = "any_of"
+
+
+def asked(operator: str, operand: Any) -> str:
+    """A test as a refusal says to write it, to be used as it is."""
+    return json.dumps({operator: operand}, ensure_ascii=False)
 
 
 @dataclass(frozen=True)
@@ -342,21 +347,26 @@ def refuse_mistyped(where: Any, field: str, kind: str | None, reached: bool) -> 
                        f"compare it with {takes}")
         values = _alternatives(operator, operand)
         for value in _leaves(values) if reached or kind in _UNORDERED else values:
-            if value is None:
+            if value is None or value == "" and kind in _TIMES:  # both ask of no value
                 continue
             if not fits(value):
                 raise BadCondition(
                     field, f"{field} is of type {kind} and takes {takes}, not {repr(value)[:60]}")
             part = operator == "contains"
             if kind in _TIMES and not (_TIME_PART if part else _WHOLE_TIME).fullmatch(value):
-                day = value[:10] if _DAY.match(value) else _TIME_EXAMPLE[:10]
+                day = value[:10] if _is_day(value[:10]) else _TIME_EXAMPLE[:10]
                 why = ("holds only digits and the signs of one" if part
                        else "equals only a whole one as the items give it")
                 raise BadCondition(
                     field, f"{field} is a time, which {why}, "
                            f"such as {_TIME_EXAMPLE}, not {value[:40]!r}. For a day use "
-                           + (f'{{"contains": "{day}"}}, the day in UTC' if reached else
+                           + (f'{asked("contains", day)}, the day in UTC' if reached else
                               f'{{"on_or_after": "{day}", "on_or_before": "{day}"}}'))
+
+
+def _is_day(text: str) -> bool:
+    """Whether `text` is a day of the calendar, written `2026-10-10`."""
+    return bool(_DAY.fullmatch(text)) and resolve_bound(text, None) is not None
 
 
 def _compared(where: Any, field: str) -> Iterator[tuple[str, Any]]:
@@ -566,8 +576,9 @@ class _Held:
     prefixed: str | None = None
     # Whether any value has a text that `contains` looks for a part of.
     parts: bool = False
-    # Whether every value is a time as Notion gives one.
-    times: bool = True
+    # Whether every value is a time as Notion gives one, in a rollup: a formula gives a text,
+    # and one of the same look there may be any other on the next page.
+    times: bool = False
 
 
 _WORDS = {"text": "a text", "number": "a number", "bool": "true or false", "object": "an object"}
@@ -586,14 +597,14 @@ def _held(items: list[dict[str, Any]], field: str, kind: str | None) -> _Held:
     condition with it: then what the values are is known, and only their shape is read."""
     values = [item.get(field) for item in items]
     types = set(map(type, values))
-    held = _Held(lists=any(issubclass(each, list) for each in types))
+    held = _Held(lists=any(issubclass(each, list) for each in types), times=kind == "rollup")
     held.composite = held.lists or dict in types
     if kind in _TAKES:
         return held
     if types <= {str, NoneType}:  # as below, without a look at each
         if texts := list(filter(None, values)):
             held.named, held.shown, held.parts = {"text"}, {"text"}, True
-            held.times = all(map(_WHOLE_TIME.fullmatch, texts))
+            held.times = held.times and all(map(_WHOLE_TIME.fullmatch, texts))
         return held
     for value in values:
         held.parts = held.parts or bool(
@@ -637,8 +648,11 @@ def _refuse_value(field: str, operator: str, value: Any, held: _Held) -> None:
     asks_date = (kind == "text" and held.object is not None and "start" in held.object
                  and _DATE_TEXT.fullmatch(value))
     if held.object is not None and (kind not in held.named or asks_date):
-        raise BadCondition(field, _objects(field, operator, held.object))
-    if kind not in held.named:
+        raise BadCondition(field, _objects(field, operator, held.object, held.lists))
+    # The number of an ID, as a text, where the text of each has a prefix.
+    number_alone = (kind == "text" and held.prefixed is not None and "number" not in held.named
+                    and value.isdecimal() and not (operator == "contains" and held.parts))
+    if kind not in held.named or number_alone:
         raise BadCondition(
             field, f"{field} holds {_in_words(held)} on every page that has a value, and "
                    f"{repr(value)[:60]} equals none"
@@ -646,7 +660,7 @@ def _refuse_value(field: str, operator: str, value: Any, held: _Held) -> None:
     if operator == "contains" and not held.lists and kind != "text":
         raise BadCondition(
             field, f"{field} holds one value, and contains looks for a part of a text; compare "
-                   f"it with {json.dumps(value)} itself")
+                   f"it whole: {asked('eq', value)}")
     if held.times and kind == "text" and not _WHOLE_TIME.fullmatch(value) and not (
             operator == "contains" and held.parts and _TIME_PART.fullmatch(value)):
         raise BadCondition(
@@ -661,14 +675,15 @@ def _in_words(held: _Held) -> str:
     return f"{words} in a list" if held.lists else words
 
 
-def _objects(field: str, operator: str, held: dict[str, Any]) -> str:
+def _objects(field: str, operator: str, held: dict[str, Any], lists: bool = False) -> str:
     """Why a field that holds an object no text stands for takes none, and what to ask."""
     if "start" in held:
         return (f"{field} is not a date property and on some pages holds an object or a list, "
                 f"which {operator} cannot compare. A date that a formula or a rollup gives is "
                 "not compared: compare the date property it is made from")
     return (f'{field} holds an object of {", ".join(sorted(held))}, which no text or number '
-            'equals: compare it whole, as the items give it, or use {"exists": true}')
+            'equals: compare it whole, as the items give it, such as '
+            f'{asked("contains" if lists else "eq", held)}, or use {{"exists": true}}')
 
 
 def _refuse_lone_on_list(
@@ -680,10 +695,7 @@ def _refuse_lone_on_list(
     if isinstance(lone, list) or lone is _NO_EQ or _named(field, collection):
         return
     if held.lists:
-        hint = (
-            '{"exists": false}' if lone in (None, "")
-            else f'{{"contains": {json.dumps(lone)}}}'
-        )
+        hint = asked("exists", False) if lone in (None, "") else asked("contains", lone)
         raise BadCondition(
             field,
             f"{field} holds a list, which no lone value equals, so this would match "
