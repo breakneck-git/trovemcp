@@ -1347,7 +1347,7 @@ def test_a_page_that_always_meets_a_5xx_holds_no_other_while_passes_go_through(
 # -- a page Notion gives no answer of JSON for, or none in time -----------------------
 
 
-def _page_fails(monkeypatch: pytest.MonkeyPatch, runner: Runner, clock: FakeClock,
+def _page_fails(monkeypatch: pytest.MonkeyPatch, runner: Runner | bodies.Worker, clock: FakeClock,
                 error: Exception, *pages: int, takes: float = 10,
                 path: str = "/blocks/{}/") -> None:
     """Each try of a body request of `pages` (of `path`, by the id) takes the client's 10 s,
@@ -1388,18 +1388,29 @@ def test_a_page_with_no_usable_answer_holds_no_other_while_passes_go_through(
     urllib.error.URLError(TimeoutError("timed out")),  # no connection in time
     ConnectionResetError(54, "Connection reset by peer"),
 ], ids=["refused", "dns", "connect timeout", "reset"])
+@pytest.mark.parametrize("gone", ["the network", "the bodies alone"])
 def test_a_connection_that_fails_is_no_pages_fault(
-    conn, fake, monkeypatch: pytest.MonkeyPatch, error: Exception
+    conn, fake, monkeypatch: pytest.MonkeyPatch, error: Exception, gone: str
 ) -> None:
+    """With the passes cut off too the queue stays as it was; where they go through, the
+    first page takes the failure once, as with a 5xx, and no other does."""
     clock = FakeClock(T0, stop_after=1)
     _queue_of(conn, fake, clock, 3)
     runner = runner_for(conn, fake, clock, settings_for())
     before = queued(conn)
-    _page_fails(monkeypatch, runner, clock, error, 1, 2, 3)
+    if gone == "the network":
+        _page_fails(monkeypatch, runner, clock, error, 1, path="/v1/")
+    else:
+        _page_fails(monkeypatch, runner, clock, error, 1, 2, 3, takes=0.1)
 
     run_rounds(runner, clock, 5)
 
-    assert len(before) == 3 and queued(conn) == before
+    now = queued(conn)
+    assert len(before) == 3
+    if gone == "the network":
+        assert now == before
+    else:
+        assert [now[page_id(n)]["attempts"] for n in (1, 2, 3)] == [1, 0, 0]
 
 
 @pytest.mark.parametrize("how", ["not json", "no answer in time"])
@@ -1607,6 +1618,257 @@ def test_a_process_ended_after_failures_are_written_leaves_the_queue_of_one_that
     assert [(page, row["attempts"]) for page, row in sorted(left.items())] == [
         (page_id(n), 1) for n in (1, 2, 3)]
     assert queued(conn) == left
+
+
+# -- a page whose every request is cut off, the network itself there ---------------------
+
+
+def _reset() -> Exception:
+    return ConnectionResetError(54, "Connection reset by peer")
+
+
+@pytest.mark.parametrize("bad", [1, 3])
+def test_a_page_whose_requests_are_cut_off_holds_no_other_while_passes_go_through(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, bad: int
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 5)
+    runner = runner_for(conn, fake, clock, settings_for())
+    _page_fails(monkeypatch, runner, clock, _reset(), bad, takes=0.1)
+
+    run_rounds(runner, clock, 3)
+
+    assert [n for n in range(1, 6) if stored(conn, n) is None] == [bad]
+    assert _failed_pages(conn) == [page_id(bad)]
+    assert "network error" in queued(conn)[page_id(bad)]["last_error"]
+
+
+def test_a_page_cut_off_on_the_trash_check_holds_no_other(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its body is read, empty, from the start each time."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 5)
+    put_body(fake, page_id(1), [])
+    runner = runner_for(conn, fake, clock, settings_for())
+    _page_fails(monkeypatch, runner, clock, _reset(), 1, takes=0.1, path="/pages/{}")
+
+    run_rounds(runner, clock, 3)
+
+    assert [n for n in range(1, 6) if stored(conn, n) is None] == [1]
+    assert _failed_pages(conn) == [page_id(1)]
+
+
+def test_pages_cut_off_fail_once_each_and_the_rest_are_read(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twelve of them first in the queue, two rounds each."""
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 42)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=60))  # 15 requests a round
+    _page_fails(monkeypatch, runner, clock, _reset(), *range(1, 13), takes=0.1)
+
+    run_rounds(runner, clock, 40)
+
+    assert [n for n in range(13, 43) if stored(conn, n) is None] == []
+    assert _failed_pages(conn) == [page_id(n) for n in range(1, 13)]
+
+
+def test_a_page_cut_off_fails_only_with_a_tick_gone_through_between_two_cuts(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    worker = worker_for(conn, fake, clock)
+    before = queued(conn)
+    _page_fails(monkeypatch, worker, clock, _reset(), 1, takes=0.1)
+
+    for _ in range(3):  # stretches of one pause
+        after(worker, clock, 15)
+    assert queued(conn) == before and worker.in_doubt
+    worker.notion_answers = False  # the network was gone: nothing is held against the page
+    assert not worker.in_doubt
+    after(worker, clock, 15)
+    worker.notion_answers = True
+    after(worker, clock, 15)
+    assert queued(conn) == before and worker.in_doubt
+    worker.notion_answers = True
+    assert not worker.in_doubt
+    after(worker, clock, 15)
+
+    assert _failed_pages(conn) == [page_id(1)]
+    assert stored(conn, 2) is not None
+
+
+def test_each_try_again_of_a_page_cut_off_takes_two_cuts_to_fail(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    _put_off(conn, clock, 1)
+    _page_fails(monkeypatch, worker, clock, _reset(), 1, takes=0.1)
+    attempts = []
+
+    for _ in range(4):
+        after(worker, clock, 3600)
+        attempts.append(queued(conn)[page_id(1)]["attempts"])
+
+    assert attempts == [3, 4, 4, 5]
+
+
+def test_a_body_read_after_one_cut_leaves_no_doubt_of_notion(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "text 1")])
+    worker = worker_for(conn, fake, clock)
+    state = _cut_after(monkeypatch, worker)
+    after(worker, clock, 15)
+    assert worker.in_doubt
+
+    state["at"] = -1
+    after(worker, clock, 15)
+
+    assert stored(conn, 1) is not None and not worker.in_doubt
+
+
+def test_a_page_cut_off_and_edited_since_is_cut_off_for_the_first_time(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    _page_fails(monkeypatch, worker, clock, _reset(), 1, takes=0.1)
+    after(worker, clock, 15)
+    worker.notion_answers = True
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(1), db.stamp(clock.now + timedelta(seconds=1)))
+
+    after(worker, clock, 15)
+    assert _failed_pages(conn) == []
+    worker.notion_answers = True
+    after(worker, clock, 15)
+
+    assert _failed_pages(conn) == [page_id(1)]
+
+
+def test_a_429_on_one_page_alone_is_never_its_failure(conn, fake) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 1)
+    worker = worker_for(conn, fake, clock)
+    before = queued(conn)
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 429, times=1000, retry_after="0")
+
+    for _ in range(4):
+        after(worker, clock, 15)
+        worker.notion_answers = True
+
+    assert len(before) == 1 and queued(conn) == before
+
+
+def _cut_after(monkeypatch: pytest.MonkeyPatch, worker: bodies.Worker) -> dict[str, int]:
+    """Each request for blocks is cut off once `answered` of them are `at`."""
+    real = worker._client._opener.open
+    state = {"at": 0, "answered": 0}
+
+    def opened(request, *args, **kwargs):
+        if state["answered"] == state["at"]:
+            raise _reset()
+        reply = real(request, *args, **kwargs)
+        state["answered"] += 1
+        return reply
+
+    monkeypatch.setattr(worker._client._opener, "open", opened)
+    return state
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_a_long_body_cut_off_further_on_each_time_has_not_failed(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, stuck: bool
+) -> None:
+    """A network that comes and goes: what was read is kept. Cut off twice at the same
+    request it has failed (`stuck`)."""
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", f"line {n}") for n in range(350)])
+    worker = worker_for(conn, fake, clock)
+    state = _cut_after(monkeypatch, worker)
+
+    for at in (1, 2, 3):
+        state["at"] = at
+        after(worker, clock, 15)
+        assert _failed_pages(conn) == [] and state["answered"] == at
+        worker.notion_answers = True
+    if not stuck:
+        state["at"] = -1
+    after(worker, clock, 15)
+
+    assert _failed_pages(conn) == ([page_id(1)] if stuck else [])
+    assert (stored(conn, 1) is None) == stuck
+    assert state["answered"] == (3 if stuck else 4)  # no request sent anew
+
+
+def test_a_network_gone_between_two_rare_ticks_is_no_failure_of_the_bodies(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gone once the passes are over: a tick is called for, and meets it too."""
+    clock = FakeClock(T0, stop_after=1)
+    runner, ticks = _quietly(conn, fake, clock, 5)
+    real = runner._client._opener.open
+    gone: list[str] = []
+
+    def opened(request, *args, **kwargs):
+        if gone or "/blocks/" in request.full_url:
+            gone.append(request.full_url)
+            raise _reset()
+        return real(request, *args, **kwargs)
+
+    monkeypatch.setattr(runner._client._opener, "open", opened)
+    run_rounds(runner, clock, 12)
+    assert len(queued(conn)) == 5 and _failed_pages(conn) == []
+    assert len(ticks) > 1
+
+    monkeypatch.setattr(runner._client._opener, "open", real)
+    run_rounds(runner, clock, 12)
+    assert queued(conn) == {}
+
+
+def test_a_page_that_failed_before_and_is_cut_off_brings_no_tick_sooner(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    runner, ticks = _quietly(conn, fake, clock, 1)
+    _page_fails(monkeypatch, runner, clock, _reset(), 1, takes=0.1)
+    run_rounds(runner, clock, 2)
+    assert _failed_pages(conn) == [page_id(1)]
+    told = len(ticks)
+
+    run_rounds(runner, clock, 40)  # ten minutes
+
+    assert len(ticks) == told
+    assert queued(conn)[page_id(1)]["attempts"] >= 3
+
+
+def test_the_time_a_failed_page_was_cut_off_in_is_counted_to_its_rest(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    runner = runner_for(conn, fake, clock, settings_for())
+    _put_off(conn, clock, 2, 1)
+    _page_fails(monkeypatch, runner, clock, _reset(), 1)
+    monkeypatch.setattr(runner._client, "_sleep", clock.advance)
+    run_rounds(runner, clock, 2)
+    assert queued(conn)[page_id(1)]["attempts"] == 4 and stored(conn, 2) is None
+    failed = clock.now
+
+    while stored(conn, 2) is None and clock.now - failed < timedelta(hours=1):
+        run_rounds(runner, clock, 1)
+
+    # Three tries of 10 s and the waits between them, three times over, and a round.
+    assert 3 * 31.5 - 30 <= (clock.now - failed).total_seconds() <= 3 * 31.5 + 60
 
 
 # -- the tries again of failed bodies, all of them together ----------------------------
@@ -1984,7 +2246,8 @@ def test_the_hours_a_cut_read_waited_for_the_network_hold_no_try_again(
     _put_off(conn, clock, 2, 1)
     real = runner._client._opener.open
     _page_fails(monkeypatch, runner, clock,
-                urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")), 1)
+                urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")), 1,
+                path="/v1/")
     run_rounds(runner, clock, 6 * 120)  # some 6 hours
     assert stored(conn, 2) is None and queued(conn)[page_id(1)]["attempts"] == 3
     monkeypatch.setattr(runner._client._opener, "open", real)

@@ -41,8 +41,11 @@ tick to tell it: each try in it counts, so they may wait past its end, `UNSERVED
 most. A read that failed so begins anew at
 its next try, `UNSERVED_CAP_S` later at most: under a page put in the trash meanwhile
 Notion gives the rest of it empty, and the two parts would make no body the page ever
-had. The same where no pass went through is Notion's own, and like a connection that
-fails, a 429 or a stop ends the round and leaves the queue as it was. A page that does not answer in
+had. The same where no pass went through is Notion's own, and like a 429 or a stop ends
+the round and leaves the queue as it was. So does a connection that fails, the first time:
+it may be the network. A second time on the same page, with no request of its body answered
+more, is such a failure too, for a page not failed before only with a tick gone through in
+between (`Worker._cuts`), which it calls for (`Worker.in_doubt`). A page that does not answer in
 time takes the client's tries of 10 s each: a round begins none once its stretch is
 over, so the next tick waits for one such page at most. A body is
 read request by request, and a pause that ends under way leaves it for the next. A
@@ -193,6 +196,20 @@ class _Unserved(NamedTuple):
     at: datetime
 
 
+class _Cut(NamedTuple):
+    """A read whose connection failed, not held against the page yet."""
+
+    queued_at: str
+    answered: int  # its requests answered by then (`_answered`)
+    told: bool  # the next one is the page's failure: a tick went through since, or needs not
+
+
+def _answered(reading: _Reading) -> int:
+    """The requests of this body answered so far. One of the look for the trash counts
+    with no answer too, as it does each time the body is read to there again."""
+    return reading.reader.gets - reading.reader.unanswered
+
+
 class Worker:
     """Reads queued bodies within the budget of `[bodies] rpm`, request by
     request: a body that takes more than a round's budget or pause is read on
@@ -227,9 +244,10 @@ class Worker:
         # is next (`_next`). Kept from tick to tick: where one failed read takes the whole
         # bucket, the rest is over by the next one. In memory alone, as the rest is.
         self._others_next = False
-        # Whether Notion answers, as the passes of the last tick found it: the runner
-        # says so after each (`Runner.tick`). Unless it does, no such failure is a page's own.
-        self.notion_answers = False
+        # The pages whose connection failed while the passes went through, by id. In memory
+        # alone: a restart costs one more such try.
+        self._cuts: dict[str, _Cut] = {}
+        self._notion_answers = False
         # The requests in the bucket when it was last filled (`_bucket`), and
         # when. A new process starts with it empty: restarts in a row send no
         # more than rpm. Below zero, what a round spent over its budget, owed by
@@ -267,9 +285,24 @@ class Worker:
         return self._settings.bodies.enabled
 
     @property
+    def notion_answers(self) -> bool:
+        """Whether Notion answers, as the passes of the last tick found it: the runner
+        says so after each (`Runner.tick`). Unless it does, no such failure is a page's own."""
+        return self._notion_answers
+
+    @notion_answers.setter
+    def notion_answers(self, answers: bool) -> None:
+        self._notion_answers = answers
+        self._cuts = {page_id: cut._replace(told=True)
+                      for page_id, cut in self._cuts.items()} if answers else {}
+
+    @property
     def in_doubt(self) -> bool:
         """Whether Notion may be down since the last tick: it failed to give a body, and
-        none was read since. The passes of the next tick tell (`notion_answers`)."""
+        none was read since, or the connection failed on a page not failed before. The
+        passes of the next tick tell (`notion_answers`)."""
+        if not all(cut.told for cut in self._cuts.values()):
+            return True
         return bool(self._down) and bool(self._down_in(self._there(self._keeping())))
 
     def _cap(self) -> float:
@@ -498,10 +531,22 @@ class Worker:
         elapsed = max(0.0, (self._clock() - began).total_seconds())
         return max(min(elapsed, sent * TRY_MAX_S), sent * 60 / self._settings.bodies.rpm)
 
-    def _own(self, failed: Failed) -> bool:
-        """Whether a request Notion did not serve is the page's failure, not Notion's: it
-        got there, and the passes of the last tick went through."""
-        return failed.reached and self.notion_answers
+    def _own(self, reading: _Reading, failed: Failed) -> bool:
+        """Whether a request Notion did not serve is the page's failure, not Notion's: the
+        passes of the last tick went through, and it got there or its connection failed
+        again (`_cut_before`)."""
+        if not self.notion_answers:
+            return False
+        cut = self._cut_before(reading)
+        return failed.reached or (failed.cut_off and cut is not None and cut.told)
+
+    def _cut_before(self, reading: _Reading) -> _Cut | None:
+        """The failed connection of this page as it is queued, with none of its requests
+        answered more since: None where the read got further."""
+        cut = self._cuts.get(reading.item[0])
+        if cut is None or cut.queued_at != reading.item[1] or _answered(reading) > cut.answered:
+            return None
+        return cut
 
     def _due(self, keeping: list[str], rest: str, *given: object) -> list[_Item]:
         """The queued pages of these data sources that may be read now, those `rest` of
@@ -536,12 +581,13 @@ class Worker:
             else:
                 # The bounds it was read under go with it: other bounds, read anew.
                 too_large = json.dumps({"blocks": reader.blocks,
-                                        "gets": reader.gets - reader.unanswered,
+                                        "gets": _answered(reading),
                                         "blocks_max": body_read.TREE_BLOCKS_MAX,
                                         "gets_max": reader.gets_max})
                 self._store(reading, (None, None, None), too_large)
         except Failed as exc:
-            if self._own(exc):
+            if self._own(reading, exc):
+                self._cuts.pop(page_id, None)
                 if attempts == 0:  # one that failed before says nothing of Notion
                     if self._down.keys() - {page_id}:
                         self._down[page_id] = _Unserved(queued_at, exc.message, self._clock())
@@ -560,6 +606,10 @@ class Worker:
                 # again in the next round, what was read before it kept
                 # (`_walk`). An answer Notion left incomplete is the body's: it
                 # waits its turn like a refusal.
+                if (exc.cut_off and self.notion_answers
+                        and self._cut_before(reading) is None):
+                    # One that failed before asks for no tick: it says nothing of Notion.
+                    self._cuts[page_id] = _Cut(queued_at, _answered(reading), attempts > 0)
                 return None if reading.cut else False
             self._failed(reading, exc.message)
         except (sqlite3.Error, MemoryError):
@@ -572,6 +622,7 @@ class Worker:
             else:
                 self._store(reading, (rendered.markdown, rendered.version,
                                       int(rendered.lossless)), None)
+        self._cuts.pop(page_id, None)
         self._blame(list(self._down))
         return True
 
@@ -632,7 +683,7 @@ class Worker:
         try:
             failed = next(reading.steps)
         finally:
-            if failed is None or self._own(failed):
+            if failed is None or self._own(reading, failed):
                 reading.took += self._took(reading, began, tries)
         return failed
 

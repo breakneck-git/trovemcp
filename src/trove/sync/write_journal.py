@@ -81,10 +81,12 @@ class Failed(Exception):
     `answered`: Notion's answer came — a refusal, or a listing it left
     incomplete — rather than none at all (network, 5xx, 429, a stop).
     `reached`: not answered, but the request got to Notion (`NotionUnavailable`).
+    `cut_off`: it did not, the connection failed: neither a 429 nor a stop.
     `reason`: what its row says, the code."""
 
     def __init__(self, code: str, message: str, status: int | None = None,
-                 *, answered: bool | None = None, reached: bool = False) -> None:
+                 *, answered: bool | None = None, reached: bool = False,
+                 cut_off: bool = False) -> None:
         super().__init__(message)
         self.code = code
         self.reason = code
@@ -92,6 +94,7 @@ class Failed(Exception):
         self.status = status
         self.answered = status is not None if answered is None else answered
         self.reached = reached
+        self.cut_off = cut_off
 
 
 class LookBroke(Failed):
@@ -739,7 +742,7 @@ def failure(
         return Failed("sync_down", "the daemon is stopping")
     if isinstance(exc, NotionIncomplete):
         return Failed("notion_error", str(exc), answered=True)
-    return Failed("notion_error", str(exc), reached=exc.reached)
+    return Failed("notion_error", str(exc), reached=exc.reached, cut_off=not exc.reached)
 
 
 def of_the_next(said: str) -> str:
