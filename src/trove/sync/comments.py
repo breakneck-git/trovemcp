@@ -450,7 +450,7 @@ def _position(after: Any, page_id: str) -> list[_Level] | None:
             after + "=" * (-len(after) % 4), altchars=b"-_", validate=True))
         stack = [_Level(cursor, block, True) for cursor, block in levels]
         stack[-1] = stack[-1]._replace(done=done)
-    except (ValueError, TypeError, IndexError):
+    except (ValueError, TypeError, IndexError, RecursionError):
         raise bad from None
     *above, last = stack
     if (page != bare(page_id) or not isinstance(done, bool)

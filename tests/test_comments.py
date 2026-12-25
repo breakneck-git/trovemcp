@@ -1568,6 +1568,18 @@ def test_a_next_with_no_id_above_where_it_stands_is_refused_and_nothing_is_asked
     assert fake.requests[since:] == []
 
 
+def test_a_next_nested_too_deep_to_read_is_refused_and_nothing_is_asked(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    since = len(fake.requests)
+    deep = base64.urlsafe_b64encode(b"[" * 200_000 + b"]" * 200_000).decode()
+
+    answer = daemon.call(op="comments", page_id=P1, after=deep)
+
+    assert answer["code"] == "invalid_value" and "without after" in answer["error"], answer
+    assert fake.requests[since:] == []
+
+
 def test_a_subtree_taken_out_of_the_page_is_not_gone_on_in(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
