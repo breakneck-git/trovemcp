@@ -19,6 +19,7 @@ from test_read_body import _put
 from test_write_create import create
 
 from trove import body, write_protocol
+from trove.api_limits import wire
 from trove.sync import body_write
 from trove.write_access import _ask
 from trove.write_base import Refused
@@ -222,6 +223,53 @@ def test_a_page_is_made_with_the_body_one_request_holds(daemon: Daemon, fake: Fa
     assert re.search(r"\b53\d{4} bytes", answer["error"]), answer
     assert str(TROVE_BYTES_LIMIT) in answer["error"], answer
     assert len(fake.posts()) == posts
+
+
+def _to_the_byte(daemon: Daemon, stem: str, size: int) -> str:
+    """The markdown of `stem` and as many letters after it as make the request of the page
+    `size` bytes."""
+    def taken(blocks: list[dict]) -> int:
+        return len(wire({"children": blocks}))
+
+    assert create(daemon, properties={"Name": "Edge"}, body="a")["ok"] is True
+    small = daemon.fake.posts()[-1]
+    room = size - (len(wire(small)) - taken(small["children"]))
+    markdown = stem + "x" * (room - taken(body.parse(stem)))
+    # The letters added go in the last object of text of the stem.
+    assert taken(body.parse(markdown)) == room
+    return markdown
+
+
+@pytest.mark.parametrize("stem", [
+    pytest.param(_paragraphs(99, 2400) + "\n" + ZHE * 4050, id="many"),
+    pytest.param(IDEOGRAPH * 165_100, id="one")])
+def test_a_page_is_made_with_a_body_up_to_the_last_byte_of_the_request(
+    daemon: Daemon, fake: FakeNotion, stem: str
+) -> None:
+    whole = _to_the_byte(daemon, stem, TROVE_BYTES_LIMIT)
+    daemon.mark = len(fake.requests)
+
+    past = create(daemon, properties={"Name": "Edge"}, body=whole + "x")
+
+    assert past["code"] == "invalid_value", str(past)[:600]
+    assert f" is {TROVE_BYTES_LIMIT + 1} bytes; " in past["error"], past
+    assert daemon.sent() == []
+    made = create(daemon, properties={"Name": "Edge"}, body=whole)
+    assert made["ok"] is True, str(made)[:600]
+
+
+@pytest.mark.parametrize(("stem", "code"), [
+    pytest.param(_paragraphs(99, 2400) + "\n" + ZHE * 4050, "invalid_value", id="many"),
+    pytest.param(IDEOGRAPH * 165_100, "body_too_large", id="one")])
+def test_a_body_longer_than_the_request_is_refused_by_a_number_past_the_limit(
+    daemon: Daemon, stem: str, code: str
+) -> None:
+    for more in (2_000, 6_000):
+        answer = create(daemon, properties={"Name": "No"},
+                        body=_to_the_byte(daemon, stem, TROVE_BYTES_LIMIT) + "x" * more)
+        assert answer["code"] == code, str(answer)[:600]
+        said = re.search(r" is (\d+) bytes; ", answer["error"])
+        assert said is not None and int(said[1]) > TROVE_BYTES_LIMIT, answer
 
 
 def test_fields_longer_than_one_request_are_refused(daemon: Daemon) -> None:

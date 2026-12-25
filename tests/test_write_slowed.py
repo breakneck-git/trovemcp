@@ -95,6 +95,20 @@ def test_an_edit_of_one_request_more_is_too_large_and_not_busy(
     assert daemon.sent() == []
 
 
+def test_an_edit_of_many_bytes_is_priced_as_one(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """On the largest body a short edit goes; a PATCH of over 100 KB takes longer."""
+    line, version = _body(daemon, fake)
+
+    answers = [_update(daemon, line, "x" * signs, expected_body_version=version, dry_run=True)
+               for signs in (90_000, 110_000)]
+
+    assert answers[0]["ok"] is True, str(answers[0])[:600]
+    assert answers[1].get("code") == "body_too_large", str(answers[1])[:600]
+    assert daemon.sent() == []
+
+
 def test_the_largest_edit_beside_a_write_with_no_pause_answers_in_time(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

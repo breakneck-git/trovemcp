@@ -1329,7 +1329,8 @@ def size(tree: Sequence[Mapping[str, Any]]) -> int:
 
 
 def next_request(blocks: Sequence[Mapping[str, Any]],
-                 of: Sequence[Mapping[str, Any]] | None = None) -> Request:
+                 of: Sequence[Mapping[str, Any]] | None = None, *,
+                 around: int = AROUND_BYTES) -> Request:
     """The `children` of the next request for `blocks` side by side (`parse`'s
     tree): as many of the first ones as one request carries by its count of blocks and
     by its bytes, each with its children inside down to two levels. One that does not
@@ -1341,7 +1342,7 @@ def next_request(blocks: Sequence[Mapping[str, Any]],
 
     At least one block is taken: one that passes a request by itself, with no children,
     is refused `body_too_large`, by its number in `of`, the tree `blocks` are a part of
-    (None: they are all of it)."""
+    (None: they are all of it). `around`: the bytes kept for what goes around them."""
     payload: list[dict[str, Any]] = []
     later: list[Later] = []
     count = used = 0
@@ -1350,7 +1351,7 @@ def next_request(blocks: Sequence[Mapping[str, Any]],
             api, n, rest = _in_request(block, levels, (i,))
             takes = _bytes(api)
             fits = (count + n <= REQUEST_BLOCKS_MAX
-                    and used + takes <= REQUEST_BYTES_MAX - AROUND_BYTES)
+                    and used + takes <= REQUEST_BYTES_MAX - around)
             if fits or payload:
                 break
         if not fits:
@@ -1413,16 +1414,17 @@ def _in_request(
 def one_request(tree: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The blocks `parse` gives as the `children` of one request. Refused
     `invalid_value` when they do not fit one request, and `body_too_large` where one of
-    them, at any depth, would fit none (`next_request`)."""
+    them, at any depth, would fit none (`next_request`). Nothing is kept for what goes
+    around them: the caller measures the request whole."""
     if len(tree) > REQUEST_ARRAY_MAX:
         raise Refused("invalid_value", f"body: {len(tree)} blocks side by side; one "
                       f"request carries at most {REQUEST_ARRAY_MAX}")
-    request = next_request(tree)
+    request = next_request(tree, around=0)
     if request.later or request.taken < len(tree):
         whole = sum(_bytes(_in_request(block, REQUEST_LEVELS_MAX, ())[0]) for block in tree)
-        if whole > REQUEST_BYTES_MAX - AROUND_BYTES:
+        if whole > REQUEST_BYTES_MAX:
             for n, block in enumerate(_each(tree), 1):
-                if _bare_bytes(block) > REQUEST_BYTES_MAX - AROUND_BYTES:
+                if _bare_bytes(block) > REQUEST_BYTES_MAX:
                     raise _block_too_long(n, block)
             raise too_long("body", whole)
         raise Refused(
