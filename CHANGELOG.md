@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `list_views` gives `property_ids`, the id of each property by its name: a `configuration` of
+  `create_view` and `update_view` names a property by its id, which no tool gave.
+
+### Changed
+
+- `query` and `aggregate` over a field the copy does not know have the schema of its database
+  read first without `[sync] quiet_interval_s` too, where `trove-sync` has `[write]`: a field
+  added or renamed in Notion is known at once, where it was refused until the next full pass. A
+  misspelt name costs one request an `incremental_interval_s` for a database at most, and its
+  refusal may come up to two and a half seconds later.
+- `apply_template_destructive` says that an edit made in Notion after its last look at the body
+  is erased with it.
+- README, on `VACUUM`: the command drops the index of page bodies first, for SQLite does not
+  promise that `VACUUM` leaves it right; `trove-sync` builds it again. No wrong answer of a
+  search is known.
+
+### Fixed
+
+- `delete_blocks`, `replace_body` and the `revert` of an `append_body` or a `replace_body` look
+  at the page and its body again after a request that landed but whose answer was lost: a block
+  edited or moved in Notion meanwhile is left as it is, and the write stops. It went to the
+  trash, with an `ok`.
+- The row in `writes` of a call made again with its `idempotency_key`, or with the same file,
+  names the account, the `caller` and the profile of the call whose request made it, or may have,
+  its answer lost: it named the first ones, though another account made the page. Where the call
+  made again only finds what the first one made, or Notion refuses its request, the row stays the
+  first one's.
+- The body of a page whose write a killed `trove-sync` never ended is read anew after the next
+  start. `read_body` could answer from the copy made before that write, for up to a week.
+- A page whose every request is cut off, by a proxy say, no longer keeps the other bodies from
+  being read: it waits as a failed one, with its error, and the rest are read. One whose
+  connection fails at the same place of its body as the last time does not end the stretch at
+  each try again.
+- The `revert` of a `create_database` or a `restore_database` gives up counting the rows after
+  ten seconds, or once the request then under way ends: where Notion answered too slowly the
+  count could outlast the call, which ended `outcome_unknown` though the database was in the
+  trash.
+- An account that may not write is refused `forbidden` while other writes hold the line too, and
+  a broken profile file or an unknown profile `config_invalid`: they were told `busy: … call
+  again`.
+- The refusal of a profile file in a directory with the sticky bit no longer advises to give the
+  file to the account `trove-sync` runs as: a server that runs as another account refused it all
+  the same. It and README say that the file is given to another owner only with
+  `[write.accounts]` filled in: with no such table its new owner alone writes.
+- `update_page` takes a person's name in a people property just added in Notion at the first
+  call; it was refused as no user id, and the second call went through.
+- A value of a property of type `url` longer than 2000 characters, an emoji counted as two, is
+  refused `invalid_value` before anything is sent. It went to Notion, which refused it.
+- A file whose name has a zero-width space (U+200B) in it, which Notion leaves out, is found
+  where the answer to `attach_file` was lost, and kept by a `{name, url: null}` that names it so:
+  the call ended `outcome_unknown`, or the file was said not to be there.
+- A link in a files property with such a name is known where the answer to `update_page` or
+  `create_page` was lost: the write ended `outcome_unknown`, or the page made was said not to
+  hold the files as asked.
+- A number too large in a numeric key of `trove.toml` is refused by its key, not by an
+  `OverflowError`, and one of more than 4300 digits, there or in the file of profiles, by the
+  name of the file, not by a `ValueError`.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
