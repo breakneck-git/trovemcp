@@ -442,6 +442,23 @@ def test_a_link_from_notion_s_root_comes_back_only_as_notion_takes_it(
     assert _back([block("paragraph", "see ", text("page", href=href))]) == (taken, taken)
 
 
+@pytest.mark.parametrize("sign", ["x", "\U0001f600"], ids=["letters", "emoji"])
+def test_a_link_longer_than_notion_takes_is_refused_by_its_line(sign: str) -> None:
+    """Notion takes 2000 signs of a link and answers 400 to 2001, an emoji being two."""
+    stem = "https://example.com/"
+    held = stem + sign * ((2000 - len(stem)) // len(sign.encode("utf-16-le")) * 2)
+    held += "x" * (2000 - len(held.encode("utf-16-le")) // 2)
+    assert _back([block("paragraph", text("l", href=held))]) == (True, True)
+    assert _back([block("paragraph", text("l", href=held + "x"))]) == (False, False)
+
+    with pytest.raises(Refused) as refused:
+        parse(f"a\n\n[l](<{held}x>)\n")
+
+    assert refused.value.code == "invalid_value"
+    assert "line 3" in refused.value.message and "2001" in refused.value.message
+    assert len(refused.value.message) < 400
+
+
 def test_a_link_comes_back_as_it_was_written() -> None:
     for href in ("https://example.com/a b(c)", "https://example.com/?a=1&amp;b=<2>\\"):
         blocks = [block("paragraph", text("l", href=href))]

@@ -23,7 +23,7 @@ children attached under its own key `children`, and answers three things:
   one line, an emphasis delimiter that does not flank where it stands, even with
   the letter beside it written as a character reference (`a**(b)**` does not,
   `&#x61;**(b)**` does; a close against an open of the same sign does not), a
-  link `parse` does not write (`_LINK`), a block of more text than one write carries
+  link `parse` does not write (`_LINK`, `LINK_MAX`), a block of more text than one write carries
   (`_fits`), a block deeper than `DEPTH_MAX`, an item of
   a numbered list that says the list starts elsewhere than 1 or is counted otherwise
   than in numbers (`_counted`: each item reads `1.`).
@@ -59,7 +59,14 @@ from urllib.parse import quote
 from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.flatten import file_url, hosted, strip_file
 from trove.version import canonical_json, normalize_writable
-from trove.write_base import TEXT_CHUNK, TEXT_OBJECTS_MAX, Refused, Span, rich_text
+from trove.write_base import (
+    TEXT_CHUNK,
+    TEXT_OBJECTS_MAX,
+    Refused,
+    Span,
+    rich_text,
+    units,
+)
 
 # The version of `render` the sync's stored bodies were made by: raised when
 # a change to it changes the markdown or the version of a tree already
@@ -92,12 +99,15 @@ DEPTH_MAX = 39
 # are too deep: more than `DEPTH_MAX`, or the reader would drop what stands
 # deeper with no word, and few enough for Python, which goes down by calls.
 READER_DEPTH = 100
+# The signs of a link Notion takes, an emoji being two: it answers 400 to one more, seen
+# live at API 2026-03-11.
+LINK_MAX = 2000
 # What a body `lossless` is false of may hold, as the tools and the refusals name it.
 NOT_CARRIED = (
     "a placeholder, a sub-page, a database, a colour, underline, a mention, code in a "
     "language Notion's API does not take, a numbered list that starts elsewhere than 1 or "
     "is counted in letters or roman numerals, a link of file:, javascript:, vbscript: or "
-    f"data:, more text in one block than one write carries ({TEXT_OBJECTS_MAX} texts of "
+    f"data: or longer than {LINK_MAX} signs, more text in one block than one write carries ({TEXT_OBJECTS_MAX} texts of "
     f"their own marks or link, of {TEXT_CHUNK} signs each, and 500 KB), blocks nested deeper "
     f"than {DEPTH_MAX} levels")
 
@@ -500,8 +510,8 @@ class _Out:
         for run in runs:
             if not run.plain_marks():
                 self.lossless = False
-            # `parse` writes back only a link Notion takes (`_LINK`).
-            if run.href and not _LINK.match(run.href):
+            # `parse` writes back only a link Notion takes.
+            if run.href and not (_LINK.match(run.href) and units(run.href) <= LINK_MAX):
                 self.lossless = False
         # Each run in its own signs; where that does not read back (`**a****b**`
         # is no bold), a sign the next run shares stays open over both, and where
@@ -1243,6 +1253,9 @@ class _Parser:
                     raise self.refused(tok, f"a link to {href!r}: a link is a whole URL, "
                                    "such as https://example.com/page, or /<page id>; one of "
                                    "file:, javascript:, vbscript: or data: is not written")
+                if (signs := units(href)) > LINK_MAX:
+                    raise self.refused(tok, f"a link of {signs} signs, {href[:60]}...: Notion "
+                                       f"takes at most {LINK_MAX}, an emoji counted as two")
                 linked = False
             elif kind == "link_close":
                 # Notion keeps a link on its text only: one with none would be lost.

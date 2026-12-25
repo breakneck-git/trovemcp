@@ -1958,7 +1958,8 @@ block was made this is not looked at, and a block moved to another page meanwhil
 the rest there.
 
 No text is left out of a write with an `ok` and no `warning`. A link of `file:`, `javascript:`, `vbscript:` or `data:`
-(an image's `data:` aside) is refused before any request, by its line, in a comment too,
+(an image's `data:` aside), or one longer than 2000 signs, is refused before any request,
+by its line, in a comment too,
 and so is a block nested deeper than 39 levels: Notion holds no more. A block of the top
 level is 1, and one of any type counts, a paragraph or code under a list item too. A body
 that holds one of these reads as `lossless: false`, and `replace_body` does not take it.

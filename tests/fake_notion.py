@@ -2299,6 +2299,9 @@ def _rich_text(value: Any, name: str) -> list[dict]:
             raise _invalid(f"{name}: only text objects and mentions are understood here")
         if len(text["content"]) > 2000:
             raise _invalid(f"{name}: text.content.length should be <= 2000")
+        # Seen live on 2026-12-25: a link of 2000 signs is taken, one of 2001 is not.
+        if len((text.get("link") or {}).get("url") or "") > 2000:
+            raise _invalid(f"{name}: text.link.url.length should be <= 2000")
         # Notion keeps a "\r\n" of a rich text as "\n" (seen live).
         content = _CUT.sub("", text["content"].replace("\r\n", "\n"))
         out.append({
