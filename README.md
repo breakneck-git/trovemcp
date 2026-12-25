@@ -368,10 +368,10 @@ schema of each database, field by field.
 
 - A date property is read by its start. A created or last edited time, a property
   or the page's own `created_time` and `last_edited_time`, is a date too.
-- A relation is followed into the collection it points at, so it is compared, grouped
-  and walked by the title of the page. Where Trove does not sync that database, or cannot
-  read it, it is compared and grouped by page id, and a condition by name is refused with
-  the reason.
+- A relation is followed into the collection it points at, so it is compared, sorted,
+  grouped and walked by the title of the page. Where Trove does not sync that database, or
+  cannot read it, it is compared, sorted and grouped by page id: a condition by name is
+  refused with the reason, and a `sort` gives it in `degraded`.
 - A rollup that shows a relation of the related page (*Show original*) is read as that
   relation is, by title, where Trove syncs both databases: the one between and the one
   the pages are in. `describe` then gives it a `target`.
@@ -1046,8 +1046,8 @@ the `sqlite3` command line tool.
      that a formula gives, a day with `eq` on `created_time`. The refusal says what to use;
    - `not` and `not_in` with an ID, such as `TK-10`, or with the name of a file leave those items
      out, where they kept every one;
-   - `sort` by an ID or by a date that a formula or a rollup gives has another order: read again
-     from `offset` 0;
+   - `sort` by an ID, by a date that a formula or a rollup gives, by a relation, by people or by
+     a rollup of several numbers has another order: read again from `offset` 0;
    - `aggregate` by `count` with a `value_field` is refused: leave the field out;
    - with `[bodies]` on, the sync builds the index of bodies again by itself (step 4), and
      `degraded` says so until it is done.
@@ -1247,6 +1247,12 @@ name of no person in the field, a condition by name, that of a group too, is ref
 says which right is missing; one by id is answered. A rollup of people is compared by id
 alone, and a name there is refused.
 
+`sort` by a relation goes by the titles of its pages, and by people by their names. The
+names in one item are taken in the order of the alphabet, whatever the `order`. An item of
+which no name is known comes after those with one, and an item with no value last, `asc`
+and `desc` alike. Where the field has no names at all the items are in the order of the ids,
+and `degraded` says why.
+
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a
 `{"body": {"contains": ...}}` in `query`, is 3 to 256 characters (the index
@@ -1269,8 +1275,8 @@ A collection read in parts by `offset` may change between two of them: then an i
 missed or comes twice. To know that the parts are of one set, ask `status` before the first
 and after the last, and compare `data_rev` in `sync_state` of the collection: every change
 of its items moves it. The same number, and nothing changed; another, and read again from
-`offset` 0. Where the condition goes through a relation, by a title or a path, compare the
-number of the collection it leads to as well. The number does not tell of a body read
+`offset` 0. Where the condition goes through a relation, by a title or a path, or `sort` is
+by a relation, compare the number of the collection it leads to as well. The number does not tell of a body read
 anew, which a condition on `body` may find or lose, nor of midnight, past which a day word
 such as `"today"` is another day: read again from `offset` 0 then too.
 

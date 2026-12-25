@@ -8,7 +8,7 @@ went through, and the collections it read beyond its own.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,7 +16,16 @@ from trove.aggregate import AggregateResult, aggregate, group_fields
 from trove.catalog import BODY_REBUILT, Answer, Loaded
 from trove.describe import about, people_of
 from trove.domain import Calendar
-from trove.join import Narrowed, Notes, annotate, cut_fields, group_view, narrow
+from trove.join import (
+    Narrowed,
+    Notes,
+    Ordering,
+    annotate,
+    cut_fields,
+    group_view,
+    narrow,
+    ordering,
+)
 from trove.query import (
     QueryResult,
     body_texts,
@@ -69,10 +78,14 @@ class _Selected:
     current: bool
 
     def block(self, answer: Answer, collection: str, pages: list[dict[str, Any]],
-              *notes: Notes, shown: Iterable[str] = ()) -> dict[str, Any]:
+              *notes: Notes, shown: Iterable[str] = (), sort: str | None = None) -> dict[str, Any]:
         """The collection's block (`about`) of an answer made of `pages`, those kept or some
-        of them; `notes` are of the paths read beside the condition's."""
-        block = about(answer, collection, pages, self.conditioned, self.candidates,
+        of them; `notes` are of what was read beside the condition's. The order by `sort`
+        stands on every page kept, whichever the answer returns."""
+        rests: Mapping[str, list[dict[str, Any]]] = {
+            **({sort: self.narrowed.items} if sort else {}),
+            **dict.fromkeys(self.conditioned, self.candidates)}
+        block = about(answer, collection, pages, rests,
                       body_asked=self.body_unread is not None, shown=shown)
         annotate(block, self.narrowed.notes, *notes)
         if not self.current:
@@ -130,9 +143,11 @@ def queried(
     shown = None if fields is None else [name for name in fields if name not in left_out]
     selected = _selected(answer, collection, where, calendar, shown=shown or [], sort=sort)
     narrowed = selected.narrowed
+    by_name = ordering(answer, collection, narrowed, sort) if sort else Ordering()
     result = run_query(
         narrowed.items, fields=shown, sort=sort, order=order,
         limit=limit, offset=offset, collection=spec, calendar=calendar,
+        sort_keys=by_name.keys,
     )
     returned = {item.get("id") for item in result.items}
     pages = [item for item in loaded.items if item["id"] in returned]
@@ -140,7 +155,8 @@ def queried(
     for item in result.items if keys else ():
         held = loaded.shown.get(item["id"], {})
         item.update({key: held[key] for key in keys if key in held})
-    block = selected.block(answer, collection, pages, shown=shown or ())
+    block = selected.block(
+        answer, collection, pages, by_name.notes, shown=shown or (), sort=sort)
     return Queried(result, block, narrowed.read, left_out, selected.body_unread, loaded)
 
 

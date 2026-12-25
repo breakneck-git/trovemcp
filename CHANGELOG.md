@@ -61,6 +61,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   made by an older version too. One that someone changed since is refused `version_conflict`, with
   what changed; `delete_view` deletes it all the same. Before, it was deleted with their changes,
   and nothing brings a view back.
+- **Breaking:** `sort` orders a relation by the titles of its pages, and people and who created
+  or last edited the page by their names, the names `where` compares them with; several in one
+  item are taken in the order of the alphabet, with `desc` too. An item of which no name is known
+  (a page not in the database or with no title, a person Notion gave no name of) comes after
+  those with one and before the empty, `asc` and `desc` alike. Before, they were ordered by id. Where
+  no name is known at all, as of a relation into a database Trove does not sync, the order is
+  still by id, and `degraded` says so and why. A rollup of several numbers is ordered by the
+  first, then by the next, 9 before 10, no longer as text. An `offset` taken before the upgrade
+  does not go on in the new order: read again from 0.
+- `truncated` and `outside_window` of a `query` with `sort` tell of the field it sorts by on every
+  item found, not only on those returned.
 - **Breaking:** `aggregate` by `count` with a `value_field` is refused. Before, it counted the
   items and said nothing of the field, which it did not read.
 - An item that `{"exists": true}` or `{"not": null}` on a path keeps because a page on the way is

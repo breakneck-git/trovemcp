@@ -40,7 +40,7 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "BODY_TEXT_MAX", "QueryResult", "asked", "body_texts", "compared_whole", "condition_fields",
+    "BODY_TEXT_MAX", "NoKey", "QueryResult", "asked", "body_texts", "compared_whole", "condition_fields",
     "name_in_list", "named_by", "names_no_id", "range_on", "refuse_mistyped", "run_query", "shown",
     "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
 ]
@@ -78,9 +78,12 @@ def run_query(
     collection: Collection | None = None,
     calendar: Calendar | None = None,
     kinds: Mapping[str, str | None] | None = None,
+    sort_keys: Mapping[str, Any] | None = None,
 ) -> QueryResult:
     """`kinds` is the type in Notion of the fields of `where` that `refuse_mistyped` has been
-    asked about, of a path the type of its end: the rows are not read for what it knows."""
+    asked about, of a path the type of its end: the rows are not read for what it knows.
+    `sort_keys` is, by the id of an item, what `sort` orders it by in place of the value it
+    holds: a value, a tuple of them compared one by one, or `NoKey`."""
     if order not in ("asc", "desc"):
         raise BadCondition("order", f"expected asc or desc, got {order!r}")
     # Python would read either of these from the end of the list and answer
@@ -96,7 +99,7 @@ def run_query(
     folded_where = _folding(where or {})
     matched = [item for item in items if _matches(item, folded_where, collection, calendar)]
     if sort:
-        matched = _sorted(matched, sort, order, collection, calendar)
+        matched = _sorted(matched, sort, order, collection, calendar, sort_keys or {})
     count = len(matched)
 
     window = matched[offset:] if offset else matched
@@ -299,6 +302,10 @@ def range_on(where: Any, field: str) -> str | None:
                  for operator in test if operator in _DATE_OPERATORS), None)
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _is_text(value: Any) -> bool:
     return isinstance(value, str)
 
@@ -319,7 +326,7 @@ _TIMES = ("created_time", "last_edited_time")
 # 1, and a value of any other type equals none, which looks like no such items. Of the
 # types left out the rows say what they hold (`_refuse_unlike`), and of a date `_validate`.
 _TAKES: dict[str, tuple[Callable[[Any], bool], str]] = {
-    "number": (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "a number"),
+    "number": (_is_number, "a number"),
     "checkbox": (lambda v: isinstance(v, bool), "true or false"),
     **dict.fromkeys(
         ("title", "rich_text", "select", "status", "multi_select", "url", "email",
@@ -1136,6 +1143,15 @@ def _project(item: dict[str, Any], fields: list[str]) -> dict[str, Any]:
     return kept
 
 
+@dataclass(frozen=True)
+class NoKey:
+    """In place of a value to order by, where there is one and nothing is known to order it
+    by: after every value that is known and before the items with none, `asc` and `desc`
+    alike. Several such items stand in the order of `among`."""
+
+    among: tuple[str, ...] = ()
+
+
 def _sortable(
     item: dict[str, Any],
     field: str,
@@ -1152,13 +1168,16 @@ def _sortable(
     filters compare moments, so the order does too. Text that is no date keeps
     its place among the texts. A date that a formula or a rollup gives is ordered by its
     start in the same way, and an ID by its number: 9 before 10. A list with one of these is
-    ordered so by its first element, then by the next; any other list as its text.
+    ordered so by its first element, then by the next, as a list of numbers alone is; any other
+    list as its text.
     """
     if collection is not None and field in collection.date_fields:
         stored = date_of(item, field, collection)
         moment = instant_of(stored, calendar) if stored else None
         return stored if moment is None else moment
     value = item.get(field)
+    if isinstance(value, list) and value and all(map(_is_number, value)):
+        return tuple(value)
     if isinstance(value, list) and any(isinstance(each, dict) for each in value):
         parts = tuple(_orderable(each, calendar) for each in value)
         return value if any(isinstance(each, dict) for each in parts) else parts
@@ -1181,20 +1200,26 @@ def _sorted(
     order: str,
     collection: Collection | None,
     calendar: Calendar | None,
+    keys: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    """Order by a field, with the items that have no value after the rest.
+    """Order by a field, or by the key given for the item (`run_query`), with the items
+    that have no value after the rest, and those with no key known (`NoKey`) before them.
 
     `reverse=True` on the whole list would put the empties first; they are set
     apart before the sort so `desc` only reverses the values that exist.
     """
-    keyed = [(_sort_key(_sortable(item, field, collection, calendar)), item) for item in items]
-    filled = [pair for pair in keyed if pair[0][0] != _EMPTY]
-    empty = [pair for pair in keyed if pair[0][0] == _EMPTY]
+    keyed = [(_sort_key(keys[item["id"]] if keys and item["id"] in keys
+                        else _sortable(item, field, collection, calendar)), item)
+             for item in items]
+    filled = [pair for pair in keyed if pair[0][0] < _NO_KEY]
+    rest = [pair for pair in keyed if pair[0][0] >= _NO_KEY]
     filled.sort(key=lambda pair: pair[0], reverse=order == "desc")
-    return [item for _, item in filled + empty]
+    rest.sort(key=lambda pair: pair[0])
+    return [item for _, item in filled + rest]
 
 
-_EMPTY = 3
+_NO_KEY = 3
+_EMPTY = 4
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -1202,10 +1227,12 @@ def _sort_key(value: Any) -> tuple[int, Any]:
     """Order values of mixed types without blowing up, empties last."""
     if _is_empty(value):
         return (_EMPTY, "")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, NoKey):
+        return (_NO_KEY, value.among)
+    if _is_number(value):
         return (0, value)
     if isinstance(value, datetime):
         return (0, (value - _EPOCH).total_seconds())
-    if isinstance(value, tuple):  # of a list, by element (`_sortable`)
+    if isinstance(value, tuple):  # of several, by element
         return (1, tuple(map(_sort_key, value)))
     return (2, str(value))

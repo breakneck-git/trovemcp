@@ -26,6 +26,8 @@ schema stays as the sync wrote it.
 
 A path works in `where` and in `group_by`; a date at the end of one can be cut by a
 `bucket` there, and no range of dates is selectable in `where`.
+
+`sort` by a relation or by people goes by the same names (`ordering`).
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
 from trove.naming import spelled_in
 from trove.query import (
+    NoKey,
     asked,
     compared_whole,
     condition_fields,
@@ -104,8 +107,22 @@ class Notes:
 @dataclass(frozen=True)
 class Narrowed:
     items: list[dict[str, Any]]
-    # The collections other than the queried one that the answer was made from.
-    read: list[str] = field(default_factory=list)
+    # What was read for the condition, for a sort of the items to go on with (`ordering`).
+    index: _Index
+    notes: Notes = field(default_factory=Notes)
+
+    @property
+    def read(self) -> list[str]:
+        """The collections other than the queried one that the answer was made from."""
+        return self.index.read
+
+
+@dataclass(frozen=True)
+class Ordering:
+    """What `sort` orders the items by in place of the ids they hold (`run_query`), by the id
+    of the item, and what the answer must say of it."""
+
+    keys: dict[str, Any] = field(default_factory=dict)
     notes: Notes = field(default_factory=Notes)
 
 
@@ -121,15 +138,42 @@ class Grouped:
 
 
 _DECLARE = "name its collection in [sources.relations]"
+_GRANT = ("give the integration *Read user information without email addresses*; the names come "
+          "with the next full pass")
 
 
-def _nameless(answer: Answer, name: str, field_name: str) -> str:
-    """Why a field compared by id alone (`Answer.by_id_alone`) takes no name, and what to do."""
-    if answer.shows_people(name, field_name):
-        return (f"{field_name} is a rollup of people, which takes no name: compare it by user "
-                "id, or by name the property it shows, through a path")
-    declare = f", or {_DECLARE}" if answer.declarable(name, field_name) else ""
-    return f"{field_name} {_nowhere(answer, name, field_name)}: compare it by page id{declare}"
+def _no_names(answer: Answer, name: str, field_name: str) -> str | None:
+    """Why no name is known of anything the field holds: one compared by id alone
+    (`Answer.by_id_alone`), or people Notion named none of (`_unnamed`). None for a field
+    that has names."""
+    if answer.by_id_alone(name, field_name):
+        if answer.shows_people(name, field_name):
+            return f"{field_name} is a rollup of people, which takes no name"
+        return f"{field_name} {_nowhere(answer, name, field_name)}"
+    if answer.holds_people(name, field_name) and _unnamed(answer, name, field_name):
+        return f"Notion gave the name of no person in {field_name}"
+    return None
+
+
+def _without_name(answer: Answer, name: str, field_name: str) -> str:
+    """How to compare a field that has no names (`_no_names`)."""
+    if answer.holds_people(name, field_name):
+        how = "id, a group too"
+    elif answer.shows_people(name, field_name):
+        how = "user id, or by name the property it shows, through a path"
+    else:
+        how = "page id"
+    remedy = _remedy(answer, name, field_name)
+    return f"compare it by {how}" + (f", or {remedy}" if remedy else "")
+
+
+def _remedy(answer: Answer, name: str, field_name: str) -> str | None:
+    """What gives names to a field that has none (`_no_names`), where something does."""
+    if answer.holds_people(name, field_name):
+        return _GRANT
+    if answer.by_id_alone(name, field_name) and answer.declarable(name, field_name):
+        return _DECLARE
+    return None
 
 
 def _nowhere(answer: Answer, name: str, field_name: str) -> str:
@@ -137,9 +181,13 @@ def _nowhere(answer: Answer, name: str, field_name: str) -> str:
     database may be one Trove syncs and cannot read now, and that of a rollup one the
     schemas do not lead to."""
     if refusal := answer.unreadable_target(name, field_name):
-        return f"points at collection {refusal.name!r}, which cannot be read ({refusal.reason})"
+        return _closed(refusal)
     known = "know" if answer.declarable(name, field_name) else "sync"
     return f"points at a database Trove does not {known}"
+
+
+def _closed(refusal: CollectionUnavailable) -> str:
+    return f"points at collection {refusal.name!r}, which cannot be read ({refusal.reason})"
 
 
 def _unnamed(answer: Answer, name: str, field_name: str) -> bool:
@@ -238,8 +286,9 @@ def narrow(
     that come back are the pages themselves: a relation still holds its ids.
     """
     spec = answer.collection(name)
+    index = _Index(answer)
     if not where:
-        return Narrowed(items)
+        return Narrowed(items, index)
     where = with_page_ids(spelled_in(where))
     fields = condition_fields(where)
     paths = {text: path for text in fields if (path := answer.path(name, text)) is not None}
@@ -272,14 +321,8 @@ def narrow(
         alone, named = answer.by_id_alone(holder, last), _by_name(answer, holder, last)
         if not alone:
             kinds[each] = answer.kind(holder, last)
-        if alone and names_no_id(where, each):
-            raise BadCondition(each, _nameless(answer, holder, last))
-        if (answer.holds_people(holder, last) and names_no_id(where, each)
-                and _unnamed(answer, holder, last)):
-            raise BadCondition(each, f"Notion gave the name of no person in {last}: compare it by "
-                                     "id, a group too, or give the integration *Read user "
-                                     "information without email addresses*; the names come with "
-                                     "the next full pass")
+        if names_no_id(where, each) and (why := _no_names(answer, holder, last)) is not None:
+            raise BadCondition(each, f"{why}: {_without_name(answer, holder, last)}")
         if alone or named or (path is not None and last == "id"):
             where, spelled[each] = with_linked_ids(
                 where, each, lists_as_written=named and path is not None)
@@ -297,9 +340,8 @@ def narrow(
             and kinds.get(each) == "multi_select" and compared_whole(where, each)]
     if not paths and not names and not alone_here and not tags:
         return Narrowed(run_query(
-            items, where=where, collection=spec, calendar=calendar, kinds=kinds).items)
+            items, where=where, collection=spec, calendar=calendar, kinds=kinds).items, index)
 
-    index = _Index(answer)
     # What a path reads depends on the ids of its first relation alone, and a field on its
     # own: items that hold the same ids share one reading, and nothing changes it.
     reads: dict[tuple[str, tuple[str, ...] | str], list[Any]] = {}
@@ -336,7 +378,42 @@ def narrow(
         copies, where=where, collection=view, calendar=calendar, kinds=kinds).items
     kept = {c["id"] for c in matched}
     notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))
-    return Narrowed([item for item in items if item["id"] in kept], index.read, notes)
+    return Narrowed([item for item in items if item["id"] in kept], index, notes)
+
+
+def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> Ordering:
+    """How `sort` by `field_name` orders the items of `narrowed`, where it holds ids: by the
+    names a condition compares it with. Those of one item go in the order of the alphabet,
+    for Notion keeps them in none, and one mark that a name is not known after them. An item
+    with no name known has no key (`NoKey`), and stands among such by its ids.
+
+    Where the field has no names at all the ids order the items, as they are, and `degraded`
+    says why. A field of any other value is left to `run_query`."""
+    if not (answer.by_id_alone(name, field_name) or _by_name(answer, name, field_name)):
+        return Ordering()
+    held = {item["id"]: ids for item in narrowed.items if (ids := _ids(item.get(field_name)))}
+    if not held:
+        return Ordering()
+    why = _no_names(answer, name, field_name)
+    if why is None:
+        try:
+            known, _ = narrowed.index.known(name, field_name)
+        except CollectionUnavailable as exc:  # trove.toml leads the relation into it
+            why = f"{field_name} {_closed(exc)}"
+    if why is not None:
+        remedy = _remedy(answer, name, field_name)
+        return Ordering(notes=Notes(degraded=[
+            f"sort: {why}, so the items are in the order of the ids it holds"
+            + (f"; {remedy}" if remedy else "")]))
+    keys: dict[str, Any] = {}
+    for page_id, ids in held.items():
+        names = {known.get(each) or None for each in ids}
+        there = sorted(each for each in names if each is not None)
+        lost = [NoKey()] if None in names else []
+        keys[page_id] = (*there, *lost) if there else NoKey(tuple(ids))
+    target = answer.collection(name).relations.get(field_name)
+    said = [] if target is None else [f"{target}: {each}" for each in answer.degraded(target)]
+    return Ordering(keys, Notes(degraded=said))
 
 
 def _undetermined(
@@ -417,7 +494,7 @@ class _Index:
         self._pages: dict[str, dict[str, dict[str, Any]]] = {}
         self._titles: dict[str, dict[str, str]] = {}
         self._people: dict[str, dict[str, str]] = {}
-        # (collection, field compared by name) -> names by id, and the ids that are known.
+        # (collection, field compared by name) -> what `known` gives.
         self._names: dict[tuple[str, str], tuple[Mapping[str, str], Container[str]]] = {}
         # path -> for each step, the pages it reached from every item, by id.
         self._trails: dict[Path, list[dict[str, dict[str, Any]]]] = {}
@@ -442,8 +519,15 @@ class _Index:
 
     def names_of(self, name: str, field_name: str, ids: list[str]) -> tuple[list[str], list[str]]:
         """Of the ids a field compared by name (`_by_name`) holds: the names, each once,
-        and the ids whose name is not known. A page is named by its title, a person by
-        the name the collection gives."""
+        and the ids whose name is not known."""
+        known, held = self.known(name, field_name)
+        return (list(dict.fromkeys(known[each] for each in ids if each in known)),
+                [each for each in ids if each not in held])
+
+    def known(self, name: str, field_name: str) -> tuple[Mapping[str, str], Container[str]]:
+        """Of a field compared by name: the names by id, and the ids that are known. A page
+        is named by its title, one that may be empty, a person by the name the collection
+        gives."""
         found = self._names.get((name, field_name))
         if found is None:
             target = self._answer.collection(name).relations.get(field_name)
@@ -453,9 +537,7 @@ class _Index:
             else:
                 found = self.titles(target), self.pages(target)
             self._names[name, field_name] = found
-        known, held = found
-        return (list(dict.fromkeys(known[each] for each in ids if each in known)),
-                [each for each in ids if each not in held])
+        return found
 
     def people(self, name: str) -> dict[str, str]:
         if name not in self._people:

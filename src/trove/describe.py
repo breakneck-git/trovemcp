@@ -3,7 +3,7 @@ collection carries about it."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from trove.api_limits import LIMITS
@@ -61,8 +61,7 @@ def about(
     answer: Answer,
     name: str,
     items: list[dict[str, Any]],
-    conditioned: Iterable[str] = (),
-    candidates: list[dict[str, Any]] | None = None,
+    rests: Mapping[str, list[dict[str, Any]]] | None = None,
     body_asked: bool = False,
     shown: Iterable[str] = (),
 ) -> dict[str, Any]:
@@ -71,7 +70,7 @@ def about(
     It travels with each such answer rather than living only in `describe`: a count
     taken through a field the sync could not read whole is wrong in a way that
     looks right, and an agent that never called `describe` has no way to suspect
-    it. `items` are the pages the answer is made of; `conditioned`, `candidates`
+    it. `items` are the pages the answer is made of; `rests`
     and `shown` as for `truncation`, `body_asked` and `shown` as for
     `Answer.degraded`.
     """
@@ -80,13 +79,13 @@ def about(
     block: dict[str, Any] = {
         "collection": name,
         "coverage": coverage,
-        "truncated": truncation(answer, name, items, conditioned, candidates, shown),
+        "truncated": truncation(answer, name, items, rests, shown),
         "degraded": answer.degraded(name, body_asked, shown),
     }
     if coverage == "window":
         block["window_start"] = answer.window_start(name)
         block["window_note"] = WINDOW_NOTE
-    outside = outside_window(answer, name, items, conditioned, candidates)
+    outside = outside_window(answer, name, items, rests)
     if outside is not None:
         block["outside_window"] = outside
     # Taken last: the reads above may have reread the collection, and this
@@ -99,15 +98,14 @@ def truncation(
     answer: Answer,
     name: str,
     items: list[dict[str, Any]],
-    conditioned: Iterable[str] = (),
-    candidates: list[dict[str, Any]] | None = None,
+    rests: Mapping[str, list[dict[str, Any]]] | None = None,
     shown: Iterable[str] = (),
 ) -> dict[str, Any] | None:
     """The fields the sync could not read whole (`incomplete_json`) that the
     answer rests on: those of `items`, the pages it is made of, and each field of
-    `conditioned` — what it selected or counted the pages by — that is cut on any
-    of `candidates`, the pages it selected from. A page whose cut field would
-    have matched is not among `items`, and only this says it may be missing.
+    `rests` — what it selected, counted or ordered the pages by — that is cut on any
+    of the pages given for it: those it selected from, or those it ordered. A page whose
+    cut field would have matched is not among `items`, and only this says it may be missing.
 
     One place builds this block, because it travels with every answer that reads
     a collection and drifting copies of it would each say something slightly
@@ -132,11 +130,10 @@ def truncation(
                 cut.append(field)
         read = loaded.shown.get(item.get("id", ""), {})
         cut += [key for key in asked_keys if key not in read and key not in cut]
-    asked = set(conditioned)
-    for item in candidates or ():
-        for field in sorted(incomplete.get(item.get("id", ""), set()) & asked):
-            if field not in cut:
-                cut.append(field)
+    for field, pages in (rests or {}).items():
+        if field not in cut and any(
+                field in incomplete.get(item.get("id", ""), ()) for item in pages):
+            cut.append(field)
     if not cut:
         return None
     block: dict[str, Any] = {"fields": cut, "limit": CAP}
@@ -152,14 +149,14 @@ def truncation(
 
 def outside_window(
     answer: Answer, name: str, items: list[dict[str, Any]],
-    conditioned: Iterable[str] = (), candidates: list[dict[str, Any]] | None = None,
+    rests: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, dict[str, Any] | None] | None:
     """Ids a relation of `items` holds into a windowed collection that are not in
     the database: entries older than the window, not missing ones. None
     when the collection has no relation into a window; a field's None when the
     windowed collection cannot be read, so which ids are outside is not known.
 
-    A field of `conditioned` is looked at on `candidates` too, as by `truncation`: a page
+    A field of `rests` is looked at on the pages given for it, as by `truncation`: a page
     whose entry is older than the window is not selected by the title of that entry, and
     only this says it may be missing.
 
@@ -170,7 +167,6 @@ def outside_window(
             if answer.coverage(target) == "window"}
     if not into:
         return None
-    asked = set(conditioned)
     marked: dict[str, dict[str, Any] | None] = {}
     for field, target in into.items():
         try:
@@ -179,7 +175,7 @@ def outside_window(
             marked[field] = None
             continue
         found: dict[str, None] = {}
-        for item in (candidates or items) if field in asked else items:
+        for item in (rests or {}).get(field, items):
             for leaf in _leaves(item.get(field)):
                 if isinstance(leaf, str) and leaf not in held:
                     found[leaf] = None
