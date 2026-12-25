@@ -155,8 +155,8 @@ def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
 
 
 def ended_at(row: sqlite3.Row) -> datetime | None:
-    """When the row ended, None for one that has not. One sent again is `pending`, and keeps
-    in `finished_at` the end of the request before."""
+    """When the row ended, None for one that has not. One sent again is `pending`, and says
+    in `finished_at` when it was."""
     ended = None if row["state"] == "pending" else row["finished_at"]
     return None if ended is None else datetime.fromisoformat(ended)
 
@@ -231,7 +231,8 @@ def key_checked(key: Any) -> str | None:
 
 
 def listing_wait(earlier: sqlite3.Row) -> float:
-    """Seconds until Notion lists what the row's lost POST may have made."""
+    """Seconds until Notion lists what the row's lost POST may have made, the last where
+    it was sent again: a row that could not be closed after it is `pending` still."""
     lost_at = datetime.fromisoformat(earlier["finished_at"] or earlier["created_at"])
     return (lost_at + LIST_DELAY - datetime.fromisoformat(db.utc_now())).total_seconds()
 
@@ -308,7 +309,7 @@ def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, ma
             f"is the one it made; Notion may not list a {made} that fresh yet: retry not "
             f"before {math.ceil(wait)} s from now with the same idempotency_key"
         )
-    journal.update(state="pending", reason=None)
+    journal.update(state="pending", reason=None, finished_at=db.utc_now())
     return send()
 
 
@@ -525,9 +526,10 @@ class Journal:
             return False
         with write.transaction(self._conn):
             again = self._conn.execute(
-                "UPDATE writes SET state = 'pending', reason = NULL, "
+                "UPDATE writes SET state = 'pending', reason = NULL, finished_at = ?, "
                 "after_json = json_remove(after_json, ?) WHERE id = ? AND state = 'failed' "
-                "AND json_extract(after_json, ?)", (f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
+                "AND json_extract(after_json, ?)",
+                (db.utc_now(), f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
             ).rowcount
         if again:
             self.keeps_lost_at = False
@@ -536,7 +538,7 @@ class Journal:
     def send_again(self) -> None:
         """The taken row (`take`), whose lost request made nothing so far, is `pending`
         again: its request goes now, and a lost answer to it has a time of its own."""
-        self.update(state="pending", reason=None)
+        self.update(state="pending", reason=None, finished_at=db.utc_now())
         self.keeps_lost_at = False
         self.lost_at = None
 

@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from broken_connections import writes_meet
@@ -44,7 +46,7 @@ from support import NOTION_VERSION
 from trove import db
 from trove.notion import NotionClient, WriteUncertain
 from trove.sync import body_read, passes, write
-from trove.sync.write_journal import LANDED_THEN_FAILED
+from trove.sync.write_journal import LANDED_THEN_FAILED, Journal
 
 PROFILES_3 = PROFILES + """
 [profiles.cleaner]
@@ -338,6 +340,34 @@ def test_the_key_of_a_done_create_is_a_mismatch_before_the_values_are_read(
 
     assert answer["code"] == "idempotency_mismatch", answer
     assert daemon.since_mark() == []
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed", "left pending"])
+def test_a_retry_that_loses_its_answer_too_has_a_minute_of_its_own(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, closed: bool
+) -> None:
+    """Notion may not list the page of the second POST yet, though the first was lost long
+    ago: with the database refusing the end of the row it is `pending`, and says when it
+    was sent again."""
+    asked: dict[str, Any] = {"properties": {"Name": "Lost"}, "idempotency_key": "k-twice"}
+    fake.fail("^/v1/pages$", 503, times=2, method="POST")
+    lost = create(daemon, **asked)
+    age(daemon, lost["write_id"], 61)
+
+    def refused(self: Journal, state: str, **fields: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as broken:
+        if not closed:
+            broken.setattr(Journal, "close", refused)
+        assert create(daemon, **asked)["ok"] is False
+    assert len(fake.posts()) == 2
+    assert daemon.writes()[0]["state"] == ("unknown" if closed else "pending")
+
+    again = create(daemon, **asked)
+
+    assert again["code"] == "outcome_unknown" and "retry not before" in again["error"], again
+    assert len(fake.posts()) == 2
 
 
 @pytest.mark.parametrize("name", ["Lost", "Another"], ids=["the same request", "another"])

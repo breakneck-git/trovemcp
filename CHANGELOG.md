@@ -623,6 +623,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full pass, and so does the `revert` of a change of properties: Trove reads the schema of the
   database once before it refuses one as `unknown_property` or `unknown_option`. Before, they
   refused it until that pass, up to 15 minutes by default.
+- `create_page` and `add_comment` with an `idempotency_key`, sent a second time while the
+  database could not be written, wait a minute from that second request before they are sent
+  again. They counted it from the first, and could make a second page or comment.
 - With one database synced and `pages` left out, a body Notion does not serve no longer keeps
   the other bodies from being read while the full pass of the database fails and its edits
   are read.
