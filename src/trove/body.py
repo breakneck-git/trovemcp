@@ -64,8 +64,9 @@ from trove.write_base import Refused, Span, rich_text
 # rendered, so the stored ones are read and rendered again.
 RENDER_REV = 4
 # The version of `visible`: raised when a change to it changes the text of a
-# markdown already read, so an index of that text is built again.
-TEXT_REV = 1
+# markdown already read, or the way an index spells it (`naming.folded`), so an index of
+# that text is built again.
+TEXT_REV = 2
 
 HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
 LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")

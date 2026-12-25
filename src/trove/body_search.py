@@ -2,8 +2,8 @@
 
 One row per page whose body the sync keeps with text: its rowid is the page's
 rowid in `pages`, its text the page's title and the body as it is read, without the
-signs of markdown (`body.visible`), casefolded. An FTS5 table with the trigram
-tokenizer, case-sensitive over casefolded text, finds a casefolded substring of 3
+signs of markdown (`body.visible`), `naming.folded`. An FTS5 table with the trigram
+tokenizer, case-sensitive over folded text, finds a folded substring of 3
 characters or more: the same as `contains` on a field (`query._contains`), with no
 second rule. Contentless: the text is kept once, in `bodies`.
 
@@ -50,6 +50,7 @@ from typing import Any
 from trove import body, db
 from trove.errors import TroveError
 from trove.flatten import flatten_value
+from trove.naming import folded
 
 TABLE = "body_search"
 NEXT = "body_search_next"
@@ -207,8 +208,8 @@ def drop(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:
 
 
 def phrase(text: str) -> str:
-    """The MATCH expression for `text` as a substring, case aside."""
-    return '"' + text.casefold().replace('"', '""') + '"'
+    """The MATCH expression for `text` as a substring, case and spelling aside."""
+    return '"' + folded(text).replace('"', '""') + '"'
 
 
 def matching(conn: sqlite3.Connection, data_source_id: str, text: str) -> frozenset[str]:
@@ -291,7 +292,7 @@ def _finish(conn: sqlite3.Connection, process: str | None, now: str) -> None:
 
 def _insert(conn: sqlite3.Connection, tables: Iterable[str], rowid: int, props_json: str,
             markdown: str) -> None:
-    words = f"{title(props_json)}\n{body.visible(markdown)}".casefold()
+    words = folded(f"{title(props_json)}\n{body.visible(markdown)}")
     for table in tables:
         conn.execute(f"INSERT INTO {table}(rowid, text) VALUES (?, ?)", (rowid, words))
 

@@ -61,12 +61,13 @@ class Reached(list):
     holding one text. `stored` is what a list operand is compared with, the values
     themselves unless other spellings of ids stand beside them; `shown` is the same as the
     cells show it, which a list of texts is compared with. `ids_known` is as of
-    `Reading`: a path ending in `id` knows the id of a missing page it ends at."""
+    `Reading`: a path ending in `id` knows the id of a missing page it ends at. `blank`
+    says that the field at the end may hold an empty text."""
 
     def __init__(
         self, values: list[Any] | None = None, lost: bool = False,
         texts: list[str] | None = None, stored: Any = None,
-        ids_known: bool = False, shown: Any = None,
+        ids_known: bool = False, shown: Any = None, blank: bool = False,
     ) -> None:
         super().__init__(values or [])
         self.stored = list(self) if stored is None else stored
@@ -74,6 +75,7 @@ class Reached(list):
         self.lost = lost
         self.texts = texts or []
         self.ids_known = ids_known
+        self.blank = blank
 
 
 # How many of the ids outside the window an answer lists; the rest are counted. A

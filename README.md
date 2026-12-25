@@ -1029,7 +1029,10 @@ the `sqlite3` command line tool.
    - `not` and `not_in` with an ID, such as `TK-10`, or with the name of a file leave those items
      out, where they kept every one;
    - `sort` by an ID or by a date that a formula or a rollup gives has another order: read again
-     from `offset` 0.
+     from `offset` 0;
+   - `aggregate` by `count` with a `value_field` is refused: leave the field out;
+   - with `[bodies]` on, the sync builds the index of bodies again by itself (step 4), and
+     `degraded` says so until it is done.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
@@ -2062,6 +2065,7 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   way: about 15 seconds for 5,000 pages of 4,000 characters, while no body is
   read. Meanwhile the index before answers, if there is one, and the answer says
   so in `degraded`; a page it finds by the markdown alone has `fragment: null`.
+  A letter is found whether it was typed as one character or as two (`é`).
   The database takes more room for that time, and the file does not shrink after
   it. The index needs a SQLite with FTS5's trigram tokenizer and
   `contentless_delete` (3.43 or later); without them a sync with `[bodies]` on

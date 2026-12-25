@@ -22,6 +22,7 @@ from db_fixtures import (
     with_loan_checkins,
 )
 
+from trove.aggregate import BadAggregate
 from trove.catalog import Catalog
 from trove.errors import BadCondition
 from trove.server import Tools
@@ -311,11 +312,20 @@ def test_a_retyped_window_field_is_still_answered_as_a_field_and_a_sort(
     _retype(sync_db, "checkins", "Start", "rich_text")
 
     shown = tools.query("checkins", fields=["Visit", "Start"], sort="Start")
-    # Text now: a sum of it is refused, as a metric of numbers over text is.
-    summed = tools.aggregate("checkins", "Visit", metric="count", value_field="Start")
+    grouped = tools.aggregate("checkins", "Visit")
 
     assert "window: type changed" in shown["degraded"]
-    assert "window: type changed" in summed["degraded"]
+    assert "window: type changed" in grouped["degraded"]
+
+
+def test_count_takes_no_value_field(tools: Tools) -> None:
+    """It counts the items of a group, and would say nothing of a field it did not read."""
+    refused = pytest.raises(BadAggregate, match="count .* takes no value_field")
+    with refused:
+        tools.aggregate("loans", "Status", value_field="Fee")
+    with refused:
+        tools.aggregate("loans", "Status", metric="count", value_field="Fee")
+    assert tools.aggregate("loans", "Status", metric="sum", value_field="Fee")["metric"] == "sum"
 
 
 @pytest.mark.parametrize("where", [{"Start": {"after": "2026-10-01"}}, {"Start": "x"}])

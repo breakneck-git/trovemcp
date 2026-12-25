@@ -666,9 +666,16 @@ def _undetermined(field: str, *pages: int) -> dict[str, Any]:
         ("checkins", {"Loan.Status": {"not": "Done"}}, 3, "Loan.Status", (42,)),
         ("loans", {"any_of": [{"Member": {"not": "Greta"}}, {"Name": "none"}]}, 1,
          "Member", (14,)),
+        # Whether there is a value behind the missing loan 99 is not known; member 98, whom
+        # loan 14 names, is one, held or not.
+        ("checkins", {"Loan.Member": {"exists": True}}, 3, "Loan.Member", (42,)),
+        ("checkins", {"Loan.Member": {"not": None}}, 3, "Loan.Member", (42,)),
+        ("checkins", {"Loan.Member": {"not_in": [None]}}, 3, "Loan.Member", (42,)),
+        ("checkins", {"Loan.Member.Name": {"exists": True}}, 3, "Loan.Member.Name", (42, 43)),
+        ("checkins", {"Loan.Name": {"not": ""}}, 3, "Loan.Name", (42,)),
     ],
 )
-def test_a_row_a_negation_keeps_for_a_lost_link_is_named_as_undetermined(
+def test_a_row_kept_for_a_lost_link_is_named_as_undetermined(
     tools: Tools, sync_db: SyncDb, collection: str, where: dict[str, Any], count: int,
     field: str, pages: tuple[int, ...],
 ) -> None:
@@ -693,8 +700,10 @@ def test_a_row_a_negation_keeps_for_a_lost_link_is_named_as_undetermined(
         ("loans", {"Member": {"not_in": [page_id(2)]}}),
         ("loans", {"Member": {"not": [page_id(1)]}}),
         ("loans", {"Member": {"not": None}}),
-        # No value is passed over by `not` null whatever the missing page holds.
-        ("checkins", {"Loan.Member": {"not": None}}),
+        # There is a value whatever the missing page is: its id, or that of one held.
+        ("checkins", {"Loan": {"exists": True}}),
+        ("checkins", {"Loan": {"not": None}}),
+        ("checkins", {"Loan.Member": {"exists": False}}),
         # Kept by another alternative, whatever the missing page is.
         ("loans", {"any_of": [{"Member": {"not": "Greta"}}, {"Name": "Orphan"}]}),
     ],
@@ -727,6 +736,37 @@ def test_a_link_lost_beside_a_held_one_leaves_a_negation_undetermined(
         _undetermined("Member", 14)
     )
     assert "undetermined" not in tools.query("loans", where={"Member": {"not": "Greta"}})
+    # Greta's status is a value whatever that of the member lost beside her is.
+    sync_db.put("checkins", 43, Visit="Of both", Start="2026-10-17", Loan=[page_id(14)])
+    where = {"Visit": "Of both", "Loan.Member.Status": {"exists": True}}
+    assert tools.query("checkins", where=where)["count"] == 1
+    assert "undetermined" not in tools.query("checkins", where=where)
+
+
+def test_an_empty_text_at_the_end_of_a_path_is_asked_for_as_on_the_field(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """Loan 11 has a name, 12 none; checkin 43 points at both, 44 at no loan."""
+    sync_db.put("loans", 12, Name="", Status="Open")
+    for n, loans in ((41, [11]), (42, [12]), (43, [11, 12]), (44, [])):
+        sync_db.put("checkins", n, Visit=str(n), Start="2026-10-17",
+                    Loan=[page_id(loan) for loan in loans])
+
+    def found(test: Any) -> list[int]:
+        answer = tools.query("checkins", where={"Loan.Name": test}, sort="id")
+        return [int(item["Visit"]) for item in answer["items"]]
+
+    assert found("") == found({"eq": ""}) == [42, 43]
+    assert found({"in": ["", "none"]}) == [42, 43]
+    assert found({"not": ""}) == found({"not_in": [""]}) == [41, 44]
+    # No value is what it was: none of the pages reached has a text.
+    assert found(None) == found({"exists": False}) == [42, 44]
+    assert found({"exists": True}) == found({"not": None}) == [41, 43]
+    # A list of the texts there, and a group, are without it, as before.
+    assert found(["Drill"]) == [41, 43]
+    grouped = tools.aggregate("checkins", "Loan.Name")
+    assert {g["key"]: g["value"] for g in grouped["groups"]} == {"Drill": 2}
+    assert grouped["without_value"] == 2
 
 
 def test_undetermined_counts_every_matched_row_not_only_the_returned_ones(
@@ -800,7 +840,8 @@ def _pages(*numbers: int) -> list[str]:
         (page_id(98), (43,), ()),
         ({"not": page_id(98)}, (41, 42), (42,)),
         ({"not_in": [page_id(1), page_id(98)]}, (42,), (42,)),
-        ({"exists": True}, (41, 42, 43), ()),
+        # Whether the missing loan has a member is not known.
+        ({"exists": True}, (41, 42, 43), (42,)),
     ],
 )
 def test_a_path_ending_in_a_relation_is_compared_with_ids_as_its_id_path_is(
@@ -1132,9 +1173,9 @@ def test_a_text_that_is_one_pages_title_and_anothers_id_finds_both_through_a_pat
         # A title behind a missing page, on the way or at the end, may be empty.
         ("Loan.Member", (42, 43)),
         ("Loan.Member.Branch", (42, 43)),
-        # A path that ends elsewhere has no empty values, and no id is empty.
+        # So may a text there; a status or an id is never an empty text.
+        ("Loan.Member.Name", (42, 43)),
         ("Loan.Status", ()),
-        ("Loan.Member.Name", ()),
         ("Loan.id", ()),
         ("Loan.Member.id", ()),
     ],

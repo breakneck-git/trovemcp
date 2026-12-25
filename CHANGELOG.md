@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a day on `created_time` or `last_edited_time` with `eq`, `in`, `not` or `not_in`, and at the
     end of a path: they equal a whole time alone. For a day use
     `{"on_or_after": "2026-10-10", "on_or_before": "2026-10-10"}`, at the end of a path
-    `{"contains": "2026-10-10"}`, the day in UTC;
+    `{"contains": "2026-10-10"}`, the day in UTC. So is `contains` there with a text that no
+    time holds, such as `"today"` or `"October"`;
   - the number alone of an ID with a prefix: write `TK-10`;
   - a list given to `contains`, a list on a field that holds none, and a list with a title or a
     name on a relation or people, which a list of ids alone equals.
@@ -48,6 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `sort` orders an ID by its number, 9 before 10, and a date that a formula or a
   rollup gives by its start. Before, both were ordered as the text of the object. An `offset` taken
   before the upgrade does not go on in the new order: read again from 0.
+- **Breaking:** `aggregate` by `count` with a `value_field` is refused. Before, it counted the
+  items and said nothing of the field, which it did not read.
+- An item that `{"exists": true}` or `{"not": null}` on a path keeps because a page on the way is
+  not in the database is named in `undetermined`, as one that another `not` keeps is: whether it
+  has a value there is not known. The items found are the same.
+- After the update the sync builds the index of bodies again by itself, as after the update to
+  0.4.0: with no request to Notion, about 15 seconds for 5,000 pages of 4,000 characters, while no
+  body is read. Until it is done the index before answers, `degraded` says `body index is being
+  rebuilt`, and a letter that the page holds as two characters is not found in a body. The
+  database takes more room for that time, as then, and the file does not shrink after it. After
+  a return to 0.4.0 the index is built again too.
 - `update_page` keeps the files Notion hosts in a files property it writes, where the list names
   them as `query` shows them, `{name, url: null}`: links can be added and taken out beside them,
   and the order changed. It refused any list over such a file. The `revert` of such a write puts
@@ -117,6 +129,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are read.
 - A page whose date was put back into the window of its database (`window_days`) through Trove,
   just while a pass was finding it out of the window, is no longer dropped until the next pass.
+- A letter with a mark, such as `é` or `й`, is one letter to a condition, to `search` and to an
+  `anchor`, whether it was typed as one character or as two, as some programs give it. Before, a
+  text was found only by the letters typed as the page holds them, and `not` kept the page. So
+  `contains` with `e` no longer finds an `é` that a page holds as two characters. The answers give
+  a text as Notion holds it, but for the `fragment` of `search`, where such a letter is one
+  character.
+- An empty text at the end of a path is found by `""`, and left out by `{"not": ""}`, as on the
+  field itself. Before, the first found nothing and the second kept it.
 - A list of tags, or of the ids of a relation or of people, given whole is found in any order.
   Before, it was found only in the order the database holds it in, which no answer said.
 - `aggregate` takes a condition on `body`, as `query` does. Before, it refused it.

@@ -57,7 +57,7 @@ from trove.errors import (
     CollectionUnavailable,
     TroveError,
 )
-from trove.naming import spelled
+from trove.naming import folded, spelled
 from trove.query import BODY_TEXT_MAX, body_texts
 from trove.schema_map import BODY
 from trove.selection import aggregated
@@ -420,22 +420,22 @@ def fragment(markdown: str | None, text: str) -> str | None:
     first place it holds `text`, case aside: up to `FRAGMENT_SIDE` characters on each
     side, `…` where it is cut. None when there is no body text, or it does not hold
     `text`: only the title does, or an index not yet built again found it by the
-    markdown."""
+    markdown. Its letters are `spelled` one way, whichever the page holds."""
     if not markdown:
         return None
-    seen = visible(markdown)
+    seen = spelled(visible(markdown))
     # casefold may lengthen a character (ß → ss): find the match in the
     # casefolded text, then where it starts and ends in the body.
     ends: list[int] = []
-    folded = ""
+    lowered, wanted = "", folded(text)
     for char in seen:
-        folded += char.casefold()
-        ends.append(len(folded))
-    at = folded.find(text.casefold())
+        lowered += char.casefold()
+        ends.append(len(lowered))
+    at = lowered.find(wanted)
     if at < 0:
         return None
     start = bisect_right(ends, at)
-    stop = bisect_left(ends, at + len(text.casefold())) + 1
+    stop = bisect_left(ends, at + len(wanted)) + 1
     left, right = max(0, start - FRAGMENT_SIDE), min(len(seen), stop + FRAGMENT_SIDE)
     # The spaces of what was looked for stay; those at the ends of what is beside it go.
     return (("…" if left else "") + seen[left:start].lstrip() + seen[start:stop]
@@ -918,7 +918,8 @@ def build_server(tools: Tools) -> MCPServer:
             "field: no element is that value; an item with no value passes) and "
             "{\"not_in\": [...]}. They compare whole values, so a part of a title that "
             "contains accepts passes not as well. "
-            "An item a negation keeps although a link of it leads to a page the "
+            "An item a negation, or {\"exists\": true} on a path, keeps although a link of "
+            "it leads to a page the "
             "database lacks, or a person in it has no name to compare, stays in the "
             "answer, and is named in 'undetermined' "
             "(present only then): the condition's 'fields' it hangs on, 'count' of "
@@ -928,6 +929,7 @@ def build_server(tools: Tools) -> MCPServer:
             "person with no name, so a negation of "
             "ids spelled as the database holds them, alone or in a list, is not in "
             "doubt over it. "
+            "A letter is one letter however it is typed (é as one character or two). "
             "Alternatives: {\"any_of\": [{...}, {...}]} keeps an item that "
             "satisfies any one of the listed conditions (inside one, all must "
             "hold); it sits beside other fields, which still all must hold. "
@@ -1044,7 +1046,7 @@ def build_server(tools: Tools) -> MCPServer:
         name="aggregate",
         description=(
             "Group a whole collection and measure each group: metric is count, "
-            "sum, min, max, avg or median, and anything but count needs a "
+            "sum, min, max, avg or median, and anything but count, which takes none, needs a "
             "value_field of numbers: each of them reads only the items of a group "
             "that hold a number there, and a group with none gives null, sum 0. "
             "'group_by' is a "
@@ -1055,7 +1057,8 @@ def build_server(tools: Tools) -> MCPServer:
             "counted in 'without_value'. "
             "Grouping by a relation field keys the groups by the name of what "
             "the relation points at rather than by its id (by the id where Trove does "
-            "not sync that database). An item belonging to "
+            "not sync that database): pages of one name are one group, and a where by "
+            "their ids tells them apart. An item belonging to "
             "several groups is counted once in each, so group totals can exceed "
             "item_count. An item whose reference leads to a page the database lacks is "
             "counted in 'unresolved'; one that also has a reference that leads somewhere "

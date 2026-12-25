@@ -1,8 +1,9 @@
-"""Which characters the name of a collection holds, and its one spelling."""
+"""Which characters the name of a collection holds, and the one spelling of a text."""
 
 from __future__ import annotations
 
 import unicodedata
+from typing import Any
 
 # Letters and marks that show nothing (Default_Ignorable_Code_Point of Unicode): the
 # combining grapheme joiner, Hangul fillers, Khmer inherent vowels, Mongolian and other
@@ -17,6 +18,23 @@ def spelled(name: str) -> str:
     """A name as it is compared and stored: `é` typed as one character or as two is one
     name. Every name that comes from outside goes through here before it is looked for."""
     return unicodedata.normalize("NFC", name)
+
+
+def folded(text: str) -> str:
+    """A text as a search for a part of it compares it: spelled one way, case aside."""
+    return spelled(text).casefold()
+
+
+def spelled_in(value: Any) -> Any:
+    """`value` with every text in it `spelled`, in lists and in the values of objects; the
+    keys of an object are names of fields and operators, and stay."""
+    if isinstance(value, str):
+        return spelled(value)
+    if type(value) is list:
+        return [spelled_in(each) for each in value]
+    if isinstance(value, dict):
+        return {key: spelled_in(each) for key, each in value.items()}
+    return value
 
 
 def is_name(text: str) -> bool:

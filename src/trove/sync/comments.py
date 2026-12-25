@@ -47,6 +47,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from trove import body
+from trove.naming import spelled
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -544,7 +545,7 @@ def _anchored_block(conn: sqlite3.Connection, client: NotionClient, page_id: str
         raise Refused("invalid_value", "anchor must be a fragment of the text of one block "
                       "of the page, as read_body gives it")
     found = [b for b in _blocks(body_read.tree(conn, client, page_id, reader))
-             if any(anchor in t for t in _texts(b))]
+             if any(spelled(anchor) in spelled(t) for t in _texts(b))]
     if len(found) != 1:
         raise Refused("invalid_value", f"anchor matches {len(found)} blocks of page "
                       f"{page_id}: it must be a fragment of the text of exactly one")

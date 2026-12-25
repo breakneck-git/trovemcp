@@ -32,7 +32,7 @@ from trove.sync.runner import Runner
 
 T0 = datetime(2026, 10, 18, 8, 1, tzinfo=UTC)
 PAGES = [page_id(n) for n in range(11, 18)]
-REBUILT = "body index is being rebuilt: text with markup signs may be missed until it ends"
+REBUILT = "body index is being rebuilt: some texts may be missed until it ends"
 WORDS = ["snake_case", "a[0]", "R&D", "call Alice today", r"C:\temp"]
 
 

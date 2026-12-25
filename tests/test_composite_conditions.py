@@ -359,9 +359,33 @@ def test_a_whole_time_and_a_part_of_one_are_compared_as_before(tools: Tools, ask
     assert ask(tools, "Made", {"contains": "2026-10-10"}) == "A"
 
 
+@pytest.mark.parametrize("word", ["today", "October", "10 am", "10/10/2026"])
+@pytest.mark.parametrize("field", ["Made", "created_time"])
+def test_a_text_that_no_time_can_hold_is_refused_with_how_to_ask_for_a_day(
+    tools: Tools, field: str, word: str
+) -> None:
+    for ask in (_of_field, _of_alternative):
+        with pytest.raises(BadCondition, match=f"{field}.*{word}.*on_or_after.*on_or_before"):
+            ask(tools, field, {"contains": word})
+    with pytest.raises(BadCondition, match=f'{field}.*{word}.*{{"contains": "2026-10-10"}}'):
+        _of_path(tools, field, {"contains": word})
+
+
+@pytest.mark.parametrize("part, names", [
+    ("2026-10", "AB"), ("2026-10-10", "A"), ("09:00", "AB"), ("t09:00:00.000z", "AB"),
+    ("2026-11", ""),
+])
+@everywhere
+def test_a_part_that_a_time_can_hold_is_looked_for(
+    tools: Tools, ask: Ask, part: str, names: str
+) -> None:
+    assert ask(tools, "Made", {"contains": part}) == names
+
+
 @pytest.mark.parametrize("test", [
     "2026-10-10", {"in": ["2026-10-10"]}, {"not": "2026-10-10"}, {"not_in": ["2026-10-10"]},
     {"contains": "2026-10-10"}, ["2026-10-10"],
+    {"contains": "2026-10"}, {"contains": "October"}, {"in": ["today"]}, {"not": "today"},
 ], ids=str)
 @everywhere
 def test_a_day_against_the_times_a_rollup_shows_is_sent_to_the_property_itself(

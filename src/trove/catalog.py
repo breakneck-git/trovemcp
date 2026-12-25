@@ -125,8 +125,7 @@ BODY_SHADOWS = f"field {BODY}: not filterable — {BODY} in where is the page bo
 
 # The `degraded` line of a condition on the body answered by an index that is not
 # current (`body_search.current`): one of markdown, or of another version of the text.
-BODY_REBUILT = ("body index is being rebuilt: text with markup signs may be missed until "
-                "it ends")
+BODY_REBUILT = "body index is being rebuilt: some texts may be missed until it ends"
 
 
 def shown_only(field_name: str) -> str:

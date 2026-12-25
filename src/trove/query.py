@@ -28,6 +28,7 @@ from trove.domain import (
     resolve_bound,
 )
 from trove.errors import BadCondition
+from trove.naming import spelled, spelled_in
 from trove.schema_map import BODY
 from trove.settings import canonical_id, canonical_or_same
 from trove.write_base import (
@@ -141,6 +142,8 @@ def _body_text(test: Any, parameter: str | None = None) -> str:
     text = test["contains"]
     if not isinstance(text, str):
         raise BadCondition(BODY, f"contains expects text, got {type(text).__name__}")
+    # Before it is measured: the index holds letters spelled so, and finds three.
+    text = spelled(text)
     if not BODY_MIN_TEXT <= len(text) <= BODY_TEXT_MAX:
         raise Refused("invalid_value", f"a body is searched for {BODY_MIN_TEXT} to "
                                        f"{BODY_TEXT_MAX} characters, "
@@ -294,6 +297,8 @@ def _is_text(value: Any) -> bool:
 # A time as Notion gives it and the database holds it, and a day.
 _WHOLE_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
+# What a part of such a time is made of, which `contains` can find in one.
+_TIME_PART = re.compile(r"[0-9TZ:.-]+", re.IGNORECASE)
 _TIME_EXAMPLE = "2026-10-10T09:00:00.000Z"
 _TIMES = ("created_time", "last_edited_time")
 
@@ -336,11 +341,14 @@ def refuse_mistyped(where: Any, field: str, kind: str | None, reached: bool) -> 
             if not fits(value):
                 raise BadCondition(
                     field, f"{field} is of type {kind} and takes {takes}, not {repr(value)[:60]}")
-            if kind in _TIMES and operator != "contains" and not _WHOLE_TIME.fullmatch(value):
+            part = operator == "contains"
+            if kind in _TIMES and not (_TIME_PART if part else _WHOLE_TIME).fullmatch(value):
                 day = value[:10] if _DAY.match(value) else _TIME_EXAMPLE[:10]
+                why = ("holds only digits and the signs of one" if part
+                       else "equals only a whole one as the items give it")
                 raise BadCondition(
-                    field, f"{field} is a time, which equals only a whole one as the items give "
-                           f"it, such as {_TIME_EXAMPLE}, not {value[:40]!r}. For a day use "
+                    field, f"{field} is a time, which {why}, "
+                           f"such as {_TIME_EXAMPLE}, not {value[:40]!r}. For a day use "
                            + (f'{{"contains": "{day}"}}, the day in UTC' if reached else
                               f'{{"on_or_after": "{day}", "on_or_before": "{day}"}}'))
 
@@ -613,11 +621,12 @@ def _refuse_value(field: str, operator: str, value: Any, held: _Held) -> None:
         raise BadCondition(
             field, f"{field} holds one value, and contains looks for a part of a text; compare "
                    f"it with {json.dumps(value)} itself")
-    if held.times and kind == "text" and _DAY.fullmatch(value) and not (
-            operator == "contains" and held.parts):
+    if held.times and kind == "text" and not _WHOLE_TIME.fullmatch(value) and not (
+            operator == "contains" and held.parts and _TIME_PART.fullmatch(value)):
         raise BadCondition(
-            field, f"{field} holds times such as {_TIME_EXAMPLE}, and no day equals one: compare "
-                   "the property it is made from, on the pages that have it, or give a whole time")
+            field, f"{field} holds times such as {_TIME_EXAMPLE}, and {value[:40]!r} equals none: "
+                   "compare the property it is made from, on the pages that have it, or give a "
+                   "whole time")
 
 
 def _in_words(held: _Held) -> str:
@@ -760,7 +769,10 @@ def _matches_one(
 ) -> bool:
     if field == ANY_OF:
         return any(_matches(item, alternative, collection, calendar) for alternative in test)
-    value = _as_named(item.get(field))
+    value = item.get(field)
+    # The values of a relation and of a path are spelled where they are read (join.py).
+    if not isinstance(value, (Reading, Reached)):
+        value = _as_named(spelled_in(value))
     named = _named(field, collection) or isinstance(value, Reached)
     if not isinstance(test, dict):
         return _same(value, test, named)
@@ -787,9 +799,9 @@ def undetermined_fields(
     collection: Collection | None = None,
     calendar: Calendar | None = None,
 ) -> list[str]:
-    """For an item that satisfies `where`: the fields whose `not` or `not_in` it passed
-    though a page a link leads to is unknown, so that it might not pass if the page were
-    held. Empty when what is known is enough, as when any one alternative of `any_of`
+    """For an item that satisfies `where`: the fields whose `not`, `not_in` or `exists` it
+    passed though a page a link leads to is unknown, so that it might not pass if the page
+    were held. Empty when what is known is enough, as when any one alternative of `any_of`
     that the item satisfies needs no unknown page."""
     found: list[str] = []
     for field, test in where.items():
@@ -804,6 +816,8 @@ def undetermined_fields(
         elif isinstance(test, dict):
             negated = [test["not"]] if "not" in test else []
             negated.extend(test.get("not_in", ()))
+            if test.get("exists") is True:
+                negated.append(None)
             if any(_could_be(item.get(field), operand) for operand in negated):
                 found.append(field)
     return list(dict.fromkeys(found))
@@ -813,18 +827,18 @@ def _could_be(value: Any, operand: Any) -> bool:
     """Whether a page `value` lacks could turn out to be what `operand` names."""
     if not isinstance(value, (Reading, Reached)) or not value.lost:
         return False
-    # A path that does not end in a relation (`Reached`) has no empty value to find: it
-    # leaves them out, and no id is empty. A relation's title may be.
+    if operand is None:
+        # It could have no value, where none of the pages held gives it one.
+        return all(leaf is UNSEEN or _is_empty(leaf) for leaf in _leaves(value))
     if operand == "" and isinstance(value, Reached):
-        return False
+        return value.blank
     if value.ids_known:
         # The ids are all known; the title of a missing page is not. A list at the end of
         # a path may be of titles, so there anything but ids in it is in doubt.
         if isinstance(operand, list) and getattr(value, "untitled", None) is not None:
             return any(_may_be_title(each) for each in operand)
         return _may_be_title(operand)
-    # Neither a path nor a title is ever null, so `not` null answers the same whatever is there.
-    return operand is not None
+    return True
 
 
 def _may_be_title(operand: Any) -> bool:
@@ -992,8 +1006,9 @@ def _leaves(value: Any) -> list[Any]:
 
 
 def _is_empty(value: Any) -> bool:
-    """What `exists` and `sort` both call "no value"."""
-    return value in (None, "", [], {})
+    """What `exists` and `sort` both call "no value": at the end of a path empty texts too."""
+    return value in (None, "", [], {}) or (
+        isinstance(value, Reached) and all(each == "" for each in value))
 
 
 def _exists(field: str, value: Any, operand: Any) -> bool:

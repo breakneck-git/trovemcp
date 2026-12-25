@@ -46,6 +46,7 @@ from trove.domain import (
 )
 from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
+from trove.naming import spelled_in
 from trove.query import (
     condition_fields,
     name_in_list,
@@ -238,7 +239,7 @@ def narrow(
     spec = answer.collection(name)
     if not where:
         return Narrowed(items)
-    where = with_page_ids(where)
+    where = with_page_ids(spelled_in(where))
     fields = condition_fields(where)
     paths = {text: path for text in fields if (path := answer.path(name, text)) is not None}
     names = [each for each in fields if each not in paths and _by_name(answer, name, each)]
@@ -285,7 +286,11 @@ def narrow(
                                          "to ask for one by name, or a list of all the ids")
             where = with_sorted_lists(where, each, answer.kind(name, each))
     alone_here = [each for each in fields if each not in paths and answer.by_id_alone(name, each)]
-    if not paths and not names and not alone_here:
+    # In the order of a list given whole (`with_sorted_lists`): one of the letters as the page
+    # has them may be another.
+    tags = [each for each in fields
+            if each not in paths and answer.kind(name, each) == "multi_select"]
+    if not paths and not names and not alone_here and not tags:
         return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
 
     index = _Index(answer)
@@ -308,6 +313,9 @@ def narrow(
                 if same is not None:
                     reads[each, same] = reading
             copy[each] = reading
+        for each in tags:
+            if isinstance(held := item.get(each), list):
+                copy[each] = sorted(spelled_in(held), key=str)
         for each in alone_here:
             ids = _ids(item.get(each))
             copy[each] = _as_relation(ids, [], item.get(each), spelled.get(each))
@@ -388,6 +396,10 @@ class _Found:
     lost: bool
     # The end is compared by id and by name (`_by_name`).
     named: bool = False
+    # The field at the end may hold an empty text, and one of the pages there does: no value
+    # to `group_by`, and to a condition one it may ask for, as on the field itself.
+    text: bool = False
+    empty: bool = False
 
 
 class _Index:
@@ -485,6 +497,8 @@ class _Index:
                           named=True)
         values: list[Any] = []
         texts: dict[str, None] = {}
+        text = self._answer.kind(path.collection, path.last) in ("title", "rich_text", "formula")
+        empty = any(page.get(path.last) == "" for page in pages)
         for page in pages:
             found, whole = self._values(path, page)
             for value in found:
@@ -495,7 +509,8 @@ class _Index:
             # The last relation holds the id of a page whether the database has it or not.
             ids = list(missing[-1])
             return _Found(values, list(texts), ids, any(missing[:-1]), ids, lost=unseen)
-        return _Found(values, list(texts), [], unseen, [], lost=unseen)
+        return _Found(values, list(texts), [], unseen, [], lost=unseen, text=text,
+                      empty=empty)
 
     def _values(self, path: Path, page: dict[str, Any]) -> tuple[list[Any], list[str]]:
         """The values of the end field on `page`, and those of them that are texts, an ID
@@ -560,6 +575,7 @@ def _as_relation(
     """What `where` compares a relation or people with, of a field or at the end of a
     path: the ids and the titles, or the names. At the end of a path (`untitled` given)
     other spellings stand beside a title that is an id as well, as a path always read them."""
+    titles = list(dict.fromkeys(spelled_in(titles)))
     named = ids if untitled is None else [*ids, *titles]
     return Reading([*ids, *_beside(named, spelled)], titles, stored, lost, unseen, untitled)
 
@@ -572,13 +588,15 @@ def _as_condition_reads(found: _Found, spelled: dict[str, list[str]] | None) -> 
             found.ids, found.texts, found.ids, spelled, bool(found.untitled), found.unseen,
             found.untitled,
         )
-    reached = [*found.values, *found.ids]
+    reached = [*spelled_in(found.values), *found.ids]
     hidden = [UNSEEN] if found.unseen else []
+    empty = [""] if found.empty else []
     names = [name for each in reached for name in named_by(each)]
     return Reached(
-        [*names, *_beside(reached, spelled), *hidden], lost=found.lost, texts=found.texts,
+        [*names, *_beside(reached, spelled), *empty, *hidden], lost=found.lost,
+        texts=spelled_in(found.texts),
         stored=[*reached, *hidden], ids_known=not found.unseen,
-        shown=[*(shown(each) for each in reached), *hidden],
+        shown=[*(shown(each) for each in reached), *hidden], blank=found.text,
     )
 
 

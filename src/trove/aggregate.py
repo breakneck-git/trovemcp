@@ -103,6 +103,10 @@ def aggregate(
         raise BadAggregate(f"unknown metric {metric!r}; known: {', '.join(METRICS)}")
     if metric != "count" and value_field is None:
         raise BadAggregate(f"metric {metric!r} needs a value_field to work on")
+    if metric == "count" and value_field is not None:
+        raise BadAggregate(
+            "count counts the items of a group and takes no value_field: leave it out, or "
+            f"name a metric that reads {value_field}, such as sum")
     fields = group_fields(group_by)
     cut = _check_bucket(fields, bucket, collection) if bucket is not None else None
     if metric in _OF_NUMBERS and value_field is not None:

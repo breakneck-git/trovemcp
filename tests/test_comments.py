@@ -1039,7 +1039,8 @@ def test_an_anchor_is_matched_by_the_plain_text_with_its_spaces_at_a_line_break(
     block("to_do", "the line", checked=True),
     block("callout", "the ", text("line", href="https://example.com/a_b")),
     block("code", "the line = 1\nend", language="python"),
-], ids=["marks", "a link", "a task", "a callout with a link", "code"])
+    block("paragraph", "the line of a cafe\u0301"),
+], ids=["marks", "a link", "a task", "a callout with a link", "code", "a letter of two characters"])
 def test_a_fragment_search_gives_of_a_block_whole_is_an_anchor(
     daemon: Daemon, fake: FakeNotion, one: dict
 ) -> None:
