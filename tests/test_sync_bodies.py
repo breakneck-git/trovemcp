@@ -1718,6 +1718,110 @@ def test_failed_bodies_that_are_read_again_wait_for_no_other(
     assert queued(conn) == {}
 
 
+def test_after_a_try_again_that_fails_a_body_not_failed_is_read_next(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rest of the tries again is over long before the next read each time."""
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 5, 1, 2)
+    _put_off(conn, clock, 2, 1)
+    monkeypatch.setattr(bodies, "RETRY_REST", 0)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(300, threading.Event())
+
+    assert [page for page, _ in noted] == [page_id(n) for n in (1, 3, 2, 4, 5)]
+
+
+def test_a_body_written_through_the_daemon_does_not_take_the_turn_of_the_others(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 4, 1, 2)
+    _put_off(conn, clock, 2, 1)
+    monkeypatch.setattr(bodies, "RETRY_REST", 0)
+    failing = Reader.page
+
+    def page(self: Reader, block_id: str, cursor: str | None):
+        if block_id == page_id(1):
+            with db.transaction(conn):
+                body_queue.refresh(conn, page_id(4), db.stamp(clock.now))
+        return failing(self, block_id, cursor)
+
+    monkeypatch.setattr(Reader, "page", page)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(300, threading.Event())
+
+    assert [page for page, _ in noted] == [page_id(n) for n in (1, 4, 3, 2)]
+
+
+def test_with_no_other_body_to_read_the_failed_ones_are_tried_one_after_another(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 3, 1, 2, 3)
+    _put_off(conn, clock, 3, 2, 1)
+    monkeypatch.setattr(bodies, "RETRY_REST", 0)
+    noted = _reads_noted(monkeypatch, clock)
+
+    worker.drain(80, threading.Event())
+
+    assert [page for page, _ in noted] == [page_id(n) for n in (1, 2, 3)]
+
+
+def test_a_body_failed_for_the_first_time_is_tried_again_beside_one_that_always_fails(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each round has the time for one read, and every failed body is due by the next."""
+    clock = FakeClock(T0, stop_after=1)
+    worker = _failing_slowly(conn, fake, clock, monkeypatch, 2, 1, 2)
+    _put_off(conn, clock, 1)
+    noted = _reads_noted(monkeypatch, clock)
+
+    for _ in range(9):
+        worker.drain(1, threading.Event())
+        clock.advance(1900)
+
+    tried = [page for page, _ in noted]
+    assert len(tried) == 9
+    assert tried.count(page_id(2)) >= 4
+
+
+@pytest.mark.parametrize(("rpm", "pause", "bad"), [
+    (6, 900, 2), (6, 900, 3), (12, 900, 3), (6, 1800, 1)])
+def test_an_edit_is_read_however_rare_the_ticks_while_other_bodies_fail(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, rpm: float, pause: int, bad: int
+) -> None:
+    """A read that fails takes the whole of a small bucket, and every failed body is due
+    again by the next tick."""
+    clock = FakeClock(T0, stop_after=1)
+    monkeypatch.setattr(db, "utc_now", lambda: db.stamp(clock.now))
+    fake.date = lambda: clock.now
+    good = bad + 1
+    _queue_of(conn, fake, clock, good)
+    runner = runner_for(conn, fake, clock, settings_for(rpm=rpm))
+
+    def ticks(count: int) -> None:
+        for _ in range(count):
+            run_rounds(runner, clock, 1)
+            clock.advance(pause)
+
+    ticks(20)
+    assert stored(conn, good)["markdown"].strip() == f"line {good}"
+    for n in range(1, good):
+        fake.fail(rf"/blocks/{page_id(n)}/children", 504, times=10**9)
+        fake.put_page(DS_A, loan(n, db.stamp(clock.now.replace(second=0))))
+    ticks(20)
+    assert len(_failed_pages(conn)) == bad
+
+    put_body(fake, page_id(good), [block("paragraph", "edited")])
+    fake.put_page(DS_A, loan(good, db.stamp(clock.now.replace(second=0))))
+    ticks(30)
+
+    assert stored(conn, good)["markdown"].strip() == "edited"
+
+
 # The most the tries again rest after one request the client sent three times: a sleep of
 # the host counts for no more than the longest it takes.
 LONGEST_REST = timedelta(seconds=3 * 3 * (REQUEST_S + 1))

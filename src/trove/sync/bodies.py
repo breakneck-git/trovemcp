@@ -220,6 +220,10 @@ class Worker:
         # seconds from then on without one. In memory alone: a restart costs one try more.
         self._rested = clock()
         self._rest_s = 0.0
+        # Whether a try again failed since a body not failed was last taken: one of those
+        # is next (`_next`). Kept from tick to tick: where one failed read takes the whole
+        # bucket, the rest is over by the next one. In memory alone, as the rest is.
+        self._others_next = False
         # Whether Notion answers, as the passes of the last tick found it: the runner
         # says so after each (`Runner.tick`). Unless it does, no such failure is a page's own.
         self.notion_answers = False
@@ -323,9 +327,6 @@ class Worker:
             if self._reading is None:
                 found = self._next(there, batch, int(budget))
                 if found is None:
-                    # Each page of these was asked, and is from the first again. One of
-                    # a collection away waits as it is, with those not asked of there.
-                    self._blame(self._down_in(there))
                     idle = True
                     break
                 reader = Reader(self._client, body_read.TREE_GETS_MAX, resumable=True)
@@ -421,7 +422,9 @@ class Worker:
 
         A body written through the daemon comes first, then a failed one due for another
         try, the longest due first, unless they rest (`RETRY_REST`): by the freshest edit
-        the same few would take every try there is. The others are taken from `batch`,
+        the same few would take every try there is. After a try again that failed too, one
+        of the others goes before them, where there is any (`_others_next`): no two fail in
+        a row while a body not failed waits. The others are taken from `batch`,
         the pages due and not failed in their order, at most `most` of them, filled anew once it is
         empty: to put the whole queue in order for each body would cost more than the
         read of it where the queue is long. The row of each is read again when its turn
@@ -432,8 +435,8 @@ class Worker:
         # Each by its own index: `+` keeps the plan off that of the pages of a data source.
         first = self._due(keeping, "AND q.reason = 'refresh' AND q.attempts = 0 ORDER BY "
                           "p.last_edited_time DESC, q.page_id LIMIT 1")
-        if not first and self._resting() <= 0:
-            first = self._due(keeping, "AND q.attempts > 0 ORDER BY q.not_before LIMIT 1")
+        if not first and not self._others_next:
+            first = self._again(keeping)
         if first:
             return first[0]
         while True:
@@ -445,10 +448,22 @@ class Worker:
                     "CASE WHEN q.reason IN ('sweep', 'render') THEN b.synced_at END, "
                     "p.last_edited_time DESC, q.page_id LIMIT ?", most)]
                 if not batch:
-                    return None
+                    again = self._again(keeping)
+                    # Each page of `_down` was asked, and is from the first again, though
+                    # the failed ones due leave no round without a read. One of a collection
+                    # away waits as it is, with those not asked of there.
+                    self._blame(self._down_in(keeping))
+                    return next(iter(again), None)
             found = self._due(keeping, "AND q.attempts = 0 AND q.page_id = ?", batch.pop(0))
             if found:
+                self._others_next = False
                 return found[0]
+
+    def _again(self, keeping: list[str]) -> list[_Item]:
+        """The failed body due for another try the longest; none while they rest."""
+        if self._resting() > 0:
+            return []
+        return self._due(keeping, "AND q.attempts > 0 ORDER BY q.not_before LIMIT 1")
 
     def _resting(self) -> float:
         """The seconds left with no failed body tried again. A clock set back to before
@@ -742,6 +757,8 @@ class Worker:
     def _failed(self, reading: _Reading, error: str, cap_s: int = RETRY_CAP_S) -> None:
         page_id, queued_at, _edited_at, attempts = reading.item
         self._rest(reading)
+        if attempts > 0:
+            self._others_next = True
         with db.transaction(self._conn):
             self._put_off(page_id, queued_at, attempts, error, cap_s, self._clock())
 
