@@ -582,7 +582,7 @@ def plan_back(after: dict, before: dict, live: dict) -> Plan:
             plan.props()[pid] = {"name": old["name"]}
             plan.checks.append(_named(pid, old["name"]))
         elif op == "update_options":
-            _plan_options_back(plan, pid, old, now, change.get("options") or [])
+            _plan_options_back(plan, pid, old, now, change.get("options"))
         else:  # set_config
             kind = old["type"]
             config = old.get(kind) or {}
@@ -591,15 +591,25 @@ def plan_back(after: dict, before: dict, live: dict) -> Plan:
     return plan
 
 
-def _plan_options_back(plan: Plan, pid: str, old: dict, now: dict, ids: list[str]) -> None:
-    """The colour, description and group the options of an update_options held
-    before it; the other options held now, by id."""
+def _plan_options_back(plan: Plan, pid: str, old: dict, now: dict,
+                       ids: list[str] | None) -> None:
+    """The colour, description and group the options of an update_options (`ids`) held
+    before it; the other options held now, by id. The row of a revert named none in the
+    versions before (None): those that hold something else now, for the schema is the one
+    that revert left, by its hash."""
     kind = old["type"]
     was, held = old.get(kind) or {}, (now.get(kind) or {}).get("options") or []
     back: dict[str, dict] = {}
+    if ids is None:
+        ids = [o["id"] for o in held
+               if _shown_option(was, o["id"]) not in (None, _shown_option(now[kind], o["id"]))]
+        if not ids:
+            raise Refused("invalid_value", f"the options of {old['name']} hold what they held "
+                          "before that write: nothing to put back")
     for option_id in ids:
         shown = _shown_option(was, option_id)
         if shown is None or not any(o.get("id") == option_id for o in held):
             raise Refused("invalid_value", f"option {option_id} is not held now: nothing to put back")
         back[option_id] = shown
+    plan.changes[-1]["options"] = list(back)
     _write_options(plan, pid, kind, held, back)

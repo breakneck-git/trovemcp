@@ -8,6 +8,7 @@ name and value is invented.
 
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -80,6 +81,118 @@ def test_a_revert_of_update_options_puts_colour_description_and_group_back(
     held = stage(fake)
     assert held["options"][0]["color"] == "gray"
     assert group_of(held, "st-a") == "To-do"
+
+
+def test_a_revert_of_that_revert_puts_what_was_written_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
+        {"id": "st-a", "color": "red", "description": "Not begun", "group": "Later"}]})
+    assert first["ok"] is True, first
+    written = copy.deepcopy(stage(fake))
+    back = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert back["ok"] is True and stage(fake) != written, back
+
+    answer = daemon.call(op="revert", profile="owner", write_id=back["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert stage(fake) == written
+
+
+# The property before a write, after it and after its revert, as the rows of 0.3.2 hold it.
+GRAY = ('{"estg":{"id":"estg","name":"Stage","status":{"groups":[{"color":"gray","id":"g1",'
+        '"name":"To-do","option_ids":["st-a"]},{"color":"blue","id":"g2","name":"Later",'
+        '"option_ids":[]}],"options":[{"color":"gray","id":"st-a","name":"Open"}]},'
+        '"type":"status"}}')
+RED = ('{"estg":{"id":"estg","name":"Stage","status":{"groups":[{"color":"gray","id":"g1",'
+       '"name":"To-do","option_ids":[]},{"color":"blue","id":"g2","name":"Later",'
+       '"option_ids":["st-a"]}],"options":[{"color":"red","description":"Not begun",'
+       '"id":"st-a","name":"Open"}]},"type":"status"}}')
+GRAY_AGAIN = GRAY.replace('"color":"gray","id":"st-a"',
+                          '"color":"gray","description":null,"id":"st-a"')
+NAMED, UNNAMED = ('{"op":"update_options","options":["st-a"],"property":"estg"}',
+                  '{"op":"update_options","property":"estg"}')
+
+
+@pytest.mark.parametrize(("reverts", "before", "change", "after", "colour"), [
+    (0, GRAY, NAMED, RED, "gray"),
+    (1, RED, UNNAMED, GRAY_AGAIN, "red"),
+    (1, GRAY_AGAIN, UNNAMED, GRAY_AGAIN, None),
+], ids=["a write", "its revert", "a revert that put nothing back"])
+def test_a_row_of_an_earlier_version_is_reverted(
+    daemon: Daemon, fake: FakeNotion, reverts: int, before: str, change: str, after: str,
+    colour: str | None
+) -> None:
+    """The row of a revert named no options in 0.3.2: they are those that differ since."""
+    done = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
+        {"id": "st-a", "color": "red", "description": "Not begun", "group": "Later"}]})
+    for _ in range(reverts):
+        done = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert done["ok"] is True, done
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET before_json = ?, after_json = ? WHERE id = ?",
+            (f'{{"properties":{before}}}', f'{{"changes":[{change}],"properties":{after}}}',
+             done["write_id"]))
+    sent = len(patches(fake))
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    if colour is None:
+        assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+        assert "nothing to put back" in answer["error"] and len(patches(fake)) == sent
+    else:
+        assert answer["ok"] is True, answer
+        held = stage(fake)
+        assert held["options"][0]["color"] == colour
+        assert group_of(held, "st-a") == ("Later" if colour == "red" else "To-do")
+
+
+@pytest.mark.parametrize("key", ["color", "description"])
+@pytest.mark.parametrize("which", [0, -1], ids=["the option written", "another"])
+@pytest.mark.parametrize("of_revert", [False, True], ids=["the write", "its revert"])
+def test_a_revert_of_update_options_leaves_an_option_a_person_changed_since(
+    daemon: Daemon, fake: FakeNotion, key: str, which: int, of_revert: bool
+) -> None:
+    stage(fake)["options"].append({"id": "st-b", "name": "Shut", "color": "gray"})
+    stage(fake)["groups"][0]["option_ids"].append("st-b")
+    done = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
+        {"id": "st-a", "color": "red", "description": "Not begun"}]})
+    if of_revert:
+        done = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert done["ok"] is True, done
+    sent = len(patches(fake))
+    stage(fake)["options"][which][key] = "pink" if key == "color" else "By hand"
+    by_hand = copy.deepcopy(stage(fake))
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert (answer["ok"], answer["code"]) == (False, "version_conflict"), answer
+    assert stage(fake) == by_hand and len(patches(fake)) == sent
+
+
+def test_an_option_a_person_changed_as_the_write_went_out_is_theirs_through_both_reverts(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The edit fell between the read before the PATCH and the PATCH: the version the
+    write left covers it, so only the options it named may be put back."""
+    stage(fake)["options"].append({"id": "st-b", "name": "Shut", "color": "gray"})
+    stage(fake)["groups"][0]["option_ids"].append("st-b")
+    patch = daemon.client.patch_data_source
+
+    def after_an_edit(ds_id: str, body: dict) -> dict:
+        stage(fake)["options"][1]["color"] = "pink"
+        return patch(ds_id, body)
+
+    with monkeypatch.context() as at_once:
+        at_once.setattr(daemon.client, "patch_data_source", after_an_edit)
+        done = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage",
+                                         "options": [{"id": "st-a", "color": "red"}]})
+    for colour in ("gray", "red"):
+        done = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+        assert done["ok"] is True, done
+        assert [o["color"] for o in stage(fake)["options"]] == [colour, "pink"]
 
 
 def lose_the_answer(notion: FakeNotion, *, applied: bool) -> None:
