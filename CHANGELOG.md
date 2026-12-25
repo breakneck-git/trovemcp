@@ -181,6 +181,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `problems` named it with "it is in the trash in Notion", for 30 seconds by default and
   for minutes after a 429. They now say that Trove took it out of the trash and that the
   next pass reads it; the answers are stale until then, as before.
+- A character Notion leaves out of a text (a line separator, U+2028, as a paste from a web page
+  may hold; U+0000, U+0007, U+000B, U+000C and U+001B) is no longer taken for an edit by someone
+  else. An `append_body`, a `replace_body` or an `update_block` with one landed, but answered
+  `body_version` null with "someone edited it meanwhile", and its `revert` was refused
+  `version_conflict`. An `update_page` or a `create_page` whose answer was lost, and the repeat of
+  an `add_comment` after one, no longer take their own text for another; so with a zero-width
+  space (U+200B). README, *How writes behave*, says which they are.
 - A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
   "it may have landed", though a dry run sends no write to Notion.
 - `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was

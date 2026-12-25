@@ -622,8 +622,21 @@ def plain_text_of(blocks: Sequence[Mapping[str, Any]]) -> str:
 
 
 def plain_of(rich: Sequence[Mapping[str, Any]]) -> str:
-    """The plain text of a rich text, sent or read: its words without marks or links."""
-    return "".join(r.text for r in _runs(rich))
+    """The plain text of a rich text, sent or read: its words without marks or links, as
+    Notion keeps them (`kept_text`)."""
+    return kept_text("".join(r.text for r in _runs(rich)))
+
+
+# The characters Notion takes in a text and leaves out of it, nothing in their place, with
+# no word of it: those seen to go live, and no other by likeness. It keeps U+0009, U+007F
+# and U+0085.
+_LEFT_OUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
+
+
+def kept_text(text: str) -> str:
+    """The text without the characters Notion leaves out of one: what was sent and what is
+    read back are compared so. It is sent as asked."""
+    return _LEFT_OUT.sub("", text)
 
 
 def _told(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
@@ -641,8 +654,8 @@ def _told(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
 
 def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
     """The block with its text in one form for those Notion makes one of. Done before
-    `_normal`: a space beside a zero-width one is at the edge of its line only once
-    that is dropped. Of a block the version holds as Notion gives it (not `carried`: a
+    `_normal`: a space beside a character Notion leaves out is at the edge of its line only
+    once that is dropped. Of a block the version holds as Notion gives it (not `carried`: a
     row of a table, a paragraph with children) the text is its runs, every space
     kept: one sent has fewer fields than one read, and may be cut in other pieces. A
     block with no children holds none, whatever it says: whether Notion says so of one
@@ -673,7 +686,7 @@ def _kept_item(item: Mapping[str, Any]) -> Mapping[str, Any]:
     if run.kind != "text":
         return item
     url = run.href and _address(run.href)
-    return {**item, "href": url, "text": {"content": run.text.replace("\u200b", ""),
+    return {**item, "href": url, "text": {"content": kept_text(run.text),
                                           "link": {"url": url} if url else None}}
 
 

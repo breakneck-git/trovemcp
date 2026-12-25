@@ -16,6 +16,7 @@ import pytest
 from daemon import P1, P2, Daemon, may_have_landed, reopen
 from fake_notion import PERSON_ID, FakeNotion
 from test_body import block, other, text
+from test_body_after_write import CUT
 from test_server_write import _config, _session, _text
 from test_write_create import age
 
@@ -1711,3 +1712,20 @@ def test_a_comment_found_in_another_form_of_its_text_is_as_asked(
 
     assert again["ok"] is True and again["comment_id"] == others["id"], again
     assert "not_as_asked" not in again, again
+
+
+@pytest.mark.parametrize("said", [
+    *(f"wo{sign}rd" for sign in CUT), "word \x07", "\x07 word", "word \u200b", "a **\u2028** b",
+], ids=ascii)
+def test_a_lost_comment_with_a_character_notion_leaves_out_is_as_asked(
+    daemon: Daemon, fake: FakeNotion, said: str
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    lost = _comment(daemon, said, idempotency_key="note-cut")
+    assert lost["code"] == "outcome_unknown", lost
+
+    again = _comment(daemon, said, idempotency_key="note-cut")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert "not_as_asked" not in again, again
+    assert _comment_posts(fake) == 1

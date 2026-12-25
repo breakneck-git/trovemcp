@@ -2271,10 +2271,15 @@ def _as_database_read(rich: list[dict]) -> list[dict]:
             if (part.get("mention") or {}).get("user") else part for part in rich]
 
 
+# The characters live Notion takes in a text and leaves out of it, nothing in their place:
+# each was sent to it and read back. It keeps U+0009, U+007F and U+0085.
+_CUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
+
+
 def _rich_text(value: Any, name: str) -> list[dict]:
     """A rich text array as sent in a write, as a page object carries it back:
-    text objects with their annotations, each "\r\n" as "\n" and no lone "\r", and
-    mentions as they are."""
+    text objects with their annotations, each "\r\n" as "\n" and no other sign of
+    `_CUT`, and mentions as they are."""
     if not isinstance(value, list):
         raise _invalid(f"{name} should be an array")
     if len(value) > 100:
@@ -2294,8 +2299,8 @@ def _rich_text(value: Any, name: str) -> list[dict]:
             raise _invalid(f"{name}: only text objects and mentions are understood here")
         if len(text["content"]) > 2000:
             raise _invalid(f"{name}: text.content.length should be <= 2000")
-        # Notion keeps a "\r\n" of a rich text as "\n" and drops a lone "\r" (seen live).
-        content = text["content"].replace("\r\n", "\n").replace("\r", "")
+        # Notion keeps a "\r\n" of a rich text as "\n" (seen live).
+        content = _CUT.sub("", text["content"].replace("\r\n", "\n"))
         out.append({
             "type": "text",
             "text": {"content": content, "link": text.get("link")},

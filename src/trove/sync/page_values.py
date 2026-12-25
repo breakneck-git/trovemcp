@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from trove.body import kept_text
 from trove.errors import UnknownType
 from trove.flatten import (
     READ_ONLY_TYPES,
@@ -268,7 +269,8 @@ def _one_emoji(icon: Any) -> Any:
 
 def found_as(planned: Planned, prop: dict | None) -> bool:
     """`landed` for a page found after a lost answer: a text is compared composed
-    (NFC) and without the blanks at its ends."""
+    (NFC) and without the blanks at its ends, those beside a character Notion leaves out
+    too."""
     if planned.kind not in ("title", "rich_text") or not prop:
         return landed(planned, prop)
     return landed(
@@ -284,7 +286,7 @@ def _compared_runs(rich: list[dict]) -> list[dict]:
         if (item.get("type") or "text") == "text":
             content = (item.get("text") or {}).get("content", item.get("plain_text", ""))
             item = {**item, "text": {**(item.get("text") or {}),
-                                     "content": unicodedata.normalize("NFC", content)}}
+                                     "content": unicodedata.normalize("NFC", kept_text(content))}}
             item.pop("plain_text", None)
         out.append(item)
     for index, strip in ((0, str.lstrip), (-1, str.rstrip)):

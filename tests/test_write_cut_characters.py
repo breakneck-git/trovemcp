@@ -1,0 +1,62 @@
+"""The characters Notion leaves out of a text with no word (a line separator, a vertical
+tab, a zero-width space): what is read back lacks them, and a write whose answer was lost
+is still told by its text. The body read after a write is in `test_body_after_write`, a
+comment in `test_comments`.
+Notion is the fake on 127.0.0.1; every id and text is invented."""
+
+from __future__ import annotations
+
+import pytest
+from daemon import DS_MAIN, Daemon
+from fake_notion import FakeNotion
+from support import NOTION_VERSION
+from test_body_after_write import CUT
+from test_write_create import create, daemon  # noqa: F401
+
+from trove.notion import NotionClient
+
+PLACES = ["wo{}rd", "word {}", "{} word", "{}word"]
+
+
+def test_the_fake_leaves_out_what_notion_does_and_keeps_the_rest(fake: FakeNotion) -> None:
+    client = NotionClient("secret-xyz", version=NOTION_VERSION, base_url=fake.base_url)
+    said = "\t".join(["a", *CUT, "\x7f", "\x85", "b"])
+    made = client.create_page({
+        "parent": {"data_source_id": DS_MAIN},
+        "properties": {"Name": {"title": [{"type": "text", "text": {"content": said}}]}},
+    })
+
+    (kept,) = fake.page(made["id"])["properties"]["Name"]["title"]
+    assert kept["plain_text"] == "a" + "\t" * (len(CUT) + 1) + "\x7f\t\x85\tb"
+
+
+@pytest.mark.parametrize("sign", CUT, ids=ascii)
+@pytest.mark.parametrize("place", PLACES)
+def test_a_page_made_by_a_lost_create_is_as_asked(
+    daemon: Daemon, fake: FakeNotion, sign: str, place: str  # noqa: F811
+) -> None:
+    said = place.format(sign)
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+
+    answer = create(daemon, "keeper", properties={"Name": said, "Notes": said}, body=said,
+                    idempotency_key="k-cut")
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    assert len(fake.posts()) == 1
+    reverted = daemon.call(op="revert", profile="keeper", write_id=answer["write_id"])
+    assert reverted["ok"] is True, reverted
+
+
+@pytest.mark.parametrize("sign", CUT, ids=ascii)
+def test_an_update_of_a_text_whose_answer_was_lost_is_done(
+    daemon: Daemon, fake: FakeNotion, sign: str  # noqa: F811
+) -> None:
+    made = create(daemon, properties={"Name": "Mine"})
+    fake.fail(f"/v1/pages/{made['id']}$", 503, times=1, method="PATCH", applied=True)
+
+    answer = daemon.call(op="update_page", profile="editor", page_id=made["id"],
+                         expected_version=daemon.version(made["id"]),
+                         properties={"Notes": f"wo{sign}rd"})
+
+    assert answer["ok"] is True and "warning" not in answer, answer
+    assert len([r for r in fake.requests if r[0] == "PATCH"]) == 1

@@ -404,6 +404,75 @@ def test_an_edit_of_a_block_of_code_is_seen(
     _assert_edited(daemon, fake, answer)
 
 
+# Every character Notion leaves out of a text, as the fake does. (A NUL and a "\r" of a
+# body go to it as U+FFFD and "\n": CommonMark reads them so.)
+CUT = ["\x00", "\x07", "\x0b", "\x0c", "\r", "\x1b", ZWSP, "\u2028"]
+SHAPES = {
+    "in a word": "wo{}rd",
+    "in code": CODE.format("x{} = 1 {}"),
+    "alone": "{}",
+    "alone in bold": "a **{}** b",
+    "at an edge of bold": "a **b{}** c",
+    "after a space at the end": "word {}",
+    "before a space at the start": "{} word",
+    "in a list item": "- wo{}rd {}",
+}
+# Every character inside a text; in the other places one CommonMark takes for a letter
+# and one it takes for a space, which alone is no text to write.
+PUT = [*((shape, sign) for shape in ("in a word", "in code") for sign in CUT),
+       *((shape, sign) for shape in list(SHAPES)[2:] for sign in ("\x07", "\u2028")
+         if (shape, sign) != ("alone", "\u2028"))]
+
+
+def _over(shape: str) -> dict:
+    """The block an `update_block` with the markdown of `shape` is made on."""
+    if shape == "in code":
+        return block("code", "old", language="python")
+    return block("bulleted_list_item" if shape == "in a list item" else "paragraph", "old")
+
+
+@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize(("shape", "sign"), PUT, ids=ascii)
+def test_a_character_notion_leaves_out_is_no_edit(
+    daemon: Daemon, fake: FakeNotion, op: str, shape: str, sign: str
+) -> None:
+    answer = _written(daemon, fake, op, SHAPES[shape].replace("{}", sign),
+                      lambda _written: None, first=_over(shape))
+
+    _assert_own(daemon, answer)
+
+
+@pytest.mark.parametrize("cell", ["wo\u2028rd", "wo\x0brd", "\x07", "word \x07"], ids=ascii)
+def test_a_character_notion_leaves_out_of_a_cell_is_no_edit(
+    daemon: Daemon, fake: FakeNotion, cell: str
+) -> None:
+    table = _table(["a", "b"], ["c", "d"])
+    _put(fake, P1, [table])
+
+    answer = daemon.call(op="update_block", page_id=P1, profile="editor",
+                         block_id=table["children"][1]["id"], markdown=f"| {cell} | d |",
+                         expected_body_version=daemon.read_ok()["body_version"])
+
+    assert answer["ok"] is True, answer
+    _assert_own(daemon, answer)
+
+
+@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize("sign", ["\x07", "\u2028"], ids=ascii)
+@pytest.mark.parametrize("shape", ["in a word", "in code"])
+def test_an_edit_beside_a_character_notion_leaves_out_is_seen(
+    daemon: Daemon, fake: FakeNotion, op: str, shape: str, sign: str
+) -> None:
+    def edit(written: dict) -> None:
+        (run,) = written[written["type"]]["rich_text"]
+        _text(text(run["plain_text"] + "s"))(written)
+
+    answer = _written(daemon, fake, op, SHAPES[shape].replace("{}", sign), edit,
+                      first=_over(shape))
+
+    _assert_edited(daemon, fake, answer)
+
+
 # -- update_block whose answer was lost --------------------------------------------
 
 
