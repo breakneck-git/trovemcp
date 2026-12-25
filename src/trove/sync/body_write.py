@@ -527,7 +527,8 @@ def _updatable(target: dict[str, Any]) -> None:
         raise Refused("invalid_value", f"block {block_id} holds what markdown does not carry "
                       "(a colour, underline, a mention, an equation, a caption of code, "
                       "code in a language Notion's API does not take, a link of file:, "
-                      "javascript:, vbscript: or data:): "
+                      "javascript:, vbscript: or data:, more text in one block than one "
+                      "write carries): "
                       "update_block would take it away; edit it in Notion")
 
 

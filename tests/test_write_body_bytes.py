@@ -178,11 +178,19 @@ def test_a_block_is_not_updated_to_such_a_text(daemon: Daemon, fake: FakeNotion)
     assert old["id"] in error and str(TROVE_BYTES_LIMIT) in error, error
 
 
+def _before_it_was_refused(monkeypatch: pytest.MonkeyPatch, d: Daemon, op: str,
+                           **extra: object) -> dict:
+    """A write over a block of more than a request holds, as an earlier version made it."""
+    with monkeypatch.context() as earlier:
+        earlier.setattr(body, "_fits", lambda kind, lines: True)
+        return _write(d, op, "new", **extra)
+
+
 def test_the_revert_of_a_replace_of_such_a_block_says_where_its_text_is(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put(fake, P1, [block("paragraph", *[IDEOGRAPH * 2000] * 100)])
-    replaced = _write(daemon, "replace_body", "new")
+    replaced = _before_it_was_refused(monkeypatch, daemon, "replace_body")
     assert replaced["ok"] is True, replaced
     daemon.mark = len(fake.requests)
 
@@ -194,11 +202,11 @@ def test_the_revert_of_a_replace_of_such_a_block_says_where_its_text_is(
 
 
 def test_the_revert_of_an_update_of_such_a_block_says_where_its_text_is(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     old = block("paragraph", *[IDEOGRAPH * 2000] * 100)
     _put(fake, P1, [old])
-    updated = _write(daemon, "update_block", "new", block_id=old["id"])
+    updated = _before_it_was_refused(monkeypatch, daemon, "update_block", block_id=old["id"])
     assert updated["ok"] is True, updated
     daemon.mark = len(fake.requests)
 

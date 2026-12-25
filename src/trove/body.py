@@ -23,7 +23,8 @@ children attached under its own key `children`, and answers three things:
   one line, an emphasis delimiter that does not flank where it stands, even with
   the letter beside it written as a character reference (`a**(b)**` does not,
   `&#x61;**(b)**` does; a close against an open of the same sign does not), a
-  link `parse` does not write (`_LINK`), a block deeper than `DEPTH_MAX`, an item of
+  link `parse` does not write (`_LINK`), a block of more text than one write carries
+  (`_fits`), a block deeper than `DEPTH_MAX`, an item of
   a numbered list that says the list starts elsewhere than 1 or is counted otherwise
   than in numbers (`_counted`: each item reads `1.`).
   `replace_body` refuses such a body: its markdown cannot put it back;
@@ -58,7 +59,7 @@ from urllib.parse import quote
 from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.flatten import file_url, hosted, strip_file
 from trove.version import canonical_json, normalize_writable
-from trove.write_base import Refused, Span, rich_text
+from trove.write_base import TEXT_CHUNK, TEXT_OBJECTS_MAX, Refused, Span, rich_text
 
 # The version of `render` the sync's stored bodies were made by: raised when
 # a change to it changes the markdown or the version of a tree already
@@ -96,7 +97,9 @@ NOT_CARRIED = (
     "a placeholder, a sub-page, a database, a colour, underline, a mention, code in a "
     "language Notion's API does not take, a numbered list that starts elsewhere than 1 or "
     "is counted in letters or roman numerals, a link of file:, javascript:, vbscript: or "
-    f"data:, blocks nested deeper than {DEPTH_MAX} levels")
+    f"data:, more text in one block than one write carries ({TEXT_OBJECTS_MAX} texts of "
+    f"their own marks or link, of {TEXT_CHUNK} signs each, and 500 KB), blocks nested deeper "
+    f"than {DEPTH_MAX} levels")
 
 _SPACE = " \t"
 # Signs CommonMark reads anywhere in text; a backslash makes each a sign (all
@@ -362,7 +365,10 @@ class _Out:
             return ["---"]
         if kind == "code":
             return self.code(payload)
-        text = [self.line(line) for line in _lines(payload.get("rich_text") or [])]
+        lines = _lines(payload.get("rich_text") or [])
+        if not _fits(kind, lines):
+            self.lossless = False
+        text = [self.line(line) for line in lines]
         if len(text) > 1 and not all(text):
             # An empty line ends a paragraph: markdown holds no empty line in one.
             self.lossless = False
@@ -477,6 +483,8 @@ class _Out:
         if any(r.key() != _Run("").key() for r in runs) or payload.get("caption"):
             self.lossless = False
         content = "".join(r.text for r in runs)
+        if not _fits("code", [[_Run(content)]]):
+            self.lossless = False
         longest = max((len(m) for m in _BACKTICKS.findall(content)), default=0)
         fence = "`" * max(3, longest + 1)
         language = payload.get("language") or PLAIN_CODE
@@ -540,6 +548,28 @@ class _Out:
                 out.append(f"]({self.piped(_url(run.href))})")
         close(0)
         return out
+
+
+def _fits(kind: str, lines: Sequence[Sequence[_Run]]) -> bool:
+    """Whether one write carries the text of a block, as `parse` cuts it: a person's block
+    may hold more texts, or more bytes, than a request may."""
+    # Every block of every body comes here: one far from both bounds is not cut.
+    if len(lines) + sum(1 + (len(r.text) + len(r.href or "")) // 500
+                        for line in lines for r in line) <= TEXT_OBJECTS_MAX:
+        return True
+    spans: list[Span] = []
+    for n, line in enumerate(lines):
+        for run in [*([_Run("\n")] if n else []), *line]:
+            own = {m: True for m in (*_EMPHASIS, "code") if getattr(run, m)}
+            if spans and spans[-1].marks == own and spans[-1].href == run.href:
+                spans[-1] = Span(spans[-1].text + run.text, own, run.href)
+            else:
+                spans.append(Span(run.text, own, run.href))
+    try:
+        written = _block(kind, spans)
+    except Refused:
+        return False
+    return _bare_bytes(written) <= REQUEST_BYTES_MAX - AROUND_BYTES
 
 
 def _counted(block: Mapping[str, Any]) -> bool:

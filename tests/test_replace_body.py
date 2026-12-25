@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -19,7 +20,7 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from support import aged
 from test_append_body import priced
-from test_body import block, other
+from test_body import block, other, text
 from test_read_body import _put
 
 from trove import body_search, db
@@ -775,3 +776,52 @@ def test_a_template_applied_has_the_body_read_only_once_notion_had_time_to_fill_
     worker.drain(30, threading.Event())
     assert _copy(daemon) == OLD
     assert P1 not in _queued(daemon)
+
+
+def _of_runs(count: int) -> dict:
+    """A paragraph of `count` texts, bold and plain in turn."""
+    return block("paragraph", *(text(f"t{i}", bold=bool(i % 2)) for i in range(count)))
+
+
+@pytest.mark.parametrize("old", [
+    pytest.param(lambda: _of_runs(101), id="101 texts"),
+    pytest.param(lambda: block("paragraph", "字" * 170_000), id="more than 500 KB"),
+    pytest.param(lambda: block("code", "x" * 200_001, language="go", caption=[]), id="code"),
+])
+@pytest.mark.parametrize("op", ["replace_body", "update_block"])
+def test_a_block_of_more_text_than_one_write_carries_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion, op: str, old: Callable[[], dict]
+) -> None:
+    """A person's block may hold more than a write does: its revert would be refused."""
+    held = old()
+    _put(fake, P1, [held])
+    read = daemon.read_ok()
+    assert read["lossless"] is False
+    new = "```go\nnew\n```" if held["type"] == "code" else "new"
+
+    answer = _replace(daemon, new) if op == "replace_body" else daemon.call(
+        op=op, profile="editor", page_id=P1, block_id=held["id"], markdown=new,
+        expected_body_version=read["body_version"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert "more text in one block than one write carries" in answer["error"]
+    assert daemon.sent() == []
+
+
+@pytest.mark.parametrize("old", [
+    pytest.param(lambda: _of_runs(100), id="100 texts"),
+    pytest.param(lambda: block("paragraph", "x" * 200_000), id="200 000 signs"),
+    pytest.param(lambda: block("paragraph", "\n".join(["x"] * 150)), id="150 lines"),
+])
+def test_a_block_of_as_much_text_as_one_write_carries_is_replaced_and_put_back(
+    daemon: Daemon, fake: FakeNotion, old: Callable[[], dict]
+) -> None:
+    _put(fake, P1, [old()])
+    read = daemon.read_ok()
+    assert read["lossless"] is True
+
+    done = _replace(daemon, "new")
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+
+    assert back["ok"] is True, back
+    assert daemon.read_ok()["body_version"] == read["body_version"]
