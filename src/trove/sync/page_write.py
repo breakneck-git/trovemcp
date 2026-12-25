@@ -31,6 +31,7 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     NotLanded,
+    Unknown,
     before_repeat,
     failure,
     look_failed,
@@ -41,7 +42,7 @@ from trove.sync.write_journal import (
 from trove.sync.write_place import Places
 from trove.version import CAPPED, canonical_json, normalize_whole, stored_version
 from trove.write_base import Refused
-from trove.write_values import Planned, landed, with_kept
+from trove.write_values import Planned, hosted_names, landed, with_kept
 
 log = logging.getLogger("trove.sync.write")
 
@@ -211,7 +212,12 @@ class PageWrites:
                 icon_before = now
                 journal.update(before_json=canonical_json(page_values.record(before, now)))
 
-        patched, _at = self._send(page_id, body, holds, expected, still=still, conflict=conflict)
+        # A list that takes the place of files Notion hosts goes once: lost and landed late, it
+        # takes out one put there since, which no write brings back.
+        journal.sends_list = any(p.kind == "files" and hosted_names(live.get(p.pid))
+                                 for p in planned)
+        patched, _at = self._send(page_id, body, holds, expected, still=still, conflict=conflict,
+                                  once=journal.sends_list)
         with journal.failed_once_sent():
             return self._after_patch(
                 journal, page_id, source, schema, stored, names, planned, diff, patched,
@@ -489,6 +495,7 @@ class PageWrites:
         *,
         still: Callable[[dict | None, bool], None],
         conflict: Callable[[page_values.Read], str],
+        once: bool = False,
     ) -> tuple[dict, str | None]:
         """PATCH, and after an answer that leaves it open, look before going again; the
         page, as the PATCH or the look gave it, and when that answer came.
@@ -506,7 +513,8 @@ class PageWrites:
         Once an answer was lost, a look that fails
         or is stopped leaves the outcome unknown (`look_failed`), and after a send again
         that ends otherwise than answered the page is read once more, by the same rule
-        (`landed_after`)."""
+        (`landed_after`). With `once` it does not go again after a lost answer: a page read
+        since that has not all that was sent, edited or not, leaves the outcome unknown."""
         lost: str | None = None
         since = self._client.looked_at()
         last_read: dict[str, Any] | None = None  # the page read after the last lost answer
@@ -546,7 +554,7 @@ class PageWrites:
             with looking():
                 page, at = self._places.get_at(page_id)
                 landed_there = there(page)
-                read = None if landed_there or expected is None else self.read_whole(page)
+                read = None if landed_there or once or expected is None else self.read_whole(page)
                 moved = read is not None and expected is not None and page_values.moved(
                     page, read, expected)
             if landed_there:
@@ -562,9 +570,12 @@ class PageWrites:
             log.info("%s: the write did not land when last read (%s); once more", page_id, lost)
 
         # NotionUnavailable after a lost answer: each look waited itself.
-        sent = send_write(send, landed, times=2, again=again, late=late,
+        sent = send_write(send, landed, times=1 if once else 2, again=again, late=late,
                           unavailable_late=True)
         if isinstance(sent, NotLanded):
+            if once:
+                raise Unknown(f"the answer to the write was lost ({sent.lost}), and it was not "
+                              "there when last read")
             raise Failed(
                 "notion_error",
                 f"{sent.lost}, twice; the page is as it was, the write did not land when "

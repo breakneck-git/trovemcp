@@ -459,7 +459,8 @@ class Journal:
         self.reverts: int | None = None
         # Whether that row is an attach_file, whose file this call takes off its page.
         self.takes_file_off = False
-        # Whether the write sends a files property as a whole list (`attach_field.FileList`).
+        # Whether the write sends a files property as a whole list that a file Notion hosts is
+        # in or is lost by (`attach_field.FileList`, `PageWrites.carry_out`).
         self.sends_list = False
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
@@ -486,7 +487,7 @@ class Journal:
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"
-        return f"read the {what} before writing it again"
+        return f"read the {what} before writing it again{late}"
 
     def take(self, row: sqlite3.Row) -> None:
         """Go on with a row an earlier call left open, instead of a row of its own."""

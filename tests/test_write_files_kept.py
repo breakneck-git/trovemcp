@@ -32,6 +32,8 @@ from test_attach_file_property import (
 )
 from test_revert_attach_file import _undo
 
+from trove.write_protocol import LATE_LIST
+
 A, Q3, OTHER_Q3 = _by_hand("a.pdf", 1), _by_hand("q3.pdf", 2), _by_hand("q3.pdf", 3)
 PLAN = {"name": LINK["name"], "url": LINK["external"]["url"]}
 NEW = {"name": "New", "url": "https://files.example.test/new"}
@@ -217,6 +219,100 @@ def test_a_file_added_during_a_429_stops_the_write(daemon: Daemon, fake: FakeNot
     assert answer["code"] == "version_conflict" and "Files" in answer["error"], answer
     assert held_now(fake)[:-1] == was and _names(fake)[-1] == "added.pdf"
     assert _patched(daemon) == 1
+
+
+# -- the answer is lost -----------------------------------------------------------------------
+
+
+def _loses(fake: FakeNotion, **how: Any) -> None:
+    fake.fail(TO_PAGE, 502, times=1, method="PATCH", **how)
+
+
+# What each tool may write over the files of the page.
+WRITTEN = [("update_page", [NEW, *ALL]), ("update_page_destructive", [NEW])]
+
+
+@pytest.mark.parametrize(("op", "files"), WRITTEN)
+def test_a_list_that_landed_though_its_answer_was_lost_is_done(
+    daemon: Daemon, fake: FakeNotion, op: str, files: list[dict]
+) -> None:
+    _loses(fake, applied=True)
+
+    answer = update(daemon, files, op)
+
+    assert answer["ok"] is True and answer["page"]["Files"] == files, answer
+    assert _patched(daemon) == 1
+
+
+@pytest.mark.parametrize(("op", "files"), WRITTEN)
+def test_a_list_over_files_notion_hosts_goes_once_where_its_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion, op: str, files: list[dict]
+) -> None:
+    """The first may land after the second was answered, over a file put there since."""
+    was = held_now(fake)
+    _loses(fake)
+
+    answer = update(daemon, files, op)
+
+    assert answer["code"] == "outcome_unknown" and LATE_LIST in answer["error"], answer
+    assert "was not there when last read" in answer["error"]
+    assert _patched(daemon) == 1 and held_now(fake) == was
+    assert daemon.writes()[-1]["state"] == "unknown"
+    # It did not land after all: the same call goes through.
+    assert update(daemon, files, op)["ok"] is True
+
+
+def _another_field(fake: FakeNotion) -> None:
+    fake.page(P1)["properties"]["Amount"]["number"] = 7
+
+
+def _another_file(fake: FakeNotion) -> None:
+    _files(fake).append(_by_hand("added.pdf", 78))
+
+
+@pytest.mark.parametrize("edits", [_another_field, _another_file])
+def test_an_edit_after_the_answer_was_lost_leaves_the_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion, edits: Any
+) -> None:
+    """Not a version_conflict, which says that nothing was written: the list may land yet."""
+    _loses(fake, then=lambda: edits(fake))
+
+    answer = update(daemon, [*ALL, NEW])
+
+    assert answer["code"] == "outcome_unknown" and LATE_LIST in answer["error"], answer
+    assert _patched(daemon) == 1
+
+
+def test_a_list_goes_again_after_a_429_and_once_more_never_where_that_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _waits(fake, None)
+    _loses(fake)
+
+    answer = update(daemon, [*ALL, NEW])
+
+    assert answer["code"] == "outcome_unknown" and _patched(daemon) == 2, answer
+
+
+@pytest.mark.parametrize("held", [[LINK]])
+def test_a_list_over_links_alone_goes_twice_as_before(daemon: Daemon, fake: FakeNotion) -> None:
+    """A link taken out is written again by hand, a file is not."""
+    _loses(fake)
+
+    answer = update(daemon, [NEW])
+
+    assert answer["ok"] is True and _patched(daemon) == 2, answer
+
+
+def test_a_write_of_another_field_beside_the_files_goes_twice_as_before(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _loses(fake)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Amount": 7})
+
+    assert answer["ok"] is True and _patched(daemon) == 2, answer
 
 
 # -- the files of an attach_file --------------------------------------------------------------
