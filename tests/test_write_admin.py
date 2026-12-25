@@ -1653,14 +1653,15 @@ def test_revert_of_create_view_compares_what_notion_answered_not_what_was_asked(
         view = new_view(body)
         view["sorts"] = [{"property": "edue", "direction": "ascending"}]
         view["configuration"] = {"type": "table", "properties": [{"property_id": "edue"}]}
-        return dict(view)
+        return {key: value for key, value in view.items() if key != "filter"}
 
     monkeypatch.setattr(fake, "_new_view", spelled)
     made = daemon.call(op="create_view", profile="owner", collection="example_db",
                        name="Open", type="table",
                        sorts=[{"property": "Due", "direction": "ascending"}])
     view = fake.views()[made["view"]["id"]]
-    del view["filter"], view["quick_filters"]
+    assert view["filter"] is None and view["quick_filters"] is None
+    del view["quick_filters"]
     view["url"] = "https://www.notion.so/elsewhere"
 
     dry = daemon.call(op="revert", profile="owner", write_id=made["write_id"], dry_run=True)
