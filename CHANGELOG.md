@@ -12,16 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `attach_file` puts a file of this machine at the end of a page's body or, with `property`, last
   in a files property, where the files already there stay. A file is at most 20 MiB, or what the
   Notion plan of the workspace takes where that is less (5 MiB on the free one), and its name at
-  most 900 bytes, 100 characters in a property. The same file sent to the same place again is not
-  put there twice: `created` is false. README, *Files from this machine*, says what
-  it sends and what the list of folders does not stop.
+  most 900 bytes, 100 characters in a property, an emoji counted as two. The same file sent to the
+  same place again is not put there twice: `created` is false. README, *Files from this machine*,
+  says what it sends and what the list of folders does not stop.
 - `upload_from`, a new key of a profile: the folders `attach_file` may send files from. Without it
   there is no such tool, and no file is read. **Update `trove-sync` and the server and restart
   both, the servers of sessions already open too, before you put the key in; take it out before
-  you go back to 0.4.0 or older**: they take a profile file with it for a broken one and refuse
-  every write.
+  you go back to 0.4.0 or older**: they take a profile file with it for a broken one, refuse
+  every write, and do not start a server with `TROVE_PROFILE`.
 - `revert` of an `attach_file` takes the file off the page, where nobody changed it since. Notion
-  keeps it in its storage, from which its API deletes nothing.
+  keeps it in its storage, from which its API deletes nothing. 0.4.0 and older have no such
+  `revert`: before you go back to one, undo what you want undone (README, *Going back*).
 
 ### Changed
 

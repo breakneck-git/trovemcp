@@ -1015,7 +1015,8 @@ the `sqlite3` command line tool.
    - `upload_from` is a new key of a profile, for `attach_file`. Install the new version for
      `trove-sync` and the server (step 3), restart both, the servers of sessions already open
      too (step 4), and only then put the key into the profile file. 0.4.0 and older take a
-     profile file with it for a broken one and refuse every write.
+     profile file with it for a broken one: every write is refused, and a server with
+     `TROVE_PROFILE` does not start.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
@@ -1063,7 +1064,10 @@ the `sqlite3` command line tool.
 
 ### Going back
 
-1. Stop `trove-sync` and the clients that run the server. The version you go back to may
+1. First `revert`, with the version you have, what you want undone of an `attach_file`, or of
+   an `update_page` that wrote a list with a file Notion hosts: 0.4.0 and older refuse the
+   revert of either. Then stop `trove-sync` and the clients that run the server. The version
+   you go back to may
    know no lock (0.3.2 and older): see that the newer one has ended before you start it.
 2. Make `trove.toml` one the older version reads, or it does not start. To the version
    you came from, put back the copy you made before you upgraded, and into it what you
@@ -1096,10 +1100,13 @@ the `sqlite3` command line tool.
    well.
 
    For 0.4.0 or older, also take `upload_from` out of every profile in the profile file, or
-   the older version refuses every write.
-3. **To 0.3.0, 0.3.1 or 0.3.2, leave the database as it is and go on to step 4.** Its
+   the older version refuses every write, and its server does not start with
+   `TROVE_PROFILE`.
+3. **To 0.3.0, 0.3.1, 0.3.2 or 0.4.0, leave the database as it is and go on to step 4.** Its
    schema is 13 there too: they open it, and the journal keeps every write, with its
-   `revert`. A copy put back would only lose the writes made after it. The names
+   `revert` but for the two of step 1, which is refused and writes nothing. An `attach_file`
+   that the newer version was killed in is `unknown` there, though its file may be on
+   no page. A copy put back would only lose the writes made after it. The names
    `trove-sync` gave stay in it, `日本` too, and the profile file may go on naming them.
 
    To a version older than 0.3.0, put the copy of the database back, as the account that
@@ -1419,36 +1426,47 @@ folder, or add a folder to a profile file it may write. A secret with an ordinar
 such as `credentials.json`, is sent like any other file. Whoever can put a symbolic link in
 place of the folder chooses what is sent. So name a folder kept for sending, not one you work
 in. The folder is checked before the file goes: naming another one does not stop a file already
-on its way. Taking `upload_from` or `write` out of the profile does, until the file is put on the
-page.
+on its way. Taking `upload_from` or `write` out of the profile does, while the file is being
+uploaded.
 
 **In Notion** whoever can see the page can open the file. Notion's API deletes no file from its
 storage: `revert` takes it off the page and no more.
 
-**The same file again.** Sent again to the same property, a file of the same name and content is
-not put there twice: the answer has `created: false`, also where a person has renamed it there.
-One that a person or a `revert` took out is put there anew. Where the property holds a file of
-that name that Trove cannot tell from its own, the call is refused `version_conflict` and
-nothing is written: look at the property, and if the file is not there send it under another
-name. `not_as_asked` in an answer names the files the property does not hold as sent: a person
-may have changed it meanwhile.
+**The same file again.** Sent again to the same place, the body of a page or one property of it, a
+file of the same name and content is not put there twice: the answer has `created: false`. Trove
+knows it by its link, so a caption, a new name in a property or a move within the page changes
+nothing. One that a person or a `revert` took off is put there anew, and so is one whose block was
+taken to another page. The call is refused `version_conflict`, with nothing written, where that
+cannot be told: someone put another file in the block, or the property holds one of that name that
+Trove does not know. Look there, and if the file is not there send it under another name. A
+`warning` says that a `revert` of the file, its outcome not known, may still take it off.
+`not_as_asked` in an answer names the files the property does not hold as sent: a person may have
+changed it meanwhile.
 
 **After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
-Then look at the page, for the first request may still land. In a body the file may then be there
-twice. A property is written as a whole list, so a list that lands late takes out the files added
-after it was sent: see that all of them are there. A file found in a property after a lost answer
-is known by its name alone, and a person may have put it there. The answer says so in `warning`,
-and `revert` refuses that write with `version_conflict`: take the file out by hand.
+Where it cannot tell, the answer is `outcome_unknown` again and says why. Then look at the page,
+for the first request may still land:
+
+- in a body the file may then be there twice. Trove looks for a block of its kind made since with
+  the same token. Where its own is gone and another program put one there, it takes that one for
+  the file, and `revert` would take it off;
+- in a property the late request may take out other files ([below](#files-in-a-property)). A file
+  found there after a lost answer is known by its name alone, and a person may have put it there.
+  The answer says so in `warning`, and `revert` refuses that write with `version_conflict`: take
+  the file out by hand.
 
 **`revert`** of an `attach_file` needs `write`, and no `upload_from`:
 
 - from a body it sends the block of the file to the trash, with the comments people left on it, as
   `delete_blocks` does. It is refused `version_conflict` where the block has a caption or blocks
-  under it by now, or someone else edited it, moved it or took it to another page;
+  under it by now, where someone else edited it, moved it or took it to another page, and where
+  its file is not known by its link to be the one put there;
 - from a property it takes out that file alone, and `not_as_asked` names any other that is gone
   too. It is refused `version_conflict` where the file was renamed, or cannot be told from another
   of its name;
-- a file no longer there is `invalid_value`: there is nothing to revert.
+- a file no longer there is `invalid_value`: there is nothing to revert;
+- after `outcome_unknown` revert it again: Trove looks first whether the file is gone. For one in
+  a property see [below](#files-in-a-property) too.
 
 To put the file back, call `attach_file` again.
 
@@ -1471,9 +1489,12 @@ the files put in another order, with the files Notion hosts left there.
   those the property holds by then: one that a person put in place of another of the same name
   stays.
 - Where Notion's answer to such a list is lost and the page does not hold what was sent, or held
-  it all before the write too, the call is `outcome_unknown` and the list is not sent again. It may
-  land late and take out a file added since: see that all of them are there.
-- Notion takes a name of at most 100 characters in a property. If one there is longer, Notion may
+  it all before the write too, the call is `outcome_unknown` and the list is not sent again.
+- A property is written as a whole list, by `attach_file` and by `revert` too. A list whose answer
+  was lost may land late, and it takes out the files added since it was made: after
+  `outcome_unknown` see that all of them are there.
+- Notion takes a name of at most 100 characters in a property, an emoji counted as two. If one
+  there is longer, Notion may
   refuse the whole list, and nothing on the page changes. A property of a hundred files, the most
   a write takes, goes back in one request.
 
@@ -1651,7 +1672,9 @@ back. One that had written that body back before then still goes on, called agai
 only trashes what is left. The key is how far back a revert reaches. A row
 left `pending` or `unknown` keeps everything, however old, and so does a row
 with an `idempotency_key` that is not `done`: a repeat with its key takes it up
-again.
+again. The row of an `attach_file` keeps past its days what the same file is known by when it is
+sent again: its name, its `upload_id`, the block or the property it is in, and `path_hash`, a
+hash of the path of its link.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A value shorter than a page of SQLite (4 KB) lies inside a page of the table with
