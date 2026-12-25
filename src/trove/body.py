@@ -1267,6 +1267,14 @@ class _Parser:
                 raise self.refused(tok, f"inline HTML {child.content!r}")
             else:
                 raise self.refused(tok, f"{kind} is not in the subset")
+        # Such a line is empty once Notion has it, and `render` has no markdown for one: the
+        # write could not be reverted.
+        if self.where is _BODY and any("\n" in s.text for s in spans) and not all(_lines([
+                {"text": {"content": kept_text(s.text)}, "annotations": s.marks}
+                for s in spans])):
+            raise self.refused(tok, "an empty line inside a block (a line of spaces, or of "
+                               "signs Notion does not keep, such as U+200B): take it out, or "
+                               "begin a new block")
         return [Span(s.text, {m: True for m in s.marks}, s.href) for s in spans if s.text]
 
 

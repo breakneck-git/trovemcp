@@ -47,6 +47,21 @@ def test_a_page_made_by_a_lost_create_is_as_asked(
     assert reverted["ok"] is True, reverted
 
 
+@pytest.mark.parametrize("sign", ["\u200b", "\x07"], ids=ascii)
+def test_a_page_whose_text_ends_in_an_object_of_such_a_sign_alone_is_as_asked(
+    daemon: Daemon, fake: FakeNotion, sign: str  # noqa: F811
+) -> None:
+    """The 2001st sign goes in a text object of its own, which comes back empty; the space
+    before it is then the last of the text."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+
+    answer = create(daemon, "keeper", idempotency_key="k-cut",
+                    properties={"Name": "Mine", "Notes": "x" * 1999 + " " + sign})
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    assert len(fake.posts()) == 1
+
+
 @pytest.mark.parametrize("sign", CUT, ids=ascii)
 def test_an_update_of_a_text_whose_answer_was_lost_is_done(
     daemon: Daemon, fake: FakeNotion, sign: str  # noqa: F811

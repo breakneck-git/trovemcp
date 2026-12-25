@@ -2304,6 +2304,8 @@ def _rich_text(value: Any, name: str) -> list[dict]:
             raise _invalid(f"{name}: text.link.url.length should be <= 2000")
         # Notion keeps a "\r\n" of a rich text as "\n" (seen live).
         content = _CUT.sub("", text["content"].replace("\r\n", "\n"))
+        if not content:  # ASSUMPTION: an object nothing is left of is not kept.
+            continue
         out.append({
             "type": "text",
             "text": {"content": content, "link": text.get("link")},

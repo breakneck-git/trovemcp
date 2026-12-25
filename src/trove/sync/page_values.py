@@ -280,13 +280,17 @@ def found_as(planned: Planned, prop: dict | None) -> bool:
 
 
 def _compared_runs(rich: list[dict]) -> list[dict]:
-    """A rich text with each text composed, and no blanks at the ends of the whole."""
+    """A rich text with each text composed, none of them empty, and no blanks at the ends
+    of the whole."""
     out = []
     for item in rich:
         if (item.get("type") or "text") == "text":
-            content = (item.get("text") or {}).get("content", item.get("plain_text", ""))
+            content = kept_text(
+                (item.get("text") or {}).get("content", item.get("plain_text", "")))
+            if not content:
+                continue
             item = {**item, "text": {**(item.get("text") or {}),
-                                     "content": unicodedata.normalize("NFC", kept_text(content))}}
+                                     "content": unicodedata.normalize("NFC", content)}}
             item.pop("plain_text", None)
         out.append(item)
     for index, strip in ((0, str.lstrip), (-1, str.rstrip)):

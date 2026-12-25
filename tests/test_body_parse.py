@@ -528,12 +528,21 @@ def test_a_link_a_definition_could_be_read_in_is_a_link(before: str) -> None:
     ("[x](/00000000000040008000000000000031#x)\n", "whole URL"),
     ("| a | b |\n| --- | --- |\n| 1 | 2 |\n", "table"),
     ("| a |\n|---|\n", "table"),
+    # Notion leaves the sign out and keeps an empty line, which no markdown reads back as.
+    ("word\n\u200b\n", "empty line"),
+    ("- one\n  \u200b\u0007\n  two\n", "empty line"),
+    ("one\\\n&#32;\\\ntwo", "empty line"),
 ])
 def test_what_the_subset_lacks_is_refused_by_its_line(markdown: str, says: str) -> None:
     with pytest.raises(Refused) as refused:
         parse("ok\n\n" + markdown)
     assert refused.value.code == "invalid_value"
     assert "body line 3" in refused.value.message and says in refused.value.message
+
+
+def test_a_line_of_a_sign_notion_keeps_or_of_code_is_no_empty_line() -> None:
+    for said in ("one\n\u00a0x\ntwo\n", "one\n`  `\ntwo\n", "\u200b\n", "a\u200bb\nc\n"):
+        assert parse(said), said
 
 
 def test_a_delimiter_row_left_of_an_item_ends_it_as_the_head_of_a_table() -> None:
