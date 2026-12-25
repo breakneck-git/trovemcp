@@ -314,9 +314,13 @@ def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, ma
             f"is the one it made; Notion may not list a {made} that fresh yet: retry not "
             f"before {math.ceil(wait)} s from now with the same idempotency_key"
         )
-    journal.update(state="pending", reason=None, finished_at=db.utc_now())
+    journal.update(state="pending", reason=None, finished_at=db.utc_now(),
+                   **journal.by_this_call())
     return send()
 
+
+# The columns of a row that say whose call it is of (`Journal.by_this_call`).
+_CALLED_BY = ("caller", "profile", "profiles_sha", "peer_uid")
 
 # The key of `after_json` a closed row holds once its bodies are gone past
 # [sync] writes_keep_days (`trim_past_keep`): when they went. Such a row has no
@@ -521,20 +525,28 @@ class Journal:
         self.lost_at = ended_at(row)
         self.sent_before = not _sent_none(row)
 
+    def by_this_call(self) -> dict[str, Any]:
+        """Who makes this call, for a taken row (`take`) that is `pending` again for a
+        request of this call: the row names the one whose request to make it went last. One
+        that only finds what the request before made leaves the row as it was."""
+        return {key: self._fields[key] for key in _CALLED_BY if key in self._fields}
+
     def again_unsent(self, row: sqlite3.Row) -> bool:
         """Whether the taken row `row` (`take`) ended `failed` before any request of
         it went (`UNSENT`, `sent_none`): then it made nothing, and it is `pending`
         again, no longer saying so, in one UPDATE, so the call sends its request at
-        once, with no look and no wait. No lost answer of it has a time a later one
-        keeps."""
+        once, with no look and no wait, and names this call's account (`by_this_call`).
+        No lost answer of it has a time a later one keeps."""
         if row["state"] != "failed" or not _sent_none(row):
             return False
+        by = self.by_this_call()
         with write.transaction(self._conn):
             again = self._conn.execute(
                 "UPDATE writes SET state = 'pending', reason = NULL, finished_at = ?, "
+                f"{''.join(f'{key} = ?, ' for key in by)}"
                 "after_json = json_remove(after_json, ?) WHERE id = ? AND state = 'failed' "
                 "AND json_extract(after_json, ?)",
-                (db.utc_now(), f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
+                (db.utc_now(), *by.values(), f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
             ).rowcount
         if again:
             self.keeps_lost_at = False
@@ -542,8 +554,9 @@ class Journal:
 
     def send_again(self) -> None:
         """The taken row (`take`), whose lost request made nothing so far, is `pending`
-        again: its request goes now, and a lost answer to it has a time of its own."""
-        self.update(state="pending", reason=None)
+        again: its request goes now, by this call's account (`by_this_call`), and a lost
+        answer to it has a time of its own."""
+        self.update(state="pending", reason=None, **self.by_this_call())
         self.keeps_lost_at = False
         self.lost_at = None
 
