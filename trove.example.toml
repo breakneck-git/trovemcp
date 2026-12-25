@@ -18,6 +18,10 @@ db_path = "trove.db"
 # token_env = "TROVE_NOTION_TOKEN"
 # Seconds after a full pass until the next; the incremental passes run between them.
 # full_interval_s = 900
+# Seconds between the passes of edits while nobody asks. With it, a question over data
+# older than incremental_interval_s has its collections read first: needs [write], and
+# stale_after_minutes of at least twice as long.
+# quiet_interval_s = 600    # not set by default
 # How far before its last success an incremental pass starts reading; at least 60.
 # overlap_s = 120
 # Pages on the other side of changed relations that one pass reads again.

@@ -41,6 +41,14 @@ clock went back.
 A configuration with [write] has the process take writes on its socket too, in
 a thread of its own, on the same writer connection and the same client
 (`writes.py`).
+
+With `[sync] quiet_interval_s` a tick comes that long after the last one, or once a full
+one is due, and the rounds of the loop between them only read bodies and wait. What
+nobody asks for is not asked of Notion meanwhile: a question over data older than
+`incremental_interval_s` has its collections checked first (`asks.py`), by one pass of
+their edits each, made by this same loop: in its pauses, which a question wakes, between
+two requests of the bodies and between two collections of a tick. Not in a pass: a
+question that comes in a long one gets the data there are.
 """
 
 from __future__ import annotations
@@ -95,6 +103,7 @@ from trove.sync import (
     write,
     write_journal,
 )
+from trove.sync.asks import Asks
 from trove.sync.idle_ends import IdleEnds
 from trove.sync.write_socket import Peer, Place, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
@@ -131,6 +140,11 @@ class Backoff:
 
     def interval(self) -> float:
         return self._current
+
+    def quiet(self, now: float) -> bool:
+        """Whether the interval since the last 429 is not over: no question has Notion
+        asked meanwhile. `active` lasts longer, until the interval is back at its base."""
+        return self._last_429 is not None and 0 <= now - self._last_429 < self._current
 
     def on_429(self, now: float, *, counted: bool = False) -> None:
         """A 429 at `now`; `counted` says that the interval has grown for its round
@@ -209,6 +223,8 @@ class Runner:
 
     `clock` is wall time (an aware datetime); `sleep(seconds)` waits between
     ticks, and by default is the stop event's wait, so a stop ends it at once.
+    `asks` are the questions that wait for a check: with them it is theirs (`Asks.wait`),
+    and who sets the stop closes them too.
     """
 
     def __init__(
@@ -219,13 +235,15 @@ class Runner:
         *,
         clock: Callable[[], datetime] = db.now_utc,
         sleep: Callable[[float], None] | None = None,
+        asks: Asks | None = None,
     ) -> None:
         self._conn = conn
         self._client = client
         self._settings = settings
         self._clock = clock
-        self._sleep = sleep
         self._stop = threading.Event()
+        self._sleep: Callable[[float], object] = sleep or (
+            asks.wait if asks is not None else lambda seconds: self._stop.wait(seconds))
         sync = settings.sync
         self.backoff = Backoff(
             settings.host.incremental_interval_s,
@@ -233,7 +251,15 @@ class Runner:
             sync.backoff_cap_s,
             sync.backoff_recover_s,
         )
+        self._asks = asks
+        # When a check of a collection last failed: it is not tried again for an interval.
+        self._unchecked: dict[str, datetime] = {}
+        # The round of the loop: the last request before it, and whether the interval has
+        # grown for it already (`_slow`).
+        self._round = client.seq
+        self._slowed = False
         self._ticks = 0
+        self._last_tick: datetime | None = None  # when it began
         self._last_full: datetime | None = None
         self._incremental: dict[str, _Incremental] = {}
         # source -> (its error as last logged, failed ticks since then, all failed ticks)
@@ -250,7 +276,9 @@ class Runner:
         # The ends of the passes of this tick that found nothing to write, recorded
         # together: at the end of it, or an interval after the first of them (`tick`).
         self._idle = IdleEnds(conn, settings.host.incremental_interval_s, clock)
-        self._bodies = bodies.Worker(conn, client, settings, clock)
+        self._bodies = bodies.Worker(
+            conn, client, settings, clock,
+            asked=lambda: asks is not None and asks.waiting, answer=self._answer_asks)
 
     # -- start --------------------------------------------------------------
 
@@ -312,7 +340,7 @@ class Runner:
         passes that found nothing to write are recorded together, an interval after the
         first of them or at the end of the tick, however it ends (`idle_ends.py`).
         """
-        now = self._clock()
+        now = self._last_tick = self._clock()
         kind = self._choose(now)
         in_backoff = self.backoff.active
         whole = True
@@ -327,41 +355,15 @@ class Runner:
             skipped = db.gone(self._conn)
         try:
             for source in sources.known(self._conn, self._settings):
+                if not self._answer_asks():
+                    self._rest(self._wait_left())
                 if self._stop.is_set():
                     whole = False
                     break
                 if source.name in skipped:
                     continue
-                missing = self._answered_gone(source.name)
-                started = self._clock()
-                at = self._pass_stamp(source.name, started)
-                try:
-                    if sources.is_pages(source):
-                        outside.outside_pass(self._conn, self._client, self._settings, source, at,
-                                             self._idle)
-                    elif kind == "full":
-                        self._full_pass(source, at)
-                    else:
-                        self._incremental_pass(source, started, at, in_backoff)
-                except TroveError as exc:
-                    # The pass has recorded it in sync_state and sync_runs.
-                    answered = answered or (isinstance(exc, _Waiting) and exc.edits_read)
-                    self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-                    if isinstance(exc, SourceInTrash):
-                        write.told_of_the_trash(self._conn, source.data_source_id, returns)
-                    self._confirm_gone(source, exc, at, missing, found, returns)
-                except (sqlite3.Error, MemoryError):
-                    # Everyone's, not the collection's: it ends the process.
-                    raise
-                except Exception as exc:  # noqa: BLE001 - recorded and logged, see below
-                    # A bug of ours or an answer of a shape we do not expect: the pass
-                    # has recorded it as it does any error, `_failed` logs it with its
-                    # traceback; the other collections go on.
-                    self._failed(source.name, self._kind_of(source.name, at, kind), exc)
-                else:
+                if self._one_pass(source, kind, returns, in_backoff=in_backoff, found=found):
                     answered = True
-                    self._passed(source.name)
-                    self._journal_full(source.name, at, started)
         finally:
             self._idle.record()
         self._ticks += 1
@@ -374,6 +376,115 @@ class Runner:
         if kind == "full" and whole and not self._stop.is_set():
             self._trim_journal(db.stamp(now))  # last: nothing of the tick writes after
         return kind
+
+    def _one_pass(self, source: Source, kind: Kind, returns: Mapping[str, int], *,
+                  in_backoff: bool, found: frozenset[str] | None = None) -> bool:
+        """The pass of `source` in a tick of `kind`, or for a question; whether its edits
+        were read. `returns` and `found`: as `_confirm_gone` has them. What failed is
+        recorded and logged, and stops no other collection; a failure of the database or no
+        memory left is raised."""
+        missing = self._answered_gone(source.name)
+        started = self._clock()
+        at = self._pass_stamp(source.name, started)
+        try:
+            if sources.is_pages(source):
+                outside.outside_pass(self._conn, self._client, self._settings, source, at,
+                                     self._idle)
+            elif kind == "full":
+                self._full_pass(source, at)
+            else:
+                self._incremental_pass(source, started, at, in_backoff)
+        except TroveError as exc:
+            # The pass has recorded it in sync_state and sync_runs.
+            self._failed(source.name, self._kind_of(source.name, at, kind), exc)
+            if isinstance(exc, SourceInTrash):
+                write.told_of_the_trash(self._conn, source.data_source_id, returns)
+            self._confirm_gone(source, exc, at, missing, found, returns)
+            return isinstance(exc, _Waiting) and exc.edits_read
+        except (sqlite3.Error, MemoryError):
+            # Everyone's, not the collection's: it ends the process.
+            raise
+        except Exception as exc:  # noqa: BLE001 - recorded and logged, see below
+            # A bug of ours or an answer of a shape we do not expect: the pass
+            # has recorded it as it does any error, `_failed` logs it with its
+            # traceback; the other collections go on.
+            self._failed(source.name, self._kind_of(source.name, at, kind), exc)
+            return False
+        self._passed(source.name)
+        self._journal_full(source.name, at, started)
+        return True
+
+    # -- the questions ------------------------------------------------------
+
+    def _answer_asks(self) -> bool:
+        """Check the collections the questions wait for, one after another; false where
+        Notion asked to wait meanwhile: the caller sends nothing before that is over
+        (`_wait_left`)."""
+        clean = True
+        while (self._asks is not None and not self._stop.is_set()
+               and (name := self._asks.first()) is not None):
+            mark, checked = self._client.seq, False
+            try:
+                checked = self._check(name)
+                if self._client.saw_429_since(mark):
+                    self._slow(self._clock())
+                    clean = False
+            finally:
+                self._asks.settle(name, checked)
+        return clean
+
+    def _check(self, name: str) -> bool:
+        """Have the edits of the collection read, unless a pass younger than the interval
+        has; whether they are. Not one that has no such pass (the pages outside databases,
+        a collection gone or never read whole), nor one whose check has just failed, nor
+        any for a while after a 429 (`Backoff.quiet`)."""
+        source = sources.named(self._conn, self._settings, name)
+        if source is None or sources.is_pages(source) or source.name in db.gone(self._conn):
+            return False
+        self._idle.record()  # what is said of the last pass to the one who asks
+        now = self._clock()
+        young = timedelta(seconds=self._settings.host.incremental_interval_s)
+        mark = passes.success_mark(self._conn, source, db.stamp(now))
+        if mark is None:
+            return False
+        if now - mark < young:
+            return True
+        failed = self._unchecked.get(source.name)
+        if (failed is not None and timedelta(0) <= now - failed < young
+                or self.backoff.quiet(now.timestamp())):
+            return False
+        # A 429 is not waited out here: the question has the data there are at once.
+        with self._client.raising_429():
+            read = self._one_pass(source, "incremental", write.returns(self._conn),
+                                  in_backoff=self.backoff.active)
+        self._idle.record()
+        if not read:
+            self._unchecked[source.name] = self._clock()
+        return read
+
+    def _wait_left(self) -> float:
+        """What is left of the wait Notion asked for in this round of the loop."""
+        return self._client.wait_left_since(self._round)
+
+    def _slow(self, now: datetime) -> None:
+        """A 429 came: the interval grows, once in a round of the loop."""
+        self.backoff.on_429(now.timestamp(), counted=self._slowed)
+        self._slowed = True
+
+    def _rest(self, seconds: float) -> None:
+        """Sleep that long, or to a stop. The questions that come meanwhile are answered,
+        and make it no longer, but for a wait Notion asked for in one of them."""
+        if self._asks is None:
+            self._sleep(seconds)
+            return
+        stretch = bodies.Stretch(seconds, self._clock, self._clock())
+        while not self._stop.is_set():
+            if not self._answer_asks():
+                stretch = bodies.Stretch(max(stretch.left(), self._wait_left()), self._clock,
+                                         self._clock())
+            if (left := stretch.left()) <= 0:
+                return
+            self._sleep(left)
 
     def _answered_gone(self, collection: str) -> bool:
         """Whether Notion's last answer of the data source itself is a 404 (`GONE`)."""
@@ -613,17 +724,16 @@ class Runner:
         then mark the stop (`process_stopped_at`). An exception ends it unmarked:
         that is no stop on purpose."""
         self._stop = stop
-        sleep = self._sleep or (lambda seconds: stop.wait(seconds))
         while not stop.is_set():
-            mark = self._client.seq
+            self._round, self._slowed = self._client.seq, False
             began = self._clock()
-            self.tick()
+            if self._due(began):
+                self.tick()
             ended = self._clock()
             took = max(0.0, (ended - began).total_seconds())
-            slowed = self._client.saw_429_since(mark)
-            if slowed:
-                self.backoff.on_429(ended.timestamp())
-                asked = self._client.wait_left_since(mark)
+            if self._client.saw_429_since(self._round):
+                self._slow(ended)
+                asked = self._wait_left()
                 pause = max(self.backoff.interval() - took, asked)
             else:
                 self.backoff.on_clean(ended.timestamp())
@@ -633,20 +743,27 @@ class Runner:
                 break
             if asked > 0 and self._bodies.enabled:
                 # No body is asked for while Notion asks to wait.
-                sleep(asked)
+                self._rest(asked)
                 if stop.is_set():
                     break
                 pause -= asked
-            self._pause(pause, sleep, stop, began=began, slowed=slowed)
+            self._pause(pause, stop, began=began)
         with write.transaction(self._conn):
             write.record_process_stop(self._conn, db.stamp(self._clock()))
 
-    def _pause(
-        self, pause: float, sleep: Callable[[float], object], stop: threading.Event,
-        *, began: datetime, slowed: bool,
-    ) -> None:
-        """The `pause` seconds before the next tick, the bodies read in them. The
-        last tick began at `began`; `slowed`: it met a 429.
+    def _due(self, now: datetime) -> bool:
+        """Whether a round of the loop begun at `now` has a tick: every one, but with
+        `[sync] quiet_interval_s` one that long after the last tick, or a full one. A clock
+        set back to before that puts none off."""
+        quiet = self._settings.sync.quiet_interval_s
+        if quiet is None or self._last_tick is None:
+            return True
+        return (not 0 <= (now - self._last_tick).total_seconds() < quiet
+                or self._choose(now) == "full")
+
+    def _pause(self, pause: float, stop: threading.Event, *, began: datetime) -> None:
+        """The `pause` seconds before the next round of the loop, the bodies read in them.
+        The last one began at `began`.
 
         The bodies' stretch is the pause, and at least the time their bucket
         takes, so a tick longer than the interval leaves them some
@@ -670,17 +787,16 @@ class Runner:
             asked = 0.0
             if self._bodies.enabled and self._client.saw_429_since(mark):
                 now = self._clock()
-                self.backoff.on_429(now.timestamp(), counted=slowed)
-                slowed = True
+                self._slow(now)
                 asked = self._client.wait_left_since(mark)
                 since = max(0.0, (now - began).total_seconds())
                 left = max(left, asked, self.backoff.interval() - since)
             if not self._bodies.enabled or left <= interval:
-                sleep(left)
+                self._rest(left)
                 return
             to_fill = interval - (self._clock() - stretched).total_seconds()
             nap = min(left, max(0.0, to_fill, asked))
-            sleep(nap)
+            self._rest(nap)
             pause = stretch = left - nap
             if stop.is_set() or pause <= 0:
                 return
@@ -709,8 +825,9 @@ def _notion_url() -> str | None:
     return url
 
 
-def _stop_on_signals(stop: threading.Event) -> None:
-    """Set `stop` on SIGTERM or SIGINT, from a thread of its own.
+def _stop_on_signals(stop: threading.Event, asks: Asks | None = None) -> None:
+    """Set `stop` on SIGTERM or SIGINT, from a thread of its own, and let go of those who
+    wait on `asks`.
 
     Not from the handler: it runs in the main thread, which may be inside
     `stop.wait` holding the event's lock, not reentrant, and would wait for
@@ -731,6 +848,8 @@ def _stop_on_signals(stop: threading.Event) -> None:
         while not stopping & set(os.read(read_end, 64)):
             pass
         stop.set()
+        if asks is not None:
+            asks.close()
 
     # The pipe first: a signal the empty handler takes before it would be lost.
     # Until the handlers are in, SIGTERM ends the process as by default.
@@ -785,7 +904,8 @@ def main() -> None:
                     "whether trove-sync runs (README, Watching the sync), then unset it")
 
     stop = threading.Event()
-    _stop_on_signals(stop)
+    asks = Asks() if settings.sync.quiet_interval_s is not None else None
+    _stop_on_signals(stop, asks)
 
     client = NotionClient(
         secret,
@@ -796,7 +916,7 @@ def main() -> None:
     )
     try:
         with db_lock.held(settings.host.db_path):
-            _sync(settings, client, stop, writers, peer)
+            _sync(settings, client, stop, writers, peer, asks)
     except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -826,7 +946,7 @@ def _open(path: Path) -> db.WriterConnection:
 
 
 def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
-          writers: accounts.Accounts, peer: Peer | None) -> None:
+          writers: accounts.Accounts, peer: Peer | None, asks: Asks | None = None) -> None:
     """Open the database and run the sync on it, with the socket for writes where
     there is a [write], until `stop`; the database closed at the end, however it ends."""
     # The place of the socket before anything is written: an older daemon, which takes no
@@ -847,7 +967,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
         if stop.is_set():
             # Rows may be left: no start is recorded (`people.claim`), the next goes on.
             return
-        runner = Runner(conn, client, settings)
+        runner = Runner(conn, client, settings, asks=asks)
         runner.start()
         if settings.write is not None:
             profiles = ProfileStore(
@@ -855,13 +975,16 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
             )
             server = WriteServer(
                 settings.write.socket,
-                WriteService(conn, client, settings, profiles, accounts=writers),
+                WriteService(conn, client, settings, profiles, accounts=writers, asks=asks),
                 peer=peer,
                 place=place,
             )
             server.start()
         runner.run(stop)
     finally:
+        # Nobody answers the questions any more, however the runner ended.
+        if asks is not None:
+            asks.close()
         # The socket first: a write under way ends before the writer closes.
         if server is not None:
             server.close()

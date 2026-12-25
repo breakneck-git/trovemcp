@@ -151,6 +151,7 @@ from trove.sync import (
     writes_admin,
 )
 from trove.sync.accounts import Accounts
+from trove.sync.asks import Asks
 from trove.sync.attach_revert import TAKE_OFF
 from trove.sync.page_create import PageCreates
 from trove.sync.page_move import PageMoves
@@ -178,7 +179,13 @@ from trove.write_base import (
     cut,
     refusal,
 )
-from trove.write_protocol import COMMON_KEYS, READ_KEYS, READ_OPS
+from trove.write_protocol import (
+    CHECK,
+    CHECK_COLLECTIONS_MAX,
+    COMMON_KEYS,
+    READ_KEYS,
+    READ_OPS,
+)
 from trove.write_values import (
     emoji_icon,
     only,
@@ -406,6 +413,7 @@ class WriteService:
         *,
         accounts: Accounts,
         write_wait_s: float = WRITE_WAIT_S,
+        asks: Asks | None = None,
     ) -> None:
         self._conn = conn
         self._client = client
@@ -414,6 +422,8 @@ class WriteService:
         # Which account writes with which profile: decided on the uid of each
         # connection, never on what an earlier call's row says.
         self._accounts = accounts
+        # The questions that wait for a check, which the runner makes; None: none is made.
+        self._asks = asks
         self._places = Places(conn, client, settings)
         self._page_writes = PageWrites(conn, client, settings, self._places)
         self._page_moves = PageMoves(conn, client, self._places, self._page_writes)
@@ -450,11 +460,28 @@ class WriteService:
                 "invalid_value", f"{write_protocol.no_operation(op)}; this daemon carries out: "
                                  f"{', '.join(OPS)}"
             )
+        if op == CHECK:
+            # Outside `priority`: one that waits is no call the sync should make way for.
+            return self._check(request)
         call = Call.of(op, request, peer_uid)
         with self._client.priority():
             if op in READ_KEYS:
                 return self._level_read(call)
             return self._call(call, receive)
+
+    def _check(self, request: dict) -> dict:
+        """Have the edits of the collections of a question read, and wait for it
+        (`Asks.check`); `checked` names those read, or young enough."""
+        try:
+            only(CHECK, request, READ_KEYS[CHECK])
+            names = request.get("collections")
+            if (not isinstance(names, list) or not 1 <= len(names) <= CHECK_COLLECTIONS_MAX
+                    or not all(isinstance(name, str) for name in names)):
+                raise Refused("invalid_value", "collections must be a list of 1 to "
+                              f"{CHECK_COLLECTIONS_MAX} names of collections")
+        except Refused as exc:
+            return refusal(exc.code, exc.message)
+        return {"ok": True, "checked": [] if self._asks is None else self._asks.check(names)}
 
     def _level_read(self, call: Call) -> dict:
         """A read of level read: no profile, no journal."""

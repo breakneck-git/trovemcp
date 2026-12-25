@@ -147,10 +147,10 @@ def _moment(text: str) -> datetime:
 _Item = tuple[tuple[str, str, str, int], str]
 
 
-class _Stretch:
-    """The seconds left of a stretch by the host's clock. It is read before every
-    request, and time between two readings that goes back counts as none: the clock
-    set back leaves no more than was left."""
+class Stretch:
+    """The seconds left of a stretch, or of a pause of the runner, by the host's clock. It
+    is read before every request, and time between two readings that goes back counts as
+    none: the clock set back leaves no more than was left."""
 
     def __init__(self, seconds: float, clock: Callable[[], datetime], began: datetime) -> None:
         self._left = seconds
@@ -196,11 +196,17 @@ class Worker:
     in the next round."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, settings: Settings,
-                 clock: Callable[[], datetime]) -> None:
+                 clock: Callable[[], datetime], *,
+                 asked: Callable[[], bool] = lambda: False,
+                 answer: Callable[[], bool] = lambda: True) -> None:
         self._conn = conn
         self._client = client
         self._settings = settings
         self._clock = clock
+        # Whether a question waits for a check, and the runner's answer to it, false where
+        # Notion asked to wait in it (`Runner._answer_asks`): between two requests of the
+        # bodies, or two batches of their index.
+        self._asked, self._answer = asked, answer
         # The body being read when a pause ended, read on in the next.
         self._reading: _Reading | None = None
         # The pages Notion failed to give since a body was last read to its end, or refused:
@@ -283,18 +289,20 @@ class Worker:
         and the rounds after read nothing until it is paid. A body still being
         read when either runs out is left between two requests and read on from
         there in the next round, before any other, unless its queuing changed
-        meanwhile: a body longer than a round is still read whole. The client's
+        meanwhile: a body longer than a round is still read whole. So is one read while a
+        question waits for a check, which goes between two requests. The client's
         repeats of a request are paid from the budget too: they are sent as it is.
 
         The index of the bodies' text, while it is being built, comes first
         (`_index`) and may take the whole stretch. It sends no request, and the bucket
         is read after it: the requests earned meanwhile are there."""
         began = self._clock()
-        stretch = _Stretch(seconds, self._clock, began)
+        stretch = Stretch(seconds, self._clock, began)
         if not self.enabled:
             return seconds
         if body_search.building(self._conn):
-            self._index(stretch, stop)
+            if not self._index(stretch, stop):
+                return stretch.left()  # no body is asked for while Notion asks to wait
             began = self._clock()
         budget = self._bucket(began)
         # Spent, unless the round ends with some left or owed.
@@ -308,6 +316,8 @@ class Worker:
         spent_by: dict[str, write.RunCounters] = {}
         batch: list[str] = []
         while budget >= 1 and not stop.is_set() and stretch.left() > 0:
+            if self._asked() and not self._answer():
+                break  # no body is asked for while Notion asks to wait
             if self._reading is not None and not self._still_queued(self._reading):
                 self._reading = None  # gone, or queued anew: read anew if at all
             if self._reading is None:
@@ -333,6 +343,8 @@ class Worker:
             counters.http_429 += self._client.stats().http_429 - met_429
             counters.pages_read += outcome is True
             if outcome is None:
+                if self._asked() and not reading.cut:
+                    continue  # it made way for a question, and is read on after it
                 break  # the round ended under way: the body is read on next round
             self._reading = None
             if not outcome:
@@ -359,7 +371,7 @@ class Worker:
                              db.stamp(now))
         self._swept = now
 
-    def _index(self, stretch: _Stretch, stop: threading.Event) -> None:
+    def _index(self, stretch: Stretch, stop: threading.Event) -> bool:
         """Build the index of the bodies' text on (`body_search.build`), each batch a
         transaction of its own, until it is whole, the stretch is over or a stop is
         asked for. One batch at least: with no pause left between ticks it ends too.
@@ -367,17 +379,22 @@ class Worker:
         A batch holds the database for seconds, and a call through the daemon asks it
         some ten times: none begins while a call is under way, but for the first, at the
         end of the stretch. So a call waits for the batch it found and one more a stretch
-        at most, and calls without a break do not keep the build from its end."""
+        at most, and calls without a break do not keep the build from its end. A question
+        that waits for a check waits for the batch it found. False where Notion asked to
+        wait in one."""
         built = False
         while body_search.building(self._conn) and not stop.is_set():
+            if self._asked() and not self._answer():
+                return False
             while self._client.calls_under_way() and stretch.left() > 0:
                 if stop.wait(CALL_LOOK_S):
-                    return
+                    return True
             if built and stretch.left() <= 0:
-                return
+                return True
             with db.transaction(self._conn):
                 body_search.build(self._conn, db.stamp(self._clock()))
             built = True
+        return True
 
     def _still_queued(self, reading: _Reading) -> bool:
         """Whether the page is queued as it was when its read began."""
@@ -475,11 +492,11 @@ class Worker:
             f"AND q.page_id NOT IN (SELECT value FROM json_each(?)) {rest}",
             (db.stamp(self._clock()), *keeping, json.dumps(sorted(self._down)), *given))]
 
-    def _read(self, reading: _Reading, stretch: _Stretch, gets: float,
+    def _read(self, reading: _Reading, stretch: Stretch, gets: float,
               stop: threading.Event) -> bool | None:
         """Read on one body until it is read, the pause ends, its reader has
-        sent `gets` requests or a stop is asked for, and write what came of it;
-        whether Notion could be reached, None when the read was left under way."""
+        sent `gets` requests, a stop is asked for or a question waits, and write
+        what came of it; whether Notion could be reached, None when the read was left under way."""
         page_id, queued_at, _edited_at, attempts = reading.item
         reader = reading.reader
         try:
@@ -560,10 +577,11 @@ class Worker:
         finally:
             reading.took += self._took(reading, began, tries)
 
-    def _walk(self, reading: _Reading, stretch: _Stretch, gets: float,
+    def _walk(self, reading: _Reading, stretch: Stretch, gets: float,
               stop: threading.Event) -> list[dict] | None:
         """The body's tree, read on request by request; None when the pause
-        ends, the reader has sent `gets` requests or a stop is asked for first.
+        ends, the reader has sent `gets` requests, a stop is asked for or a question waits
+        for a check first.
         Each step is one request; the first is not checked: the round's own
         check let it through. A request that got no answer is raised as its
         `Failed`, the steps left to send it again (`cut`)."""
@@ -571,7 +589,8 @@ class Worker:
             reading.cut = False
             failed = self._step(reading)
             while failed is None and (not stop.is_set() and stretch.left() > 0
-                                      and reading.reader.gets + 1 <= gets):
+                                      and reading.reader.gets + 1 <= gets
+                                      and not self._asked()):
                 failed = self._step(reading)
             if failed is not None:
                 reading.cut = True

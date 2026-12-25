@@ -429,6 +429,7 @@ says otherwise.
 | `incremental_interval_s` | `30` | seconds between the passes that read what was edited |
 | `token_env` | `"TROVE_NOTION_TOKEN"` | the name of the environment variable that holds the integration token, never the token |
 | `full_interval_s` | `900` | seconds after a full pass until the next one; the passes between read what was edited |
+| `quiet_interval_s` | not set | seconds between the passes that read what was edited while nobody asks; set, a question over data older than `incremental_interval_s` has its collections checked first. It needs `[write]`, is not below `incremental_interval_s` and not above half of `stale_after_minutes`. Not set, a pass comes every `incremental_interval_s`, asked for or not |
 | `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute. Where the clock of the host is ahead of Notion's by more than 30 s, or by more than the seconds over 60 here, it starts that much earlier by itself |
 | `reverse_reread_max` | `25` | pages on the other side of changed relations that one pass reads again, the rest waiting for a full pass; a whole number, 0 reads none |
 | `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |

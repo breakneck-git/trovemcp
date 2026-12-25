@@ -127,6 +127,10 @@ HOST_KEYS = ("db_path", "incremental_interval_s", "token_env")
 @dataclass(frozen=True)
 class SyncSettings:
     full_interval_s: float = 900
+    # Seconds between the passes of edits while nobody asks. With it, a question over data
+    # older than `incremental_interval_s` has its collections checked first (`sync.asks`).
+    # None: a pass every `incremental_interval_s`, and no question asks for one.
+    quiet_interval_s: float | None = None
     overlap_s: float = 120
     reverse_reread_max: int = 25
     backoff_floor_s: float = 120
@@ -229,6 +233,7 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
         write=_write(raw["write"], where, path) if "write" in raw else None,
         bodies=_bodies(raw.get("bodies", {}), where),
     )
+    _check_quiet(loaded, where)
     # Once the file is known to be good: a refusal is one line.
     unused = _held(raw, _UNUSED)
     if unused:
@@ -239,6 +244,28 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
     if not raw.get("hosts") and os.environ.get("TROVE_HOST"):
         log.warning("TROVE_HOST does nothing: %s has no [hosts.<name>]; unset it", where)
     return loaded
+
+
+def _check_quiet(loaded: Settings, where: str) -> None:
+    """Refuse a [sync] quiet_interval_s that would leave the data old: with no socket to
+    ask for a check by, or beside intervals it does not go with."""
+    sync, interval = loaded.sync, loaded.host.incremental_interval_s
+    quiet = sync.quiet_interval_s
+    if quiet is None:
+        return
+    if loaded.write is None:
+        raise ConfigInvalid(
+            where, "[sync] quiet_interval_s needs a [write] table: a question asks for its "
+            "data to be checked on [write] socket")
+    if quiet < interval:
+        raise ConfigInvalid(
+            where, f"[sync] quiet_interval_s ({quiet}) must not be below "
+            f"incremental_interval_s ({interval})")
+    if sync.stale_after_minutes * 60 < 2 * quiet:
+        raise ConfigInvalid(
+            where, f"[sync] stale_after_minutes ({sync.stale_after_minutes}) must be at least "
+            f"two quiet_interval_s ({quiet}), {2 * quiet / 60:g} minutes: data nobody asked "
+            "for would be said to be stale")
 
 
 def _hosts_leave(hosts: dict[str, dict[str, Any]], chosen: str) -> str:
@@ -524,6 +551,7 @@ def _by_prop_id(table: Mapping[str, str], key: str, label: str, where: str) -> M
 # of an edit would not list it.
 _SYNC_RANGES: dict[str, tuple[bool, float | None]] = {
     "full_interval_s": (False, None),
+    "quiet_interval_s": (False, None),
     "overlap_s": (False, EDIT_TIME_STEP_S),
     "reverse_reread_max": (True, 0),
     "backoff_floor_s": (False, None),

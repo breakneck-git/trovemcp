@@ -73,6 +73,8 @@ def test_defaults_match_spec() -> None:
     assert sync.runs_keep_days == 7
     # The journal of writes is kept whole unless the file limits it.
     assert sync.writes_keep_days is None
+    # The passes keep one rhythm, asked or not, unless the file sets another.
+    assert sync.quiet_interval_s is None
     assert sync.gone_check_max == 25
     assert sync.relation_page_limit == 25
     assert sync.rps == 3.0
@@ -937,6 +939,9 @@ def test_a_wrongly_encoded_property_id_in_the_file_names_key_and_source(tmp_path
         ("rps", "inf"),
         ("full_interval_s", "0"),
         ("full_interval_s", "-5"),
+        ("quiet_interval_s", "0"),
+        ("quiet_interval_s", "nan"),
+        ("quiet_interval_s", '"900"'),
         ("overlap_s", "-1"),
         ("overlap_s", "0"),
         ("overlap_s", "59.5"),
@@ -972,6 +977,37 @@ def test_backoff_cap_may_not_be_below_the_floor(tmp_path: Path) -> None:
     path = write(tmp_path, "[sync]\nbackoff_floor_s = 300\nbackoff_cap_s = 100\n", HOSTS, SOURCES)
     message = load_error(path)
     assert "backoff_cap_s" in message and "backoff_floor_s" in message
+
+
+WRITES = '[write]\nsocket = "/tmp/trove-test-w.sock"\nprofiles = "p.toml"\n'
+
+
+def test_a_quiet_interval_is_read_beside_a_write_table(tmp_path: Path) -> None:
+    path = write(tmp_path, "[sync]\nquiet_interval_s = 600\n", WRITES, HOSTS, SOURCES)
+    assert settings.load_settings(path, host="example-replica").sync.quiet_interval_s == 600
+
+
+def test_a_quiet_interval_with_no_socket_to_ask_by_is_refused(tmp_path: Path) -> None:
+    """Nothing could check the data for a question: they would only be older."""
+    message = load_error(write(tmp_path, "[sync]\nquiet_interval_s = 600\n", HOSTS, SOURCES))
+    assert "[sync] quiet_interval_s" in message and "[write]" in message
+
+
+def test_a_quiet_interval_is_no_shorter_than_the_age_data_are_checked_at(tmp_path: Path) -> None:
+    text = "[sync]\nquiet_interval_s = {}\n"
+    message = load_error(write(tmp_path, text.format(29), WRITES, ONE_HOST, SOURCES))
+    assert "quiet_interval_s (29)" in message and "incremental_interval_s (30)" in message
+    path = write(tmp_path, text.format(30), WRITES, ONE_HOST, SOURCES)
+    assert settings.load_settings(path).sync.quiet_interval_s == 30
+
+
+def test_a_warning_of_age_comes_after_two_quiet_intervals_at_the_least(tmp_path: Path) -> None:
+    """Sooner, every answer nobody asked before would carry it."""
+    text = "[sync]\nquiet_interval_s = 900\nstale_after_minutes = {}\n"
+    message = load_error(write(tmp_path, text.format(29), WRITES, HOSTS, SOURCES))
+    assert "quiet_interval_s (900)" in message and "stale_after_minutes (29)" in message
+    path = write(tmp_path, text.format(30), WRITES, HOSTS, SOURCES)
+    assert settings.load_settings(path, host="example-replica").sync.stale_after_minutes == 30
 
 
 def test_zero_is_fine_where_it_means_none(tmp_path: Path) -> None:

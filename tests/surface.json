@@ -296,6 +296,7 @@
       "incremental_interval_s": {"default": 30, "required": false},
       "notion_version": {"required": false},
       "overlap_s": {"default": 120, "required": false},
+      "quiet_interval_s": {"default": null, "required": false},
       "relation_page_limit": {"default": 25, "required": false},
       "reverse_reread_max": {"default": 25, "required": false},
       "rps": {"default": 3, "required": false},
