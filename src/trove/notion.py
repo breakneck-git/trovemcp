@@ -78,8 +78,8 @@ API_URL = "https://api.notion.com/v1"
 LOOKS_MAX = 3
 # The most items Notion gives in one page of a list; every list here asks for it.
 PAGE_SIZE = 100
-# How far the host's clock may be ahead of Notion's with nothing done about it: the
-# overlap of the passes (`[sync] overlap_s`, a minute at least) covers it.
+# How far the host's clock may be ahead of Notion's with nothing said about it. Nothing is
+# done about it either where the overlap of the passes covers it (`passes.read_since`).
 CLOCK_AHEAD_OK_S = 30.0
 # Hosts of this machine, as urlsplit gives them: requests to them skip any proxy.
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
@@ -1082,10 +1082,9 @@ class NotionClient:
     def clock_ahead_s(self) -> float:
         """How many seconds the host's clock is ahead of Notion's, by the Date of the last
         answer to any thread: a time of the host's is so much later than Notion would
-        have it. 0 up to `CLOCK_AHEAD_OK_S`, where the clock is behind, and where the
-        answer told no time."""
+        have it. 0 where the clock is behind, and where the answer told no time."""
         with self._lock:
-            return self._ahead_s if self._ahead_s > CLOCK_AHEAD_OK_S else 0.0
+            return max(self._ahead_s, 0.0)
 
     def _clock_seen(self, answer: Answer, received_at: str) -> None:
         """Keep how far ahead the host's clock is by an answer that came at `received_at`.

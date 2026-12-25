@@ -426,7 +426,7 @@ says otherwise.
 | `incremental_interval_s` | `30` | seconds between the passes that read what was edited |
 | `token_env` | `"TROVE_NOTION_TOKEN"` | the name of the environment variable that holds the integration token, never the token |
 | `full_interval_s` | `900` | seconds after a full pass until the next one; the passes between read what was edited |
-| `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute. Where the clock of the host is more than 30 s ahead of Notion's, it starts that much earlier by itself |
+| `overlap_s` | `120` | how many seconds before its last success an incremental pass starts reading edits; at least 60, as Notion dates edits to the minute. Where the clock of the host is ahead of Notion's by more than 30 s, or by more than the seconds over 60 here, it starts that much earlier by itself |
 | `reverse_reread_max` | `25` | pages on the other side of changed relations that one pass reads again, the rest waiting for a full pass; a whole number, 0 reads none |
 | `backoff_floor_s` | `120` | after a 429 the interval between passes doubles, to this many seconds at least |
 | `backoff_cap_s` | `480` | ... and to this many at most; not below `backoff_floor_s` |
@@ -564,8 +564,9 @@ id: see that it is shared with the integration, or move it from under that page.
 for them again after `full_interval_s`, then after twice as long each time, a day at most
 (or `full_interval_s`, where that is longer). A page Notion gives again comes with the next
 such look, as long as Notion answers fewer than five of those pages with an error of its own
-(HTTP 5xx), no more than 25 are to be read by id, and neither a 429 nor the network breaks
-the look off; otherwise it comes when its turn does, with no term to it.
+(HTTP 5xx), no more than 25 are to be read by id, and neither a 429, nor the network, nor
+anything else that is not of one page breaks the look off; otherwise it comes when its turn
+does, with no term to it.
 `stale` is not true for it; where it lasts for more than two days, the `warning` of an answer
 from `pages` says too that no full pass has passed, and why.
 

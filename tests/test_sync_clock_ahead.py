@@ -123,6 +123,43 @@ def test_the_bound_stays_where_the_clock_is_right_or_nothing_is_said_of_it(
     assert warnings(caplog) == []
 
 
+@WHERE
+def test_an_edit_is_read_within_two_ticks_with_the_least_overlap_there_may_be(
+    conn, fake, clock, parent: dict
+) -> None:
+    """A minute, which the date of an edit made at the end of one takes whole: nothing of
+    it is left for the clock."""
+    pid = put(fake, 1, parent)
+    ahead(fake, clock, 29)
+    runner = started(conn, fake, clock, overlap_s=60)
+    ticks(runner, clock, 60)
+    late_in_a_minute(fake, runner, clock)
+    clock.advance(59 - fake._now().second)
+    edit(fake, pid)
+
+    assert ticks(runner, clock, 30) == ["incremental"] * 2
+
+    assert fee(conn, pid) == 70
+
+
+@pytest.mark.parametrize("overlap_s,seconds,back", [
+    (60, -3600, 0), (60, -1, 0), (60, 0, 0), (60, 1, 1), (60, 29, 29),
+    (75, 15, 0), (75, 16, 16),
+    (120, 29, 0), (120, 30, 0), (120, 31, 31), (600, 31, 31),
+])
+def test_the_bound_is_taken_back_by_what_the_overlap_does_not_cover(
+    conn, fake, clock, overlap_s: int, seconds: int, back: int
+) -> None:
+    """Never forward, where the clock of the host is behind."""
+    ahead(fake, clock, seconds)
+    runner = started(conn, fake, clock, overlap_s=overlap_s)
+    ticks(runner, clock, 60)
+    last = clock.now
+    ticks(runner, clock, 15)
+
+    assert asked_since(fake) == last - timedelta(seconds=overlap_s + back)
+
+
 def test_the_log_says_once_that_the_clock_is_ahead_until_it_was_right_again(
     conn, fake, clock, caplog
 ) -> None:

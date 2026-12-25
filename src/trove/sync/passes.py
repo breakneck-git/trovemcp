@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from trove import db, sources
 from trove.errors import TroveError
 from trove.notion import (
+    CLOCK_AHEAD_OK_S,
     GONE,
     REFUSED,
     NotionClient,
@@ -43,7 +44,7 @@ from trove.notion import (
     refused_for_the_page,
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
-from trove.settings import Settings, Source, bare, zone_of
+from trove.settings import EDIT_TIME_STEP_S, Settings, Source, bare, zone_of
 from trove.sync import body_queue, relations, write
 from trove.sync.idle_ends import Attempt, IdleEnds
 from trove.sync.pages import (
@@ -552,7 +553,9 @@ def read_since(
     """The incremental pass's lower bound: the later success mark less the overlap, and
     less as much as the host's clock is ahead of Notion's (`NotionClient.clock_ahead_s`).
     The marks are of the host's clock, and stay so; the edits Notion compares the bound
-    with are dated by its own.
+    with are dated by its own. Not by as little as the overlap covers: Notion dates an edit
+    by the start of its minute, so what covers it is the overlap past that minute, and no
+    more than `CLOCK_AHEAD_OK_S` is left to it.
 
     A mark after `started_at`, the start of this pass, was taken while the clock
     was ahead: what it read is from an earlier time than it says, and a bound
@@ -561,7 +564,10 @@ def read_since(
     mark = success_mark(conn, source, started_at)
     if mark is None:
         raise NoBaseline(source.name)
-    return _before(mark, timedelta(seconds=overlap_s + client.clock_ahead_s()))
+    ahead = client.clock_ahead_s()
+    if ahead <= min(CLOCK_AHEAD_OK_S, overlap_s - EDIT_TIME_STEP_S):
+        ahead = 0.0
+    return _before(mark, timedelta(seconds=overlap_s + ahead))
 
 
 def success_mark(conn: sqlite3.Connection, source: Source, started_at: str) -> datetime | None:
