@@ -36,7 +36,7 @@ from test_read_body import _put
 from test_server_write import Session, _config, _payload, _refusal, _session
 
 from trove import write_protocol
-from trove.sync import attach_revert
+from trove.sync import attach_repeat, attach_revert
 from trove.sync.write_journal import landed_then_failed, trim_past_keep
 
 
@@ -206,14 +206,14 @@ def test_a_file_is_taken_off_where_the_time_left_is_that_of_one_delete(
     """What is asked of the time left is the price of one DELETE and no read."""
     made = _sent(sender)
     asked: list[float] = []
-    real = attach_revert.time_for
+    real = attach_repeat.time_for
 
     def time_for(arrived: float, seconds: float, to_do: str) -> None:
         if to_do == "take the file off the page":
             asked.append(seconds)
         real(arrived, seconds, to_do)
 
-    monkeypatch.setattr(attach_revert, "time_for", time_for)
+    monkeypatch.setattr("trove.sync.attach_revert.time_for", time_for)
 
     assert _undo(daemon, made["write_id"])["ok"] is True
     assert asked and set(asked) == {write_protocol.DELETE_COST_S}
