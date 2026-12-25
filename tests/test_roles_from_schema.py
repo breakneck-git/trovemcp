@@ -1171,7 +1171,11 @@ def test_a_rollup_that_holds_no_pages_is_a_value_like_any_other(
     tools = tools_of(settings_for(sync_db.path))
 
     assert names(tools.query("loans", {"Shown": found})) == ["Drill"]
-    assert tools.query("loans", {"Shown": {"contains": "no such"}})["count"] == 0
+    if found == {"contains": "Greta"}:
+        assert tools.query("loans", {"Shown": {"contains": "no such"}})["count"] == 0
+    else:  # a text where every page holds a number finds none, whatever it says
+        with pytest.raises(BadCondition, match="Shown holds a number"):
+            tools.query("loans", {"Shown": {"contains": "no such"}})
 
 
 @pytest.mark.parametrize("spelled", [page_id(2).replace("-", ""), "{" + page_id(2) + "}"])

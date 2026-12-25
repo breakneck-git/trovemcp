@@ -174,7 +174,7 @@ def gaps(tmp_path) -> Iterator[Tools]:
         ("loans", "Member", [[page_id(98)], "Nothing"], (14,)),
         # A field that holds a list of its own.
         ("loans", "Tags", [["heavy", "power"]], (11,)),
-        ("loans", "Tags", [["power", "heavy"]], ()),
+        ("loans", "Tags", [["power", "heavy"]], (11,)),
         ("loans", "Tags", [[]], (12, 13, 14)),
         ("loans", "Tags", [["heavy", "power"], "Nothing"], (11,)),
         ("loans", "Tags", [None], (12, 13, 14)),
@@ -858,13 +858,16 @@ def test_a_whole_list_of_ids_on_a_path_finds_it_too(tools: Tools, sync_db: SyncD
     assert _rows(tools, {"Loan.Member": []}) == ([], [])
 
 
-def test_a_whole_list_is_in_the_order_of_the_relation(tools: Tools, sync_db: SyncDb) -> None:
-    """As the database holds a relation: by id, not in the order it was set."""
+def test_a_whole_list_at_the_end_of_a_path_is_in_the_order_of_the_relation(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """As the database holds a relation: by id, not in the order it was set. The list of a
+    relation field itself is taken in any."""
     sync_db.put("loans", 11, Name="Drill", Status="Open", Member=[page_id(2), page_id(1)])
 
     for collection, path in (("loans", "Member"), ("checkins", "Loan.Member")):
         assert _count(tools, collection, {path: [page_id(1), page_id(2)]}) == 1
-        assert _count(tools, collection, {path: [page_id(2), page_id(1)]}) == 0
+        assert _count(tools, collection, {path: [page_id(2), page_id(1)]}) == (path == "Member")
     assert _count(tools, "checkins", {"Loan.Member": ["Greta", "Amos"]}) == 1
     assert _count(tools, "checkins", {"Loan.Member": ["Amos", "Greta"]}) == 0
 
@@ -1024,10 +1027,34 @@ def test_two_pages_of_one_title_are_one_title_and_two_ids_in_a_list(
         assert _count(tools, "checkins", {"Loan.Member": other}) == 0
 
 
-def test_a_whole_list_of_titles_on_a_relation_field_still_finds_nothing(tools: Tools) -> None:
-    """A regression guard: the field's list is its ids."""
-    assert _count(tools, "loans", {"Member": ["Greta"]}) == 0
+@pytest.mark.parametrize("test", [
+    ["Greta"], {"eq": ["Greta"]}, {"not": ["Greta"]}, {"in": [["Greta"]]}, {"not_in": [["Greta"]]},
+    [page_id(1), "Greta"],
+], ids=str)
+def test_a_whole_list_of_titles_on_a_relation_field_is_refused_with_what_to_ask(
+    tools: Tools, test: Any
+) -> None:
+    """The field's list is its ids: a list of titles equals none."""
+    for where in ({"Member": test}, {"any_of": [{"Name": "nobody"}, {"Member": test}]}):
+        with pytest.raises(BadCondition, match='Member.*{"contains": "Greta"}'):
+            tools.query("loans", where)
+    assert _count(tools, "loans", {"Member": {"contains": "Greta"}}) == 2
     assert _count(tools, "loans", {"Member": [page_id(1)]}) == 2
+
+
+def test_a_whole_list_of_ids_on_a_relation_field_is_in_any_order_and_spelling(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    sync_db.put("members", 2, Name="Amos")
+    sync_db.put("loans", 11, Name="Drill", Member=[page_id(1), page_id(2)])
+    both = [page_id(2), page_id(1).replace("-", "")]
+
+    for test in (both, {"eq": both}, {"in": [both]}, both[::-1]):
+        assert _count(tools, "loans", {"Member": test}) == 1
+    everything = _count(tools, "loans", {})
+    for test in ({"not": both}, {"not_in": [both]}):
+        assert _count(tools, "loans", {"Member": test}) == everything - 1
+    assert _count(tools, "loans", {"any_of": [{"Member": both}]}) == 1
 
 
 def test_a_title_or_an_unread_spelling_leaves_a_missing_end_page_undetermined(

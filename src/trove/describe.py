@@ -86,7 +86,7 @@ def about(
     if coverage == "window":
         block["window_start"] = answer.window_start(name)
         block["window_note"] = WINDOW_NOTE
-    outside = outside_window(answer, name, items)
+    outside = outside_window(answer, name, items, conditioned, candidates)
     if outside is not None:
         block["outside_window"] = outside
     # Taken last: the reads above may have reread the collection, and this
@@ -151,12 +151,17 @@ def truncation(
 
 
 def outside_window(
-    answer: Answer, name: str, items: list[dict[str, Any]]
+    answer: Answer, name: str, items: list[dict[str, Any]],
+    conditioned: Iterable[str] = (), candidates: list[dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any] | None] | None:
     """Ids a relation of `items` holds into a windowed collection that are not in
     the database: entries older than the window, not missing ones. None
     when the collection has no relation into a window; a field's None when the
     windowed collection cannot be read, so which ids are outside is not known.
+
+    A field of `conditioned` is looked at on `candidates` too, as by `truncation`: a page
+    whose entry is older than the window is not selected by the title of that entry, and
+    only this says it may be missing.
 
     A field is `{"count": all of them, "ids": the first OUTSIDE_SAMPLE, "truncated":
     whether ids is fewer than count}`."""
@@ -165,6 +170,7 @@ def outside_window(
             if answer.coverage(target) == "window"}
     if not into:
         return None
+    asked = set(conditioned)
     marked: dict[str, dict[str, Any] | None] = {}
     for field, target in into.items():
         try:
@@ -173,7 +179,7 @@ def outside_window(
             marked[field] = None
             continue
         found: dict[str, None] = {}
-        for item in items:
+        for item in (candidates or items) if field in asked else items:
             for leaf in _leaves(item.get(field)):
                 if isinstance(leaf, str) and leaf not in held:
                     found[leaf] = None

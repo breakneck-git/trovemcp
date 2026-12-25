@@ -392,7 +392,7 @@ still read from it. Declare a role only for what the schema does not say:
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
-refused. Compare the date property it is made from.
+refused, and so is a day or any other text. Compare the date property it is made from.
 
 A title, a text, a select or a formula that gives a text is compared as a date where it
 is one, such as a title `2026-10-21`; where no page holds one, a range is refused, and
@@ -1022,7 +1022,14 @@ the `sqlite3` command line tool.
      `trove-sync` and the server (step 3), restart both, the servers of sessions already open
      too (step 4), and only then put the key into the profile file. 0.4.0 and older take a
      profile file with it for a broken one: every write is refused, and a server with
-     `TROVE_PROFILE` does not start.
+     `TROVE_PROFILE` does not start;
+   - a condition that no value of its field can meet is refused, where it answered 0 or, with
+     `not` and `not_in`, every item: a number or `true` on a text, a text on a place or on a date
+     that a formula gives, a day with `eq` on `created_time`. The refusal says what to use;
+   - `not` and `not_in` with an ID, such as `TK-10`, or with the name of a file leave those items
+     out, where they kept every one;
+   - `sort` by an ID or by a date that a formula or a rollup gives has another order: read again
+     from `offset` 0.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:

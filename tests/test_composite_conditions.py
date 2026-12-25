@@ -1,0 +1,423 @@
+"""Conditions on a value the database holds otherwise than its cell shows it: an ID, a file,
+a place, a verification, a date or a time that a formula or a rollup gives.
+
+A condition is answered by what the cell shows, or refused with what to ask instead: no
+rows, or every row, only where that is so. The database is a synthetic file
+(`db_fixtures`); the tools run in process.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
+
+from trove.catalog import Catalog
+from trove.errors import BadCondition
+from trove.server import Tools
+
+_KINDS = {
+    "Ticket": "unique_id", "Bare": "unique_id", "Files": "files", "Place": "place",
+    "Verified": "verification", "Made": "created_time",
+    "Fx text": "formula", "Fx number": "formula", "Fx check": "formula", "Fx date": "formula",
+    "Fx mixed": "formula", "Fx none": "formula",
+    "Sum": "rollup", "Latest": "rollup", "Rl number": "rollup", "Rl text": "rollup",
+    "Rl check": "rollup", "Rl date": "rollup", "Rl made": "rollup", "Rl file": "rollup",
+    "Rl ticket": "rollup",
+}
+_EXTRA = {name: (f"z{n:03}", kind) for n, (name, kind) in enumerate(_KINDS.items())}
+
+
+def _day(start: str, end: str | None = None) -> dict[str, Any]:
+    return {"start": start, "end": end, "time_zone": None}
+
+
+def _file(name: str, url: str | None = None) -> dict[str, Any]:
+    return ({"name": name, "type": "file", "file": {}} if url is None else
+            {"name": name, "type": "external", "external": {"url": url}})
+
+
+def _given(kind: str, value: Any) -> dict[str, Any]:
+    return {"type": kind, kind: value}
+
+
+def _rolled(*values: dict[str, Any]) -> dict[str, Any]:
+    return {**_given("array", list(values)), "function": "show_original"}
+
+
+def _row(number: int, day: str, file: str, *, text: str, check: bool) -> dict[str, Any]:
+    """The API's value of every field, for a row told apart by its number, day and file."""
+    made = f"{day}T09:00:00.000Z"
+    return {
+        "Ticket": {"prefix": "TK", "number": number}, "Bare": {"prefix": None, "number": number},
+        "Files": [_file(file), _file("all.txt", "https://example.test/all.txt")],
+        "Place": {"lat": 1.5, "lon": 2.5, "name": f"Hill {number}", "address": None},
+        "Verified": {"state": "verified" if check else "expired", "verified_by": None, "date": None},
+        "Made": made,
+        "Fx text": _given("string", text), "Fx number": _given("number", number),
+        "Fx check": _given("boolean", check), "Fx date": _given("date", _day(day)),
+        "Fx mixed": _given("string", text) if check else _given("number", number),
+        "Fx none": _given("string", None),
+        "Sum": {**_given("number", number), "function": "sum"},
+        "Latest": {**_given("date", _day(day)), "function": "latest_date"},
+        "Rl number": _rolled(_given("number", number)),
+        "Rl text": _rolled(_given("rich_text", [{"plain_text": text}])),
+        "Rl check": _rolled(_given("checkbox", check)),
+        "Rl date": _rolled(_given("date", _day(day))),
+        "Rl made": _rolled(_given("created_time", made)),
+        "Rl file": _rolled(_given("files", [_file(file)])),
+        "Rl ticket": _rolled(_given("unique_id", {"prefix": "TK", "number": number})),
+    }
+
+
+_NOTHING: dict[str, Any] = {
+    **dict.fromkeys(_KINDS), "Files": [],
+    **{name: _given("string", None) for name in _KINDS if name.startswith("Fx")},
+    **{name: _rolled() for name in _KINDS if name.startswith("Rl")},
+    "Sum": {**_given("number", None), "function": "sum"},
+    "Latest": {**_given("date", None), "function": "latest_date"},
+}
+
+
+def _raw(values: dict[str, Any]) -> dict[str, Any]:
+    return {_EXTRA[name][0]: {"id": _EXTRA[name][0], **_given(_KINDS[name], value)}
+            for name, value in values.items()}
+
+
+@pytest.fixture
+def tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tools]:
+    """Members 1 and 2 with a value in every field and 3 with none, and loans 11, 12 and 13
+    that point at them one each: what a field answers, the end of a path must too."""
+    import db_fixtures
+
+    for kind in _KINDS.values():
+        if kind not in db_fixtures._EMPTY:
+            monkeypatch.setitem(db_fixtures._EMPTY, kind, None)
+    sync = SyncDb(tmp_path / "trove.db", {"members": _EXTRA})
+    sync.register()
+    sync.put("members", 1, Name="A",
+             raw=_raw(_row(10, "2026-10-10", "plan.pdf", text="10", check=True)))
+    sync.put("members", 2, Name="B",
+             raw=_raw(_row(1, "2026-10-02", "b.png", text="x", check=False)))
+    sync.put("members", 3, Name="C", raw=_raw(_NOTHING))
+    for n in (1, 2, 3):
+        sync.put("loans", 10 + n, Name="ABC"[n - 1], Member=[page_id(n)])
+    sync.succeed_all()
+    yield Tools(Catalog(settings_for(sync.path, timezone="UTC"), now=lambda: NOW_DT))
+    sync.close()
+
+
+Ask = Callable[[Tools, str, Any], str]
+
+
+def _of_field(tools: Tools, field: str, test: Any) -> str:
+    return "".join(i["Name"] for i in tools.query("members", {field: test}, ["Name"])["items"])
+
+
+def _of_path(tools: Tools, field: str, test: Any) -> str:
+    return "".join(i["Name"] for i in
+                   tools.query("loans", {f"Member.{field}": test}, ["Name"])["items"])
+
+
+def _of_alternative(tools: Tools, field: str, test: Any) -> str:
+    where = {"any_of": [{"Name": "nobody"}, {field: test}]}
+    return "".join(i["Name"] for i in tools.query("members", where, ["Name"])["items"])
+
+
+everywhere = pytest.mark.parametrize(
+    "ask", [_of_field, _of_path, _of_alternative], ids=["field", "path", "any_of"])
+
+
+# --- a file by its name -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["Files", "Rl file"])
+@pytest.mark.parametrize("test, names", [
+    ({"contains": "plan.pdf"}, "A"), ({"in": ["plan.pdf", "b.png"]}, "AB"),
+    ({"not": "plan.pdf"}, "BC"), ({"not_in": ["plan.pdf"]}, "BC"),
+    ({"contains": "plan"}, ""),  # one whole element of a list, as of tags
+    ({"contains": {"name": "plan.pdf", "url": None}}, "A"),
+    ({"contains": {"name": "plan.pdf", "url": "https://example.test/plan.pdf"}}, ""),
+    ({"in": [{"name": "plan.pdf", "url": None}, "b.png"]}, "AB"),
+    ({"not": {"name": "plan.pdf", "url": None}}, "BC"),
+    (None, "C"), ({"exists": True}, "AB"), ({"exists": False}, "C"),
+], ids=str)
+@everywhere
+def test_a_file_is_compared_by_its_name(
+    tools: Tools, ask: Ask, field: str, test: Any, names: str
+) -> None:
+    if test is None and ask is not _of_path:
+        pytest.skip("null alone on a list is refused, but at the end of a path")
+    assert ask(tools, field, test) == names
+
+
+def test_files_are_compared_whole_by_their_names_or_as_the_items_give_them(tools: Tools) -> None:
+    given = tools.query("members", {"Name": "A"}, ["Files"])["items"][0]["Files"]
+    for ask in (_of_field, _of_path):
+        assert ask(tools, "Files", ["plan.pdf", "all.txt"]) == "A"
+        assert ask(tools, "Files", given) == "A"
+        assert ask(tools, "Files", {"in": [["b.png", "all.txt"], given]}) == "AB"
+        assert ask(tools, "Files", {"not": ["plan.pdf", "all.txt"]}) == "BC"
+        assert ask(tools, "Files", ["plan.pdf"]) == ""
+
+
+@pytest.mark.parametrize("field, value", [
+    ("Files", "plan.pdf"), ("Rl file", "plan.pdf"), ("Rl ticket", "TK-10"), ("Rl number", 10),
+    ("Files", {"name": "plan.pdf", "url": None}),
+], ids=str)
+def test_what_the_refusal_of_a_lone_value_on_a_list_says_to_use_finds_it(
+    tools: Tools, field: str, value: Any
+) -> None:
+    with pytest.raises(BadCondition, match="holds a list.*contains"):
+        tools.query("members", {field: {"eq": value}})
+    assert _of_field(tools, field, {"contains": value}) == "A"
+
+
+# --- an ID by its text ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field, test, names", [
+    ("Ticket", "TK-10", "A"), ("Ticket", {"eq": "TK-10"}, "A"), ("Ticket", {"not": "TK-10"}, "BC"),
+    ("Ticket", {"in": ["TK-10", "TK-1"]}, "AB"), ("Ticket", {"not_in": ["TK-10"]}, "BC"),
+    ("Ticket", {"contains": "k-10"}, "A"), ("Ticket", {"contains": "TK-1"}, "AB"),
+    ("Ticket", {"eq": {"prefix": "TK", "number": 10}}, "A"),
+    ("Ticket", {"in": [{"prefix": "TK", "number": 10}, "TK-1"]}, "AB"),
+    ("Ticket", {"not": {"prefix": "TK", "number": 10}}, "BC"),
+    ("Ticket", None, "C"), ("Ticket", {"not": None}, "AB"), ("Ticket", {"in": [None, "TK-1"]}, "BC"),
+    ("Bare", 10, "A"), ("Bare", "10", "A"), ("Bare", {"not": 10}, "BC"),
+    ("Bare", {"in": [10, "1"]}, "AB"), ("Bare", {"not_in": [10]}, "BC"),
+    ("Bare", {"contains": "1"}, "AB"),
+    ("Rl ticket", {"contains": "TK-10"}, "A"), ("Rl ticket", {"contains": "TK-1"}, "B"),
+    ("Rl ticket", {"in": ["TK-10", "TK-1"]}, "AB"), ("Rl ticket", {"not": "TK-10"}, "BC"),
+    ("Rl ticket", ["TK-10"], "A"),
+], ids=str)
+@everywhere
+def test_an_id_is_compared_by_the_text_its_cell_shows(
+    tools: Tools, ask: Ask, field: str, test: Any, names: str
+) -> None:
+    assert ask(tools, field, test) == names
+
+
+@pytest.mark.parametrize("test", [10, {"in": [10]}, {"not": 10}, {"not_in": ["TK-1", 10]}], ids=str)
+@everywhere
+def test_the_number_alone_of_an_id_with_a_prefix_is_refused_with_how_to_write_it(
+    tools: Tools, ask: Ask, test: Any
+) -> None:
+    with pytest.raises(BadCondition, match='Ticket.*"TK-10"'):
+        ask(tools, "Ticket", test)
+
+
+def test_the_items_still_give_an_id_and_a_file_as_the_database_holds_them(tools: Tools) -> None:
+    item = tools.query("members", {"Ticket": "TK-10"}, ["Ticket", "Files"])["items"][0]
+    assert item["Ticket"] == {"prefix": "TK", "number": 10}
+    assert item["Files"][0] == {"name": "plan.pdf", "url": None}
+
+
+# --- an object with no text of its own --------------------------------------------
+
+
+_NO_LOOK = {"Place": "Hill 10", "Verified": "verified", "Fx date": "2026-10-10",
+            "Latest": "2026-10-10", "Rl date": "2026-10-10"}
+
+
+@pytest.mark.parametrize("field", _NO_LOOK)
+@pytest.mark.parametrize("operator", ["eq", "not", "in", "not_in", "contains"])
+@everywhere
+def test_an_object_that_shows_as_no_one_text_takes_no_text(
+    tools: Tools, ask: Ask, field: str, operator: str
+) -> None:
+    value = _NO_LOOK[field]
+    said = "compare the date property" if value.startswith("2026") else "as the items give it"
+    with pytest.raises(BadCondition, match=f"{field}.*{said}"):
+        ask(tools, field, {operator: [value] if "in" in operator.split("_") else value})
+
+
+@pytest.mark.parametrize("field", _NO_LOOK)
+@everywhere
+def test_an_object_is_asked_whole_or_whether_it_is_there(
+    tools: Tools, ask: Ask, field: str
+) -> None:
+    whole = tools.query("members", {"Name": "A"}, [field])["items"][0][field]
+    whole = whole[0] if isinstance(whole, list) else whole
+    assert ask(tools, field, {"in": [whole]}) == "A"
+    assert ask(tools, field, {"not": whole}) == "BC"
+    assert ask(tools, field, {"exists": True}) == "AB"
+    assert ask(tools, field, {"not": None}) == "AB"
+    assert ask(tools, field, {"in": [None]}) == "C"
+    if field != "Rl date":
+        assert ask(tools, field, {"eq": whole}) == "A"
+
+
+# --- a value of another type than a formula or a rollup gives ---------------------
+
+
+@pytest.mark.parametrize("field, value, holds", [
+    ("Fx text", 10, "a text"), ("Fx number", "10", "a number"), ("Fx check", "true", "true or false"),
+    ("Sum", "10", "a number"), ("Rl number", "10", "a number"), ("Rl text", 10, "a text"),
+    ("Rl check", "true", "true or false"),
+    # Python takes True for 1.
+    ("Fx number", True, "a number"), ("Fx check", 1, "true or false"), ("Rl number", True, "a number"),
+    ("Rl check", 1, "true or false"), ("Fx text", {"start": "x"}, "a text"),
+    ("Files", 5, "a text"), ("Rl file", 5, "a text"),
+], ids=str)
+@pytest.mark.parametrize("operator", ["eq", "not", "in", "not_in", "contains"])
+@everywhere
+def test_a_value_of_a_type_no_page_holds_is_refused_with_the_type_they_do(
+    tools: Tools, ask: Ask, field: str, value: Any, holds: str, operator: str
+) -> None:
+    operand = [None, value] if operator in ("in", "not_in") else value
+    with pytest.raises(BadCondition, match=f"{field}.*({holds}|looks for a part of a text)"):
+        ask(tools, field, {operator: operand})
+
+
+@pytest.mark.parametrize("field, value", [("Fx number", 10), ("Sum", 10), ("Fx check", True), ("Bare", 10)])
+def test_contains_with_no_text_to_look_in_or_for_is_refused(
+    tools: Tools, field: str, value: Any
+) -> None:
+    with pytest.raises(BadCondition, match=f"{field}.*contains looks for a part of a text"):
+        _of_field(tools, field, {"contains": value})
+    assert _of_field(tools, field, value) == "A"
+
+
+@pytest.mark.parametrize("field, test", [
+    ("Fx text", ["10"]), ("Fx number", {"not": [10]}), ("Sum", {"in": [[10]]}), ("Ticket", ["TK-10"]),
+], ids=str)
+def test_a_list_where_no_page_holds_one_is_refused(tools: Tools, field: str, test: Any) -> None:
+    with pytest.raises(BadCondition, match=f"{field}.*holds no list"):
+        _of_field(tools, field, test)
+
+
+@pytest.mark.parametrize("field", ["Files", "Fx text", "Fee", "Name", "Rl number"])
+def test_contains_takes_one_value_not_a_list(tools: Tools, field: str) -> None:
+    collection = "loans" if field == "Fee" else "members"
+    with pytest.raises(BadCondition, match=field):
+        tools.query(collection, {field: {"contains": ["a", "b"]}})
+
+
+@pytest.mark.parametrize("test, names", [
+    (5, ""), ("a", ""), (True, ""), ({"in": ["a", 5]}, ""), ({"not": 5}, "ABC"), (["a"], ""),
+    ({"contains": "a"}, ""),
+], ids=str)
+@everywhere
+def test_a_field_empty_on_every_page_answers_that_none_has_it(
+    tools: Tools, ask: Ask, test: Any, names: str
+) -> None:
+    assert ask(tools, "Fx none", test) == names
+
+
+@everywhere
+def test_a_field_of_two_types_takes_both(tools: Tools, ask: Ask) -> None:
+    assert ask(tools, "Fx mixed", "10") == "A"
+    assert ask(tools, "Fx mixed", 1) == "B"
+    assert ask(tools, "Fx mixed", {"not": 1}) == "AC"
+    with pytest.raises(BadCondition, match="Fx mixed.*a number or a text"):
+        ask(tools, "Fx mixed", {"eq": {"start": "x"}})
+
+
+@pytest.mark.parametrize("field", ["Fx number", "Fx check", "Ticket", "Place", "Fx date", "Files"])
+def test_null_and_the_empty_text_ask_of_no_value_whatever_the_field_holds(
+    tools: Tools, field: str
+) -> None:
+    assert _of_field(tools, field, {"in": [None]}) == "C"
+    assert _of_field(tools, field, {"in": [None, ""]}) == "C"
+    assert _of_field(tools, field, {"not_in": [None, ""]}) == "AB"
+
+
+# --- a day against the time a page was made ---------------------------------------
+
+
+@pytest.mark.parametrize("test", [
+    "2026-10-10", {"eq": "2026-10-10"}, {"in": ["2026-10-10"]}, {"not": "2026-10-10"},
+    {"not_in": ["2026-10-10"]}, "2026-10", "2026-10-10T09:00:00Z",
+], ids=str)
+@pytest.mark.parametrize("field", ["Made", "created_time", "last_edited_time"])
+def test_a_time_a_page_was_made_takes_a_whole_time_and_says_how_to_ask_for_a_day(
+    tools: Tools, field: str, test: Any
+) -> None:
+    for ask in (_of_field, _of_alternative):
+        with pytest.raises(BadCondition, match=f"{field}.*on_or_after.*on_or_before"):
+            ask(tools, field, test)
+    with pytest.raises(BadCondition, match=f'{field}.*{{"contains": "2026-10-10"}}'):
+        _of_path(tools, field, test)
+
+
+def test_what_the_refusal_of_a_day_says_to_use_finds_the_day(tools: Tools) -> None:
+    day = "2026-10-10"
+    assert _of_field(tools, "Made", {"on_or_after": day, "on_or_before": day}) == "A"
+    assert _of_path(tools, "Made", {"contains": day}) == "A"
+
+
+@everywhere
+def test_a_whole_time_and_a_part_of_one_are_compared_as_before(tools: Tools, ask: Ask) -> None:
+    whole = "2026-10-10T09:00:00.000Z"
+    assert ask(tools, "Made", whole) == "A"
+    assert ask(tools, "Made", {"in": [whole, None]}) == "AC"
+    assert ask(tools, "Made", {"not": whole}) == "BC"
+    assert ask(tools, "Made", {"contains": "2026-10-10"}) == "A"
+
+
+@pytest.mark.parametrize("test", [
+    "2026-10-10", {"in": ["2026-10-10"]}, {"not": "2026-10-10"}, {"not_in": ["2026-10-10"]},
+    {"contains": "2026-10-10"}, ["2026-10-10"],
+], ids=str)
+@everywhere
+def test_a_day_against_the_times_a_rollup_shows_is_sent_to_the_property_itself(
+    tools: Tools, ask: Ask, test: Any
+) -> None:
+    with pytest.raises(BadCondition, match="Rl made.*compare the property it is made from") as said:
+        ask(tools, "Rl made", test)
+    assert "on_or_after" not in str(said.value)  # a rollup refuses it too
+    assert ask(tools, "Rl made", {"contains": "2026-10-10T09:00:00.000Z"}) == "A"
+
+
+# --- the order --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["Ticket", "Bare"])
+def test_ids_are_ordered_by_their_number(tools: Tools, tmp_path: Path, field: str) -> None:
+    sync = SyncDb(tmp_path / "order.db", {"members": _EXTRA})
+    sync.register()
+    for n, number in ((1, 10), (2, 9), (3, 100), (4, 2)):
+        sync.put("members", n, Name=str(number),
+                 raw=_raw({**_NOTHING, **{f: {"prefix": p, "number": number}
+                                          for f, p in (("Ticket", "TK"), ("Bare", None))}}))
+    sync.put("members", 5, Name="none", raw=_raw(_NOTHING))
+    sync.succeed_all()
+    ordered = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
+
+    def names(**how: Any) -> list[str]:
+        return [i["Name"] for i in ordered.query("members", {}, ["Name"], sort=field, **how)["items"]]
+
+    assert names() == ["2", "9", "10", "100", "none"]
+    assert names(order="desc", limit=2) == ["100", "10"]
+    sync.close()
+
+
+@pytest.mark.parametrize("field", ["Fx date", "Latest"])
+def test_dates_a_formula_or_a_rollup_gives_are_ordered_by_their_start(
+    tools: Tools, tmp_path: Path, field: str
+) -> None:
+    sync = SyncDb(tmp_path / "order.db", {"members": _EXTRA})
+    sync.register()
+    dates = {"long": _day("2026-10-01", "2026-12-31"), "short": _day("2026-10-05", "2026-10-30"),
+             "one day": _day("2026-10-20"),
+             # An hour and a half later than the next, though its text is the lesser.
+             "west": _day("2026-10-02T23:30:00.000-05:00"), "east": _day("2026-10-03T01:00:00.000+03:00")}
+    for n, (name, when) in enumerate(dates.items(), start=1):
+        sync.put("members", n, Name=name, raw=_raw({
+            **_NOTHING, "Fx date": _given("date", when),
+            "Latest": {**_given("date", when), "function": "latest_date"}}))
+    sync.put("members", 9, Name="none", raw=_raw(_NOTHING))
+    sync.succeed_all()
+    ordered = Tools(Catalog(settings_for(sync.path, timezone="UTC"), now=lambda: NOW_DT))
+
+    def names(order: str) -> list[str]:
+        return [i["Name"] for i in
+                ordered.query("members", {}, ["Name"], sort=field, order=order)["items"]]
+
+    assert names("asc") == ["long", "east", "west", "short", "one day", "none"]
+    assert names("desc") == ["one day", "short", "west", "east", "long", "none"]
+    sync.close()

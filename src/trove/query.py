@@ -8,14 +8,17 @@ to reason about.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime
 from typing import Any, Self
 
 from trove.config import Collection
 from trove.domain import (
     DATE_FORMS,
+    UNSEEN,
     Calendar,
     Reached,
     Reading,
@@ -35,8 +38,9 @@ from trove.write_values import (
 )
 
 __all__ = [
-    "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "names_no_id",
-    "range_on", "refuse_mistyped", "run_query", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids",
+    "BODY_TEXT_MAX", "QueryResult", "body_texts", "condition_fields", "name_in_list",
+    "named_by", "names_no_id", "range_on", "refuse_mistyped", "run_query", "shown",
+    "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -283,40 +287,113 @@ def range_on(where: Any, field: str) -> str | None:
                  for operator in test if operator in _DATE_OPERATORS), None)
 
 
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+# A time as Notion gives it and the database holds it, and a day.
+_WHOLE_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
+_DAY = re.compile(r"\d{4}-\d\d-\d\d")
+_TIME_EXAMPLE = "2026-10-10T09:00:00.000Z"
+_TIMES = ("created_time", "last_edited_time")
+
 # What a field of each of these types is compared with, null aside: Python takes True for
-# 1, and a value of any other type equals none, which looks like no such items.
+# 1, and a value of any other type equals none, which looks like no such items. Of the
+# types left out the rows say what they hold (`_refuse_unlike`), and of a date `_validate`.
 _TAKES: dict[str, tuple[Callable[[Any], bool], str]] = {
     "number": (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "a number"),
     "checkbox": (lambda v: isinstance(v, bool), "true or false"),
+    **dict.fromkeys(
+        ("title", "rich_text", "select", "status", "multi_select", "url", "email",
+         "phone_number", "version"), (_is_text, "a text")),
+    "relation": (_is_text, "the title or the id of a page"),
+    **dict.fromkeys(("people", "created_by", "last_edited_by"),
+                    (_is_text, "the name or the id of a person")),
+    **dict.fromkeys(_TIMES, (_is_text, "a text")),
 }
+# The types whose list Notion keeps in no order: the database holds it sorted.
+_UNORDERED = ("multi_select", "relation", "people")
 
 
 def refuse_mistyped(where: Any, field: str, kind: str | None, reached: bool) -> None:
     """BadCondition when the condition compares `field`, of the type `kind` in Notion,
-    with a value of another type, or asks a part of a number or a checkbox. `reached`
-    is for the end of a path: a set of values, which a list is compared with and
-    `contains` asks for one of. An `in` or `not_in` without a list, and an operator
-    unknown, are left for `run_query` to refuse."""
+    with a value of another type, or asks a part of a number or a checkbox, or whether a
+    time is a day. `reached` is for the end of a path: a set of values, which a list is
+    compared with and `contains` asks for one of. An `in` or `not_in` without a list, and
+    an operator unknown, are left for `run_query` to refuse."""
     if kind not in _TAKES:
         return
     fits, takes = _TAKES[kind]
+    for operator, operand in _compared(where, field):
+        if operator == "contains" and not reached and kind in ("number", "checkbox"):
+            raise BadCondition(
+                field, f"{field} is of type {kind}, and contains looks for a part of a text; "
+                       f"compare it with {takes}")
+        values = _alternatives(operator, operand)
+        for value in _leaves(values) if reached or kind in _UNORDERED else values:
+            if value is None:
+                continue
+            if not fits(value):
+                raise BadCondition(
+                    field, f"{field} is of type {kind} and takes {takes}, not {repr(value)[:60]}")
+            if kind in _TIMES and operator != "contains" and not _WHOLE_TIME.fullmatch(value):
+                day = value[:10] if _DAY.match(value) else _TIME_EXAMPLE[:10]
+                raise BadCondition(
+                    field, f"{field} is a time, which equals only a whole one as the items give "
+                           f"it, such as {_TIME_EXAMPLE}, not {value[:40]!r}. For a day use "
+                           + (f'{{"contains": "{day}"}}, the day in UTC' if reached else
+                              f'{{"on_or_after": "{day}", "on_or_before": "{day}"}}'))
+
+
+def _compared(where: Any, field: str) -> Iterator[tuple[str, Any]]:
+    """Each operator that compares `field` with a value, and its operand, a bare value as
+    `eq`; an `in` or `not_in` without a list is left out."""
     for test in _tests_of(where, field):
         for operator, operand in (test if isinstance(test, dict) else {"eq": test}).items():
-            if operator == "contains" and not reached:
-                raise BadCondition(
-                    field,
-                    f"{field} is of type {kind}, and contains looks for a part of a text; "
-                    f"compare it with {takes}",
-                )
-            if operator in ("in", "not_in"):
-                values = operand if isinstance(operand, (list, tuple, set)) else ()
-            else:
-                values = [operand] if operator in ("eq", "not", "contains") else ()
-            for value in _leaves(list(values)) if reached else values:
-                if value is not None and not fits(value):
-                    raise BadCondition(
-                        field, f"{field} is of type {kind} and takes {takes}, not {repr(value)[:60]}"
-                    )
+            if operator in ("eq", "not", "contains") or (
+                    operator in ("in", "not_in") and isinstance(operand, (list, tuple, set))):
+                yield operator, operand
+
+
+def _alternatives(operator: str, operand: Any) -> list[Any]:
+    """The values an operator of `_compared` compares with."""
+    return list(operand) if operator in ("in", "not_in") else [operand]
+
+
+def with_sorted_lists(where: Any, field: str, kind: str | None) -> Any:
+    """The condition with each list it compares `field`, of the type `kind`, whole with put
+    in the order the database holds one in, where Notion itself keeps none: the same tags are
+    the same list. Ids are to be spelled as the database holds them (`with_linked_ids`)."""
+    if kind not in _UNORDERED:
+        return where
+
+    def ordered(value: Any) -> Any:
+        return sorted(value, key=str) if isinstance(value, list) else value
+
+    def test_of(test: Any) -> Any:
+        if not isinstance(test, dict):
+            return ordered(test)
+        out = dict(test)
+        for operator, operand in test.items():
+            if operator in ("eq", "not"):
+                out[operator] = ordered(operand)
+            elif operator in ("in", "not_in") and isinstance(operand, list):
+                out[operator] = [ordered(each) for each in operand]
+        return out
+
+    return _on_field(where, field, test_of)
+
+
+def name_in_list(where: Any, field: str) -> str | None:
+    """The first text that is no page id in a list the condition compares `field` whole
+    with; None when there is none."""
+    for operator, operand in _compared(where, field):
+        for given in _alternatives(operator, operand):
+            if isinstance(given, list):
+                for leaf in _leaves(given):
+                    if isinstance(leaf, str) and not canonical_id(leaf):
+                        return leaf
+    return None
 
 
 def names_no_id(where: Any, field: str) -> bool:
@@ -392,6 +469,12 @@ def _validate(
                     'contains "" says nothing to look for; use {"exists": true} to ask '
                     "whether there is a value",
                 )
+            elif operator == "contains" and isinstance(operand, list):
+                raise BadCondition(
+                    field,
+                    f"contains looks for one value, and {field} is given a list; for any one "
+                    'of several use {"any_of": [...]} with a contains in each',
+                )
             if on_date and _cannot_select_by_date(operator, operand):
                 _refuse_on_date(field, f"{operator!r}")
 
@@ -420,32 +503,148 @@ def _validate_any_of(
 
 
 def _refuse_on_rows(
-    items: list[dict[str, Any]], where: dict[str, Any], collection: Collection | None
+    items: list[dict[str, Any]], where: dict[str, Any], collection: Collection | None,
+    seen: dict[str, _Held] | None = None,
 ) -> None:
     """Refuse a test that a value the field holds cannot be put to: the answer would
     pass that item by, and look like "no such items".
 
     Like the date check this looks at every condition, `any_of` alternatives included,
     before any row is matched; it needs the rows, since only they say what a field holds.
+    `seen` is what was found of a field already: many alternatives may name one.
     """
+    seen = {} if seen is None else seen
     for field, test in where.items():
         if field == ANY_OF:
             for alternative in test:
-                _refuse_on_rows(items, alternative, collection)
+                _refuse_on_rows(items, alternative, collection, seen)
             continue
-        _refuse_lone_on_list(items, field, test, collection)
-        _refuse_range_on_composite(items, field, test, collection)
+        if collection is not None and field in collection.date_fields:
+            continue  # refused by its type, or by `_validate`
+        if field not in seen:
+            seen[field] = _held(items, field)
+        # The hint of the last one is `contains`, which the ones before it must not refuse.
+        _refuse_range_on_composite(field, test, collection, seen[field])
+        _refuse_unlike(field, test, seen[field])
+        _refuse_lone_on_list(field, test, collection, seen[field])
+
+
+@dataclass
+class _Held:
+    """What the rows hold in one field, those with no value aside."""
+
+    # The types of the values, an element of a list as one alone, by all that names them
+    # (`named_by`) and as the cells show them (`shown`): the words of `_type_of`.
+    named: set[str] = dataclass_field(default_factory=set)
+    shown: set[str] = dataclass_field(default_factory=set)
+    # A list in any row, an empty one too.
+    lists: bool = False
+    # An object that no text stands for (`shown`), the first met.
+    object: dict[str, Any] | None = None
+    # The first text of an ID with a prefix.
+    prefixed: str | None = None
+    # Whether any value has a text that `contains` looks for a part of.
+    parts: bool = False
+    # Whether every value is a time as Notion gives one.
+    times: bool = True
+
+
+_WORDS = {"text": "a text", "number": "a number", "bool": "true or false", "object": "an object"}
+
+
+def _type_of(value: Any) -> str:
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, (int, float)):
+        return "number"
+    return "object" if isinstance(value, dict) else "text"
+
+
+def _held(items: list[dict[str, Any]], field: str) -> _Held:
+    held = _Held()
+    for item in items:
+        value = item.get(field)
+        held.lists = held.lists or isinstance(value, list)
+        held.parts = held.parts or bool(
+            value.texts if isinstance(value, (Reading, Reached)) else isinstance(shown(value), str))
+        for leaf in _leaves(value.stored if isinstance(value, Reached) else value):
+            if leaf is UNSEEN or _is_empty(leaf):
+                continue
+            seen = shown(leaf)
+            held.named.update(_type_of(each) for each in named_by(leaf))
+            if seen is not None:
+                held.shown.add(_type_of(seen))
+            if isinstance(seen, dict):
+                held.object = held.object or seen
+            elif isinstance(leaf, dict) and leaf.get("prefix") and not held.prefixed:
+                held.prefixed = seen
+            held.times = held.times and isinstance(leaf, str) and bool(_WHOLE_TIME.fullmatch(leaf))
+    return held
+
+
+def _refuse_unlike(field: str, test: Any, held: _Held) -> None:
+    """Refuse to compare the field with a value of a type that it holds on no page, or an
+    object of its that shows as no one text with anything but an object: neither is ever
+    equal. A field with no value on any page is compared with anything, and null and "",
+    which ask of no value, with any field."""
+    if not held.named:
+        return
+    for operator, operand in _compared({field: test}, field):
+        for given in _alternatives(operator, operand):
+            if isinstance(given, list) and not held.lists:
+                raise BadCondition(
+                    field, f"{field} holds no list on any page, so {repr(given)[:60]} equals "
+                           f"nothing there: compare it with {_in_words(held)}")
+            for value in _leaves(given):
+                if value is not None and value != "":
+                    _refuse_value(field, operator, value, held)
+
+
+def _refuse_value(field: str, operator: str, value: Any, held: _Held) -> None:
+    kind = _type_of(value)
+    if held.object is not None and kind != "object":
+        raise BadCondition(field, _objects(field, operator, held.object))
+    if kind not in held.named:
+        raise BadCondition(
+            field, f"{field} holds {_in_words(held)} on every page that has a value, and "
+                   f"{repr(value)[:60]} equals none"
+                   + (f'; write an ID whole, such as "{held.prefixed}"' if held.prefixed else ""))
+    if operator == "contains" and not held.lists and kind != "text":
+        raise BadCondition(
+            field, f"{field} holds one value, and contains looks for a part of a text; compare "
+                   f"it with {json.dumps(value)} itself")
+    if held.times and kind == "text" and _DAY.fullmatch(value) and not (
+            operator == "contains" and held.parts):
+        raise BadCondition(
+            field, f"{field} holds times such as {_TIME_EXAMPLE}, and no day equals one: compare "
+                   "the property it is made from, on the pages that have it, or give a whole time")
+
+
+def _in_words(held: _Held) -> str:
+    """`a number or a text`, `a text in a list`: what the cells of the field show."""
+    words = " or ".join(sorted(_WORDS[each] for each in held.shown)) or _WORDS["object"]
+    return f"{words} in a list" if held.lists else words
+
+
+def _objects(field: str, operator: str, held: dict[str, Any]) -> str:
+    """Why a field that holds an object no text stands for takes none, and what to ask."""
+    if "start" in held:
+        return (f"{field} is not a date property and on some pages holds an object or a list, "
+                f"which {operator} cannot compare. A date that a formula or a rollup gives is "
+                "not compared: compare the date property it is made from")
+    return (f'{field} holds an object of {", ".join(sorted(held))}, which no text or number '
+            'equals: compare it whole, as the items give it, or use {"exists": true}')
 
 
 def _refuse_lone_on_list(
-    items: list[dict[str, Any]], field: str, test: Any, collection: Collection | None
+    field: str, test: Any, collection: Collection | None, held: _Held
 ) -> None:
     """Refuse a lone value (bare or `eq`) on a field that holds a list in any row: a
     list is never equal to one."""
     lone = test.get("eq", _NO_EQ) if isinstance(test, dict) else test
-    if isinstance(lone, (list, dict)) or lone is _NO_EQ or _named(field, collection):
+    if isinstance(lone, list) or lone is _NO_EQ or _named(field, collection):
         return
-    if _lists_in(items, field):
+    if held.lists:
         hint = (
             '{"exists": false}' if lone in (None, "")
             else f'{{"contains": {json.dumps(lone)}}}'
@@ -459,27 +658,67 @@ def _refuse_lone_on_list(
 
 
 def _refuse_range_on_composite(
-    items: list[dict[str, Any]], field: str, test: Any, collection: Collection | None
+    field: str, test: Any, collection: Collection | None, held: _Held
 ) -> None:
     """Refuse a date operator on a field that is no date and holds an object or a list
     in any row, such as a date a formula or a rollup gives: `date_of` reads none there."""
     operator = range_on({field: test}, field)
-    if operator is None or collection is None or field in collection.date_fields:
+    if operator is None or collection is None:
         return
-    if any(isinstance(item.get(field), (dict, list)) for item in items):
-        raise BadCondition(
-            field,
-            f"{field} is not a date property and on some pages holds an object or a list, "
-            f"which {operator} cannot compare. A date that a formula or a rollup gives is not compared: "
-            "compare the date property it is made from",
-        )
+    if held.lists or "object" in held.named:
+        raise BadCondition(field, _objects(field, operator, {"start": None}))
 
 
 _NO_EQ = object()
 
 
-def _lists_in(items: list[dict[str, Any]], field: str) -> bool:
-    return any(isinstance(item.get(field), list) for item in items)
+# --- what a value the database holds as an object is compared by ---
+
+# The keys of an ID and of a file, as `flatten_value` gives them.
+_ID, _FILE = {"prefix", "number"}, {"name", "url"}
+
+
+def shown(value: Any) -> Any:
+    """The text the cell shows where the database holds an object: `TK-10` for an ID of
+    {prefix, number}, `10` for one with no prefix, the name of a file. None where it shows
+    none; any other value, an object that is no one text among them, as it is."""
+    if not isinstance(value, dict):
+        return value
+    if value.keys() == _ID:
+        number, prefix = value["number"], value["prefix"]
+        if number is None:
+            return None
+        return f"{prefix}-{number}" if prefix else str(number)
+    if value.keys() == _FILE:
+        return value["name"]
+    return value
+
+
+def named_by(value: Any) -> list[Any]:
+    """All that a condition may name one value by: what its cell shows, the value as the
+    database holds it, and of an ID with no prefix the number."""
+    seen = shown(value)
+    if seen is value:
+        return [value]
+    if seen is None:
+        return [value]
+    bare = value.keys() == _ID and not value["prefix"]
+    return [seen, value, value["number"]] if bare else [seen, value]
+
+
+def _as_named(value: Any) -> Any:
+    """`value`, or, where it is or has an object with a text (`shown`), all its values are
+    named by, to be read as the values of a path are."""
+    if isinstance(value, dict):
+        seen = shown(value)
+        if seen is value:
+            return value
+        return Reached(named_by(value), texts=[seen] if seen else [], stored=value, shown=seen)
+    if type(value) is list and any(isinstance(leaf, dict) for leaf in _leaves(value)):
+        leaves = _leaves(value)
+        return Reached([name for leaf in leaves for name in named_by(leaf)],
+                       stored=value, shown=[shown(leaf) for leaf in leaves])
+    return value
 
 
 def _cannot_select_by_date(operator: str, operand: Any) -> bool:
@@ -521,8 +760,8 @@ def _matches_one(
 ) -> bool:
     if field == ANY_OF:
         return any(_matches(item, alternative, collection, calendar) for alternative in test)
-    value = item.get(field)
-    named = _named(field, collection)
+    value = _as_named(item.get(field))
+    named = _named(field, collection) or isinstance(value, Reached)
     if not isinstance(test, dict):
         return _same(value, test, named)
 
@@ -601,7 +840,7 @@ def _named(field: str, collection: Collection | None) -> bool:
 
 
 def _same(value: Any, operand: Any, named: bool) -> bool:
-    if named and isinstance(value, list) and not isinstance(operand, (list, dict)):
+    if named and isinstance(value, list) and not isinstance(operand, list):
         return _is_empty(value) if operand is None else operand in _leaves(value)
     return _whole(value, operand)
 
@@ -617,7 +856,7 @@ def _whole(value: Any, operand: Any) -> bool:
     stored = _stored(value)
     untitled = getattr(value, "untitled", None)
     if untitled is None or not isinstance(operand, list):
-        return stored == operand
+        return stored == operand or (isinstance(value, Reached) and value.shown == operand)
     ids, titles = _as_ids(operand), len(value.texts)
     # The titles as written, or spelled as ids, which is how every list was read before.
     named = value.texts in (operand[:titles], ids[:titles]) and ids[titles:] == untitled
@@ -629,7 +868,8 @@ def _whole_among(value: Any, operands: Any) -> bool:
     values and the items be many, so they are tried one by one only where `_whole` can
     answer otherwise than `==`: for lists, at the end of a path."""
     if getattr(value, "untitled", None) is None:
-        return _stored(value) in operands
+        return _stored(value) in operands or (
+            isinstance(value, Reached) and value.shown in operands)
     return list in map(type, operands) and any(
         _whole(value, each) for each in operands if isinstance(each, list)
     )
@@ -853,13 +1093,20 @@ def _sortable(
     sorted by deadline. The text of a date is no better: 23:30 at -05:00 sorts
     before 01:00 at +03:00 on the next day, though it is the later moment — the
     filters compare moments, so the order does too. Text that is no date keeps
-    its place among the texts.
+    its place among the texts. A date that a formula or a rollup gives is ordered by its
+    start in the same way, and an ID by its number: 9 before 10.
     """
     if collection is not None and field in collection.date_fields:
         stored = date_of(item, field, collection)
         moment = instant_of(stored, calendar) if stored else None
         return stored if moment is None else moment
-    return item.get(field)
+    value = item.get(field)
+    if isinstance(value, dict):
+        if value.keys() == _ID:
+            return value["number"]
+        if isinstance(value.get("start"), str):  # a date that a formula or a rollup gives
+            return instant_of(value["start"], calendar) or value["start"]
+    return value
 
 
 def _sorted(

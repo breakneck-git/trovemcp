@@ -8,6 +8,7 @@ went through, and the collections it read beyond its own.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,7 +16,7 @@ from trove.aggregate import AggregateResult, aggregate, group_fields
 from trove.catalog import BODY_REBUILT, Answer, Loaded
 from trove.describe import about, people_of
 from trove.domain import Calendar
-from trove.join import annotate, cut_fields, group_view, narrow
+from trove.join import Narrowed, Notes, annotate, cut_fields, group_view, narrow
 from trove.query import (
     QueryResult,
     body_texts,
@@ -54,6 +55,60 @@ class Aggregated:
     targets: list[str]
 
 
+@dataclass(frozen=True)
+class _Selected:
+    """The pages of a collection a condition keeps, and what the answer must say of it."""
+
+    narrowed: Narrowed
+    # The pages it chose from, and their fields it stands on (`cut_fields`).
+    candidates: list[dict[str, Any]]
+    conditioned: list[str]
+    # None without a condition on the body (`Queried.body_unread`).
+    body_unread: int | None
+    # Whether the index of bodies is current (`Answer.body_matches`).
+    current: bool
+
+    def block(self, answer: Answer, collection: str, pages: list[dict[str, Any]],
+              *notes: Notes, shown: Iterable[str] = ()) -> dict[str, Any]:
+        """The collection's block (`about`) of an answer made of `pages`, those kept or some
+        of them; `notes` are of the paths read beside the condition's."""
+        block = about(answer, collection, pages, self.conditioned, self.candidates,
+                      body_asked=self.body_unread is not None, shown=shown)
+        annotate(block, self.narrowed.notes, *notes)
+        if not self.current:
+            block["degraded"] = [*block["degraded"], BODY_REBUILT]
+        if self.body_unread:
+            block["degraded"] = [*block["degraded"], (
+                f"body_unread: {self.body_unread} pages with no body text kept (not read yet, or "
+                "past read_body's limits) match no body condition")]
+        return block
+
+
+def _selected(
+    answer: Answer, collection: str, where: dict[str, Any], calendar: Calendar,
+    fields: Iterable[str] = (), **checked: Any,
+) -> _Selected:
+    """What `where` keeps of the collection; `fields` and `checked` are the other names the
+    caller asked for, checked with it (`Answer.check_condition`)."""
+    # A condition on the body becomes one on the ids of the pages whose body
+    # holds the text; a page whose body is not read matches none, and is counted.
+    asked = where
+    texts = body_texts(where)
+    found: dict[str, frozenset[str]] = {}
+    read: frozenset[str] | None = None
+    current = True
+    if texts:
+        found, read, current = answer.body_matches(collection, texts)
+        where = with_bodies(where, found)
+    answer.check_condition(collection, where, fields, **checked)
+    conditioned = cut_fields(answer, collection, condition_fields(where))
+    candidates = answer.load(collection).comparable(where, conditioned)
+    narrowed = narrow(answer, collection, candidates, where, calendar)
+    unread = None if read is None else _bodies_unread(
+        answer, collection, candidates, asked, found, read, narrowed.items, calendar)
+    return _Selected(narrowed, candidates, conditioned, unread, current)
+
+
 def queried(
     answer: Answer,
     collection: str,
@@ -68,25 +123,13 @@ def queried(
 ) -> Queried:
     spec = answer.collection(collection)
     loaded = answer.load(collection)
-    # A condition on the body becomes one on the ids of the pages whose body
-    # holds the text; a page whose body is not read matches none, and is counted.
-    asked = where
-    texts = body_texts(where)
-    found: dict[str, frozenset[str]] = {}
-    read: frozenset[str] | None = None
-    current = True
-    if texts:
-        found, read, current = answer.body_matches(collection, texts)
-        where = with_bodies(where, found)
     # A field of a type nobody reads is left out of the fields, and said: the
     # rest are answered. In a condition or a sort it is still refused.
     left_out = {name: answer.field_problem(collection, name)
                 for name in fields or [] if name in loaded.unsupported}
     shown = None if fields is None else [name for name in fields if name not in left_out]
-    answer.check_condition(collection, where, shown=shown or [], sort=sort)
-    conditioned = cut_fields(answer, collection, condition_fields(where))
-    items = loaded.comparable(where, conditioned)
-    narrowed = narrow(answer, collection, items, where, calendar)
+    selected = _selected(answer, collection, where, calendar, shown=shown or [], sort=sort)
+    narrowed = selected.narrowed
     result = run_query(
         narrowed.items, fields=shown, sort=sort, order=order,
         limit=limit, offset=offset, collection=spec, calendar=calendar,
@@ -97,20 +140,8 @@ def queried(
     for item in result.items if keys else ():
         held = loaded.shown.get(item["id"], {})
         item.update({key: held[key] for key in keys if key in held})
-    block = about(answer, collection, pages, conditioned, items, body_asked=read is not None,
-                  shown=shown or ())
-    annotate(block, narrowed.notes)
-    if not current:
-        block["degraded"] = [*block["degraded"], BODY_REBUILT]
-    unread = None
-    if read is not None:
-        unread = _bodies_unread(answer, collection, items, asked, found, read,
-                                narrowed.items, calendar)
-        if unread:
-            block["degraded"] = [*block["degraded"], (
-                f"body_unread: {unread} pages with no body text kept (not read yet, or "
-                "past read_body's limits) match no body condition")]
-    return Queried(result, block, narrowed.read, left_out, unread, loaded)
+    block = selected.block(answer, collection, pages, shown=shown or ())
+    return Queried(result, block, narrowed.read, left_out, selected.body_unread, loaded)
 
 
 def aggregated(
@@ -128,13 +159,9 @@ def aggregated(
     spec = answer.collection(collection)
     loaded = answer.load(collection)
     fields = group_fields(group_by)
-    answer.check_condition(
-        collection, where, [value_field] if value_field else [], grouped=fields
-    )
-    conditioned = cut_fields(answer, collection, condition_fields(where))
-    candidates = loaded.comparable(where, conditioned)
-    narrowed = narrow(answer, collection, candidates, where, calendar)
-    items = narrowed.items
+    selected = _selected(answer, collection, where, calendar,
+                         [value_field] if value_field else [], grouped=fields)
+    items = selected.narrowed.items
     grouped = group_view(answer, collection, items, fields)
     targets = {field: spec.relations[field] for field in fields if field in spec.relations}
     result = aggregate(
@@ -149,8 +176,7 @@ def aggregated(
         bucket=bucket,
         calendar=calendar,
     )
-    block = about(answer, collection, items, conditioned, candidates)
-    annotate(block, narrowed.notes, grouped.notes)
+    block = selected.block(answer, collection, items, grouped.notes)
     held = []
     for field in fields:
         keys = [group["key"] if isinstance(group_by, str) else group["key"][field]
@@ -159,7 +185,7 @@ def aggregated(
         held.append((loaded, field, keys) if path is None
                     else (answer.load(path.collection), path.last, keys))
     block.update(people_of(held))
-    return Aggregated(result, block, narrowed.read + grouped.read, list(targets.values()))
+    return Aggregated(result, block, selected.narrowed.read + grouped.read, list(targets.values()))
 
 
 def _bodies_unread(

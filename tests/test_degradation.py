@@ -163,9 +163,9 @@ def test_foreign_value_kept_but_not_compared(cat: Catalog, sync: SyncDb) -> None
     items = by_id(loaded.items)
     assert items[page_id(11)]["Fee"] == 3  # whole, by its own type
     assert items[page_id(12)]["Fee"] == "3"
-    where = {"Fee": 3}
-    assert run_query(loaded.items, where).count == 1  # a plain comparison would take it
-    assert run_query(loaded.comparable(where), where).count == 0
+    where = {"Fee": {"not": "9"}}
+    assert run_query(loaded.items, where).count == len(loaded.items)  # a plain comparison takes it
+    assert page_id(11) not in {item["id"] for item in loaded.comparable(where)}
     # Neither does a condition that keeps a row with no value: this one has a value.
     leaves: list[dict[str, Any]] = [{"Fee": {"not_in": ["9"]}}, {"Fee": {"not": "9"}}]
     for leave in leaves:
@@ -564,7 +564,7 @@ def test_condition_on_a_gone_window_field_is_refused(cat: Catalog, sync: SyncDb)
 def test_a_retyped_ordinary_field_is_not_refused_but_counted(cat: Catalog, sync: SyncDb) -> None:
     """Only the window field is refused; any other keeps its type_mismatch."""
     edit_schema(sync, "loans", lambda p: retype(p, "Fee", "rich_text"))
-    cat.check_condition("loans", {"Fee": 3})
+    cat.check_condition("loans", {"Fee": "3"})
     # Two pages, each with a Fee of another type than the schema now says.
     assert cat.answer().load("loans").type_mismatch == 2
 

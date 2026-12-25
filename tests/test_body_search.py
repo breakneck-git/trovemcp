@@ -128,6 +128,48 @@ def test_a_body_condition_goes_with_the_others(kept: Bodies, sync_db) -> None:
     assert answer["count"] == 2
 
 
+def test_aggregate_reads_a_body_condition_as_query_does(kept: Bodies, sync_db) -> None:
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "spare blade")
+    kept.put(LADDER, "rungs")
+    kept.read()
+    sync_db.put("loans", 14, Name="Spare hammer", Status="Open")  # its body is not read yet
+    tools = tools_for(sync_db)
+
+    for where in ({"body": {"contains": "SPARE"}},
+                  {"any_of": [{"body": {"contains": "blade"}}, {"Name": "Drill"}]},
+                  {"body": {"contains": "spare"}, "Status": "Open"}):
+        queried = tools.query("loans", where=where)
+        grouped = tools.aggregate("loans", "Name", where=where)
+        assert grouped["item_count"] == queried["count"] > 0
+        assert {g["key"] for g in grouped["groups"]} == {i["Name"] for i in queried["items"]}
+        assert grouped["degraded"] == queried["degraded"]
+    assert UNREAD.format(1) in grouped["degraded"]
+
+    for bad in ("spare", {"not": "spare"}, {"contains": "ab"}):
+        with pytest.raises((BadCondition, Refused)) as by_query:
+            tools.query("loans", where={"body": bad})
+        with pytest.raises((BadCondition, Refused)) as by_aggregate:
+            tools.aggregate("loans", "Name", where={"body": bad})
+        assert str(by_aggregate.value) == str(by_query.value)
+
+
+def test_aggregate_reads_the_body_where_a_property_has_its_name(kept: Bodies, sync_db) -> None:
+    sync_db.extra = {"loans": {"body": ("p099", "rich_text")}}
+    sync_db.register(["loans"])
+    sync_db.put("loans", 11, Name="Drill", Status="Open", body="in the property")
+    sync_db.succeed_all()
+    kept.put(DRILL, "in the page")
+    kept.read()
+    tools = tools_for(sync_db)
+
+    grouped = tools.aggregate("loans", "Name", where={"body": {"contains": "the page"}})
+    assert [g["key"] for g in grouped["groups"]] == ["Drill"]
+    assert "field body: not filterable — body in where is the page body" in grouped["degraded"]
+    assert tools.aggregate("loans", "Name", where={"body": {"contains": "the property"}})[
+        "item_count"] == 0
+
+
 def test_a_body_condition_is_an_alternative_like_any_other(kept: Bodies, sync_db) -> None:
     kept.put(DRILL, "spare bits")
     kept.put(SAW, "blade")

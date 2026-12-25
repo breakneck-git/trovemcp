@@ -800,11 +800,11 @@ class Answer:
     def holds_people(self, name: str, field_name: str) -> bool:
         """Whether the field is people: a people property, or who created or last edited
         the page. Not a rollup of these, which is compared by id alone."""
-        return self._kind(name, field_name) in PERSON_KINDS
+        return self.kind(name, field_name) in PERSON_KINDS
 
     def shows_people(self, name: str, field_name: str) -> bool:
         """Whether the field is a rollup that holds ids of people."""
-        return (self._kind(name, field_name) == "rollup"
+        return (self.kind(name, field_name) == "rollup"
                 and field_name in self.load(name).people_fields)
 
     def by_id_alone(self, name: str, field_name: str) -> bool:
@@ -869,7 +869,7 @@ class Answer:
         """The path a field name stands for (join.py), None for a field."""
         return parse_path(self, name, text)
 
-    def _kind(self, name: str, field_name: str) -> str | None:
+    def kind(self, name: str, field_name: str) -> str | None:
         """The type of a field in Notion; a key of the page, which shadows the property
         of its name, is its own, but for `archived`, a checkbox like any other."""
         if field_name in PAGE_KEYS:
@@ -903,7 +903,8 @@ class Answer:
         A range of dates on a field of a type that is never a date is refused
         whatever the pages hold: it would select none, and look like no such items. On
         a text it is refused when pages of the collection hold one and none is a date. So
-        is a value of another type on a number or a checkbox, at the end of a path too.
+        is a value of another type than the field's (`refuse_mistyped`), at the end of a
+        path too.
         """
         cached = self._current(name)
         schema = cached.schema
@@ -918,8 +919,8 @@ class Answer:
             asked.append((sort, False, False, BadSort))
         for field_name, is_condition, path_ok, refusal in asked:
             if (path := self.path(name, field_name)) is not None:
-                if is_condition:
-                    refuse_mistyped(where, field_name, self._kind(path.collection, path.last), True)
+                if is_condition and not self.by_id_alone(path.collection, path.last):
+                    refuse_mistyped(where, field_name, self.kind(path.collection, path.last), True)
                 if not path_ok:
                     raise refusal(
                         field_name,
@@ -936,8 +937,9 @@ class Answer:
                     field_name, f"{window_line(schema, pid, gone=False)}; no condition is taken on it"
                 )
             if field_name in PAGE_KEYS or pid is not None:
-                kind = self._kind(name, field_name)
-                if is_condition:
+                kind = self.kind(name, field_name)
+                # One compared by id alone is refused by `narrow`, which says why.
+                if is_condition and not self.by_id_alone(name, field_name):
                     refuse_mistyped(where, field_name, kind, False)
                 operator = range_on(where, field_name) if is_condition else None
                 if operator is not None:

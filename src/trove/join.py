@@ -30,6 +30,7 @@ A path works in `where` and in `group_by`; a date at the end of one can be cut b
 
 from __future__ import annotations
 
+import json
 from collections.abc import Container, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -47,12 +48,16 @@ from trove.errors import BadCondition, CollectionUnavailable
 from trove.flatten import CAP
 from trove.query import (
     condition_fields,
+    name_in_list,
+    named_by,
     names_no_id,
     range_on,
     run_query,
+    shown,
     undetermined_fields,
     with_linked_ids,
     with_page_ids,
+    with_sorted_lists,
 )
 
 if TYPE_CHECKING:
@@ -273,6 +278,12 @@ def narrow(
         if alone or named or (path is not None and last == "id"):
             where, spelled[each] = with_linked_ids(
                 where, each, lists_as_written=named and path is not None)
+        if path is None:
+            if named and (title := name_in_list(where, each)) is not None:
+                raise BadCondition(each, f"{each} holds a list of ids, which no list with a name "
+                                         f'equals; use {{"contains": {json.dumps(title, ensure_ascii=False)}}} '
+                                         "to ask for one by name, or a list of all the ids")
+            where = with_sorted_lists(where, each, answer.kind(name, each))
     alone_here = [each for each in fields if each not in paths and answer.by_id_alone(name, each)]
     if not paths and not names and not alone_here:
         return Narrowed(run_query(items, where=where, collection=spec, calendar=calendar).items)
@@ -362,7 +373,8 @@ class _Found:
     # The values at the end, as `group_by` gives them: for a relation there, the titles of
     # the pages it points at; for people, their ids.
     values: list[Any]
-    # What `contains` reads by a part: those of them that are texts, the names of people.
+    # What `contains` reads by a part: those of them that are texts, or show as one, and the
+    # names of people.
     texts: list[str]
     # Ids that `where` compares beside the values or the names: all a relation or people at
     # the end hold, or, for `id`, those of the missing pages ended at.
@@ -486,14 +498,16 @@ class _Index:
         return _Found(values, list(texts), [], unseen, [], lost=unseen)
 
     def _values(self, path: Path, page: dict[str, Any]) -> tuple[list[Any], list[str]]:
-        """The values of the end field on `page`, and those of them that are texts."""
+        """The values of the end field on `page`, and those of them that are texts, an ID
+        by its own."""
         spec = self._answer.collection(path.collection)
         if spec.date_fields.get(path.last):
             stored = date_of(page, path.last, spec)
             return ([] if stored is None else [stored]), []
         raw = page.get(path.last)
         values = [value for value in _flat(raw) if value not in ("", None)]
-        return values, [raw] if isinstance(raw, str) and raw else []
+        text = shown(raw)
+        return values, [text] if isinstance(text, str) and text else []
 
     def notes(self) -> Notes:
         """What the pages reached beyond the first step say of the answer: for each step
@@ -560,9 +574,11 @@ def _as_condition_reads(found: _Found, spelled: dict[str, list[str]] | None) -> 
         )
     reached = [*found.values, *found.ids]
     hidden = [UNSEEN] if found.unseen else []
+    names = [name for each in reached for name in named_by(each)]
     return Reached(
-        [*reached, *_beside(reached, spelled), *hidden], lost=found.lost, texts=found.texts,
+        [*names, *_beside(reached, spelled), *hidden], lost=found.lost, texts=found.texts,
         stored=[*reached, *hidden], ids_known=not found.unseen,
+        shown=[*(shown(each) for each in reached), *hidden],
     )
 
 

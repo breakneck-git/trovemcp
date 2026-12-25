@@ -26,6 +26,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** a condition that no value of its field can meet is refused, and the refusal says
+  how to ask. Before, it answered 0, or with `not` and `not_in` every item, with no word of why.
+  Refused are now:
+  - a value of another type than the field's, null aside: `{"Name": 5}` or `{"Status": true}`, and
+    on a formula or a rollup a value of a type that no page holds there. 0.4.0 refused so on a
+    number and a checkbox alone;
+  - a text or a number on a value that is no one text: a place, a verification, a date that a
+    formula or a rollup gives. `exists`, null and the whole object as the items give it are taken;
+  - a day on `created_time` or `last_edited_time` with `eq`, `in`, `not` or `not_in`, and at the
+    end of a path: they equal a whole time alone. For a day use
+    `{"on_or_after": "2026-10-10", "on_or_before": "2026-10-10"}`, at the end of a path
+    `{"contains": "2026-10-10"}`, the day in UTC;
+  - the number alone of an ID with a prefix: write `TK-10`;
+  - a list given to `contains`, a list on a field that holds none, and a list with a title or a
+    name on a relation or people, which a list of ids alone equals.
+- **Breaking:** an ID is compared as Notion shows it, `{"Ticket": "TK-10"}`, one with no prefix by
+  its number too, and a file by its name. Before, no text found either, and `not` and `not_in`
+  with such a text kept every item: they now leave out the ones they name. The items give both as
+  before, and a condition by the whole object works as before.
+- **Breaking:** `sort` orders an ID by its number, 9 before 10, and a date that a formula or a
+  rollup gives by its start. Before, both were ordered as the text of the object. An `offset` taken
+  before the upgrade does not go on in the new order: read again from 0.
 - `update_page` keeps the files Notion hosts in a files property it writes, where the list names
   them as `query` shows them, `{name, url: null}`: links can be added and taken out beside them,
   and the order changed. It refused any list over such a file. The `revert` of such a write puts
@@ -95,6 +117,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are read.
 - A page whose date was put back into the window of its database (`window_days`) through Trove,
   just while a pass was finding it out of the window, is no longer dropped until the next pass.
+- A list of tags, or of the ids of a relation or of people, given whole is found in any order.
+  Before, it was found only in the order the database holds it in, which no answer said.
+- `aggregate` takes a condition on `body`, as `query` does. Before, it refused it.
+- `outside_window` counts the ids too that a condition on a relation could not read: a page that
+  points at an entry older than the window is not found by the title of that entry, and the answer
+  now says so. Before, it counted only those of the items answered, and an answer of none said 0.
 - Pages whose body Notion does not serve no longer keep the others from being read. With 57
   of them or more, the first read of the bodies of a large base, or its weekly one, all but
   stood still: each was asked again and again before its failure was counted, and their

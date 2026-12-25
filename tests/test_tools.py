@@ -195,8 +195,8 @@ def test_query_refuses_a_plain_value_on_a_date_field_instead_of_answering_zero(
 def test_a_value_of_another_type_is_passed_by(tools: Tools, sync_db: SyncDb) -> None:
     _retype(sync_db, "loans", "Fee", "rich_text")
 
-    assert tools.query("loans", where={"Fee": 3})["count"] == 0
-    assert tools.aggregate("loans", "Member", where={"Fee": 3})["item_count"] == 0
+    assert tools.query("loans", where={"Fee": "3"})["count"] == 0
+    assert tools.aggregate("loans", "Member", where={"Fee": "3"})["item_count"] == 0
     assert tools.aggregate("loans", "Member", where={"Name": "Drill"})["item_count"] == 1
 
 
@@ -235,6 +235,23 @@ def test_an_unreadable_window_leaves_the_answer_and_says_it_cannot_tell(
     assert answer["count"] == 3
     assert answer["outside_window"] == {"Checkins": None}
     assert answer["freshness"]["success_at"] == NOW
+
+
+@pytest.mark.parametrize("test", ["Old visit", {"contains": "Old"}, {"in": ["Old visit"]}], ids=str)
+@pytest.mark.parametrize("field", ["Checkins", "Checkins.Visit"])
+def test_a_condition_on_a_relation_into_a_window_tells_the_ids_it_could_not_read(
+    logged: Tools, field: str, test: Any
+) -> None:
+    """Loan 13 points at a visit older than the window: none is found by its title, and the
+    answer, empty, says that there are ids it knows no title of."""
+    found = logged.query("loans", {field: test})
+    assert found["count"] == 0
+    assert found["outside_window"]["Checkins"] == {
+        "count": 1, "ids": [page_id(49)], "truncated": False}
+    grouped = logged.aggregate("loans", "Status", where={field: test})
+    assert grouped["outside_window"]["Checkins"]["ids"] == [page_id(49)]
+    # Of a relation the condition does not name, only the items answered are told.
+    assert logged.query("loans", {"Name": "Drill"})["outside_window"]["Checkins"]["count"] == 0
 
 
 def test_aggregate_caps_the_ids_outside_the_window(logged: Tools, sync_db: SyncDb) -> None:
@@ -360,7 +377,7 @@ def test_a_cut_field_inside_any_of_is_reported_as_cut(tools: Tools, sync_db: Syn
 
 def test_a_value_of_another_type_inside_any_of_is_passed_by(tools: Tools, sync_db: SyncDb) -> None:
     _retype(sync_db, "loans", "Fee", "rich_text")
-    where = {"any_of": [{"Fee": 3}, {"Fee": {"not": 3}}]}
+    where = {"any_of": [{"Fee": "3"}, {"Fee": {"not": "3"}}]}
 
     assert tools.query("loans", where=where)["count"] == 0
 

@@ -115,7 +115,48 @@ def test_a_condition_on_no_field_is_every_item(tools: Tools) -> None:
     assert found(tools, {}) == [11, 12, 13]
 
 
+# --- a list compared whole -------------------------------------------------------
+
+
+def test_tags_are_compared_whole_in_any_order(tools: Tools, tmp_path: Path) -> None:
+    sync = SyncDb(tmp_path / "tags.db", {"loans": {"Tags": ("p104", "multi_select")}})
+    sync.register()
+    for n, tags in ((11, ["urgent", "bug"]), (12, ["bug"]), (13, [])):
+        sync.put("loans", n, Name=f"Loan {n}", Tags=tags)
+    sync.succeed_all()
+    tagged = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
+
+    for both in (["urgent", "bug"], ["bug", "urgent"]):
+        assert found(tagged, {"Tags": both}) == [11]
+        assert found(tagged, {"Tags": {"in": [both, ["bug"]]}}) == [11, 12]
+        assert found(tagged, {"Tags": {"not": both}}) == [12, 13]
+        assert found(tagged, {"any_of": [{"Tags": {"not_in": [both]}}]}) == [12, 13]
+    assert found(tagged, {"Tags": ["urgent"]}) == []
+    assert found(tagged, {"Tags": []}) == [13]
+    sync.close()
+
+
 # --- a value of another type than the field's -------------------------------------
+
+
+@pytest.mark.parametrize("test", [
+    2026, {"eq": 5}, {"not": 5}, {"in": ["a", 5]}, {"not_in": [True]}, {"contains": 5}, {"eq": {"a": 1}},
+], ids=str)
+@pytest.mark.parametrize("field", [
+    "Name", "Status", "Tags", "Member", "Member.Name", "Member.Status", "url", "version"])
+def test_a_text_is_compared_with_a_text_alone(tools: Tools, field: str, test: Any) -> None:
+    for where in _where_each(field, test):
+        with pytest.raises(BadCondition, match=f"{field}.*takes (a text|the title or the id)"):
+            tools.query("loans", where)
+        with pytest.raises(BadCondition, match=f"{field}.*takes (a text|the title or the id)"):
+            tools.aggregate("loans", "Status", where=where)
+
+
+@pytest.mark.parametrize("field", ["Name", "Status"])
+@pytest.mark.parametrize("test", [["Open"], {"in": [["Open"]]}, {"not": ["Open"]}], ids=str)
+def test_a_list_on_a_field_of_one_text_is_refused(tools: Tools, field: str, test: Any) -> None:
+    with pytest.raises(BadCondition, match=f"{field}.*takes a text"):
+        tools.query("loans", {field: test})
 
 
 def _where_each(field: str, test: Any) -> list[dict[str, Any]]:

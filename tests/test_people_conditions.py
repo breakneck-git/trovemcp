@@ -200,8 +200,9 @@ def test_a_whole_list_is_of_ids_on_a_field_and_of_either_at_the_end_of_a_path(
     """As a relation is compared with a list."""
     tools = tools_for(named_db)
 
-    assert loans(tools, {"Owner": [ADA, BEN]}) == {12}
-    assert loans(tools, {"Owner": ["Ada Corran", "Ben Hale"]}) == set()
+    assert loans(tools, {"Owner": [ADA, BEN]}) == {12} == loans(tools, {"Owner": [BEN, ADA]})
+    with pytest.raises(BadCondition, match='Owner.*{"contains": "Ada Corran"}'):
+        loans(tools, {"Owner": ["Ada Corran", "Ben Hale"]})
     assert loans(tools, {"Member.Keeper": [ADA]}) == {11}
     assert loans(tools, {"Member.Keeper": ["Ada Corran"]}) == {11}
 
