@@ -4,8 +4,10 @@ file leaves the files property it was put in (`_Element`).
 The write kept no version of the body, and none is compared: the blocks around the file are
 no part of it. Its own block is read instead, and goes only as the write left it
 (`_as_it_was`). A caption, a note under it, another file in it are of a person's hand, and a
-DELETE would take them along. A block a person only moved stays too: Notion names them as its
-last editor, as after an edit, and of most kinds nothing else tells another file put in it.
+DELETE would take them along. A file is known by the path of its link, and one that is not is
+not taken off, whoever edited the block last: a repeat of the attach_file that takes another
+file for ours does no harm, a DELETE does. A block a person only moved stays too: Notion
+names them as its last editor, as after an edit.
 Comments on the block are not looked at: one with comments goes all the same. Notion takes no
 condition on a request: what a person changes after that read goes with the block, which the
 page history of Notion still holds.
@@ -131,6 +133,7 @@ class _Block:
                  none_landed: str) -> None:
         made = after_of(row)
         self._id, self._name, self._write_id = made["block_id"], made["name"], row["id"]
+        self._known = made.get("path_hash")
         self._conn, self._client, self._files = conn, client, files
         self._journal, self._page_id, self._arrived = journal, page_id, arrived
         self._none_landed = none_landed
@@ -158,7 +161,7 @@ class _Block:
             raise Refused("invalid_value", gone if self.lost is not None else
                           f"the file of write {self._write_id} is no longer on the page: its "
                           f"{gone}; nothing to revert")
-        _as_it_was(self._files, self._page_id, block, self._name, self._arrived,
+        _as_it_was(self._files, self._page_id, block, self._name, self._known, self._arrived,
                    none_landed=self._none_landed if self.lost is None else None)
         time_for(self._arrived, write_protocol.call_seconds(gets=0, deletes=1),
                  "take the file off the page")
@@ -284,12 +287,12 @@ class _Element:
                 "warning": "; ".join([*([said["warning"]] if lost else []), _STORED])}
 
 
-def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, arrived: float, *,
-               none_landed: str | None) -> None:
+def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, known: str | None,
+               arrived: float, *, none_landed: str | None) -> None:
     """`version_conflict` unless the block is as the attach_file of the file `name` left it,
     in the body of the page, and last edited by the token's user: a person who moved it
-    within the page is its last editor too. The name tells a file from another only in a
-    `file` block: Notion gives none for the other kinds. `none_landed`: the words that no
+    within the page is its last editor too. `known`: the `path_hash` its row keeps of the
+    file, None where Notion gave no link. `none_landed`: the words that no
     request landed, None where one may have; the way on is then the call's."""
     kind, now = block_of(name, (name,)), block.get("type")
     where = ""
@@ -297,6 +300,8 @@ def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, arrived: fl
         why = f"is of type {now} now, not {kind}"
     elif not shows(block, kind, name):
         why = f"shows another file now, not {name!r}"
+    elif known is None or path_hash(block[kind]) != known:
+        why = f"shows a file that is not known by its link to be {name!r}"
     elif block[kind].get("caption"):
         why = "has a caption now"
     elif block.get("has_children"):

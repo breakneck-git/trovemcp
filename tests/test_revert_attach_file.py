@@ -17,15 +17,18 @@ from typing import Any
 import pytest
 from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, may_have_landed, text
 from failing_database import FailingDatabase, assert_honest_at_every_step
-from fake_notion import PERSON_ID, FakeNotion
+from fake_notion import BOT_ID, PERSON_ID, FakeNotion
 from mcp import types
 from test_attach_file import _attach, _sent, folder, sender  # noqa: F401 - fixtures
 from test_attach_file_repeat import (  # noqa: F401 - a fixture
+    ONE_OF_EACH,
     _again,
     _block,
     _gets,
     _lost,
     _moved,
+    _no_link,
+    _replaced,
     stopped_at,
 )
 from test_body import block
@@ -225,6 +228,37 @@ def test_a_block_changed_since_stays_and_the_refusal_says_what_changed(
     assert json.dumps(fake._children, sort_keys=True) == before
     first, *_, last = daemon.writes()
     assert first["reverted_by"] is None and last["state"] == "refused"
+
+
+def _not_known_by_its_link(daemon: Daemon, fake: FakeNotion, made: dict[str, Any]) -> None:
+    for dry_run in (True, False):
+        error = _refused(daemon, _undo(daemon, made["write_id"], dry_run=dry_run),
+                         "version_conflict")
+        assert "is not known by its link to be" in error and "nothing was written" in error
+        assert "delete_blocks" in error and made["block_id"] in error
+    assert fake.block_ids(P1) == [made["block_id"]]
+    assert daemon.writes()[0]["reverted_by"] is None
+
+
+@ONE_OF_EACH
+def test_a_block_with_another_file_in_it_stays_though_nobody_else_edited_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, name: str  # noqa: F811
+) -> None:
+    """The last editor is the token's user, as after an edit by another program with it."""
+    made, _ = _again(daemon, sender, name=name)
+    _replaced(fake, made["block_id"], by=BOT_ID, name=None)
+
+    _not_known_by_its_link(daemon, fake, made)
+
+
+def test_a_file_whose_link_was_not_given_as_it_was_put_there_stays(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    with monkeypatch.context() as patch:
+        _no_link(daemon, patch)
+        made = _sent(sender)
+
+    _not_known_by_its_link(daemon, fake, made)
 
 
 @pytest.mark.parametrize("since", ["in the trash", "not to be read"])
