@@ -1457,6 +1457,10 @@ What can be sent:
 - of at most 20 MiB, or what your Notion plan takes if that is less: 5 MiB on the free one. A
   property holds at most 100 files.
 
+A property keeps the name as it is. In the body of a page Notion changes it: `a #1.txt` is
+`a_1.txt` there, and `100% a%20b.txt` is `100_a20b.txt`. The file is the same, and Trove knows
+it when you send it again.
+
 Refused even there: a file whose name, or that of a folder between it and the one you named,
 begins with a dot; a symbolic link that leads out of the folders; one of several hard links to a
 file.
