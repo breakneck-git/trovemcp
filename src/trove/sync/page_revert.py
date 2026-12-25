@@ -30,7 +30,7 @@ from trove.sync.attach_revert import TAKE_OFF, TAKE_OUT
 from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
-from trove.sync.pages import by_id, flagged_gone
+from trove.sync.pages import by_id, flagged_gone, names_by_id
 from trove.sync.write_journal import (
     STOPPED,
     UNKNOWN,
@@ -528,7 +528,7 @@ class PageReverts:
         before = {} if record is None else {
             pid: raw for pid, raw in record[0].items() if isinstance(raw, dict)}
         schema = json.loads(stored["schema_json"] or "{}")
-        names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+        names = names_by_id(schema)
         # Compared with what they were, not with what was sent, which no row keeps.
         # Not `_planned_before`: it refuses a list longer than one write puts back,
         # and nothing is put back here.
@@ -587,7 +587,7 @@ def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
 def _planned_before(before: Mapping[str, Any], schema: dict, live: dict) -> list[Planned]:
     """The values a revert writes: the raw objects a row holds from before its write, each
     in its type's write form, the files Notion hosts as the page holds them now (`live`)."""
-    names = {p.get("id"): n for n, p in (schema.get("properties") or {}).items()}
+    names = names_by_id(schema)
     planned = []
     for pid, raw in before.items():
         if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):

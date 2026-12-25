@@ -74,6 +74,10 @@ def test_the_properties_of_a_page_as_read_are_taken_in_one_place() -> None:
     assert _spelled(r"strip_volatile\(by_id\(") == ["sync/pages.py"]
 
 
+def test_the_names_of_the_properties_by_id_are_taken_from_a_schema_in_one_place() -> None:
+    assert _spelled(r"\{\w+(\[|\.get\()\"id\"[\])]: \w+ for \w+, \w+ in ") == ["sync/pages.py"]
+
+
 def test_the_version_of_a_page_as_read_is_taken_in_one_place() -> None:
     assert _spelled(r"page_version\(props_as_read\(") == ["sync/relations.py"]
 

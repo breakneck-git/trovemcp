@@ -25,6 +25,11 @@ def by_id(properties: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     return {prop["id"]: prop for prop in properties.values()}
 
 
+def names_by_id(schema: Mapping[str, Any]) -> dict[str, str]:
+    """The names of the properties of a collection's schema by property id."""
+    return {prop["id"]: name for name, prop in (schema.get("properties") or {}).items()}
+
+
 def props_as_read(page: Mapping[str, Any]) -> dict[str, Any]:
     """The properties of a page object as the API gave them, keyed by property id,
     through `strip_volatile`: a list of 25 or more stays the slice it came as."""

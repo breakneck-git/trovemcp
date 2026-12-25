@@ -26,7 +26,7 @@ from trove.notion import (
 from trove.profiles import Profile
 from trove.settings import Settings, Source
 from trove.sync import body_read, body_write, page_values, passes, relations, write
-from trove.sync.pages import by_id, flagged_gone, props_as_read
+from trove.sync.pages import by_id, flagged_gone, names_by_id, props_as_read
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
@@ -116,7 +116,7 @@ class PageWrites:
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
         read = self.read_whole(page)
-        names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+        names = names_by_id(schema)
 
         def conflict(now: page_values.Read) -> str:
             """The words of a version_conflict, for the page as read `now`."""
@@ -134,7 +134,7 @@ class PageWrites:
             planned = planner(schema, live, page.get("icon"))
         except Refused as exc:
             schema = self.schema_anew(source, exc)
-            names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+            names = names_by_id(schema)
             # An edit made while the schema was read is held to `expected` too.
             page = self._places.at_place(profile, level, page_id, source)
             read = self.read_whole(page)
@@ -363,7 +363,7 @@ class PageWrites:
         keeps the version of its body in the row, for a revert that trashes it to
         check."""
         schema = json.loads(stored["schema_json"] or "{}")
-        names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+        names = names_by_id(schema)
         read = self.read_whole(page)
         version = page_values.version_of(read)
         if body_since is not None and body_since[1] in (None, VERSION_UNKNOWN):

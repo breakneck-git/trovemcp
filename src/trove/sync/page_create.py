@@ -38,7 +38,7 @@ from trove.sync import (
     write_place,
 )
 from trove.sync.page_write import PageWrites
-from trove.sync.pages import by_id, props_as_read
+from trove.sync.pages import by_id, names_by_id, props_as_read
 from trove.sync.write_journal import (
     LIST_DELAY,
     LOOK_BACK,
@@ -64,11 +64,6 @@ from trove.sync.write_place import Places
 from trove.version import canonical_json, stored_version
 from trove.write_base import Refused
 from trove.write_values import Planned, emoji_icon
-
-
-def _names(schema: Mapping[str, Any]) -> dict[str, str]:
-    """The names of the properties by id."""
-    return {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
 
 
 @dataclass(frozen=True)
@@ -236,7 +231,7 @@ class PageCreates:
         made = parse(body) if body else body_blocks.Parsed([])
         return _Form(
             source=source, schema=schema,
-            names=_names(schema),
+            names=names_by_id(schema),
             parent=api_parent, icon=icon_object, body=body, tree=made.blocks,
             changed=made.changed,
             template=template,
@@ -254,7 +249,7 @@ class PageCreates:
             return self._with_values(profile, form, people)
         except Refused as exc:
             schema = self._page_writes.schema_anew(form.source, exc)
-        return self._with_values(profile, replace(form, schema=schema, names=_names(schema)),
+        return self._with_values(profile, replace(form, schema=schema, names=names_by_id(schema)),
                                  people)
 
     def _with_values(self, profile: Profile, form: _Form,

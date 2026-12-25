@@ -22,7 +22,7 @@ from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Source, bare, hyphenated
 from trove.sync import page_values, passes, write, write_place, writes_admin
 from trove.sync.page_write import PageWrites
-from trove.sync.pages import same_parent
+from trove.sync.pages import names_by_id, same_parent
 from trove.sync.write_journal import (
     Failed,
     Journal,
@@ -114,7 +114,7 @@ class PageMoves:
                 passes.schema_read_again(self._conn, self._client, target)
             if after is not None:
                 schema = write.stored_schema(self._conn, target)
-                names = {p["id"]: n for n, p in (schema.get("properties") or {}).items()}
+                names = names_by_id(schema)
                 written = self._page_writes.write_through(target, schema, after, fetched_at, stored)
                 answer["db_fresh"] = written is not None
                 answer["page"], version_after = page_values.shown(
