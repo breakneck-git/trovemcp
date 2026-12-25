@@ -385,15 +385,23 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
     """How `sort` by `field_name` orders the items of `narrowed`, where it holds ids: by the
     names a condition compares it with. Those of one item go in the order of the alphabet,
     for Notion keeps them in none, and one mark that a name is not known after them. An item
-    with no name known has no key (`NoKey`), and stands among such by its ids.
+    with no name known has no key (`NoKey`), and stands among such by its ids. A rollup of
+    pages that hold nothing is a list with no id in it, and as empty as no list.
 
     Where the field has no names at all the ids order the items, as they are, and `degraded`
     says why. A field of any other value is left to `run_query`."""
     if not (answer.by_id_alone(name, field_name) or _by_name(answer, name, field_name)):
         return Ordering()
-    held = {item["id"]: ids for item in narrowed.items if (ids := _ids(item.get(field_name)))}
+    held: dict[str, list[str]] = {}
+    keys: dict[str, Any] = {}
+    for item in narrowed.items:
+        value = item.get(field_name)
+        if ids := _ids(value):
+            held[item["id"]] = ids
+        elif isinstance(value, list):
+            keys[item["id"]] = None
     if not held:
-        return Ordering()
+        return Ordering(keys)
     why = _no_names(answer, name, field_name)
     if why is None:
         try:
@@ -402,10 +410,9 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
             why = f"{field_name} {_closed(exc)}"
     if why is not None:
         remedy = _remedy(answer, name, field_name)
-        return Ordering(notes=Notes(degraded=[
+        return Ordering(keys, Notes(degraded=[
             f"sort: {why}, so the items are in the order of the ids it holds"
             + (f"; {remedy}" if remedy else "")]))
-    keys: dict[str, Any] = {}
     for page_id, ids in held.items():
         names = {known.get(each) or None for each in ids}
         there = sorted(each for each in names if each is not None)

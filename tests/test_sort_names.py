@@ -13,11 +13,13 @@ from typing import Any
 
 import pytest
 from db_fixtures import (
+    BORROWER,
     NOW,
     SyncDb,
     page_id,
     schema,
     settings_for,
+    shown_pages,
     with_borrowers,
     with_loan_checkins,
 )
@@ -253,6 +255,57 @@ def test_a_rollup_that_shows_a_relation_is_ordered_by_the_titles(tmp_path: Path)
     assert _borrowed(tmp_path / "trove.db", "show_original") == (
         ["Drill back", "Both back", "Nothing back"],
         ["Both back", "Drill back", "Nothing back"], [])
+
+
+@pytest.fixture
+def shown(tmp_path: Path) -> Iterator[Callable[[bool], Tools]]:
+    """Visits whose tools have a keeper, one of them no page the database holds, and three
+    with none: of no tool, of one with no keeper, of two such. The tools to ask, by titles
+    or, with `named` false, by the ids alone."""
+    db = SyncDb(tmp_path / "trove.db")
+    db.register()
+    settings = with_borrowers(db)
+    for n, name in ((1, "Amos"), (2, "Greta")):
+        db.put("members", n, Name=name)
+    for n, visit, pages in ((44, "one bare", [[]]), (45, "two bare", [[], []]),
+                            (46, "lost", [[page_id(LOST)]])):
+        db.put("checkins", n, Visit=visit, Start="2026-10-17",
+               raw={BORROWER[0]: shown_pages(*pages)})
+    db.succeed_all()
+
+    def tools(named: bool) -> Tools:
+        return tools_of(settings if named else _gone(db, undeclared(settings), "members"))
+
+    yield tools
+    db.close()
+
+
+@pytest.mark.parametrize(("named", "order", "first"), [
+    (True, "asc", ["Drill back", "Both back", "lost"]),
+    (True, "desc", ["Both back", "Drill back", "lost"]),
+    (False, "asc", ["Both back", "Drill back", "lost"]),
+    (False, "desc", ["lost", "Drill back", "Both back"]),
+], ids=["by name", "by name, desc", "by id", "by id, desc"])
+def test_a_rollup_of_pages_that_hold_nothing_is_empty(
+    shown: Callable[[bool], Tools], named: bool, order: str, first: list[str]
+) -> None:
+    """As `exists` takes it, whether it shows one such page or two."""
+    tools = shown(named)
+    none = {item["Visit"] for item in
+            tools.query("checkins", {"Borrower": {"exists": False}})["items"]}
+    assert none == {"Nothing back", "one bare", "two bare"}
+
+    got = [item["Visit"] for item in tools.query("checkins", sort="Borrower", order=order)["items"]]
+
+    assert (got[:3], set(got[3:])) == (first, none)
+
+
+def test_visits_that_are_all_empty_stand_the_same_both_ways(
+    shown: Callable[[bool], Tools]
+) -> None:
+    up, down = (shown(True).query("checkins", {"Borrower": None}, sort="Borrower", order=order)
+                for order in ("asc", "desc"))
+    assert up["items"] == down["items"] and up["count"] == 3
 
 
 def test_a_rollup_that_counts_a_relation_is_ordered_by_the_number(tmp_path: Path) -> None:
