@@ -200,16 +200,16 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return refusal("invalid_value", f"the request is longer than one line of {MAX_REQUEST} bytes")
         try:
             request = json.loads(line)
-        except ValueError:
-            return refusal("invalid_value", "the request is not one line of JSON")
-        except RecursionError:
-            return refusal("invalid_value", "the request is nested too deep to be read")
-        if not isinstance(request, dict):
-            return refusal("invalid_value", "the request must be a JSON object")
-        try:
+            if not isinstance(request, dict):
+                return refusal("invalid_value", "the request must be a JSON object")
             request_line(request)
         except Refused as exc:
             return refusal(exc.code, exc.message)
+        except ValueError:
+            return refusal("invalid_value", "the request is not one line of JSON")
+        except RecursionError:
+            # Of the reading or of the writing: which gives up first is the Python's.
+            return refusal("invalid_value", "the request is nested too deep to be read")
         return self._handle(request, peer_uid, receive)
 
 

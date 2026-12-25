@@ -56,7 +56,7 @@ from fake_notion import FakeNotion
 from trove import db, sources
 from trove.notion import Stopped
 from trove.sync import discover, passes, relations, write
-from trove.sync.write_socket import CALL_THREAD, WriteServer
+from trove.sync.write_socket import CALL_THREAD, WriteServer, no_file
 from trove.write_access import Access, _ask
 from trove.write_base import (
     Refused,
@@ -727,6 +727,16 @@ def test_a_line_that_cannot_be_read_is_answered_not_dropped(
     # The server goes on.
     assert daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                        properties={"Done": True})["ok"] is True
+
+
+@pytest.mark.parametrize("depth", [960, 992, 1000, 9_998, 70_000, 110_000])
+def test_a_request_is_answered_however_deep_it_is_nested(daemon: Daemon, depth: int) -> None:
+    """How deep Python reads JSON and how deep it writes it differ, and so do its versions."""
+    deep = b'{"op": "none_such", "x": ' + b"[" * depth + b"]" * depth + b"}\n"
+
+    answer = daemon.server._server.answer(deep, os.getuid(), no_file)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
 
 
 @pytest.mark.parametrize("profile", [{"name": "editor"}, ["editor"], 7])
