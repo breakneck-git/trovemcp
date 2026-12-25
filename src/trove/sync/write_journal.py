@@ -155,8 +155,10 @@ def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
 
 
 def ended_at(row: sqlite3.Row) -> datetime | None:
-    """When the row ended, None for one that has not. One sent again is `pending`, and says
-    in `finished_at` when it was."""
+    """When the row ended, None for one that has not. A `pending` one that was sent again has
+    a `finished_at` too, and has not ended: with an `idempotency_key` it is when it was sent
+    again (`retry_keyed`, `Journal.again_unsent`), and for an attach_file, when it ended
+    before that (`Journal.send_again`)."""
     ended = None if row["state"] == "pending" else row["finished_at"]
     return None if ended is None else datetime.fromisoformat(ended)
 
