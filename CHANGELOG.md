@@ -143,6 +143,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A list of tags, or of the ids of a relation or of people, given whole is found in any order.
   Before, it was found only in the order the database holds it in, which no answer said.
 - `aggregate` takes a condition on `body`, as `query` does. Before, it refused it.
+- `aggregate` by a path that ends in a relation puts a page with no title in the group `""`, as
+  `aggregate` by the relation itself does. Before, it counted the item in `without_value`, as one
+  with no link. A path that ends in a text or a title still counts an empty one there.
 - `outside_window` counts the ids too that a condition on a relation could not read: a page that
   points at an entry older than the window is not found by the title of that entry, and the answer
   now says so. Before, it counted only those of the items answered, and an answer of none said 0.

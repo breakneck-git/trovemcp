@@ -285,7 +285,8 @@ def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
     A relation holds several ids, so an item can land in several groups, in each
     once: a rollup gives the same value for each page it reads it from. An
     item with nothing there belongs to the group of items with nothing there; an
-    empty text is nothing, in a list too.
+    empty text is nothing, in a list too. At the end of a path it is something: the
+    page a relation there leads to, which has no title (join.py leaves out the texts).
     """
     if resolve is not None:
         names: list[Any] = resolve(value)
@@ -293,7 +294,7 @@ def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
     if isinstance(value, list):
         once: list[Any] = []
         for one in value:
-            one = None if one == "" else one
+            one = None if one == "" and not isinstance(value, Reached) else one
             if one not in once:  # not a dict's keys: a composite value is refused after
                 once.append(one)
         return once or [None]

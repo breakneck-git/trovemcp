@@ -769,6 +769,33 @@ def test_an_empty_text_at_the_end_of_a_path_is_asked_for_as_on_the_field(
     assert grouped["without_value"] == 2
 
 
+def test_a_page_with_no_title_is_a_group_wherever_a_relation_leads_to_it(
+    tools: Tools, sync_db: SyncDb
+) -> None:
+    """Member 2 has no title. Loan 11 is Greta's, 12 is that member's, 13 of both, 14 of none."""
+    sync_db.put("members", 2, Name="")
+    for n, members in ((11, [1]), (12, [2]), (13, [1, 2]), (14, [])):
+        sync_db.put("loans", n, Name=f"Loan {n}", Status="Open",
+                    Member=[page_id(member) for member in members])
+    for n, loans in ((41, [11]), (42, [12]), (43, [13]), (44, [14]), (45, [])):
+        sync_db.put("checkins", n, Visit=str(n), Start="2026-10-17",
+                    Loan=[page_id(loan) for loan in loans])
+
+    def groups(collection: str, by: str) -> tuple[dict[str, int], int, int]:
+        answer = tools.aggregate(collection, by)
+        return ({g["key"]: g["value"] for g in answer["groups"]},
+                answer["without_value"], answer["unresolved"])
+
+    assert groups("loans", "Member") == ({"Greta": 2, "": 2}, 1, 0)
+    # A row with no link, on the way or at the end, is in no group.
+    assert groups("checkins", "Loan.Member") == ({"Greta": 2, "": 2}, 2, 0)
+    # The title itself is a text, and an empty one is no value.
+    assert groups("checkins", "Loan.Member.Name") == ({"Greta": 2}, 3, 0)
+    pairs = tools.aggregate("checkins", ["Loan.Member", "Loan.Status"])
+    assert {tuple(g["key"].values()): g["value"] for g in pairs["groups"]} == {
+        ("Greta", "Open"): 2, ("", "Open"): 2}
+
+
 def test_undetermined_counts_every_matched_row_not_only_the_returned_ones(
     tools: Tools, sync_db: SyncDb
 ) -> None:
