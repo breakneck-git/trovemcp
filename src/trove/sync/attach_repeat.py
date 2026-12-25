@@ -8,17 +8,22 @@ outcome, by what Notion says of its upload, whose `expiry_time` is null once it 
 and never before. A row whose request to the page never went made nothing, and decides
 nothing; nor does it hide the row before it.
 
-In a files property the file is known by the path of its link (`flatten.path_hash`),
-which the row keeps, and after a lost answer by not being one of those of its name that were
-there before (`namesakes`). That last is no proof, not even in the call that lost it: before
-its look a person may have removed the file, or renamed it, and put one of its name there. So
-the row says of a file told so that it is known by its name alone (`BY_NAME`), for good, each
-answer says it (`There.warned`), and no revert takes that file out.
+The file is known by the path of its link (`flatten.path_hash`), which the row keeps. A
+block whose link has another path may show another file a person put in it, or ours, Notion
+having spelled the paths anew: it has ours where the token's user edited it last, and
+otherwise that cannot be told, and the call is refused (`Earlier._in_place`).
+
+In a files property the file is known after a lost answer by not being one of those of its
+name that were there before (`namesakes`). That is no proof, not even in the call that lost
+it: before its look a person may have removed the file, or renamed it, and put one of its
+name there. So the row says of a file told so that it is known by its name alone (`BY_NAME`),
+for good, each answer says it (`There.warned`), and no revert takes that file out.
 
 Notion does not say which block shows an upload. So the block of a lost answer is looked
 for among the children of the page (`Earlier.settled`), and where more than one could be
-it, or none is, nothing is guessed: `Unclear`. Nothing here is written, to Notion or to
-the journal. The revert of the write reads its block the same way (`attach_revert`).
+it, or none is, or a person edited it since, nothing is guessed: `Unclear`. Nothing here is
+written, to Notion or to the journal. The revert of the write reads its block the same way
+(`attach_revert`).
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from trove import db, write_protocol
-from trove.flatten import path_hash
+from trove.flatten import hosted, path_hash
 from trove.notion import NotionClient
 from trove.sync import body_read, write_area
 from trove.sync.attach_field import Field, Files, named
@@ -139,13 +144,11 @@ class Earlier:
         if row["reverted_by"] is not None:
             return None
         if asked.field is not None:
-            held = self.in_field(row, asked.field, asked.field.files(live), (
-                "; nothing was written: look at the property, and where the file is not there "
-                "send it under another name"))
+            held = self.in_field(row, asked.field, asked.field.files(live),
+                                 _LOOK.format("property"))
             return None if held is None else There(row, after_of(row))
-        block_id = after_of(row)["block_id"]
         try:
-            return There(row, {"block_id": block_id}) if self._in_place(asked, block_id, arrived) else None
+            return There(row, after_of(row)) if self._in_place(row, asked, arrived) else None
         except Failed as exc:
             raise Failed(exc.code, f"write {row['id']} put this file on the page, and whether it "
                          f"is still there could not be read ({exc.message}); nothing was written",
@@ -169,7 +172,8 @@ class Earlier:
                       f"there{then}")
 
     def _paths(self, page_id: str) -> set[str]:
-        """The `path_hash` of every file an attach_file put in a property of the page."""
+        """The `path_hash` of every file an attach_file put in a property of the page, and in
+        its body: each upload has a path of its own, so those hide no file of a property."""
         return {path for (path,) in self._conn.execute(
             "SELECT json_extract(after_json, '$.path_hash') FROM writes "
             "WHERE target_id = ? AND op = 'attach_file'", (page_id,)) if path is not None}
@@ -180,11 +184,26 @@ class Earlier:
             f"SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND {WITHOUT_OUTCOME} "
             "ORDER BY id DESC LIMIT 1", (write_id,)).fetchone()
 
-    def _in_place(self, asked: Asked, block_id: str, arrived: float) -> bool:
-        """Whether the block is in the body of the page, at any depth, of its kind still."""
-        block = self.block(block_id, arrived)
-        return (block is not None and block.get("type") == asked.block
-                and self.in_page(asked.page_id, block, arrived))
+    def _in_place(self, row: sqlite3.Row, asked: Asked, arrived: float) -> bool:
+        """Whether the block of the write of `row` is in the body of the page, at any depth,
+        with its file, whatever a person did to the block: not where it is of another kind
+        now, or shows a link. `version_conflict` where the file has another path than the row
+        keeps, or the row keeps none, unless the token's user edited the block last and the
+        name, where Notion gives it, is ours."""
+        made = after_of(row)
+        block = self.block(made["block_id"], arrived)
+        if (block is None or block.get("type") != asked.block or not hosted(block.get(asked.block))
+                or not self.in_page(asked.page_id, block, arrived)):
+            return False
+        known = path_hash(block[asked.block])
+        if known is not None and known == made.get("path_hash"):
+            return True
+        if shows(block, asked.block, asked.name) and self.edited_by_me(block, arrived):
+            return True
+        raise Refused("version_conflict", f"block {block['id']}, which write {row['id']} put on "
+                      "the page, may show another file now: it is not known by its link, and "
+                      "someone else edited or moved the block since, or the file has another "
+                      f"name{_LOOK.format('block')}")
 
     def block(self, block_id: str, arrived: float) -> dict | None:
         """The block as Notion has it now; None for one in its trash, or that the
@@ -201,6 +220,11 @@ class Earlier:
     def me(self, arrived: float) -> str:
         """The id of the token's user."""
         return self._get(arrived, lambda _me: self._bot(), "me")
+
+    def edited_by_me(self, block: Mapping[str, Any], arrived: float) -> bool:
+        """Whether the token's user is the last editor of `block`. A person who moved it
+        within the page is that too."""
+        return (block.get("last_edited_by") or {}).get("id") == self.me(arrived)
 
     def settled(self, row: sqlite3.Row, asked: Asked,
                 arrived: float) -> There | Waiting | Lapsed | Unclear:
@@ -249,10 +273,14 @@ class Earlier:
                      if exc.other is None else f"block {exc} could be it, or the one of write "
                                                f"{exc.other}, left without an outcome")
         else:
-            if block is not None:
-                return There(row, {"block_id": block["id"]})
-            which = ("its block is not among those of the top level now: it may have been "
-                     "moved or deleted")
+            if block is None:
+                which = ("its block is not among those of the top level now: it may have been "
+                         "moved or deleted")
+            elif self.edited_by_me(block, arrived):
+                return There(row, made_of(block, asked.block))
+            else:
+                which = (f"block {block['id']} could be it, but was edited or moved by someone "
+                         "else since, and may show another file")
         return Unclear(row, f"write {row['id']} put the file on the page, and {which}; {_ANYWAY}")
 
     def _put_in(self, field: Field, row: sqlite3.Row, asked: Asked,
@@ -318,6 +346,9 @@ _MAY_HAVE_LANDED = f"({WITHOUT_OUTCOME} AND json_extract(after_json, '$.upload_i
 _READ_S = write_protocol.call_seconds(gets=1)
 _TO_READ = "look for the file"
 _ANYWAY = "to put the file there all the same, send it under another name"
+# The way on where what is there cannot be told from the file.
+_LOOK = ("; nothing was written: look at the {}, and where the file is not there send it under "
+         "another name")
 
 
 def time_for(arrived: float, seconds: float, to_do: str) -> None:
@@ -342,6 +373,13 @@ def _moment(stamp: Any) -> datetime | None:
     except (TypeError, ValueError):
         return None
     return moment if moment.tzinfo is not None else None
+
+
+def made_of(block: Mapping[str, Any], kind: str) -> dict[str, Any]:
+    """What the row keeps of the block that shows its file: its id, and what the file is known
+    by, where Notion gave its link."""
+    known = path_hash(block.get(kind))
+    return {"block_id": block["id"], **({} if known is None else {"path_hash": known})}
 
 
 def shows(block: Mapping[str, Any], kind: str, name: str) -> bool:

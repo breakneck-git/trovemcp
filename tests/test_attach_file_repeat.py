@@ -10,6 +10,7 @@ of type `file` (T4). Every id, name and value is invented.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -17,10 +18,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
-from daemon import DS_OTHER, P1, P2, PROFILES, Daemon
-from fake_notion import PERSON_ID, FakeNotion
+from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, text
+from fake_notion import BOT_ID, FILES_HOST, PERSON_ID, FakeNotion
 from test_attach_file import (  # noqa: F401 - fixtures
     ALL_SENT,
     PDF,
@@ -107,6 +109,35 @@ def _others(daemon: Daemon, name: str = "q3.pdf", kind: str = "pdf", page: str =
 
 def _block(fake: FakeNotion, block_id: str) -> dict[str, Any]:
     return next(b for blocks in fake._children.values() for b in blocks if b["id"] == block_id)
+
+
+def _path_of(fake: FakeNotion, block_id: str) -> str:
+    """What the row is to know the file of the block by."""
+    shown = _block(fake, block_id)
+    path = urlsplit(shown[shown["type"]]["file"]["url"]).path
+    return hashlib.sha256(path.encode()).hexdigest()
+
+
+def _edited(fake: FakeNotion, block_id: str, by: str = PERSON_ID) -> dict[str, Any]:
+    """What the block shows, for a test to change as `by` does."""
+    shown = _block(fake, block_id)
+    shown["last_edited_by"] = {"object": "user", "id": by}
+    return shown[shown["type"]]
+
+
+def _replaced(fake: FakeNotion, block_id: str, by: str = PERSON_ID,
+              name: str | None = "holiday.txt") -> None:
+    """Another file put in the block; `name`: what a block of type `file` calls it."""
+    shown = _edited(fake, block_id, by)
+    shown["file"] = {**shown["file"], "url": f"{FILES_HOST}/another/upload/holiday"}
+    if "name" in shown and name is not None:
+        shown["name"] = name
+
+
+def _spelled_anew(fake: FakeNotion, block_id: str) -> None:
+    """Notion spells the path of the link anew: nobody edited the block."""
+    shown = _edited(fake, block_id, BOT_ID)
+    shown["file"] = {**shown["file"], "url": f"{FILES_HOST}/v2{urlsplit(shown['file']['url']).path}"}
 
 
 def _moved(fake: FakeNotion, block_id: str, parent: str) -> None:
@@ -254,6 +285,142 @@ def test_a_file_moved_inside_the_page_is_there(
 
     assert _again(daemon, sender) == ({**first, "created": False}, False)
     assert _gets(daemon) == ["page", "block", "block"]
+
+
+@pytest.mark.parametrize("since", ["renamed", "captioned", "moved"])
+def test_a_block_a_person_changed_with_our_file_in_it_still_has_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, since: str  # noqa: F811
+) -> None:
+    toggle = block("toggle", "attachments")
+    _put(fake, P1, [toggle])
+    first, _ = _again(daemon, sender, name="notes.txt")
+    shown = _edited(fake, first["block_id"])
+    if since == "renamed":
+        shown["name"] = "notes of the quarter.txt"
+    elif since == "captioned":
+        shown["caption"] = text("the notes")
+    else:
+        _moved(fake, first["block_id"], toggle["id"])
+
+    assert _again(daemon, sender, name="notes.txt") == ({**first, "created": False}, False)
+    assert daemon.sent() == []
+
+
+ONE_OF_EACH = pytest.mark.parametrize("name", ["notes.txt", "q3.pdf"], ids=["file", "pdf"])
+
+
+@ONE_OF_EACH
+def test_a_link_put_in_the_block_in_place_of_the_file_leaves_none_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, name: str  # noqa: F811
+) -> None:
+    first, _ = _again(daemon, sender, name=name)
+    shown = _edited(fake, first["block_id"])
+    del shown["file"]
+    shown.update(type="external", external={"url": "https://example.com/other"})
+
+    second, asked = _again(daemon, sender, name=name)
+
+    assert (second["created"], asked) == (True, True), second
+    assert fake.block_ids(P1) == [first["block_id"], second["block_id"]]
+
+
+def _cannot_be_told(daemon: Daemon, sender: Any, made: dict[str, Any], name: str) -> None:  # noqa: F811
+    """The file sent again is refused before its bytes, in a dry run too: the block may show
+    it or another. The way on the refusal names is one."""
+    for dry_run in (True, False):
+        answer, asked = _again(daemon, sender, name=name, dry_run=dry_run)
+        assert (answer["ok"], answer["code"], asked) == (False, "version_conflict", False), answer
+        assert f"write {made['write_id']}" in answer["error"] and made["block_id"] in answer["error"]
+        assert "nothing was written" in answer["error"] and "under another name" in answer["error"]
+        assert daemon.sent() == []
+    assert _again(daemon, sender, name=f"again {name}")[0]["created"] is True
+
+
+@ONE_OF_EACH
+def test_another_file_a_person_put_in_the_block_is_not_taken_for_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any, name: str  # noqa: F811
+) -> None:
+    first, _ = _again(daemon, sender, name=name)
+    _replaced(fake, first["block_id"])
+
+    _cannot_be_told(daemon, sender, first, name)
+
+
+def test_another_file_of_the_same_name_a_person_put_in_the_block_is_not_taken_for_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    first, _ = _again(daemon, sender, name="notes.txt")
+    _replaced(fake, first["block_id"], name=None)
+
+    _cannot_be_told(daemon, sender, first, "notes.txt")
+
+
+def test_a_file_of_another_name_put_in_the_block_by_a_program_is_not_taken_for_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """One of the same token: the last editor is the daemon's own user."""
+    first, _ = _again(daemon, sender, name="notes.txt")
+    _replaced(fake, first["block_id"], by=BOT_ID)
+
+    _cannot_be_told(daemon, sender, first, "notes.txt")
+
+
+@ONE_OF_EACH
+@pytest.mark.parametrize("moved", [False, True])
+def test_with_the_paths_of_links_spelled_anew_a_file_is_known_where_nobody_edited_its_block(
+    daemon: Daemon, fake: FakeNotion, sender: Any, name: str, moved: bool  # noqa: F811
+) -> None:
+    first, _ = _again(daemon, sender, name=name)
+    _spelled_anew(fake, first["block_id"])
+    if moved:
+        # As one a person put another file in: Notion says no more of a move.
+        _edited(fake, first["block_id"])
+        _cannot_be_told(daemon, sender, first, name)
+    else:
+        assert _again(daemon, sender, name=name) == ({**first, "created": False}, False)
+        assert fake.block_ids(P1) == [first["block_id"]]
+
+
+def _no_link(daemon: Daemon, patch: pytest.MonkeyPatch) -> None:
+    """Notion answers the request that puts a file on the page without the link of it."""
+    append = daemon.client.append_block_children
+
+    def without(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        answer = append(*args, **kwargs)
+        for one in answer["results"]:
+            one[one["type"]].pop("file")
+        return answer
+
+    patch.setattr(daemon.client, "append_block_children", without)
+
+
+def test_a_file_put_there_with_no_link_in_the_answer_is_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    with monkeypatch.context() as patch:
+        _no_link(daemon, patch)
+        first = _sent(sender)
+    assert first["created"] is True and daemon.writes()[0]["state"] == "done", first
+    assert "path_hash" not in _kept(daemon.writes()[0])
+
+    assert _again(daemon, sender) == ({**first, "created": False}, False)
+    _edited(fake, first["block_id"])
+    _cannot_be_told(daemon, sender, first, "q3.pdf")
+
+
+def test_what_the_file_is_known_by_is_kept_and_not_told(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    first = _sent(sender)
+    known = _path_of(fake, first["block_id"])
+    assert _kept(daemon.writes()[0])["path_hash"] == known
+
+    again, _ = _again(daemon, sender)
+    dry, _ = _again(daemon, sender, dry_run=True)
+
+    assert dry["block_id"] == first["block_id"] and dry["created"] is False
+    for answer in (first, again, dry):
+        assert known not in json.dumps(answer) and "path_hash" not in answer
 
 
 def test_a_block_that_cannot_be_read_now_stops_the_call(
@@ -413,7 +580,7 @@ def test_a_put_that_landed_is_found_by_the_repeat(
     assert _gets(daemon) == ["page", "upload", "me", "children"] and daemon.sent() == []
     [done] = daemon.writes()
     assert (done["state"], done["reason"]) == ("done", None)
-    assert _kept(done) == {**_kept(row), "block_id": block_id}
+    assert _kept(done) == {**_kept(row), "block_id": block_id, "path_hash": _path_of(fake, block_id)}
     assert _again(daemon, sender) == (answer, False)
     assert _gets(daemon) == ["page", "block"]
 
@@ -1098,6 +1265,46 @@ def test_a_block_like_it_is_not_taken_for_the_file(
 
     assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
     assert "another name" in answer["error"] and fake.block_ids(P1) == left
+
+
+def test_a_block_found_that_a_person_edited_since_is_not_said_to_show_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Its path would be kept as that of our file, and may be that of another."""
+    row = _lost(daemon, fake, sender)
+    [block_id] = fake.block_ids(P1)
+    _replaced(fake, block_id)
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+    assert block_id in answer["error"] and "under another name" in answer["error"]
+    assert daemon.sent() == [] and fake.block_ids(P1) == [block_id]
+    assert daemon.writes() == [row]
+
+
+@pytest.mark.parametrize("person", ["put a block of their own", "edited ours"])
+def test_what_a_person_did_while_the_call_looked_for_its_file_is_not_taken_for_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, person: str  # noqa: F811
+) -> None:
+    def acts() -> None:
+        [ours] = fake.block_ids(P1)
+        if person == "edited ours":
+            _edited(fake, ours)
+            return
+        fake._trash_block(ours)
+        like = _block(fake, _others(daemon))
+        like["created_by"] = like["last_edited_by"] = {"object": "user", "id": PERSON_ID}
+
+    fake.fail("/children$", applied=True, **LOST)
+    fake.fail("/file_uploads/[^/]+$", 429, times=1, method="GET", retry_after="1", then=acts)
+
+    answer, _ = _again(daemon, sender)
+
+    left = fake.block_ids(P1)
+    assert answer["code"] == "outcome_unknown" and len(left) == 1, answer
+    assert daemon.revert(answer["write_id"], profile="sender")["ok"] is False
+    assert fake.block_ids(P1) == left
 
 
 @pytest.mark.parametrize(("name", "settled"), [("other.pdf", False), ("other.txt", True)])

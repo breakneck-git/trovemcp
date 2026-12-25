@@ -70,6 +70,7 @@ from trove.sync.attach_repeat import (
     There,
     Unclear,
     Waiting,
+    made_of,
     too_late,
 )
 from trove.sync.body_write import then_queued
@@ -153,7 +154,8 @@ class InBody:
 
     def would(self, made: Mapping[str, Any] | None) -> dict:
         """What a dry run says of the place; `made`: what of it holds the file already."""
-        return {"block": self._asked.block, "created": made is None, **(made or {})}
+        return {"block": self._asked.block, "created": made is None,
+                **({} if made is None else self.there(made))}
 
     def held(self, _page: dict, _again: Callable[[], dict],
              upload_id: str) -> AbstractContextManager[None]:
@@ -173,10 +175,9 @@ class InBody:
             {"type": kind, kind: {"type": "file_upload", "file_upload": {"id": self._upload_id}}}]})
         results = answer.get("results")
         first = results[0] if isinstance(results, list) and results else None
-        block_id = first.get("id") if isinstance(first, dict) else None
-        if not is_id(block_id):
+        if not isinstance(first, dict) or not is_id(first.get("id")):
             raise WriteUncertain("it names no block")
-        return {"block_id": block_id}
+        return made_of(first, kind)
 
     def found(self, made: Mapping[str, Any], _page: dict | None, *, created: bool
               ) -> Mapping[str, Any]:

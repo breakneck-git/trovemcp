@@ -303,7 +303,7 @@ def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, arrived: fl
         why = "has blocks under it now"
     elif not files.in_page(page_id, block, arrived):
         why, where = f"is not in the body of page {page_id} now", " on the page that holds it"
-    elif (block.get("last_edited_by") or {}).get("id") != files.me(arrived):
+    elif not files.edited_by_me(block, arrived):
         why = "was edited or moved by someone else since"
     else:
         return
