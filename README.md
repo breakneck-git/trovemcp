@@ -1410,15 +1410,17 @@ What can be sent:
 - of at most 20 MiB, or what your Notion plan takes if that is less: 5 MiB on the free one. A
   property holds at most 100 files.
 
-Refused even there: a file whose name, or that of a folder on the way to it, begins with a dot; a
-symbolic link that leads out of the folders; one of several hard links to a file.
+Refused even there: a file whose name, or that of a folder between it and the one you named,
+begins with a dot; a symbolic link that leads out of the folders; one of several hard links to a
+file.
 
 **What `upload_from` does not stop.** An agent with a shell can copy any file into such a
 folder, or add a folder to a profile file it may write. A secret with an ordinary extension,
 such as `credentials.json`, is sent like any other file. Whoever can put a symbolic link in
 place of the folder chooses what is sent. So name a folder kept for sending, not one you work
-in. The folder is checked before the file goes: changing it in the profile does not stop a file
-already on its way.
+in. The folder is checked before the file goes: naming another one does not stop a file already
+on its way. Taking `upload_from` or `write` out of the profile does, until the file is put on the
+page.
 
 **In Notion** whoever can see the page can open the file. Notion's API deletes no file from its
 storage: `revert` takes it off the page and no more.
