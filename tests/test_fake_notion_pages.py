@@ -7,6 +7,7 @@ request that made it was refused, more blocks in one request than Notion takes.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import pytest
@@ -147,6 +148,34 @@ def test_a_page_under_a_page_in_the_trash_is_served_in_the_trash_at_any_depth(
     fake.restore(TOP)
     assert client.get_page(GRANDCHILD)["in_trash"] is False
     assert len(client.block_children(GRANDCHILD)["results"]) == 1
+
+
+def test_a_page_in_the_trash_takes_no_write_until_it_is_out_of_it(
+    fake: FakeNotion, client: NotionClient,
+) -> None:
+    """As seen live (probe T13): blocks, a files property and a title are refused in the same
+    words, and nothing of them lands."""
+    fake.put_page(DS_MAIN, {**fake.page(P1), "properties": {
+        **fake.page(P1)["properties"], "Files": {"id": "file", "type": "files", "files": []}}})
+    before = copy.deepcopy(fake.page(P1)["properties"])
+    fake.trash(P1)
+    link = {"name": "a", "type": "external", "external": {"url": "https://example.com/a"}}
+
+    for write in (
+        lambda: client.append_block_children(P1, {"children": [
+            {"type": "paragraph", "paragraph": {"rich_text": []}}]}),
+        lambda: client.patch_page(P1, {"properties": {"Files": {"files": [link]}}}),
+        lambda: client.patch_page(P1, {"properties": NAME}),
+    ):
+        error = refused(write)
+        assert (error.status, error.code) == (400, "validation_error")
+        assert error.message == ("Can't edit block that is archived. You must unarchive the "
+                                 "block before editing.")
+
+    client.patch_page(P1, {"in_trash": False})
+    assert fake.page(P1)["properties"] == before
+    assert fake.block_ids(P1) == []
+    client.patch_page(P1, {"properties": NAME})
 
 
 def test_a_page_under_a_row_in_the_trash_is_served_in_the_trash(

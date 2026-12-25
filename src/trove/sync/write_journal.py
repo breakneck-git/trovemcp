@@ -48,9 +48,10 @@ LANDED_THEN_FAILED = "after the write landed"
 # The reason of a row an earlier daemon left `pending`: stopped in the middle of
 # the write, it may have sent its request and never ended the row.
 STOPPED = "daemon_stopped"
-# The key of `after_json` a revert of a body opens its row with: no request of
-# it has gone to Notion yet. Taken off before the first goes (`Journal.sending`):
-# a row stopped with it moved nothing, whatever the body reads since. A create or
+# The key of `after_json` a revert of a body, and an attach_file whose file is still
+# on its way to Notion, open their row with: no request that changes the page has gone
+# yet. Taken off before the first goes (`Journal.sending`): a row stopped with it
+# changed no page, whatever the page reads since. A create or
 # a comment with a key that a bug ends before its POST has its `failed` row say it
 # too (`Journal.sent_none`): the same request again makes it at once
 # (`Journal.again_unsent`).
@@ -840,8 +841,10 @@ def send_write(
     stopped: Callable[[Failed | Unknown], object] = _nothing,
     unavailable_late: bool = False,
 ) -> T | NotLanded:
-    """The one way a write's request goes, and goes again: look, send, landed, and
-    the guard against a repeat that lands twice.
+    """A write's request sent, and sent again: look, send, landed, and the guard against
+    a repeat that lands twice. Not every request comes this way: one whose lost answer is
+    settled otherwise (a page made or moved, a template, a comment, blocks appended, a
+    block updated, a file put on a page) is sent by the module that settles it.
 
     `send` sends the request once and gives what it answered. `going` is told before
     each request goes, and `again` is the look taken before each one past the first: a

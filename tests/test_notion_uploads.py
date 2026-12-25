@@ -476,6 +476,25 @@ def test_no_plan_takes_more_than_20_mib_in_one_send(
     assert fake.upload(made["id"])["content_length"] == 20 * MIB
 
 
+@pytest.mark.parametrize(("limit", "size", "said"), [
+    # As seen live (probe T8a). The rounding of any other size is the fake's.
+    (5 * MIB, 5 * MIB + 1, "File size of 5.001 MiB exceeds the limit of 5 MiB."),
+    (5 << 30, 20 * MIB + 1, "File size of 20.001 MiB exceeds the limit of 20 MiB."),
+])
+def test_a_file_past_the_limit_is_refused_in_the_words_of_notion_and_its_upload_waits(
+    fake: FakeNotion, client: NotionClient, limit: int, size: int, said: str
+) -> None:
+    fake.upload_limit = limit
+    made = client.create_file_upload("report.txt")
+
+    with pytest.raises(NotionHTTPError) as refused:
+        client.send_file_upload(made["id"], "report.txt", "text/plain", bytes(size))
+
+    assert (refused.value.status, refused.value.code) == (400, "validation_error")
+    assert refused.value.message == said
+    assert client.get_file_upload(made["id"])["status"] == "pending"
+
+
 def test_a_name_with_no_extension_is_refused(client: NotionClient) -> None:
     with pytest.raises(NotionHTTPError) as refused:
         client.create_file_upload("report")
@@ -536,6 +555,21 @@ def test_a_hosted_file_is_taken_back_as_read_and_renamed(client: NotionClient) -
     kept, added = answer["properties"]["Files"]["files"]
     assert [kept["name"], added["name"]] == ["renamed", "new.txt"]
     assert urlsplit(kept["file"]["url"]).path == urlsplit(old["file"]["url"]).path
+
+
+def test_a_hosted_file_given_back_twice_is_there_once(client: NotionClient) -> None:
+    """As seen live (probe T13): 200, and one of the two is left, with no word of it. Two
+    files of one name are two all the same."""
+    ids = [uploaded(client, "a.txt"), uploaded(client, "a.txt")]
+    client.patch_page(PAGE, field(*(by_id(one, "a.txt") for one in ids)))
+    one, other = client.get_page(PAGE)["properties"]["Files"]["files"]
+
+    answer = client.patch_page(PAGE, field(one, other, one))
+
+    for page in (answer, client.get_page(PAGE)):
+        assert [urlsplit(item["file"]["url"]).path
+                for item in page["properties"]["Files"]["files"]] == [
+            urlsplit(item["file"]["url"]).path for item in (one, other)]
 
 
 @pytest.mark.parametrize("longest", ["\u0444" * 96 + ".txt", "\U0001f600" + "x" * 94 + ".txt"],

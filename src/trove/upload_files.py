@@ -11,8 +11,9 @@ find a file by a name that is not its own. A link that stands in the path when t
 call comes is resolved first, and what it leads to must lie in a folder named.
 
 A path outside is refused in the same words whatever is there. Knows neither the
-network nor MCP; runs as the user, in the MCP server: the daemon may read none
-of their files.
+network nor MCP. A file is read as the user, in the MCP server: the daemon may read
+none of their files, and takes from here only what is told by a name: the block that
+shows the file, and how long the name may be.
 """
 
 from __future__ import annotations

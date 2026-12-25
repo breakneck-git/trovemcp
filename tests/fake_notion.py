@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import email.utils
 import json
+import math
 import mimetypes
 import re
 import threading
@@ -843,6 +844,8 @@ class FakeNotion:
         if "in_trash" in body and not isinstance(body["in_trash"], bool):
             raise _invalid("body.in_trash should be a boolean")
         page = self._pages[page_id]
+        if "in_trash" not in body:
+            _editable(page)
         ds_id = page["parent"].get("data_source_id")
         schema = (self._sources.get(ds_id) or {}).get("properties") or {}
         moved: list[tuple[str, list[str], list[str]]] = []
@@ -1210,10 +1213,11 @@ class FakeNotion:
         sent = body["file"]
         most = min(SEND_MAX, SEND_MAX if self.upload_limit is None else self.upload_limit)
         if len(sent["data"]) > most:
-            # From the documentation, not seen live: a send past the limit of the plan, or
-            # past 20 MiB in one part, is an HTTP 400 validation error. ASSUMPTION, for it
-            # says neither: the code and the words, and that the upload stays `pending`.
-            raise _invalid(f"a file of {len(sent['data'])} bytes is over the limit of {most}")
+            # A byte past a plan of 5 MiB, seen live: these words, and the upload stays
+            # `pending`. ASSUMPTION: the same past 20 MiB in one part, which the documentation
+            # says is refused, and any other size rounded up as that one was.
+            raise _invalid(f"File size of {_mib(len(sent['data']))} exceeds the limit of "
+                           f"{_mib(most)}.")
         self._uploads[upload_id].update(
             status="uploaded", content_type=sent["content_type"].partition(";")[0],
             content_length=len(sent["data"]), data=sent["data"],
@@ -1241,7 +1245,9 @@ class FakeNotion:
     def _files(self, name: str, value: Any, held: list[dict]) -> list[dict]:
         """What a files property that holds `held` holds after a write of `value`: links,
         uploads, and the files Notion hosts there now, given back as they were read, under
-        another name too. Nothing is attached by a write that is refused."""
+        another name too. Such a file given twice by one name is there once, with no word of
+        it, seen live; by two names it was not seen, and both are kept. Nothing is attached by
+        a write that is refused."""
         if not isinstance(value, list) or len(value) > 100:
             raise _invalid(f"{name} is expected to be files, at most 100")
         by_path = {urlsplit(item["file"]["url"]).path: item["file"]
@@ -1277,7 +1283,9 @@ class FakeNotion:
                 now = {"type": "file", "file": by_path[urlsplit(item["file"]["url"]).path]}
             else:
                 now = {"type": "external", "external": {"url": item["external"]["url"]}}
-            out.append({"name": item["name"], **now})
+            one = {"name": item["name"], **now}
+            if item["type"] != "file" or one not in out:
+                out.append(one)
         return out
 
     def _file_block(self, kind: str, payload: dict) -> dict:
@@ -1363,6 +1371,7 @@ class FakeNotion:
             raise _Rejected(404, "object_not_found", "no such block")
         if not isinstance(body, dict) or set(body) - {"children", "position"}:
             raise _Rejected(400, "validation_error", "body: unknown key")
+        _editable(self._pages.get(parent_id))
         position = body.get("position") or {"type": "end"}
         siblings = self._children.setdefault(parent_id, [])
         if position.get("type") == "start":
@@ -2141,6 +2150,19 @@ def _listed(results: list[dict], query: dict[str, list[str]]) -> dict:
     more = start + size < len(results)
     return {"object": "list", "results": chunk, "has_more": more,
             "next_cursor": str(start + size) if more else None, "type": "block", "block": {}}
+
+
+def _mib(size: int) -> str:
+    """A count of bytes as a refusal of Notion says it: 5 MiB, and a byte more 5.001 MiB."""
+    return f"{math.ceil(size * 1000 / (1 << 20)) / 1000:g} MiB"
+
+
+def _editable(page: dict | None) -> None:
+    """A page in the trash takes no write, seen live of blocks put on it, a files property and
+    a title: nothing of it lands."""
+    if page is not None and page["in_trash"]:
+        raise _invalid("Can't edit block that is archived. You must unarchive the block before "
+                       "editing.")
 
 
 def _invalid(message: str) -> _Rejected:
