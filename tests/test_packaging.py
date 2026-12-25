@@ -57,10 +57,17 @@ def dist(tmp_path_factory: pytest.TempPathFactory) -> Path:
         (clone / name).write_text("not for a release\n")
     out = tmp_path_factory.mktemp("dist")
     built = subprocess.run(
-        ["uv", "build", "-o", str(out)], cwd=clone, check=False, capture_output=True, text=True
+        ["uv", "build", "-o", str(out)], cwd=clone, check=False, capture_output=True, text=True,
+        env=_no_cache(),
     )
     assert built.returncode == 0, built.stderr
     return out
+
+
+def _no_cache() -> dict[str, str]:
+    """The environment of a uv that keeps nothing: each run would leave 32 MB in the cache
+    of whoever runs the tests."""
+    return {**os.environ, "UV_NO_CACHE": "1"}
 
 
 def _wheel(dist: Path) -> Path:
@@ -119,7 +126,7 @@ def test_the_command_named_like_the_package_serves_mcp(dist: Path, tmp_path: Pat
     build(tmp_path / "t.db")
     config = tmp_path / "trove.toml"
     config.write_text(settings_toml(tmp_path / "t.db"))
-    env = {**os.environ, "TROVE_CONFIG": str(config), "TROVE_HOST": "example-host"}
+    env = {**_no_cache(), "TROVE_CONFIG": str(config), "TROVE_HOST": "example-host"}
     env.pop("TROVE_DB", None)
     env.pop("TROVE_PROFILE", None)
     params = StdioServerParameters(
