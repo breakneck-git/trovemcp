@@ -869,6 +869,53 @@ def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> dic
     return None if block is None else seen_of(block)
 
 
+@dataclass(frozen=True)
+class ById:
+    """What a read of a page by id told (`read_by_id`): the page; or what is told of one
+    that is a page no more (`no_page_now`); or the refusal of that page alone. None of
+    them: the read failed for a reason that is not the page's own, and the pages after it
+    are not to be read now."""
+
+    page: dict | None = None
+    went: dict | None = None
+    refused: NotionHTTPError | None = None
+    # The requests it counts for: the read, and that of the block (`no_page_now`).
+    cost: int = 1
+
+    @property
+    def failed(self) -> bool:
+        return self.page is None and self.went is None and self.refused is None
+
+
+def read_by_id(client: NotionClient, page_id: str, refusals: PageRefusals) -> ById:
+    """Read one of several pages by id. A refusal is the page's own until `refusals` tells
+    that it answers every page; a 5xx, the network, 429, a token refused with 401, a 408
+    or 409 of the moment never are."""
+    try:
+        page = client.get_page(page_id)
+    except NotionHTTPError as exc:
+        sent = client.stats().requests
+        try:
+            went = no_page_now(client, page_id, exc)
+        except (NotionHTTPError, NotionUnavailable, RateLimited):
+            return ById()
+        cost = 1 + client.stats().requests - sent
+        if went is not None:
+            refusals.read()
+            return ById(went=went, cost=cost)
+        return ById(refused=exc if refusals.for_the_page(exc, page_id) else None, cost=cost)
+    except (NotionUnavailable, RateLimited):
+        return ById()
+    refusals.read()
+    return ById(page=page)
+
+
+def in_turn(ids: Iterable[str], now: str) -> list[str]:
+    """The ids in an order that changes with the start of the pass: read up to a limit, no
+    page holds a place for good."""
+    return sorted(ids, key=lambda i: hashlib.sha256((now + i).encode()).hexdigest())
+
+
 def _confirmed_gone(
     conn: sqlite3.Connection,
     client: NotionClient,
@@ -908,7 +955,7 @@ def _confirmed_gone(
     unless refusals alike come in a row: then they answer every page
     (`PageRefusals`), and the rest wait as well.
     """
-    order = sorted(candidates, key=lambda i: hashlib.sha256((now + i).encode()).hexdigest())
+    order = in_turn(candidates, now)
     found = _Checked()
     database_id = relations.database_of(conn, source)
     not_read = db.gone(conn)
@@ -918,32 +965,24 @@ def _confirmed_gone(
     counters.gone_unchecked = len(order)
     refusals = PageRefusals(probe)
     for page_id in order[:limit]:
-        try:
-            page = client.get_page(page_id)
-        except NotionHTTPError as exc:
-            try:
-                went = no_page_now(client, page_id, exc)
-            except (NotionHTTPError, NotionUnavailable, RateLimited):
-                break
-            if went is None:
-                if not refusals.for_the_page(exc, page_id):
-                    break
-                # Refused for the page itself, and on every read: not gone, and no
-                # reason to leave the rest unread. It stays unchecked, and is said.
-                log.warning("%s: %s: page %s is not read to see whether it is gone: %s",
-                            source.name, now, page_id, exc)
-                continue
-            refusals.read()
-            found.gone.append(page_id)
-            found.gone_seen_at = found.gone_seen_at or client.received_at()
-            counters.gone_unchecked -= 1
-            if read is not None:
-                read[page_id] = went
-            continue
-        except (NotionUnavailable, RateLimited):
+        told = read_by_id(client, page_id, refusals)
+        if told.failed:
             break
-        refusals.read()
+        if told.refused is not None:
+            # Refused for the page itself, and on every read: not gone, and no
+            # reason to leave the rest unread. It stays unchecked, and is said.
+            log.warning("%s: %s: page %s is not read to see whether it is gone: %s",
+                        source.name, now, page_id, told.refused)
+            continue
         fetched_at = client.received_at() or now
+        page = told.page
+        if page is None:
+            found.gone.append(page_id)
+            found.gone_seen_at = found.gone_seen_at or fetched_at
+            counters.gone_unchecked -= 1
+            if read is not None and told.went is not None:
+                read[page_id] = told.went
+            continue
         if read is not None:
             read[page_id] = seen_of(page)
         left = not flagged_gone(page) and left_source(page, source, database_id)

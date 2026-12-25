@@ -26,7 +26,9 @@ for, one moved into a database left out or one turned into one is marked gone to
 the pages under it stay
 (`_Trash`). A page met under one marked gone is held to the end of the reads, then
 written if the page above is not in the trash after all (it came back, or went for
-another reason), and is no candidate for the sweep's reads by id. Once the pages
+another reason), and is no candidate for the sweep's reads by id; where that is not
+known, for the page above cannot be read now, the page met is read by id itself
+(`_read_held`). Once the pages
 that went are marked, the live pages read in the pass that stand under a page in
 the trash, at any depth, are marked too, in the same pass; a pass after leaves
 them as they are. A page under a block (a column, a toggle) is not followed up to
@@ -437,28 +439,10 @@ class _Trash:
         database is, one gone is not. None when it tells nothing."""
         if self._stopped or self.left <= 0:
             return None
-        self.left -= 1
-        try:
-            page = self._client.get_page(page_id)
-        except NotionHTTPError as exc:
-            sent = self._client.stats().requests
-            try:
-                went = passes.no_page_now(self._client, page_id, exc)
-            except (NotionHTTPError, NotionUnavailable, RateLimited):
-                self._stopped = True
-                return None
-            self.left -= self._client.stats().requests - sent
-            if went is not None:
-                self._refusals.read()
-                return went
-            if not self._refusals.for_the_page(exc, page_id):
-                self._stopped = True
-            return None
-        except (NotionUnavailable, RateLimited):
-            self._stopped = True
-            return None
-        self._refusals.read()
-        return seen_of(page)
+        told = passes.read_by_id(self._client, page_id, self._refusals)
+        self.left -= told.cost
+        self._stopped = told.failed
+        return told.went if told.page is None else seen_of(told.page)
 
 
 def _write_held(
@@ -473,14 +457,84 @@ def _write_held(
     attempt: Attempt,
 ) -> None:
     """Write the held pages whose page above is not in the trash after all; the
-    others stay held, and those of them that are live are marked gone with the rest."""
+    others stay held, and those of them that are live are marked gone with the rest.
+    Of a page whose page above is not known to be there or not, its own read by id tells
+    (`_read_held`)."""
     answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters, attempt)
+    unknown = []
     for page_id, (page, fetched_at, refusal) in list(met.held.items()):
-        if trash.under(page_id) is not False:
+        under = trash.under(page_id)
+        if under is None:
+            unknown.append(page_id)
+        if under is not False:
             continue
         del met.held[page_id]
         _take(conn, client, settings, source, counters, met, answer, page, fetched_at, refusal)
+    _read_held(conn, client, settings, source, now, counters, met, unknown, answer)
     answer.write()
+
+
+# The most held pages a pass reads by id. Not `gone_check_max`, which bounds the reads that
+# confirm deletions and may be 0: a page left out here is in no answer.
+HELD_READS_MAX = 25
+
+
+def _read_held(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    source: Source,
+    now: str,
+    counters: RunCounters,
+    met: _Met,
+    unknown: list[str],
+    answer: passes.Answer,
+) -> None:
+    """Read by id the held pages of `unknown`, not known to be under a page in the trash
+    or not, and take the live ones: Notion serves a page under one in the trash in the
+    trash too, so none of them is. Only a page the database does not hold as it came, and
+    not one marked gone there: what is not known brings nothing back.
+
+    Where Notion fails, or past `HELD_READS_MAX`, the pages left are in no answer and no
+    pass between sweeps will list them again: the next pass due for it sweeps
+    (`write.note_sweep`). Not for a page Notion refuses for itself, which would have the
+    whole list read again and again for as long as it does: that one is said."""
+    limit = settings.sync.relation_page_limit
+    todo = []
+    for page_id in unknown:
+        page, _fetched_at, refusal = met.held[page_id]
+        if _marked_gone(conn, page_id):
+            continue
+        if refusal is not None:
+            refused(refusal, counters)
+        elif not write.unchanged(conn, source, page, relations.listed_version(page), limit):
+            todo.append(page_id)
+    refusals = PageRefusals(passes.live_page_probe(conn, client, source))
+    for n, page_id in enumerate(passes.in_turn(todo, now)):
+        told = passes.read_by_id(client, page_id, refusals) if n < HELD_READS_MAX else None
+        fetched_at = client.received_at() or now
+        if told is None or told.failed:
+            with write.transaction(conn):
+                write.note_sweep(conn, fetched_at)
+            return
+        if told.refused is not None:
+            log.warning("%s: %s: page %s is not read, nor is the page above it: %s",
+                        source.name, now, page_id, told.refused)
+            continue
+        del met.held[page_id]
+        now_read = told.page
+        met.seen[page_id] = seen_of(now_read) if now_read is not None else told.went or {}
+        met.read_at[page_id] = fetched_at
+        met.by_id.add(page_id)
+        if now_read is None or flagged_gone(now_read) or not _outside(now_read):
+            continue
+        refusal = None
+        try:
+            edited_at(now_read)
+        except EditTimeRefused as exc:
+            refusal = exc
+        _take(conn, client, settings, source, counters, met, answer, now_read, fetched_at,
+              refusal)
 
 
 @dataclass
@@ -608,7 +662,7 @@ def _read(
             continue
         met.all.add(page["id"])
         counters.pages_read += 1
-        if (page.get("parent") or {}).get("type") not in passes.ELSEWHERE:
+        if not _outside(page):
             continue  # a page of a data source is its collection's
         met.seen[page["id"]] = seen_of(page)
         met.read_at[page["id"]] = fetched_at
@@ -646,6 +700,11 @@ def _take(
         return
     answer.rows.append(
         relations.row_of(client, page, fetched_at, settings.sync.relation_page_limit, version))
+
+
+def _outside(page: dict) -> bool:
+    """Whether the page's parent is no data source or database."""
+    return (page.get("parent") or {}).get("type") in passes.ELSEWHERE
 
 
 def _of_a_wiki(conn: sqlite3.Connection, page: dict, synced: Container[str]) -> bool:

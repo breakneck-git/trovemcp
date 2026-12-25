@@ -87,6 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no word of it. Its body goes with it and is not read from Notion again. A page moved
   where Trove does not read goes from the answers as before, and `read_body` now says that it
   may have been moved, not only "trashed, archived or deleted".
+- A new page outside databases, or an edit of one, is no longer left out where the page above
+  it went from the answers and Notion would not give that one when Trove asked. It came a day
+  later, or never, with nothing said; now Trove asks Notion about the page itself.
 - A page whose date was put back into the window of its database (`window_days`) through Trove,
   just while a pass was finding it out of the window, is no longer dropped until the next pass.
 - Pages whose body Notion does not serve no longer keep the others from being read. With 57
