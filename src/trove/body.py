@@ -65,6 +65,7 @@ from trove.write_base import (
     TEXT_OBJECTS_MAX,
     Refused,
     Span,
+    kept_text,
     rich_text,
     units,
 )
@@ -706,18 +707,6 @@ def plain_of(rich: Sequence[Mapping[str, Any]]) -> str:
     """The plain text of a rich text, sent or read: its words without marks or links, as
     Notion keeps them (`kept_text`)."""
     return kept_text("".join(r.text for r in _runs(rich)))
-
-
-# The characters Notion takes in a text and leaves out of it, nothing in their place, with
-# no word of it: those seen to go live, and no other by likeness. It keeps U+0009, U+007F
-# and U+0085.
-_LEFT_OUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
-
-
-def kept_text(text: str) -> str:
-    """The text without the characters Notion leaves out of one: what was sent and what is
-    read back are compared so. It is sent as asked."""
-    return _LEFT_OUT.sub("", text)
 
 
 def _told(rich: Sequence[Mapping[str, Any]]) -> list[Any]:

@@ -216,6 +216,18 @@ def test_a_lost_answer_is_looked_into_by_the_call_itself(
         assert _by_its_name(_put(daemon, sender, dry_run=dry_run)[0], answer["write_id"])
 
 
+def test_a_file_whose_name_notion_cut_is_found_after_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=True)
+
+    answer, _ = _put(daemon, sender, name="q\u200b3.pdf")
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    assert _names(fake) == ["q3.pdf"] and _patched(daemon) == 1
+    assert _kept(daemon.writes()[-1])["path_hash"] == link_hash(_files(fake)[-1])
+
+
 def test_a_file_gone_after_a_lost_answer_is_named(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:

@@ -14,7 +14,6 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from trove.body import kept_text
 from trove.errors import UnknownType
 from trove.flatten import (
     READ_ONLY_TYPES,
@@ -36,7 +35,7 @@ from trove.version import (
     normalize_writable,
     page_version,
 )
-from trove.write_base import Refused, option_key
+from trove.write_base import Refused, kept_text, option_key
 from trove.write_values import Planned, landed, plain, plan, resolve, with_kept
 
 # The icon of an update not written: absent from its rows, left alone by its PATCH.

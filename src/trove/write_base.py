@@ -4,6 +4,7 @@ option are named."""
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -98,10 +99,25 @@ def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str,
     return by_id
 
 
+# The characters Notion takes in a text and leaves out of it, nothing in their place, with
+# no word of it: those seen to go live, and no other by likeness. It keeps U+0009, U+007F
+# and U+0085.
+_LEFT_OUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
+
+
+def kept_text(text: str) -> str:
+    """The text without the characters Notion leaves out of one: what was sent and what is
+    read back are compared so. It is sent as asked."""
+    return _LEFT_OUT.sub("", text)
+
+
 def as_compared(text: str) -> str:
-    """A text as a look for a lost POST, or for a file by its name, compares it: composed
-    (NFC), without the blanks at its ends."""
-    return unicodedata.normalize("NFC", text).strip()
+    """A text as a look for a lost POST, or for a file by its name, compares it: without the
+    characters Notion leaves out (`kept_text`), composed (NFC), without the blanks at its
+    ends. In this order: such a character may stand between a letter and its mark, or
+    between a blank and the end."""
+    # Of a name of a file U+200B alone was seen to go live; the others, of a text.
+    return unicodedata.normalize("NFC", kept_text(text)).strip()
 
 
 def option_key(name: str) -> str:

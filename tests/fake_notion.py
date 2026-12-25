@@ -1180,7 +1180,7 @@ class FakeNotion:
         if not isinstance(body, dict) or set(body) != {"filename"} \
                 or not isinstance(body["filename"], str):
             raise _invalid("only a filename is understood here")
-        name = body["filename"]
+        name = _name_kept(body["filename"])
         extension = name.rpartition(".")[2].lower() if "." in name else ""
         content_type = _UPLOAD_TYPES.get(extension) or _TYPES.guess_type(f"a.{extension}")[0]
         if content_type is None:
@@ -1295,7 +1295,7 @@ class FakeNotion:
                 now = {"type": "file", "file": by_path[urlsplit(item["file"]["url"]).path]}
             else:
                 now = {"type": "external", "external": {"url": item["external"]["url"]}}
-            one = {"name": item["name"], **now}
+            one = {"name": _name_kept(item["name"]), **now}
             if item["type"] != "file" or one not in out:
                 out.append(one)
         return out
@@ -2274,6 +2274,12 @@ def _as_database_read(rich: list[dict]) -> list[dict]:
 # The characters live Notion takes in a text and leaves out of it, nothing in their place:
 # each was sent to it and read back. It keeps U+0009, U+007F and U+0085.
 _CUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
+
+
+def _name_kept(name: str) -> str:
+    """The name of a file as Notion keeps it: without U+200B, the one character asked of it
+    in a name, at each place of it, of an upload in the answer that makes it already."""
+    return name.replace("\u200b", "")
 
 
 def _rich_text(value: Any, name: str) -> list[dict]:

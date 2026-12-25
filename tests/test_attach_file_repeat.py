@@ -1273,6 +1273,19 @@ def test_a_file_block_is_told_by_its_name_too(
     assert _block(fake, answer["block_id"])["file"]["name"] == "notes.txt"
 
 
+def test_a_file_whose_name_notion_cut_is_found_after_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    said = "no\u200btes.txt"
+    row = _lost(daemon, fake, sender, name=said)
+
+    answer, asked = _again(daemon, sender, name=said)
+
+    assert (answer.get("created"), answer["write_id"], asked) == (False, row["id"], False), answer
+    (block_id,) = fake.block_ids(P1)
+    assert _block(fake, block_id)["file"]["name"] == "notes.txt"
+
+
 def _not_ours(daemon: Daemon, fake: FakeNotion, whose: str, ours: str) -> None:
     """The block the lost request made taken off the page, and one like it left there."""
     fake._trash_block(ours)

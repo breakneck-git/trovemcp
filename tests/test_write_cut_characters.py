@@ -13,8 +13,8 @@ from support import NOTION_VERSION
 from test_body_after_write import CUT
 from test_write_create import create, daemon  # noqa: F401
 
-from trove.body import kept_text
 from trove.notion import NotionClient
+from trove.write_base import kept_text
 
 PLACES = ["wo{}rd", "word {}", "{} word", "{}word"]
 

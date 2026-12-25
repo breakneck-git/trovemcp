@@ -143,8 +143,12 @@ NFC, NFD = (unicodedata.normalize(form, "\u0439.pdf") for form in ("NFC", "NFD")
 @pytest.mark.parametrize(("held", "named"), [
     ([_by_hand(NFD)], NFC), ([_by_hand(NFC)], NFD), ([_by_hand(" b.pdf ")], "b.pdf"),
     ([_by_hand("")], ""), ([_by_hand("")], None),
+    # What Notion leaves out of a name goes first: it stands between a blank and the end, or
+    # between a letter and its mark.
+    ([_by_hand("b.pdf")], "\u200bb.p\u200bdf"), ([_by_hand("b.pdf")], "\u200b b.pdf"),
+    ([_by_hand(NFC)], f"{NFD[0]}\u200b{NFD[1:]}"),
 ])
-def test_a_name_is_compared_composed_and_without_the_blanks_at_its_ends(
+def test_a_name_is_compared_as_notion_keeps_it_composed_and_without_the_blanks_at_its_ends(
     daemon: Daemon, fake: FakeNotion, named: str | None
 ) -> None:
     assert NFC != NFD
