@@ -107,16 +107,20 @@ class PageReverts:
         """The rows of the reverts of a write before, which a revert goes on from."""
         return Reverts(self._conn, self._client)
 
+    def _row(self, write_id: int) -> sqlite3.Row | None:
+        """The row of the write a caller names; None where there is none."""
+        if not 0 < write_id <= _ROW_ID_MAX:
+            return None
+        return self._conn.execute("SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+
     def reverse_asked(self, write_id: Any) -> str | None:
         """The operation a revert of `write_id` carries out; None where none is told, or
         its row cannot be read: the call has no row of its own yet to journal that in, so
         `revert`, which reads the same row in its turns, meets the failure and tells it."""
-        if isinstance(write_id, bool) or not isinstance(write_id, int) \
-                or not 0 < write_id <= _ROW_ID_MAX:
+        if isinstance(write_id, bool) or not isinstance(write_id, int):
             return None
         try:
-            row = self._conn.execute(
-                "SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+            row = self._row(write_id)
             if row is None:
                 return None
             reverse = REVERSE.get(self._done_op(row))
@@ -134,7 +138,7 @@ class PageReverts:
         write_id = request.get("write_id")
         if isinstance(write_id, bool) or not isinstance(write_id, int):
             raise Refused("invalid_value", "write_id must be the id of a row of `writes`")
-        row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+        row = self._row(write_id)
         if row is None:
             raise Refused("invalid_value", f"there is no write {write_id}")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],

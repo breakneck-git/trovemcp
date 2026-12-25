@@ -1229,6 +1229,19 @@ def test_a_revert_of_write_true_is_refused_and_not_taken_for_write_1(
     assert daemon.writes()[0]["reverted_by"] is None
 
 
+@pytest.mark.parametrize("write_id", [0, 2**63 - 1, 2**63, -(2**63) - 1, 10**400],
+                         ids=["0", "the largest", "past it", "below the least", "400 digits"])
+def test_a_revert_of_a_number_no_row_has_says_there_is_no_such_write(
+    daemon: Daemon, write_id: int
+) -> None:
+    """SQLite takes no number past 2**63 - 1: no row has one."""
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"there is no write {write_id}" in answer["error"], answer
+    assert daemon.since_mark() == []
+
+
 @pytest.mark.parametrize("op", ["update_page", "trash_page"])
 def test_a_key_a_write_does_not_take_is_refused_before_notion(
     daemon: Daemon, fake: FakeNotion, op: str
