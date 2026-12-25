@@ -1925,7 +1925,9 @@ too, is such an edit: its title is part of the body. A write of a body that stop
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body`, an `update_block` or a
 `delete_blocks` is such a write itself; an edit made inside a block that the last
-one brought back is not seen. An edit that only rewrites a web address in another form of the
+one brought back is not seen. The `body_version` of that `revert` then holds the edit, so
+the next write by it is no `version_conflict` and may erase the edit: `read_body` first, where
+someone may have edited such a block. An edit that only rewrites a web address in another form of the
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a zero-width space (U+200B), is not seen as an edit: `revert` takes it away with
 the write. Nor is the same text cut into other pieces, nor an edit of what
