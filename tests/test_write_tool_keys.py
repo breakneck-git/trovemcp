@@ -21,6 +21,11 @@ from trove.sync import writes
 _SERVERS_OWN = {"read_body": {"offset", "max_chars"}, "attach_file": {"path"}}
 # The keys the server sends in their place: what it read says of itself.
 _SERVERS_WORD = {"attach_file": {"name", "size", "sha256"}}
+# The operations a tool is offered for: the server sends `check` of itself, before it
+# answers a question.
+_TABLE: dict[str, Any] = {op: keys for op, keys in
+                          {**writes.KEYS, **write_protocol.READ_KEYS}.items()
+                          if op != write_protocol.CHECK}
 
 
 @pytest.fixture
@@ -40,13 +45,12 @@ def test_each_tool_through_the_daemon_takes_the_keys_of_its_operation(
         return await s.tools()
 
     tools = _session(_config(daemon), body, TROVE_PROFILE="wide")
-    table: dict[str, Any] = {**writes.KEYS, **write_protocol.READ_KEYS}
-    through = {name: tool for name, tool in tools.items() if name in table}
+    through = {name: tool for name, tool in tools.items() if name in _TABLE}
 
-    assert set(table) - set(through) == set(), sorted(set(table) - set(through))
+    assert set(_TABLE) - set(through) == set(), sorted(set(_TABLE) - set(through))
     offered = {name: set(tool.input_schema["properties"]) - _SERVERS_OWN.get(name, set())
                for name, tool in through.items()}
-    taken = {name: table[name] - write_protocol.SERVER_KEYS - _SERVERS_WORD.get(name, set())
+    taken = {name: _TABLE[name] - write_protocol.SERVER_KEYS - _SERVERS_WORD.get(name, set())
              for name in through}
     differ = {name: (sorted(offered[name] - taken[name]), sorted(taken[name] - offered[name]))
               for name in through if offered[name] != taken[name]}
@@ -74,12 +78,11 @@ def test_each_tool_through_the_daemon_sends_it_every_parameter(
 
     # The server was given `service.handle` when it was made.
     monkeypatch.setattr(daemon.server._server, "_handle", record)
-    table: dict[str, Any] = {**writes.KEYS, **write_protocol.READ_KEYS}
 
     async def body(s: Session) -> dict[str, tuple[dict[str, Any], list[dict[str, Any]]]]:
         out = {}
         for name, tool in (await s.tools()).items():
-            if name not in table:
+            if name not in _TABLE:
                 continue
             arguments = {
                 key: _sample(key, schema)
@@ -94,7 +97,7 @@ def test_each_tool_through_the_daemon_sends_it_every_parameter(
 
     calls = _session(_config(daemon), body, TROVE_PROFILE="wide")
 
-    assert set(table) - set(calls) == set(), sorted(set(table) - set(calls))
+    assert set(_TABLE) - set(calls) == set(), sorted(set(_TABLE) - set(calls))
     for name, (arguments, requests) in calls.items():
         assert len(requests) == 1, (name, requests)
         sent = {k: v for k, v in requests[0].items() if k not in write_protocol.SERVER_KEYS}
