@@ -1109,6 +1109,21 @@ def test_a_body_notion_never_gives_brings_no_tick_sooner(conn, fake, count: int)
     assert len(ticks) == 1
 
 
+def test_bodies_that_failed_of_a_database_since_gone_bring_no_tick_sooner(conn, fake) -> None:
+    """Whether Notion is down is told by a tick where the bodies cannot: they ask for none
+    of a database that is away, and it holds no doubt of theirs."""
+    clock = FakeClock(T0, stop_after=1)
+    runner, ticks = _quietly(conn, fake, clock, 5)
+    fake.fail("/v1/blocks/", 503, times=10**6)
+    run_rounds(runner, clock, 1)  # two pages fail, one after the other
+    assert _failed_pages(conn) == [page_id(1)] and len(ticks) == 1
+
+    _collection_away(conn, True)
+    run_rounds(runner, clock, 5)
+
+    assert len(ticks) == 1
+
+
 @pytest.mark.parametrize("deep", [False, True])
 def test_a_body_that_always_meets_a_5xx_waits_as_a_refused_one_and_the_rest_are_read(
     conn, fake, deep: bool
