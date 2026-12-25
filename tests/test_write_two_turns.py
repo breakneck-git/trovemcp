@@ -384,6 +384,20 @@ def test_a_write_refused_busy_names_the_operation_it_waited_for(
     assert calls.done("first")["ok"] is True, calls.answers
 
 
+def test_a_list_of_views_refused_busy_says_that_nothing_was_read(daemon: Daemon) -> None:
+    """It waits for its turn as the writes do, and writes nothing."""
+    daemon.service._write_wait_s = 0.05
+    turn = _turn(daemon, OTHERS)
+    assert turn.acquire(0, holder="update_page")
+    try:
+        answer = daemon.call(op="list_views", profile="wide", collection="example_db")
+    finally:
+        turn.release()
+
+    assert answer["error"] == ("busy: waited 0.05 s for the writes before it, the last of "
+                               "them update_page; nothing was read: call again"), answer
+
+
 def test_a_write_kept_waiting_by_two_in_a_row_does_not_lay_the_whole_wait_on_the_last(
     daemon: Daemon, calls: Calls
 ) -> None:

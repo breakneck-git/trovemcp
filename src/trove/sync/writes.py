@@ -614,8 +614,8 @@ class WriteService:
         try:
             if kept_by is not None:
                 raise Refused("busy", f"waited {self._write_wait_s:g} s for the writes before "
-                              f"it, the last of them {kept_by}; nothing was written: "
-                              "call again")
+                              f"it, the last of them {kept_by}; nothing was "
+                              f"{'read' if op in READ_OPS else 'written'}: call again")
             profile = self._allowed(call, loaded)
             only(op, request, KEYS[op])
             for flag in ("dry_run", "allow_flatten"):
