@@ -1408,6 +1408,48 @@ def test_a_block_made_by_the_file_put_again_long_after_is_the_file(
     assert fake.block_ids(P1) == [answer["block_id"]]
 
 
+# -- a page in the trash ----------------------------------------------------------------------
+
+
+IN_PLACE = pytest.mark.parametrize("place", [{}, {"property": "Files"}], ids=["body", "property"])
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@IN_PLACE
+def test_a_file_for_a_page_in_the_trash_is_refused_before_its_bytes(
+    daemon: Daemon, fake: FakeNotion, sender: Any, place: dict[str, str], dry_run: bool  # noqa: F811
+) -> None:
+    """The sync has not seen it there yet."""
+    fake.trash(P1)
+
+    answer, asked = _again(daemon, sender, **place, **({"dry_run": True} if dry_run else {}))
+
+    assert (answer["code"], asked) == ("invalid_value", False), answer
+    assert f"page {P1} is in the trash: restore it first" in answer["error"]
+    assert daemon.sent() == []
+    fake.restore(P1)
+    assert _again(daemon, sender, **place)[0]["created"] is True
+
+
+@pytest.mark.parametrize("answered", ["answered", "lost"])
+@IN_PLACE
+def test_a_file_put_there_before_the_page_went_to_the_trash_is_told_as_before(
+    daemon: Daemon, fake: FakeNotion, sender: Any, place: dict[str, str], answered: str  # noqa: F811
+) -> None:
+    if answered == "lost":
+        fake.fail("/children$|/pages/[^/]+$", applied=True, **LOST)
+        fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
+    first, _ = _again(daemon, sender, **place)
+    fake.clear_failures()
+    assert first["ok"] is (answered == "answered"), first
+    fake.trash(P1)
+
+    answer, asked = _again(daemon, sender, **place)
+
+    assert (answer.get("ok"), answer.get("created"), asked) == (True, False, False), answer
+    assert answer["write_id"] == first["write_id"]
+
+
 # -- a dry run --------------------------------------------------------------------------------
 
 

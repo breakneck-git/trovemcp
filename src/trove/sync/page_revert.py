@@ -41,6 +41,7 @@ from trove.sync.write_journal import (
     after_of,
     before_of,
     broke_once_sent,
+    in_trash,
     past_keep,
     revert_again,
     target_name,
@@ -431,7 +432,7 @@ class PageReverts:
                           "expected_version from query") if trash
                     else "to bring it back all the same, restore_page it")
             if stored["gone_at"] is not None:
-                raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+                raise in_trash(page_id)
             record = page_values.read_record(row)
             if record is None:
                 raise Refused(

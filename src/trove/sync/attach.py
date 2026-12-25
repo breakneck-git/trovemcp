@@ -75,6 +75,7 @@ from trove.sync.attach_repeat import (
 )
 from trove.sync.body_write import then_queued
 from trove.sync.page_write import PageWrites
+from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
     Failed,
     Journal,
@@ -83,6 +84,7 @@ from trove.sync.write_journal import (
     after_of,
     before_repeat,
     failure,
+    in_trash,
     once_sent,
     outcome_unknown,
     read,
@@ -254,6 +256,8 @@ class Attachments:
         if isinstance(before, There):
             return would(**to.would(before.made), **before.warned()) if dry_run \
                 else self._there(journal, to, before)
+        if flagged_gone(live):
+            raise in_trash(page_id)
         to.takes()
         waiting = before.row if isinstance(before, Waiting) else None
         if waiting is None:

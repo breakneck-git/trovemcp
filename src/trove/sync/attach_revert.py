@@ -59,6 +59,7 @@ from trove.sync.write_journal import (
     Unknown,
     after_of,
     before_repeat,
+    in_trash,
     once_sent,
     outcome_unknown,
     send_write,
@@ -84,7 +85,7 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     goes again; a list is made of the page as `again` reads it."""
     page_id = at.page_id
     if flagged_gone(live):
-        raise Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+        raise in_trash(page_id)
     journal.takes_file_off = True
     before = files.left_open(row["id"])
     none_landed = "nothing was written" + ("" if before is None else " by this call")

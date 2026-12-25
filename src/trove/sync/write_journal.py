@@ -242,6 +242,11 @@ def key_mismatch(earlier: sqlite3.Row, made: str) -> Refused:
                    f"request; a new {made} takes a new key")
 
 
+def in_trash(page_id: str) -> Refused:
+    """The refusal of a write to a page that is in the trash."""
+    return Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+
+
 def other_listed(journal: Journal, earlier: sqlite3.Row, made: str) -> None:
     """`Unknown`, `earlier` taken (`take`), until Notion lists a `made` as fresh as
     `earlier`'s lost POST may have made, for another request with its key to look for
