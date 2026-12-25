@@ -556,6 +556,13 @@ sweep's `full` row in `sync_runs` is not `ok`, and
 rows are read by queries. To have the list whole, share less with the integration;
 `[sync] exclude` does not shorten it.
 
+`full_error` of `pages` may also say that new or edited pages are not read, for neither they
+nor the page above can be read by id: the page above went from the answers, and Notion refuses
+to give it and the pages under it, or fails on each read. Those pages, or their last edits,
+are in no answer until it gives them. The error says how many they are and names one by its
+id: see that it is shared with the integration, or move it from under that page. Trove looks
+for them again after `full_interval_s`, then after twice as long each time, a day at most.
+
 A page outside databases that stands under a row of a database goes with the row late.
 Read by id, Notion serves such a page in the trash while the row is; whether search
 lists it so has not been checked, and Trove takes what search lists, so it learns that

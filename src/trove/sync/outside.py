@@ -116,7 +116,8 @@ def outside_pass(
     Recorded as a full pass when it sweeps, one that became a sweep on the way too,
     else as an incremental one; an exception partway, in either search, is recorded
     and raised again, the marks left where they were. A sweep whose two searches did
-    not meet moves `success_at` alone, the gap in `full_error` and the journal. The end
+    not meet, or that left held pages unread and brought none of them (`_read_held`),
+    moves `success_at` alone, why in `full_error` and the journal. The end
     of one that wrote nothing is left to `ends`, as in `passes.incremental_pass`.
     """
     # The notes that a sweep is needed (`write.sweep_needed`) that the whole list read
@@ -171,7 +172,7 @@ def outside_pass(
                            until=first.last, oldest_first=True)
             gap = _gap(first, second)
         trash = _Trash(conn, client, source, met, settings.sync.gone_check_max)
-        _write_held(conn, client, settings, source, now, counters, met, trash, attempt)
+        unread = _write_held(conn, client, settings, source, now, counters, met, trash, attempt)
         if sweep:
             live = {
                 row[0] for row in conn.execute(
@@ -203,10 +204,12 @@ def outside_pass(
     except BaseException as exc:
         finish(passes.describe(exc))
         raise
-    if gap is None:
+    # Why a sweep is not whole; the pages left unread first, for `_read_list`.
+    short = [why for why in (unread if sweep else None, gap) if why is not None]
+    if not short:
         finish(None)
     else:
-        finish(passes.describe(NotionIncomplete(gap)), newest_read=True)
+        finish(passes.describe(NotionIncomplete("; ".join(short))), newest_read=True)
     return counters
 
 
@@ -293,10 +296,11 @@ def _note_due(conn: sqlite3.Connection, settings: Settings, source: Source, now:
     """Whether a note that a sweep is needed (`write.sweep_needed`) may have one now:
     `full_interval_s` after the last sweep, when it read the list (whole or with a gap,
     `_read_list`). Each sweep reads the whole list, so rows that go on every tick do
-    not have one on every tick: the note waits. After a sweep that failed, the wait is
-    doubled for each one before it in a row that failed too, whatever the cause, up to
+    not have one on every tick: the note waits. After a sweep that failed, or that left
+    held pages unread and brought none of them (`_read_held`), the wait is
+    doubled for each such one before it in a row, whatever the cause, up to
     a day (`_backed_off`): a note is no cause to read the list on every tick while
-    Notion refuses it. A stop ends the row."""
+    Notion refuses it, or pages of it for as long as it does. A stop ends the row."""
     rows = _sweeps(conn, source)
     if not rows or rows[0][0] is None:
         return True
@@ -329,7 +333,8 @@ def _waited(started: str, wait: float, now: str) -> bool:
 
 def _read_list(error: str | None) -> bool:
     """Whether a sweep that recorded `error` read the list: it passed, or its two
-    searches did not meet (`_gap`)."""
+    searches did not meet (`_gap`) and nothing else was wrong with it: not one that left
+    held pages unread and brought none, which another sweep soon would not either."""
     return error is None or error.startswith(_GAP)
 
 
@@ -455,11 +460,11 @@ def _write_held(
     met: _Met,
     trash: _Trash,
     attempt: Attempt,
-) -> None:
+) -> str | None:
     """Write the held pages whose page above is not in the trash after all; the
     others stay held, and those of them that are live are marked gone with the rest.
     Of a page whose page above is not known to be there or not, its own read by id tells
-    (`_read_held`)."""
+    (`_read_held`, whose answer this gives)."""
     answer = passes.Answer(conn, source, now, settings.keeps_bodies(source), counters, attempt)
     unknown = []
     for page_id, (page, fetched_at, refusal) in list(met.held.items()):
@@ -470,13 +475,16 @@ def _write_held(
             continue
         del met.held[page_id]
         _take(conn, client, settings, source, counters, met, answer, page, fetched_at, refusal)
-    _read_held(conn, client, settings, source, now, counters, met, unknown, answer)
+    unread = _read_held(conn, client, settings, source, now, counters, met, unknown, answer)
     answer.write()
+    return unread
 
 
 # The most held pages a pass reads by id. Not `gone_check_max`, which bounds the reads that
 # confirm deletions and may be 0: a page left out here is in no answer.
 HELD_READS_MAX = 25
+# How the reason begins that a sweep brought none of the held pages left (`_read_held`).
+_UNREAD = "new or edited pages are not read, for neither they nor the page above can be read by id"
 
 
 def _read_held(
@@ -489,7 +497,7 @@ def _read_held(
     met: _Met,
     unknown: list[str],
     answer: passes.Answer,
-) -> None:
+) -> str | None:
     """Read by id the held pages of `unknown`, not known to be under a page in the trash
     or not, and take the live ones: Notion serves a page under one in the trash in the
     trash too, so none of them is. Only a page the database does not hold as it came, and
@@ -498,7 +506,13 @@ def _read_held(
     Where Notion fails, or past `HELD_READS_MAX`, the pages left are in no answer and no
     pass between sweeps will list them again: the next pass due for it sweeps
     (`write.note_sweep`). Not for a page Notion refuses for itself, which would have the
-    whole list read again and again for as long as it does: that one is said."""
+    whole list read again and again for as long as it does: that one is said.
+
+    Then too the pages left may be such as no sweep brings, for as long as Notion does not
+    give them: when none of those read gave a row to write, the answer is why, and a sweep
+    that hears it is not whole, so the next waits twice as long (`_note_due`). A read alone
+    is no page brought: one in the trash, or with no edit time, gives no row in any sweep.
+    None when nothing was left, or a row was given: the next sweep brings more."""
     limit = settings.sync.relation_page_limit
     todo = []
     for page_id in unknown:
@@ -510,13 +524,17 @@ def _read_held(
         elif not write.unchanged(conn, source, page, relations.listed_version(page), limit):
             todo.append(page_id)
     refusals = PageRefusals(passes.live_page_probe(conn, client, source))
+    rows = len(answer.rows)
     for n, page_id in enumerate(passes.in_turn(todo, now)):
         told = passes.read_by_id(client, page_id, refusals) if n < HELD_READS_MAX else None
         fetched_at = client.received_at() or now
         if told is None or told.failed:
             with write.transaction(conn):
                 write.note_sweep(conn, fetched_at)
-            return
+            if len(answer.rows) > rows:
+                return None
+            left = [i for i in todo if i in met.held]
+            return f"{_UNREAD}: {len(left)}, {min(left)} among them"
         if told.refused is not None:
             log.warning("%s: %s: page %s is not read, nor is the page above it: %s",
                         source.name, now, page_id, told.refused)
@@ -535,6 +553,7 @@ def _read_held(
             refusal = exc
         _take(conn, client, settings, source, counters, met, answer, now_read, fetched_at,
               refusal)
+    return None
 
 
 @dataclass

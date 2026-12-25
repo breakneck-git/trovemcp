@@ -236,7 +236,9 @@ def home_of(
     """The collections of `synced` that may hold a page read by id, by its parent. None
     where the sync does not read the place, or the parent cannot be read. More than one
     for a row of a wiki database of several data sources synced: Notion names the parent
-    of such a row by the database, and which of them has it is not known."""
+    of such a row by the database, and which of them has it is not known. Nor is it known
+    of a row that went to a data source of that database the sync leaves out: it is taken
+    to one that is synced, and may stay there."""
     parent = page.get("parent")
     if not isinstance(parent, dict):
         return ()

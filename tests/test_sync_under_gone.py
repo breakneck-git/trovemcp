@@ -14,7 +14,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from datetime import timedelta
+from contextlib import closing
+from datetime import datetime, timedelta
 
 import pytest
 from fake_notion import FakeNotion
@@ -33,7 +34,7 @@ from test_sync_moved import (  # noqa: F401 - fixtures
 )
 
 from trove import db
-from trove.sync import write
+from trove.sync import passes, write
 from trove.sync.runner import Runner
 
 A_DAY = 86400
@@ -217,3 +218,117 @@ def test_the_new_pages_past_the_limit_of_a_pass_come_with_a_later_one(
     assert write.sweep_needed(conn, db.stamp(clock.now + timedelta(hours=1))) is not None
     ticks(runner, clock, 15)
     assert set(live(conn)) == new
+
+
+def unserved(fake: FakeNotion, clock: FakeClock, top: str, count: int, status: int) -> set[str]:
+    """New pages under the one marked gone, none of them nor that one served by id."""
+    fake.fail(rf"^/v1/pages/{top}$", 403, times=10**6, code="restricted_resource")
+    new = {put(fake, n, under(top), edited=minute(clock)) for n in range(2, 2 + count)}
+    for pid in new:
+        fake.fail(rf"^/v1/pages/{pid}$", status, times=10**6, code="restricted_resource")
+    return new
+
+
+def swept_at(conn: sqlite3.Connection) -> datetime:
+    """When the last sweep began."""
+    return datetime.fromisoformat(conn.execute(
+        "SELECT started_at FROM sync_runs WHERE collection = ? AND kind = 'full'"
+        " ORDER BY id DESC LIMIT 1", (db.PAGES,)).fetchone()[0])
+
+
+def next_sweep(conn: sqlite3.Connection, runner: Runner, clock: FakeClock) -> float:
+    """Tick once in `full_interval_s` until the list is read whole again; how long after
+    the last time."""
+    last, count = swept_at(conn), sweeps(conn)
+    while sweeps(conn) == count:
+        clock.advance(900 - 15)
+        ticks(runner, clock, 15)
+        assert clock.now - last < timedelta(days=2)
+    return (swept_at(conn) - last).total_seconds()
+
+
+def pages_state(conn: sqlite3.Connection) -> sqlite3.Row:
+    return conn.execute("SELECT * FROM sync_state WHERE collection = ?", (db.PAGES,)).fetchone()
+
+
+# More refused for themselves than a pass reads by id, and one Notion fails to serve.
+UNSERVED = pytest.mark.parametrize("count,status", [(26, 403), (1, 503)])
+
+
+@UNSERVED
+def test_the_list_is_read_ever_later_while_it_brings_none_of_the_pages_left_out(
+    conn, fake, clock, top, runner, count: int, status: int
+) -> None:
+    new = unserved(fake, clock, top, count, status)
+    whole_at = pages_state(conn)["full_success_at"]
+
+    next_sweep(conn, runner, clock)
+
+    assert [next_sweep(conn, runner, clock) for _ in range(8)] == [
+        900, 1800, 3600, 7200, 14400, 28800, 57600, A_DAY]
+
+    state = pages_state(conn)
+    assert not new & live(conn).keys()
+    assert "not read" in state["full_error"] and state["attempt_error"] is None
+    assert state["full_success_at"] == whole_at < state["success_at"]
+
+
+@UNSERVED
+def test_the_pages_left_out_come_with_the_next_reading_of_the_list_once_served(
+    conn, fake, clock, top, runner, count: int, status: int
+) -> None:
+    new = unserved(fake, clock, top, count, status)
+    for _ in range(4):
+        next_sweep(conn, runner, clock)
+    fake.clear_failures()
+    fake.fail(rf"^/v1/pages/{top}$", 403, times=10**6, code="restricted_resource")
+
+    assert next_sweep(conn, runner, clock) == 7200
+
+    assert len(new & live(conn).keys()) == min(count, 25)
+    assert pages_state(conn)["full_error"] is None
+    if count > 25:  # the one past the limit
+        assert next_sweep(conn, runner, clock) == 900
+    assert live(conn).keys() == new
+
+    # The row is over: another page left out has the list read soon.
+    other = put(fake, 90, under(top), edited=minute(clock))
+    fake.fail(rf"^/v1/pages/{other}$", 503, times=10**6)
+    ticks(runner, clock, 30)  # a pass of the edits meets it
+    assert next_sweep(conn, runner, clock) == 30 + 900
+
+
+@UNSERVED
+def test_a_restart_does_not_have_the_list_read_soon_again(
+    conn, fake, clock, top, runner, tmp_path, count: int, status: int
+) -> None:
+    """The note goes with the process, the row of sweeps is in the journal: the daily one
+    finds the pages again, and the wait goes on from there."""
+    unserved(fake, clock, top, count, status)
+    for _ in range(4):
+        next_sweep(conn, runner, clock)
+
+    with closing(db.open_writer(tmp_path / "trove.db")) as again:
+        runner = started(again, fake, clock, LOANS)
+        assert next_sweep(again, runner, clock) == A_DAY
+        assert next_sweep(again, runner, clock) == 14400
+
+
+@pytest.mark.parametrize("why", ["in the trash", "an edit time that is no time"])
+def test_a_page_read_by_id_that_gives_no_row_is_no_page_brought(
+    conn, fake, clock, top, runner, monkeypatch, why: str
+) -> None:
+    """One such page beside one never served: read again and again, it would have every
+    sweep count as one that brought something."""
+    unserved(fake, clock, top, 1, 503)
+    other = put(fake, 90, under(top), edited=minute(clock))
+    change = {"in_trash": True} if why == "in the trash" else {"last_edited_time": "soon"}
+    read = runner._client.get_page
+    monkeypatch.setattr(runner._client, "get_page", lambda pid: (
+        {**read(pid), **change} if pid == other else read(pid)))
+    # The one that gives no row is asked for first.
+    monkeypatch.setattr(passes, "in_turn", lambda ids, now: sorted(ids, reverse=True))
+
+    next_sweep(conn, runner, clock)
+
+    assert [next_sweep(conn, runner, clock) for _ in range(3)] == [900, 1800, 3600]
