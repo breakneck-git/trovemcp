@@ -57,16 +57,22 @@ def _modules(tree: ast.Module) -> Iterator[tuple[str, str]]:
 
 def _classes(trees: dict[str, ast.Module]) -> dict[str, bool]:
     """The exceptions that carry a code, by name: whether the class is made with the
-    code first, rather than by an `__init__` of its own that gives it."""
+    code first, rather than by an `__init__` that gives it, of its own or of its base."""
     found = dict.fromkeys(ROOTS, True)
     classes = [node for tree in trees.values() for node in ast.walk(tree)
                if isinstance(node, ast.ClassDef)]
     while more := [c for c in classes if c.name not in found
                    and any(_last(base) in found for base in c.bases)]:
         for each in more:
-            found[each.name] = not any(isinstance(item, ast.FunctionDef)
-                                       and item.name == "__init__" for item in each.body)
+            found[each.name] = _over_code(each, found) and not any(
+                isinstance(item, ast.FunctionDef) and item.name == "__init__"
+                for item in each.body)
     return found
+
+
+def _over_code(node: ast.ClassDef, classes: dict[str, bool]) -> bool:
+    """Whether a base of the class is made with the code first."""
+    return any(classes.get(_last(base), False) for base in node.bases)
 
 
 def _makers(tree: ast.Module, classes: dict[str, bool]) -> set[str]:
@@ -94,7 +100,8 @@ def _given(tree: ast.Module, classes: dict[str, bool]) -> Iterator[ast.expr]:
     """Every expression of this module given as a code."""
     makers = _makers(tree, classes)
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name in classes.keys() - ROOTS:
+        if (isinstance(node, ast.ClassDef) and node.name in classes.keys() - ROOTS
+                and _over_code(node, classes)):
             for call in ast.walk(node):
                 if isinstance(call, ast.Call) and ast.unparse(call.func) == "super().__init__":
                     yield call.args[0]
@@ -162,6 +169,24 @@ def test_the_codes_declared_are_the_codes_in_use() -> None:
 ])
 def test_a_code_given_through_a_module_is_seen(raised: str) -> None:
     assert "new" in _in_use({"added.py": ast.parse(raised)})[0]
+
+
+# A refusal with a code of its own, made with what it says alone.
+OWN_CODE = """
+from trove.write_base import Refused
+class Own(Refused):
+    def __init__(self, message: str) -> None:
+        super().__init__("new", message)
+"""
+
+
+@pytest.mark.parametrize("added", [
+    "",
+    "class Next(Own):\n    def __init__(self) -> None:\n        super().__init__('some words')",
+    "class Next(Own): pass\nraise Next('some words')",
+], ids=["the-class", "one-over-it", "one-over-it-with-no-init"])
+def test_a_code_a_class_gives_is_seen_and_what_is_said_to_it_is_no_code(added: str) -> None:
+    assert _in_use({"added.py": ast.parse(OWN_CODE + added)})[0] == {"new"}
 
 
 def test_a_code_that_is_no_literal_is_one_passed_on() -> None:
