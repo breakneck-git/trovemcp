@@ -538,7 +538,7 @@ class Journal:
     def send_again(self) -> None:
         """The taken row (`take`), whose lost request made nothing so far, is `pending`
         again: its request goes now, and a lost answer to it has a time of its own."""
-        self.update(state="pending", reason=None, finished_at=db.utc_now())
+        self.update(state="pending", reason=None)
         self.keeps_lost_at = False
         self.lost_at = None
 
