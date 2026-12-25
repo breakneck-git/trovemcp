@@ -746,6 +746,16 @@ def test_db_path_alone_in_sync_is_a_whole_file(tmp_path: Path) -> None:
 SYNC_HOST = '[sync]\ndb_path = "trove.db"\nincremental_interval_s = 45\ntoken_env = "TEST_NOTION_TOKEN"\n'
 
 
+@pytest.mark.parametrize("main, hosts", [
+    ("[sync]\ndb_path = \"trove.db\"\nincremental_interval_s = 7.5\n", ""),
+    ("", "[hosts.laptop]\ndb_path = \"mine.db\"\nincremental_interval_s = 7.5\n"),
+], ids=["sync", "host"])
+def test_the_interval_may_be_a_fraction_of_a_second(tmp_path: Path, main: str, hosts: str) -> None:
+    host = settings.load_settings(write(tmp_path, main, hosts)).host
+
+    assert host.incremental_interval_s == 7.5
+
+
 def test_sync_takes_the_keys_of_a_host_beside_its_own(tmp_path: Path) -> None:
     loaded = settings.load_settings(write(tmp_path, SYNC_HOST + "rps = 1.0\n", SOURCES))
 

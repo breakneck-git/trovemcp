@@ -232,9 +232,12 @@ def test_the_revert_of_an_update_of_such_a_block_says_where_its_text_is(
 
 def _of_bytes(kind: str, size: int, **payload: object) -> dict:
     """A block of a person's that takes `size` bytes of the request that writes it back,
-    the comma after it too."""
+    the comma after it too. That request is spelled out here, `payload` and all, and not
+    asked of `body`, which would leave a key out of both."""
     stem = IDEOGRAPH * 164_900
-    (written,) = body.parse(body.render([block(kind, stem, **payload)]).markdown)
+    texts = [{"type": "text", "text": {"content": stem[at:at + 2000]}}
+             for at in range(0, len(stem), 2000)]
+    written = {"object": "block", "type": kind, kind: {"rich_text": texts, **payload}}
     more = size - len(wire(written)) - len(", ")
     assert 0 <= more <= 1100, more  # in the last object of text of the stem
     return block(kind, stem + "x" * more, **payload)

@@ -646,6 +646,19 @@ def test_a_date_python_cannot_hold_is_another_date(
     assert "someone may have edited it meanwhile" in answer["error"], answer
 
 
+def test_a_date_python_cannot_hold_is_known_by_its_spelling_after_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The write of it landed: the page reads as it was sent."""
+    fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Due": {"start": "0001-01-01T00:00:00.000+05:00"}})
+
+    assert answer["ok"] is True, answer
+    assert len(fake.patches()) == 1
+
+
 def test_a_write_over_a_date_python_cannot_hold_goes_again_after_a_lost_answer(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
