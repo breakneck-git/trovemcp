@@ -557,8 +557,9 @@ read in between and the passes going through, the page waits as after a 5xx. Aft
 that failed no failed body is tried again for three times as long as its requests took,
 or as `rpm` earns them in where that is longer: all the tries again take a quarter of
 the time at most, and the rest is for the other bodies. Not so where connections fail:
-the first failure of each try is not counted, and what was left of its stretch is lost,
-so beside some tens of such pages the others may be read at less than half of `rpm`. A
+the first failure of a page, one at another place of its body than the last, and the
+first after a restart or an outage are not counted, and what was left of the stretch is
+lost; one at the same place as the last counts at once, and the stretch goes on. A
 sleep of the host, or hours with no network, are not counted. So where many pages are
 not served each is tried less often, 70 of them about every three hours; a page edited
 since is read without that wait. A

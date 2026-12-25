@@ -45,7 +45,10 @@ had. The same where no pass went through is Notion's own, and like a 429 or a st
 the round and leaves the queue as it was. So does a connection that fails, the first time:
 it may be the network. A second time on the same page, with no request of its body answered
 more, is such a failure too, for a page not failed before only with a tick gone through in
-between (`Worker._cuts`), which it calls for (`Worker.in_doubt`). A page that does not answer in
+between (`Worker._cuts`), which it calls for (`Worker.in_doubt`). A page that failed so is
+failed again by the first cut of its next try, and the round goes on, where as many requests of
+its body were answered as then: the place tells the page from the network. Cut off elsewhere it
+is read on from there, as one cut off for the first time. A page that does not answer in
 time takes the client's tries of 10 s each: a round begins none once its stretch is
 over, so the next tick waits for one such page at most. A body is
 read request by request, and a pause that ends under way leaves it for the next. A
@@ -106,8 +109,9 @@ UNSERVED_CAP_S = 30 * 60
 # After a read that failed no failed body is tried again for this many times as long as
 # that read took: all the tries again take a quarter of the time at most, however many
 # bodies fail and however long each takes, and the rest is for the bodies not failed.
-# Not so where the connection fails: the first cut of a try (`Worker._cuts`) is not counted
-# and ends its round, so each such try costs the others what was left of a round besides.
+# A cut that is not held against the page (`Worker._cuts`) is not counted and ends its round:
+# the first of a page, one at another place than it failed at, and the first after a restart
+# or an outage cost the others what was left of a round besides.
 RETRY_REST = 3
 # The longest one try of a request takes, the wait before it is sent again with it. The
 # clock may say more of it, the host asleep meanwhile: no more is counted (`Worker._took`).
@@ -199,11 +203,12 @@ class _Unserved(NamedTuple):
 
 
 class _Cut(NamedTuple):
-    """A read whose connection failed, not held against the page yet."""
+    """A read whose connection failed: not held against the page yet, or `failed`."""
 
     queued_at: str
     answered: int  # its requests answered by then (`_answered`)
     told: bool  # the next one is the page's failure: a tick went through since, or needs not
+    failed: bool = False  # it was the page's failure: the body is read from the start again
 
 
 def _answered(reading: _Reading) -> int:
@@ -246,8 +251,9 @@ class Worker:
         # is next (`_next`). Kept from tick to tick: where one failed read takes the whole
         # bucket, the rest is over by the next one. In memory alone, as the rest is.
         self._others_next = False
-        # The pages whose connection failed while the passes went through, by id. In memory
-        # alone: a restart costs one more such try.
+        # The pages whose connection failed while the passes went through, by id: the last
+        # time, kept when it was the page's failure too. In memory alone: a restart costs one
+        # more such try.
         self._cuts: dict[str, _Cut] = {}
         self._notion_answers = False
         # The requests in the bucket when it was last filled (`_bucket`), and
@@ -543,12 +549,15 @@ class Worker:
         return failed.reached or (failed.cut_off and cut is not None and cut.told)
 
     def _cut_before(self, reading: _Reading) -> _Cut | None:
-        """The failed connection of this page as it is queued, with none of its requests
-        answered more since: None where the read got further."""
+        """The failed connection of this page as it is queued, at the place its read is at
+        now: None where the read got further since or, begun anew after a cut that `failed`,
+        is at any other place."""
         cut = self._cuts.get(reading.item[0])
-        if cut is None or cut.queued_at != reading.item[1] or _answered(reading) > cut.answered:
+        if cut is None or cut.queued_at != reading.item[1]:
             return None
-        return cut
+        answered = _answered(reading)
+        moved = answered != cut.answered if cut.failed else answered > cut.answered
+        return None if moved else cut
 
     def _due(self, keeping: list[str], rest: str, *given: object) -> list[_Item]:
         """The queued pages of these data sources that may be read now, those `rest` of
@@ -589,7 +598,10 @@ class Worker:
                 self._store(reading, (None, None, None), too_large)
         except Failed as exc:
             if self._own(reading, exc):
-                self._cuts.pop(page_id, None)
+                if exc.cut_off:  # cut off there again, it fails at once (`_cut_before`)
+                    self._cuts[page_id] = _Cut(queued_at, _answered(reading), True, failed=True)
+                else:
+                    self._cuts.pop(page_id, None)
                 if attempts == 0:  # one that failed before says nothing of Notion
                     if self._down.keys() - {page_id}:
                         self._down[page_id] = _Unserved(queued_at, exc.message, self._clock())

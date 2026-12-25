@@ -1700,7 +1700,7 @@ def test_a_page_cut_off_fails_only_with_a_tick_gone_through_between_two_cuts(
     assert stored(conn, 2) is not None
 
 
-def test_each_try_again_of_a_page_cut_off_takes_two_cuts_to_fail(
+def test_only_the_first_try_again_of_a_page_cut_off_takes_two_cuts_to_fail(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = FakeClock(T0, stop_after=1)
@@ -1714,7 +1714,28 @@ def test_each_try_again_of_a_page_cut_off_takes_two_cuts_to_fail(
         after(worker, clock, 3600)
         attempts.append(queued(conn)[page_id(1)]["attempts"])
 
-    assert attempts == [3, 4, 4, 5]
+    assert attempts == [3, 4, 5, 6]
+
+
+def test_a_page_cut_off_where_it_failed_before_leaves_the_round_to_the_others(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    _queue_of(conn, fake, clock, 2)
+    worker = worker_for(conn, fake, clock)
+    _page_fails(monkeypatch, worker, clock, _reset(), 1, takes=0.1)
+    after(worker, clock, 15)
+    worker.notion_answers = True
+    after(worker, clock, 15)
+    assert queued(conn)[page_id(1)]["attempts"] == 1 and stored(conn, 2) is not None
+    put_body(fake, page_id(2), [block("paragraph", "edited since")])
+    with db.transaction(conn):
+        body_queue.edited(conn, page_id(2), db.stamp(clock.now))
+
+    after(worker, clock, 3600)
+
+    assert queued(conn)[page_id(1)]["attempts"] == 2
+    assert stored(conn, 2)["markdown"] == "edited since\n"
 
 
 def test_a_body_read_after_one_cut_leaves_no_doubt_of_notion(
@@ -1808,6 +1829,32 @@ def test_a_long_body_cut_off_further_on_each_time_has_not_failed(
     assert _failed_pages(conn) == ([page_id(1)] if stuck else [])
     assert (stored(conn, 1) is None) == stuck
     assert state["answered"] == (3 if stuck else 4)  # no request sent anew
+
+
+@pytest.mark.parametrize("at", [1, 3])
+def test_a_failed_body_cut_off_at_another_place_is_read_on_from_there(
+    conn, fake, monkeypatch: pytest.MonkeyPatch, at: int
+) -> None:
+    """It failed with two of its four requests answered."""
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", f"line {n}") for n in range(350)])
+    worker = worker_for(conn, fake, clock)
+    state = _cut_after(monkeypatch, worker)
+    state["at"] = 2
+    after(worker, clock, 15)
+    worker.notion_answers = True
+    after(worker, clock, 15)
+    assert queued(conn)[page_id(1)]["attempts"] == 1
+
+    state.update(at=at, answered=0)
+    after(worker, clock, 3600)
+    assert queued(conn)[page_id(1)]["attempts"] == 1 and state["answered"] == at
+    state["at"] = -1
+    after(worker, clock, 15)
+
+    assert stored(conn, 1) is not None
+    assert state["answered"] == 4  # no request sent anew
 
 
 def test_a_network_gone_between_two_rare_ticks_is_no_failure_of_the_bodies(
