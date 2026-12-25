@@ -1444,8 +1444,8 @@ Trove does not know. Look there, and if the file is not there send it under anot
 changed it meanwhile.
 
 **After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
-Where it cannot tell, the answer is `outcome_unknown` again and says why. Then look at the page,
-for the first request may still land:
+Where it cannot tell, the answer is `outcome_unknown` again and says why. Look at the page after
+that, whatever the second answer was, for the first request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for
@@ -1673,8 +1673,9 @@ only trashes what is left. The key is how far back a revert reaches. A row
 left `pending` or `unknown` keeps everything, however old, and so does a row
 with an `idempotency_key` that is not `done`: a repeat with its key takes it up
 again. The row of an `attach_file` keeps past its days what the same file is known by when it is
-sent again: its name, its `upload_id`, the block or the property it is in, and `path_hash`, a
-hash of the path of its link.
+sent again: its name, its `upload_id`, the block or the property it is in, `path_hash`, a
+hash of the path of its link, and one hash of the page, the place on it, the name of the file and
+its content.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A value shorter than a page of SQLite (4 KB) lies inside a page of the table with
