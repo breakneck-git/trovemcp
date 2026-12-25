@@ -340,6 +340,17 @@ def test_a_database_said_to_hold_no_data_source_is_not_one_of_no_rows(
     assert counted(d) == [] and d.fake.patches() == []
 
 
+def test_a_database_in_the_trash_already_takes_no_rows_there(d: Daemon) -> None:
+    made = make(d, "star_admin")
+    fill(d, made["data_source_id"], 3)
+    d.fake.database(made["database"]["id"])["in_trash"] = True
+
+    for said in both(d, made["write_id"]):
+        assert (said["ok"], said["rows"]) == (True, 0), said
+        assert "rows_more" not in said and "warning" not in said, said
+    assert counted(d) == []
+
+
 def test_the_rows_are_counted_once_though_the_revert_is_sent_again(d: Daemon) -> None:
     made = make(d, "star_admin")
     fill(d, made["data_source_id"], 2)

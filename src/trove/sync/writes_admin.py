@@ -730,12 +730,15 @@ class AdminWrites:
         """How many rows go to the trash with the database, for the answer: `rows`, as
         Notion counts them, for the sync may not have read them yet, and `rows_more` where
         there are more, for no more than the first page of each data source is asked for.
-        Null where it is not known: the write goes on without it, and a 429 is not waited
-        out for it."""
+        None go of a database in the trash already, which is not asked. Null where the
+        number is not known. The write waits for the count to end, and goes on without it
+        where it failed; a 429 is not waited out for it."""
         def unknown(why: str) -> dict[str, Any]:
             return {"rows": None, "warning": "how many rows go to the trash with the database "
                     f"is not known: {why}"}
 
+        if database.get("in_trash") is True:
+            return {"rows": 0}
         held = database.get("data_sources") or []
         if len(held) > COUNTED_SOURCES_MAX:
             return unknown(f"it holds {len(held)} data sources, and those of more than "
