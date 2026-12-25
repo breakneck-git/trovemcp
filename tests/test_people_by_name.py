@@ -20,6 +20,7 @@ from fake_notion import FakeNotion
 from test_people_kept import dump
 from test_write_create import _left_for_a_look, age, create, created_ids
 from test_write_files import BRIEF, HOSTED
+from test_write_new_field import SCHEMA
 
 from trove import db
 from trove.sync import passes, people_ids
@@ -52,11 +53,11 @@ def on_page(d: Daemon, fake: FakeNotion, pid: str, *people: dict) -> None:
 
 def update(d: Daemon, who: Any, pid: str = P1, **extra: Any) -> dict:
     extra.setdefault("expected_version", d.version(pid))
-    return d.call(profile="editor", page_id=pid, properties={"Who": who}, **extra)
+    return d.call(profile="editor", page_id=pid, **{"properties": {"Who": who}, **extra})
 
 
 def make(d: Daemon, who: Any, **extra: Any) -> dict:
-    return create(d, properties={"Who": who}, **extra)
+    return create(d, **{"properties": {"Who": who}, **extra})
 
 
 BOTH = pytest.mark.parametrize("write", [make, update], ids=["create_page", "update_page"])
@@ -281,6 +282,57 @@ def test_a_value_that_is_no_list_of_texts_is_refused_with_no_look(
 
     assert "a list of user ids or names" in refused(daemon, make(daemon, who))
     assert looked(daemon) == 0
+
+
+# -- a property made in Notion since the last full pass ----------------------------------
+
+
+def field_added(fake: FakeNotion, name: str, kind: str, **config: Any) -> None:
+    """A person gives the collection one more property."""
+    fake.source(DS_MAIN)["properties"][name] = {
+        "id": "enew", "name": name, "type": kind, kind: config}
+
+
+@BOTH
+def test_a_name_in_a_people_property_just_added_is_written_at_the_first_call(
+    daemon: Daemon, fake: FakeNotion, write: Write
+) -> None:
+    fake.put_users(user(ADA, "Ada Corran"))
+    field_added(fake, "Reviewer", "people")
+
+    answer = write(daemon, [], properties={"Reviewer": ["Ada Corran"]})
+
+    assert answer["ok"] is True, answer
+    assert answer["page"]["Reviewer"] == [ADA]
+    assert (daemon.since_mark().count(SCHEMA), looked(daemon)) == (1, 1)
+
+
+@BOTH
+def test_a_name_in_a_property_notion_lacks_too_is_refused_after_one_look_for_the_property(
+    daemon: Daemon, fake: FakeNotion, write: Write
+) -> None:
+    fake.put_users(user(ADA, "Ada Corran"))
+
+    answer = write(daemon, [], properties={"Reviewer": ["Ada Corran"]})
+
+    assert "'Reviewer'" in refused(daemon, answer, "unknown_property")
+    assert (daemon.since_mark().count(SCHEMA), looked(daemon)) == (1, 0)
+
+
+def test_a_page_edited_while_the_property_is_looked_for_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Texts for a property Trove does not know may be names: it is looked for ahead of them,
+    and the page is read after that, whatever the property is."""
+    field_added(fake, "Topics", "multi_select", options=[{"id": "l1", "name": "urgent"}])
+
+    def edited() -> None:
+        if fake.requests[-1][1] == SCHEMA[1]:
+            fake.page(P1)["properties"]["Amount"]["number"] = 7
+
+    fake.slow("GET", edited)
+
+    refused(daemon, update(daemon, [], properties={"Topics": ["urgent"]}), "version_conflict")
 
 
 # -- the users cannot be read ----------------------------------------------------------

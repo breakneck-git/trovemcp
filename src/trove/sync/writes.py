@@ -763,10 +763,16 @@ class WriteService:
         if not properties and icon is None:
             raise Refused("invalid_value", "nothing to write: give properties or icon")
         schema = json.loads(stored["schema_json"] or "{}")
+        lacked = people_ids.lacked(properties, schema)
+        if lacked is not None:
+            schema = self._page_writes.schema_anew(source, lacked)
+            if (still := people_ids.lacked(properties, schema)) is not None:
+                raise still
+            stored = self._places.stored(page_id)[1]
         people = people_ids.found(self._conn, self._client, properties, schema)
-        if people:
-            # The page as it is after the look for the names: an edit made during it is
-            # held to `expected_version` too.
+        if people or lacked is not None:
+            # The page as it is after the looks for the property and the names: an edit
+            # made during them is held to `expected_version` too.
             page = self._places.at_place(profile, LEVEL[call.op], page_id, source)
         properties = people_ids.put_in(properties, schema, people)
         journal.open("pending")

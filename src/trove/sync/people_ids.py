@@ -70,6 +70,23 @@ def put_in(properties: Mapping[str, Any], schema: Mapping[str, Any],
         for key, (_field, given) in _people(properties, schema).items()}}
 
 
+def lacked(properties: Mapping[str, Any], schema: Mapping[str, Any]) -> Refused | None:
+    """The refusal of the first property the schema lacks that a write gives texts other
+    than ids: they may be names, once the schema is read again; None where there is none."""
+    for key, value in properties.items():
+        if _texts(value) and any(canonical_id(text) is None for text in value):
+            try:
+                resolve(schema, key)
+            except Refused as exc:
+                return exc
+    return None
+
+
+def _texts(value: Any) -> bool:
+    """Whether it is a list of texts, none of them empty: one that may name people."""
+    return isinstance(value, list) and all(isinstance(v, str) and v for v in value)
+
+
 def _people(properties: Mapping[str, Any],
             schema: Mapping[str, Any]) -> dict[str, tuple[str, list[str]]]:
     """The people properties of a write that hold a list of texts, by the key it gives
@@ -77,7 +94,7 @@ def _people(properties: Mapping[str, Any],
     refuses in its own words."""
     lists: dict[str, tuple[str, list[str]]] = {}
     for key, value in properties.items():
-        if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        if not _texts(value):
             continue
         try:
             prop = resolve(schema, key)
