@@ -13,6 +13,7 @@ from support import NOTION_VERSION
 from test_body_after_write import CUT
 from test_write_create import create, daemon  # noqa: F401
 
+from trove.body import kept_text
 from trove.notion import NotionClient
 
 PLACES = ["wo{}rd", "word {}", "{} word", "{}word"]
@@ -28,6 +29,7 @@ def test_the_fake_leaves_out_what_notion_does_and_keeps_the_rest(fake: FakeNotio
 
     (kept,) = fake.page(made["id"])["properties"]["Name"]["title"]
     assert kept["plain_text"] == "a" + "\t" * (len(CUT) + 1) + "\x7f\t\x85\tb"
+    assert kept_text(said) == kept["plain_text"]
 
 
 @pytest.mark.parametrize("sign", CUT, ids=ascii)

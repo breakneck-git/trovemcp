@@ -652,6 +652,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Words after the language on the line that opens a block of code (`title="a.py"`, say) are not
   written, for Notion has no place for them, and the `warning` of the answer now says so by the
   line, that of a `dry_run` too. They were left out with an `ok` and no word.
+- Such words after a language of two words (`visual basic title=x`) no longer have the code
+  written as plain text, or as the language the first of the two names.
 - A dry run whose answer is lost is `sync_down`, "nothing was written". It was `outcome_unknown`,
   "it may have landed", though a dry run sends no write to Notion.
 - `list_views` whose answer is lost, or that failed in the daemon, is `sync_down`, "nothing was

@@ -476,8 +476,10 @@ def test_a_mark_inside_the_same_mark_keeps_it_to_the_end() -> None:
 
 @pytest.mark.parametrize(("info", "language"), [
     ("python extra", "python"), ("visual basic", "visual basic"), ("Rust {.x}", "rust"),
+    ("Visual Basic title=x", "visual basic"), ("basic visual", "basic"),
+    ("visual\tbasic", "plain text"), ("", "plain text"), ("c++20", "plain text"),
 ])
-def test_the_language_of_code_is_its_info_or_the_first_word(info: str, language: str) -> None:
+def test_the_language_of_code_is_the_longest_start_of_its_info_that_names_one(info: str, language: str) -> None:
     (code,) = parse(f"```{info}\nx\n```\n")
     assert code["code"]["language"] == language
 

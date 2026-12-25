@@ -1236,10 +1236,14 @@ class _Parser:
         return block
 
     def code(self, tok: Any) -> dict[str, Any]:
-        # The info string whole when Notion knows it ("visual basic"), else its
-        # first word, as CommonMark reads the language ("python extra").
+        # The longest start of the info string that names a language ("visual basic x"),
+        # else its first word, as CommonMark reads the language ("python extra").
         info = tok.info.strip() if tok.type == "fence" else ""
-        named = info if info.lower() in LANGUAGES else (info.split() or [""])[0]
+        low = info.lower()
+        known = max((len(name) for name in LANGUAGES
+                     if low.startswith(name) and not low[len(name):len(name) + 1].strip()),
+                    default=0)
+        named = info[:known] or (info.split() or [""])[0]
         language = named.lower() or PLAIN_CODE
         if language not in LANGUAGES:
             self.fences.append(f"{self.line(tok)}code in {named[:40]!r} is written as "

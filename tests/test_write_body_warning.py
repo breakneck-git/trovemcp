@@ -61,8 +61,11 @@ LONG = "a " * 40
       WORDS.format(1, "Ada on Friday")]),
     (f"Rust  {LONG}", "rust", [WORDS.format(1, LONG[:40])]),
     ("visual basic", "visual basic", []),
+    ("visual basic title=x", "visual basic", [WORDS.format(1, "title=x")]),
+    ("plain text title=x", "plain text", [WORDS.format(1, "title=x")]),
     ("python ", "python", []),
-], ids=["known", "unknown", "long", "of-two-words", "space"])
+], ids=["known", "unknown", "long", "of-two-words", "after-two-words", "after-plain-text",
+        "space"])
 def test_words_after_the_language_of_code_are_said_not_to_be_written(
     daemon: Daemon, fake: FakeNotion, op: str, dry_run: bool, info: str, language: str,
     said: list[str]
