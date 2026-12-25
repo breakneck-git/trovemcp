@@ -365,6 +365,28 @@ def test_half_of_a_character_is_refused_by_the_server(daemon: Daemon) -> None:
 # -- what a long request takes ---------------------------------------------------------
 
 
+# 100 text objects, bold and plain in turn: 990 such blocks go in 13 or 14 requests, 12 of
+# them long.
+_LINE = "".join(f"**{c}**{c}" for c in "abcdefghij" * 5)
+
+
+@pytest.mark.parametrize(("markdown", "says"), [
+    ("\n\n".join([_LINE] * 990), "append less in one call, a smaller piece of it still fits"),
+    ("- top\n" + "".join(f"  - {_LINE}\n" for _ in range(990)),
+     "append_body refuses even the smallest piece of this markdown"),
+], ids=["blocks", "one block"])
+def test_an_append_that_only_its_long_requests_take_past_a_call_is_refused(
+    daemon: Daemon, fake: FakeNotion, markdown: str, says: str
+) -> None:
+    """To a body of 2500 blocks. At the price of short requests the first would be written,
+    and the second be told that a piece of it fits."""
+    _put(fake, P1, [block("paragraph", "x") for _ in range(2500)])
+
+    error = _refused_unsent(daemon, _write(daemon, "append_body", markdown))
+
+    assert says in error, error
+
+
 def test_a_revert_of_more_long_requests_than_a_call_has_time_for_is_refused(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
