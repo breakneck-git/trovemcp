@@ -1642,12 +1642,13 @@ def test_a_block_that_does_not_say_the_page_is_a_database_leaves_it(
     assert last_run(conn)["gone_unchecked"] == 1
 
 
-@pytest.mark.parametrize(("status", "read"), [(401, 1), (429, 1), (500, 1), (403, 2)])
+@pytest.mark.parametrize(("status", "read"), [(401, 1), (429, 1), (500, 2), (403, 2)])
 def test_a_read_of_the_block_that_fails_for_every_page_stops_the_checks(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path, status: int, read: int
 ) -> None:
     """As the same failure of the read of the page does; a refusal of the block
-    alone (403) has the next page checked."""
+    alone (403) has the next page checked, and so has a 5xx, until as many were not
+    served as end the checks (`passes.UNSERVED_MAX`)."""
     turned = ids([loose(1, T0), loose(2, T0)])
     for n in (1, 2):
         fake.put_loose_page(loose(n, T0))
