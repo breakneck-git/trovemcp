@@ -290,8 +290,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `[bodies]` on, the sync builds the index of bodies again by itself after the update, once:
   with no request to Notion, about 15 seconds for 5,000 pages of 4,000 characters while no body
   is read, and longer while calls through the daemon are under way, which it makes way for.
-  Until it is done the index before answers, `degraded` says `body index is being rebuilt`, and a
-  letter that the page holds as two characters is not found in a body. The database takes more
+  Until it is done the index before answers, and a letter that the page holds as two characters
+  is not found in a body. `degraded` says so: `body index is not of this version yet`, no longer
+  `is being rebuilt`, which was not so beside a `trove-sync` not updated. The database takes more
   room for that time, and the file does not shrink after it. After a return to 0.3.2 the index is
   built again too.
 - `update_page` keeps the files Notion hosts in a files property it writes, where the list names

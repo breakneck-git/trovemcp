@@ -32,7 +32,8 @@ from trove.sync.runner import Runner
 
 T0 = datetime(2026, 10, 18, 8, 1, tzinfo=UTC)
 PAGES = [page_id(n) for n in range(11, 18)]
-REBUILT = "body index is being rebuilt: some texts may be missed until it ends"
+REBUILT = ("body index is not of this version yet: some texts may be missed until "
+           "trove-sync of the same version has built it")
 WORDS = ["snake_case", "a[0]", "R&D", "call Alice today", r"C:\temp"]
 
 
@@ -609,6 +610,24 @@ def test_a_sync_that_did_not_keep_the_index_in_between_has_it_built_again(
 
     assert len(read_texts) == numbered.with_text()
     assert not numbered.rebuilding()
+
+
+def test_a_server_newer_than_the_sync_promises_no_build_the_sync_does_not_make(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sync of the version before has its index whole and builds nothing."""
+    for page in PAGES:
+        host.kept.put(page, "kept text")
+    host.start()
+    host.drain()
+    assert host.ask("kept")["degraded"] == []
+    monkeypatch.setattr(body, "TEXT_REV", body.TEXT_REV + 1)
+
+    answer = host.ask("kept")
+
+    assert ids(answer) == set(PAGES)
+    assert answer["degraded"] == [REBUILT]
+    assert not body_search.building(host.conn)
 
 
 def test_an_index_built_while_another_sync_started_is_not_taken_for_a_current_one(
