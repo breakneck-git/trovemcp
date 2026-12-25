@@ -44,7 +44,7 @@ import threading
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -591,6 +591,17 @@ class Answer:
         return _freshness(rows, self._catalog._now(), threshold, stopped_at, periods,
                           _catching_up_since(meta),
                           {name: self._answers_since(name) for name in periods})
+
+    def to_check(self, names: Iterable[str]) -> list[str]:
+        """Those of `names` to be checked before an answer: with `[sync] quiet_interval_s`,
+        the ones last read longer ago than `incremental_interval_s`, or never. None without
+        the key."""
+        settings = self._catalog._settings
+        if settings.sync.quiet_interval_s is None:
+            return []
+        young = self._catalog._now() - timedelta(seconds=settings.host.incremental_interval_s)
+        return [name for name in dict.fromkeys(names)
+                if (read := _moment(_read_at(self._state(name)))) is None or read < young]
 
     def _answers_since(self, name: str) -> str | None:
         """Since when the source of a collection whose last full pass it refused answers the

@@ -130,7 +130,7 @@ class Tools:
         offset: int = 0,
     ) -> dict[str, Any]:
         return answers.query(self._catalog, collection, where, fields, sort, order, limit,
-                             offset)
+                             offset, check=self.access.check)
 
     def search(
         self, text: str, collections: list[str] | None = None, limit: int = 20
@@ -139,55 +139,17 @@ class Tools:
         (all that keep bodies by default): `where: {"body": {"contains": text}}`
         of `query` in each, the same index and rule, with a fragment of the
         body around the first match. A collection that cannot be read is named in
-        `broken` and the others are searched; with none left, its refusal stands."""
+        `broken` and the others are searched; with none left, its refusal stands.
+        A search of every collection waits for no check of theirs (`answers.checked`)."""
         body_texts({BODY: {"contains": text}}, "text")  # refused as query refuses it
         answers.check_limit(limit, 1)
         if collections is not None and not collections:
             raise BadCondition("collections", "is empty: name one or more, or leave "
                                               "it out to search every one")
-        answer = self._catalog.answer()
-        names = collections if collections is not None else [
-            name for name in answer.names if answer.keeps_bodies(name)]
-        if not names:
-            # None keeps bodies: the first refuses, saying why.
-            names = answer.names[:1]
-        touched: list[str] = []
-        hits: list[dict[str, Any]] = []
-        unread: dict[str, int] = {}
-        broken: dict[str, CollectionUnavailable] = {}
-        rebuilt = False
-        windows: dict[str, str] = {}
-        for name in dict.fromkeys(names):
-            try:
-                title = answer.collection(name).title_field
-                found = answers.query_one(answer, name, {BODY: {"contains": text}}, [title],
-                                          None, "asc", None, 0)
-            except CollectionUnavailable as exc:
-                broken[name] = exc
-                continue
-            touched += found.touched
-            rebuilt = rebuilt or BODY_REBUILT in found.payload["degraded"]
-            if "window_start" in found.payload:
-                windows[name] = found.payload["window_start"]
-            if found.body_unread:
-                unread[name] = found.body_unread
-            hits += [{"id": item["id"], "collection": name, "title": item.get(title),
-                      "version": item.get("version")} for item in found.payload["items"]]
-        if broken and not touched:
-            raise next(iter(broken.values()))
-        returned = hits[:limit]
-        for hit in returned:
-            kept = answer.body(hit["id"])
-            hit["fragment"] = fragment(kept.markdown if kept else None, text)
-        return answers.wrap(answer, touched, {
-            "count": len(hits),
-            "returned": len(returned),
-            "items": returned,
-            **({"degraded": [BODY_REBUILT]} if rebuilt else {}),
-            **({"body_unread": unread} if unread else {}),
-            **({"window_start": windows, "window_note": WINDOW_NOTE} if windows else {}),
-            **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
-        })
+        return answers.checked(
+            self._catalog, self.access.check,
+            lambda answer: _searched(answer, text, collections, limit),
+            ask=collections is not None).wrap()
 
     def aggregate(
         self,
@@ -199,27 +161,31 @@ class Tools:
         include_empty: bool = False,
         bucket: str | None = None,
     ) -> dict[str, Any]:
-        answer = self._catalog.answer()
-        found = aggregated(answer, collection, where or {}, group_by,
-                           calendar=answer.calendar(), metric=metric, value_field=value_field,
-                           include_empty=include_empty, bucket=bucket)
-        result, block = found.result, found.block
-        touched = answers.touched(answer, block) + found.targets + found.read
-        return answers.wrap(answer, touched, {
-            **answers.own_freshness(block),
-            "group_by": result.group_by,
-            "metric": result.metric,
-            "item_count": result.item_count,
-            "without_value": result.without_value,
-            "unresolved": result.unresolved,
-            "groups": result.groups,
-            **({"bucket": result.bucket} if result.bucket else {}),
-            **({"partly_unresolved": result.partly_unresolved} if result.partly_unresolved else {}),
-            **(
-                {"counted_in_several_groups": result.counted_in_several_groups}
-                if result.counted_in_several_groups else {}
-            ),
-        })
+        def read(answer: Answer) -> tuple[list[str], dict[str, Any]]:
+            found = aggregated(answer, collection, where or {}, group_by,
+                               calendar=answer.calendar(), metric=metric,
+                               value_field=value_field, include_empty=include_empty,
+                               bucket=bucket)
+            result, block = found.result, found.block
+            touched = answers.touched(answer, block) + found.targets + found.read
+            return touched, {
+                **answers.own_freshness(block),
+                "group_by": result.group_by,
+                "metric": result.metric,
+                "item_count": result.item_count,
+                "without_value": result.without_value,
+                "unresolved": result.unresolved,
+                "groups": result.groups,
+                **({"bucket": result.bucket} if result.bucket else {}),
+                **({"partly_unresolved": result.partly_unresolved}
+                   if result.partly_unresolved else {}),
+                **(
+                    {"counted_in_several_groups": result.counted_in_several_groups}
+                    if result.counted_in_several_groups else {}
+                ),
+            }
+
+        return answers.checked(self._catalog, self.access.check, read).wrap()
 
     def writes(
         self,
@@ -265,9 +231,10 @@ class Tools:
 
     def _whole_body(self, page_id: str, with_ids: bool) -> dict[str, Any]:
         """The body of a page: the sync's copy while it is current and the sync
-        has not fallen behind on the page's collection, else read live by the
-        daemon; with the daemon down or the body past one live read, a copy
-        behind is answered as stale. With no daemon at all (no [write]) only
+        has not fallen behind on the page's collection, checked first where its
+        data are old (`answers.checked`), else read live by the daemon; with the
+        daemon down or the body past one live read, a copy behind is answered as
+        stale. With no daemon at all (no [write]) only
         the copy answers, never Notion. An id in braces or after `urn:uuid:`
         is read as the page id it names, from the copy and live alike. A body
         the sync holds is never read live: its copy answers, and where there is
@@ -276,10 +243,16 @@ class Tools:
         finds the page or one above it in the trash before the sync holds the
         body; with none, the daemon's refusal stands."""
         page_id = canonical_or_same(page_id)
-        answer = self._catalog.answer()
         if not self.access.reads_live:
-            return _copy_only(answer, page_id)
-        kept = answer.body(page_id)
+            return _copy_only(self._catalog.answer(), page_id)
+
+        def read(answer: Answer) -> tuple[list[str], KeptBody | None]:
+            kept = answer.body(page_id)
+            return [] if kept is None else [kept.collection], kept
+
+        # With ids it is read live whatever the copy is.
+        found = answers.checked(self._catalog, self.access.check, read, ask=not with_ids)
+        answer, kept, unchecked = found.answer, found.read, found.unchecked
         if kept is not None and kept.held is not None:
             # Read live, it would be the empty body Notion gives under the trash.
             if kept.markdown is None or with_ids:
@@ -288,11 +261,12 @@ class Tools:
                 **_kept(kept), "body_stale": True,
                 "warning": _stale(kept, f"the sync holds it: {kept.held}; "
                                         f"{body_held.restore(body_held.held_page(kept.held))}"),
-            })
+            }, unchecked=unchecked)
         if with_ids:
             return {**self.access.send("read_body", {"page_id": page_id, "with_ids": True}),
                     "source": "live"}
-        if kept is not None and kept.current and not answer.freshness([kept.collection]).stale:
+        if (kept is not None and kept.current and not unchecked
+                and not answer.freshness([kept.collection]).stale):
             if kept.markdown is None:
                 raise Refused("body_too_large", _too_large(kept))
             return answers.wrap(answer, [kept.collection], _kept(kept))
@@ -314,7 +288,7 @@ class Tools:
             return answers.wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
                 "warning": _stale(kept, f"reading it now failed ({exc})"),
-            })
+            }, unchecked=unchecked)
         return {**live, "source": "live"}
 
     def comments(self, page_id: str, anchor: str | None = None,
@@ -485,6 +459,54 @@ def _piece(whole: dict[str, Any], offset: int, max_chars: int) -> dict[str, Any]
 
 # Said by every answer of read_body with no daemon to read Notion live.
 _NO_WRITE = "with no [write] in trove.toml there is no live read of Notion"
+
+
+def _searched(answer: Answer, text: str, collections: list[str] | None,
+              limit: int) -> tuple[list[str], dict[str, Any]]:
+    """`Tools.search` over one answer of the catalog: the collections it read, and what
+    it found in them."""
+    names = collections if collections is not None else [
+        name for name in answer.names if answer.keeps_bodies(name)]
+    if not names:
+        # None keeps bodies: the first refuses, saying why.
+        names = answer.names[:1]
+    touched: list[str] = []
+    hits: list[dict[str, Any]] = []
+    unread: dict[str, int] = {}
+    broken: dict[str, CollectionUnavailable] = {}
+    rebuilt = False
+    windows: dict[str, str] = {}
+    for name in dict.fromkeys(names):
+        try:
+            title = answer.collection(name).title_field
+            found = answers.query_one(answer, name, {BODY: {"contains": text}}, [title],
+                                      None, "asc", None, 0)
+        except CollectionUnavailable as exc:
+            broken[name] = exc
+            continue
+        touched += found.touched
+        rebuilt = rebuilt or BODY_REBUILT in found.payload["degraded"]
+        if "window_start" in found.payload:
+            windows[name] = found.payload["window_start"]
+        if found.body_unread:
+            unread[name] = found.body_unread
+        hits += [{"id": item["id"], "collection": name, "title": item.get(title),
+                  "version": item.get("version")} for item in found.payload["items"]]
+    if broken and not touched:
+        raise next(iter(broken.values()))
+    returned = hits[:limit]
+    for hit in returned:
+        kept = answer.body(hit["id"])
+        hit["fragment"] = fragment(kept.markdown if kept else None, text)
+    return touched, {
+        "count": len(hits),
+        "returned": len(returned),
+        "items": returned,
+        **({"degraded": [BODY_REBUILT]} if rebuilt else {}),
+        **({"body_unread": unread} if unread else {}),
+        **({"window_start": windows, "window_note": WINDOW_NOTE} if windows else {}),
+        **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
+    }
 
 
 def _copy_only(answer: Answer, page_id: str) -> dict[str, Any]:

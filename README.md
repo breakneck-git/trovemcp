@@ -449,6 +449,42 @@ One setting of the sync is an environment variable: `TROVE_SYNC_VERSION` is the
 version it records of itself (`sync_version`). Without it that is the short git
 sha of the package's checkout, else `unknown`.
 
+### Reading Notion when you ask
+
+As it comes, `trove-sync` asks Notion for edits every `incremental_interval_s`, day and
+night, whether anybody reads the answers or not. With `quiet_interval_s` it asks that
+rarely, and once more when a question comes:
+
+```toml
+[sync]
+incremental_interval_s = 60    # data older than this are checked before an answer
+quiet_interval_s = 600         # nobody asks: a pass for edits every ten minutes
+```
+
+`query`, `aggregate`, `search` in the collections it names, and `read_body` then look how
+old the data are that they read. Younger than `incremental_interval_s`, they answer at
+once. Older, they have `trove-sync` read the edits of those collections, usually one
+request each, wait two and a half seconds at most, and answer.
+
+Where that was not done, the answer comes from the copy as it is, with `checked: false` in
+`freshness` beside the age of the data: Notion or `trove-sync` did not answer in time, a
+full pass of a collection is under way, the last check of it failed or Notion asked for
+fewer requests a moment ago, the question is of more than three collections, `search`
+names none, or it is of the pages outside databases, which no check reads. `read_body`
+reads the page in Notion instead.
+
+What it changes besides:
+
+- It needs `[write]`, whose socket the question goes through: without it neither
+  `trove-sync` nor the server starts with the key.
+- What only a full pass sees, a page deleted in Notion or a formula that changed with no
+  edit of its page, comes with the full pass as before, checked or not.
+- Whoever reads the database by another way than these tools, a script with `sqlite3` or a
+  report, asks for no check: its data are up to `quiet_interval_s` old.
+- A server of a version without the key does not start with it, and one that was already
+  running asks for no check: restart `trove-sync` and the servers of sessions already open
+  once the key is in.
+
 ### Keeping only the recent part of a database
 
 Every database is kept whole. For one that grows without end, a log for instance,
@@ -610,6 +646,9 @@ A sync that works makes `stale` true too, and `warning` says so: after the prope
 database change (`schema changed at`), and for a database new to the sync (`no successful
 sync pass yet`), until a full pass has read all its pages. That pass is under way or the
 next to begin, so this lasts about as long as your full passes take.
+
+`checked: false` is there only with [`quiet_interval_s`](#reading-notion-when-you-ask), in an
+answer whose data were due a check and got none.
 
 **In `status`**, for a check that runs by itself: a script of yours that is an MCP
 client calls it every few minutes and raises the alarm when `freshness.stale` stays true
@@ -1136,7 +1175,8 @@ the `sqlite3` command line tool.
    `0-9` and `_` alone too, in the relations that point at it and in the profile file as
    well.
 
-   For 0.4.0 or older, also take `upload_from` out of every profile in the profile file, or
+   For 0.4.0 or older, also take `quiet_interval_s` out of `[sync]`, or neither `trove-sync`
+   nor the server starts, and `upload_from` out of every profile in the profile file, or
    the older version refuses every write, and its server does not start with
    `TROVE_PROFILE`.
 3. **To 0.3.0, 0.3.1, 0.3.2 or 0.4.0, leave the database as it is and go on to step 4.** Its

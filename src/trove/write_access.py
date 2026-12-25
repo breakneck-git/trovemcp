@@ -59,6 +59,8 @@ from trove.write_base import (
 )
 from trove.write_protocol import (
     ANSWER_TIMEOUT_S,
+    CHECK,
+    CHECK_ANSWER_S,
     GO,
     LATE_LIST,
     MAX_ANSWER,
@@ -392,6 +394,22 @@ class Access:
         return self._sent(choice, op, {**arguments, "name": file.name, "size": file.size,
                                        "sha256": file.sha256}, file.data)
 
+    def check(self, collections: list[str]) -> list[str]:
+        """Which of the collections the daemon has read the edits of, now or a moment ago
+        (`[sync] quiet_interval_s`). None where it says nothing in time, refuses, is of a
+        version without the check or cannot be reached: the copy answers as it is."""
+        if self._socket is None:
+            return []
+        try:
+            answer = _ask(self._socket, {"op": CHECK, "collections": collections},
+                          reading=True, op=CHECK, timeout=CHECK_ANSWER_S)
+        except Refused:
+            return []
+        checked = answer.get("checked")
+        if not isinstance(checked, list):
+            return []
+        return [name for name in collections if name in checked]
+
     def _folders(self, choice: Choice) -> tuple[str, ...]:
         """The folders the chosen profile names in `upload_from`, as written."""
         if self._store is None or choice.profile is None:
@@ -486,7 +504,7 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
 
 
 def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
-         data: bytes | None = None) -> dict[str, Any]:
+         data: bytes | None = None, timeout: float = ANSWER_TIMEOUT_S) -> dict[str, Any]:
     """The daemon's answer to the request; `data`, the file it describes, goes once the
     daemon asks for it (`GO`). It asks for none where it puts on the page the upload of an
     earlier call: an answer lost before it asked is as lost as one after (`_lost`)."""
@@ -496,7 +514,7 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
         raise Refused("invalid_value", f"the request is {len(line)} bytes, longer than "
                       f"the {MAX_REQUEST} bytes the daemon takes; nothing was sent")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(ANSWER_TIMEOUT_S)
+        sock.settimeout(timeout)
         try:
             sock.connect(str(path))
         except OSError as exc:

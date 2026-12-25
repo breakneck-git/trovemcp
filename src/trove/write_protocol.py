@@ -146,6 +146,8 @@ LATE_LIST = ("a list of it that lands late takes out what was added since: see t
 # source takes under a second, and the sync sends them one after another.
 CHECK = "check"
 CHECK_WAIT_S = 2.0
+# How long the server waits for the answer to one: past it, it answers from the copy.
+CHECK_ANSWER_S = CHECK_WAIT_S + 0.5
 CHECK_COLLECTIONS_MAX = 3
 
 # The keys of a request the server fills in itself, never a tool's parameter.

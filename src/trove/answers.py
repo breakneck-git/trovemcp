@@ -7,8 +7,9 @@ the oldest collection they touched.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from trove.catalog import Answer, Catalog, Loaded
 from trove.db import PAGES
@@ -16,6 +17,7 @@ from trove.describe import people_in
 from trove.errors import CollectionUnavailable, NothingRegistered
 from trove.selection import queried
 from trove.write_base import Refused
+from trove.write_protocol import CHECK_COLLECTIONS_MAX
 
 # The most characters of JSON the items of one answer of query, or the rows of one
 # of writes, take: past it the answer stops sooner than its limit and says where
@@ -23,6 +25,14 @@ from trove.write_base import Refused
 ANSWER_CHARS_MAX = 100_000
 # The most items one answer of query or search lists: past it, page with offset.
 LIMIT_MAX = 1000
+
+# What a tool reads of the copy (`checked`).
+_T = TypeVar("_T")
+
+
+def nobody(collections: list[str]) -> list[str]:
+    """No daemon to check anything (`Access.check`)."""
+    return []
 
 
 def query(
@@ -34,12 +44,56 @@ def query(
     order: str = "asc",
     limit: int = 50,
     offset: int = 0,
+    *,
+    check: Callable[[list[str]], list[str]] = nobody,
 ) -> dict[str, Any]:
     check_limit(limit, 0)
+
+    def read(answer: Answer) -> tuple[list[str], dict[str, Any]]:
+        found = query_one(answer, collection, where or {}, fields, sort, order, limit, offset)
+        return found.touched, {**found.payload,
+                               **listed(found.payload["items"], offset, found.loaded)}
+
+    return checked(catalog, check, read).wrap()
+
+
+@dataclass(frozen=True)
+class Checked(Generic[_T]):
+    """What was read of the copy: from which answer of the catalog, the collections it
+    is of, and whether some of them should have been checked first and were not."""
+
+    answer: Answer
+    touched: list[str]
+    read: _T
+    unchecked: bool
+
+    def wrap(self: Checked[dict[str, Any]]) -> dict[str, Any]:
+        """What was read as the answer of a tool (`wrap`)."""
+        return wrap(self.answer, self.touched, self.read, unchecked=self.unchecked)
+
+
+def checked(
+    catalog: Catalog,
+    check: Callable[[list[str]], list[str]],
+    read: Callable[[Answer], tuple[list[str], _T]],
+    *,
+    ask: bool = True,
+) -> Checked[_T]:
+    """What `read` gives of the copy, and the collections it is of. Where the data of some
+    are due a check (`Answer.to_check`), `check` has the daemon read their edits and
+    `read` is given the copy once more: one round, whatever comes of it. With `ask` false,
+    or more collections than one check takes, none is made and what was read stands."""
     answer = catalog.answer()
-    found = query_one(answer, collection, where or {}, fields, sort, order, limit, offset)
-    return wrap(answer, found.touched,
-                {**found.payload, **listed(found.payload["items"], offset, found.loaded)})
+    touched, found = read(answer)
+    # The pages outside databases have no pass of edits a question could wait for.
+    old = [name for name in answer.to_check(touched) if name != PAGES]
+    done: list[str] = []
+    if ask and old and len(set(touched)) <= CHECK_COLLECTIONS_MAX:
+        done = check(old)
+    if done:
+        answer = catalog.answer()
+        touched, found = read(answer)
+    return Checked(answer, touched, found, not set(answer.to_check(touched)) <= set(done))
 
 
 def query_one(
@@ -119,10 +173,12 @@ def own_freshness(block: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def wrap(answer: Answer, touched: list[str], payload: dict[str, Any]) -> dict[str, Any]:
-    """The answer under the envelope of the oldest collection it touched."""
+def wrap(answer: Answer, touched: list[str], payload: dict[str, Any], *,
+         unchecked: bool = False) -> dict[str, Any]:
+    """The answer under the envelope of the oldest collection it touched; `checked: false`
+    in it where a check was due and was not made (`Checked`)."""
     names = list(dict.fromkeys(touched))
-    envelope = answer.freshness(names).envelope()
+    envelope = answer.freshness(names).envelope() | ({"checked": False} if unchecked else {})
     return {"freshness": envelope, **{k: v for k, v in payload.items() if k != "freshness"}}
 
 
