@@ -220,10 +220,11 @@ class PageReverts:
             )
         done = self._done_op(row)
         if done == "update_page_destructive":
+            lost = _lost(row)
             raise Refused(
                 "invalid_value",
-                f"write {write_id} replaced files Notion hosts ({_lost(row)}): Notion "
-                "cannot bring them back through its API; attach them again by hand",
+                f"write {write_id} replaced files Notion hosts{f' ({lost})' if lost else ''}: "
+                "Notion cannot bring them back through its API; attach them again by hand",
             )
         if done == "apply_template_destructive":
             raise Refused(

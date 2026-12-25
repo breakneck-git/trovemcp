@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
-from daemon import DS_MAIN, P1, Daemon, main_page
+from daemon import DS_MAIN, P1, Daemon, _p, main_page
 from fake_notion import FakeNotion, _invalid
 from support import link_hash
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
@@ -56,9 +56,20 @@ def held() -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def daemon(short_dir: Path, fake: FakeNotion, held: list[dict[str, Any]]) -> Iterator[Daemon]:
+def more() -> list[dict[str, Any]]:
+    """What a second files property holds then; there is none where it is empty."""
+    return []
+
+
+@pytest.fixture
+def daemon(short_dir: Path, fake: FakeNotion, held: list[dict[str, Any]],
+           more: list[dict[str, Any]]) -> Iterator[Daemon]:
     page = main_page(1)
     page["properties"]["Files"]["files"] = [dict(one) for one in held]
+    if more:
+        fake._sources[DS_MAIN]["properties"]["More"] = _p("emor", "More", "files")
+        page["properties"]["More"] = {"id": "emor", "type": "files",
+                                      "files": [dict(one) for one in more]}
     fake.put_page(DS_MAIN, page)
     fake.last_links_only = True
     d = Daemon(short_dir, fake)
@@ -222,6 +233,28 @@ def test_a_file_added_during_a_429_stops_the_write(daemon: Daemon, fake: FakeNot
     assert _patched(daemon) == 1
 
 
+M, N = _by_hand("m.pdf", 11), _by_hand("n.pdf", 12)
+
+
+@pytest.mark.parametrize(("held", "more"), [([A, Q3], [M, N])])
+def test_each_of_two_files_properties_is_made_anew_after_a_429(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    def second() -> list[dict[str, Any]]:
+        return fake.page(P1)["properties"]["More"]["files"]
+
+    theirs = _by_hand("n.pdf", 77)
+    _waits(fake, lambda: second().__setitem__(1, theirs))
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Files": [keep("q3.pdf"), keep("a.pdf")],
+                                     "More": [keep("n.pdf"), keep("m.pdf")]})
+
+    assert answer["ok"] is True, answer
+    assert held_now(fake) == [link_hash(Q3), link_hash(A)]
+    assert [link_hash(one) for one in second()] == [link_hash(theirs), link_hash(M)]
+
+
 # -- the answer is lost -----------------------------------------------------------------------
 
 
@@ -317,6 +350,29 @@ def test_the_same_list_of_links_alone_is_done_where_its_answer_is_lost(
     answer = update(daemon, [PLAN])
 
     assert answer["ok"] is True and _patched(daemon) == 1, answer
+
+
+@pytest.mark.parametrize("applied", [False, True], ids=["not landed", "landed"])
+def test_a_list_goes_once_with_another_field_beside_it(
+    daemon: Daemon, fake: FakeNotion, applied: bool
+) -> None:
+    _loses(fake, applied=applied)
+
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Files": [*ALL, NEW], "Amount": 7})
+
+    assert _patched(daemon) == 1
+    assert answer["ok"] is applied, answer
+    assert applied or (answer["code"] == "outcome_unknown" and LATE_LIST in answer["error"])
+
+
+def test_another_order_alone_is_told_from_the_one_before(daemon: Daemon, fake: FakeNotion) -> None:
+    _loses(fake)
+
+    answer = update(daemon, ALL[::-1])
+
+    assert answer["code"] == "outcome_unknown" and _patched(daemon) == 1, answer
+    assert "was not there when last read" in answer["error"]
 
 
 def _another_field(fake: FakeNotion) -> None:
@@ -547,6 +603,21 @@ def test_a_file_that_came_as_the_list_landed_is_not_taken_out_by_the_revert(
     assert _patched(daemon) == 0 and held_now(fake)[-1] == link_hash(theirs)
 
 
+def test_the_revert_of_a_loss_names_no_file_where_its_namesake_came_as_the_list_landed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, theirs = fake._files, _by_hand("a.pdf", 79)
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "_files", lambda *a: [*real(*a), theirs])
+        done = update(daemon, ALL[1:], "update_page_destructive")
+    assert done["ok"] is True, done
+
+    back = _undone(daemon, done["write_id"])
+
+    assert back["code"] == "invalid_value" and "replaced files Notion hosts:" in back["error"], back
+    assert _patched(daemon) == 0 and held_now(fake)[-1] == link_hash(theirs)
+
+
 def test_the_list_of_a_revert_goes_once_where_its_answer_is_lost(
     daemon: Daemon, fake: FakeNotion, written: int
 ) -> None:
@@ -571,7 +642,7 @@ def test_the_tools_say_how_a_file_notion_hosts_is_kept(daemon: Daemon) -> None:
 
     assert "url null keeps" in told["update_page"] and LATE_LIST in told["update_page"]
     assert "does not name" in told["update_page_destructive"]
-    assert "files Notion hosts" in told["revert"]
+    assert "files Notion hosts" in told["revert"] and LATE_LIST in told["revert"]
     assert "{name, url: null}" in limit and "attach_file" in limit
 
 

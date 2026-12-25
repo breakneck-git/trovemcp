@@ -48,10 +48,10 @@ answers; `apply_template_destructive` erases the body first, read at the
 `body_version` the caller gave and kept in `before_json`. Neither has a revert:
 Notion cannot bring an erased body back, nor take a template's content out.
 
-A files write replaces the whole list, and a file Notion hosts is written back
-only by a file upload: `update_page` refuses a write that would lose one — in a
-files property or as the page's icon — and `update_page_destructive`, which a
-person confirms, makes it and has no revert.
+A files write replaces the whole list. A file Notion hosts goes back in it as the page
+just read has it, an icon not at all: `update_page` refuses a write that would lose one,
+and `update_page_destructive`, which a person confirms, makes it and has no revert. A
+list over such files goes once: its answer lost, it may land over one put there since.
 
 `move_page` (level `admin`, on the place the page leaves and on the one it
 goes to) POSTs the page's move under a page or into a collection; the parent
