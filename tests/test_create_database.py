@@ -121,6 +121,7 @@ def test_a_database_out_of_the_admin_area_is_not_made(
     ({"title": ""}, "title"),
     ({"title": 5}, "title"),
     ({"properties": ["Title"]}, "properties"),
+    ({"properties": {"Title": {"title": {}}, "R": {"relation": {"type": {}}}}}, "relation R"),
     ({"database_type": "jobs"}, "database_type"),
 ])
 def test_a_malformed_request_is_refused_before_any_request(

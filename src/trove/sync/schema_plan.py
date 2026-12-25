@@ -224,8 +224,8 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
 
 def check_relation(name: str, config: Any) -> None:
     """Refused `invalid_value` where the config a request gives relation `name` is no
-    object, or has a key other than its own: wherever a request gives one, a new
-    database's too."""
+    object, has a key other than its own, or a target or a mode that is no text: wherever
+    a request gives one, a new database's too."""
     if not isinstance(config, dict):
         raise Refused("invalid_value", f"config of relation {name} must be an object")
     if unknown := sorted(set(config) - set(_RELATION_KEYS)):
@@ -234,6 +234,9 @@ def check_relation(name: str, config: Any) -> None:
             f"config of relation {name} takes {', '.join(_RELATION_KEYS)}, not "
             f"{', '.join(unknown)}: a relation is pointed by data_source_id",
         )
+    for key in ("data_source_id", "type"):
+        if not isinstance(config.get(key, ""), str):
+            raise Refused("invalid_value", f"{key} in the config of relation {name} must be text")
 
 
 def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
@@ -419,7 +422,7 @@ def _plan_update_options(plan: Plan, name: str, prop: dict, options: Any) -> Non
     changed = {"color", "description"} | ({"group"} if kind == "status" else set())
     if not isinstance(options, list) or not options or not all(
         isinstance(o, dict) and ("id" in o or "name" in o) and set(o) - {"id", "name"}
-        and set(o) <= changed | {"id", "name"}
+        and set(o) <= changed | {"id", "name"} and isinstance(o.get("id", ""), str)
         for o in options
     ):
         raise Refused(

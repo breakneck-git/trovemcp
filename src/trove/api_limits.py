@@ -115,7 +115,8 @@ def check_change(change: Mapping[str, Any], properties: Mapping[str, Any]) -> No
         return
     names = {o.get("id"): o.get("name") for o in (prop.get(held) or {}).get("options") or []}
     for option in _objects(options):
-        old, new = names.get(option.get("id")), option.get("name")
+        named, new = option.get("id"), option.get("name")
+        old = names.get(named) if isinstance(named, str) else None
         # Notion matches names without regard to case and the spaces around.
         if old is not None and isinstance(new, str) and option_key(new) != option_key(old):
             raise refused("option_rename", f"{name}, option {old!r}")

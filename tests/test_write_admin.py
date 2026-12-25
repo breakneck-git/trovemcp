@@ -188,6 +188,36 @@ def test_update_schema_refuses_what_it_does_not_do(
     assert source_patches(fake) == []
 
 
+SAFE, DESTRUCTIVE = "update_schema", "update_schema_destructive"
+
+
+@pytest.mark.parametrize("wrong", [{}, []], ids=["an object", "a list"])
+@pytest.mark.parametrize(("op", "change", "says"), [
+    (SAFE, lambda v: {"op": "add_property", "name": "R", "type": "relation",
+                      "config": {"data_source_id": DS_MAIN, "type": v}}, "relation R"),
+    (SAFE, lambda v: {"op": "set_config", "property": "Owner", "config": {"type": v}},
+     "relation Owner"),
+    (DESTRUCTIVE, lambda v: {"op": "set_config", "property": "Owner", "config": {"type": v}},
+     "relation Owner"),
+    (DESTRUCTIVE, lambda v: {"op": "set_config", "property": "Owner",
+                             "config": {"data_source_id": v}}, "relation Owner"),
+    (DESTRUCTIVE, lambda v: {"op": "change_type", "property": "Notes", "type": "relation",
+                             "config": {"type": v}}, "relation Notes"),
+    (SAFE, lambda v: {"op": "update_options", "property": "Status",
+                      "options": [{"id": v, "color": "red"}]}, "options of Status"),
+], ids=["mode of a new relation", "mode", "mode, destructive", "target", "mode of a new type",
+        "id of an option"])
+def test_a_schema_change_with_another_type_where_a_text_goes_is_refused(
+    daemon: Daemon, fake: FakeNotion, op: str, change: Callable[[object], dict], says: str,
+    wrong: object,
+) -> None:
+    answer = schema_call(daemon, [change(wrong)], op=op, profile="owner_and_people")
+
+    assert answer["code"] == "invalid_value", answer
+    assert says in answer["error"], answer
+    assert source_patches(fake) == []
+
+
 def test_two_changes_of_one_property_are_refused(daemon: Daemon, fake: FakeNotion) -> None:
     answer = schema_call(daemon, [
         {"op": "rename_property", "property": "Notes", "name": "A"},
@@ -1135,6 +1165,7 @@ def test_a_collection_out_of_a_database_has_none_to_administer(
 @pytest.mark.parametrize(("request_", "says"), [
     ({"clear": ["title"]}, "clear"),
     ({"clear": "icon"}, "clear"),
+    ({"clear": [{}]}, "clear"),
     ({"clear": ["icon"], "icon": "🗂"}, "icon"),
 ])
 def test_update_database_clear_takes_icon_and_cover_not_given(

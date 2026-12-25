@@ -1024,7 +1024,7 @@ def _cleared(request: Mapping[str, Any], body: dict[str, Any],
     clear = request.get("clear")
     if clear is None:
         return
-    if not isinstance(clear, list) or not set(clear) <= set(clearable):
+    if not isinstance(clear, list) or not all(field in clearable for field in clear):
         raise Refused("invalid_value", "clear names fields of " + ", ".join(clearable))
     if given := sorted(set(clear) & set(body)):
         raise Refused("invalid_value", f"{', '.join(given)}: given and named in clear")

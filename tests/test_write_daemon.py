@@ -623,6 +623,8 @@ def test_a_written_relation_has_its_other_side_read_at_once(
     ({"Files": [{"name": "a.txt", "url": None}]}, "api_unsupported", "a.txt"),
     ({"Nope": 1}, "unknown_property", "Nope"),
     ({"Amount": "many"}, "invalid_value", "number"),
+    ({"Amount": 10**400}, "invalid_value", "Amount (number)"),
+    ({"Amount": -(10**400)}, "invalid_value", "Amount (number)"),
     ({"Done": "yes"}, "invalid_value", "checkbox"),
     ({"Due": {"end": "2026-10-11"}}, "invalid_value", "start"),
     ({"Owner": [page_id(i) for i in range(101)]}, "invalid_value", "100"),

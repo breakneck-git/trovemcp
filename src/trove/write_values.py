@@ -327,11 +327,14 @@ def _text(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
 
 
 def _number(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
-    _expect(
-        value is None
-        or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)),
-        prop, "a number or null",
-    )
+    if value is not None:
+        _expect(isinstance(value, (int, float)) and not isinstance(value, bool), prop,
+                "a number or null")
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:  # a whole number of more than 308 digits
+            finite = False
+        _expect(finite, prop, "a number a double holds, or null")
     return value, value
 
 
