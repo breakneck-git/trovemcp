@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import suppress
 from functools import partial
 from typing import Any
 
@@ -294,7 +295,7 @@ def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, known: str 
     file, None where Notion gave no link. `none_landed`: the words that no
     request landed, None where one may have; the way on is then the call's."""
     kind, now = block_of(name, (name,)), block.get("type")
-    on_page: bool | None = None  # not looked at yet
+    on_page: bool | None = None  # not known yet
     if now != kind:
         why = f"is of type {now} now, not {kind}"
     elif not shows(block, kind, name):
@@ -314,7 +315,9 @@ def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, known: str 
     said = f"block {block['id']}, which the write put on the page, {why}"
     if none_landed is not None:
         if on_page is None:
-            on_page = files.in_page(page_id, block, arrived)
+            # A look for the words alone: one that fails takes nothing from the refusal.
+            with suppress(Failed):
+                on_page = files.in_page(page_id, block, arrived)
         said += (f"; {none_landed}: look at it, and where it is not needed delete_blocks "
-                 f"block {block['id']}{'' if on_page else ' on the page that holds it'}")
+                 f"block {block['id']}{' on the page that holds it' if on_page is False else ''}")
     raise Refused("version_conflict", said)

@@ -258,6 +258,37 @@ def test_a_block_changed_and_moved_to_another_page_is_said_to_be_deleted_there(
     assert fake.block_ids(P2) == [made["block_id"]]
 
 
+@pytest.mark.parametrize("status", [429, 500, 401])
+@pytest.mark.parametrize(("change", "said"), [
+    pytest.param(lambda fake, shown: _replaced(fake, shown["id"]), "not known by its link",
+                 id="path"),
+    pytest.param(_a_link_now, "another file", id="link"),
+    pytest.param(_of_another_type, "of type image", id="type"),
+])
+def test_a_changed_block_is_refused_for_its_change_where_what_holds_it_cannot_be_read(
+    daemon: Daemon, fake: FakeNotion, sender: Any,  # noqa: F811
+    change: Callable[..., None], said: str, status: int
+) -> None:
+    """The block that holds it is read for the words of the refusal alone: they say then
+    nothing of the place."""
+    toggle = block("toggle", "attachments")
+    _put(fake, P1, [toggle])
+    made = _sent(sender)
+    change(fake, _block(fake, made["block_id"]))
+    _moved(fake, made["block_id"], toggle["id"])
+    fake.fail(f"/blocks/{toggle['id']}", status, times=99, method="GET", retry_after="1")
+
+    for dry_run in (True, False):
+        error = _refused(daemon, _undo(daemon, made["write_id"], dry_run=dry_run),
+                         "version_conflict")
+        assert said in error and "nothing was written" in error
+        assert error.endswith(f"delete_blocks block {made['block_id']}")
+    first, *_, last = daemon.writes()
+    assert first["reverted_by"] is None
+    assert (last["op"], last["state"]) == ("revert", "refused")
+    assert fake.block_ids(toggle["id"]) == [made["block_id"]]
+
+
 def _not_known_by_its_link(daemon: Daemon, fake: FakeNotion, made: dict[str, Any]) -> None:
     for dry_run in (True, False):
         error = _refused(daemon, _undo(daemon, made["write_id"], dry_run=dry_run),
