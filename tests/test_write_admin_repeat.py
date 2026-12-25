@@ -377,10 +377,10 @@ def test_a_view_that_shows_another_collection_is_not_written_at_the_repeat(
     assert daemon.writes()[-1]["collection"] == "example_db"
 
 
-def test_a_view_changed_meanwhile_is_not_put_back_at_the_repeat(
-    daemon: Daemon, fake: FakeNotion
+@pytest.mark.parametrize("what", ["revert of an update_view", "revert of a create_view"])
+def test_a_view_changed_meanwhile_is_not_reverted_at_the_repeat(
+    daemon: Daemon, fake: FakeNotion, what: str
 ) -> None:
-    what = "revert of an update_view"
     ready = _ready(daemon, fake, what)
 
     said = _assert_not_sent_again(

@@ -106,6 +106,9 @@ _DATABASE_CLEARED = ("icon", "cover")
 _VIEW_FIELDS = ("name", "filter", "sorts", "quick_filters", "configuration")
 # What update_view empties by `clear`; a view keeps a name.
 _VIEW_CLEARED = tuple(k for k in _VIEW_FIELDS if k != "name")
+# What the revert of a create_view compares: all of a view that a person changes in it.
+# Its link and the times Notion keeps are no edit of it.
+_VIEW_MADE = ("type", *_VIEW_FIELDS)
 # The types of a view of one collection; a dashboard holds other views.
 VIEW_TYPES = ("table", "board", "list", "calendar", "timeline", "gallery", "form", "chart",
               "map")
@@ -254,7 +257,8 @@ class AdminWrites:
         if op in ("update_view", "delete_view"):
             look = self._view(journal, profile, op, request.get("view_id"))
             if op == "delete_view":
-                return self._delete_view(journal, look, dry_run=bool(request.get("dry_run")))
+                return self._delete_view(journal, look, None,
+                                         dry_run=bool(request.get("dry_run")))
             return self._write_view(journal, look, _view_body(request), None,
                                     dry_run=bool(request.get("dry_run")))
         raise Refused("invalid_value", f"no admin operation {op!r}")
@@ -432,8 +436,9 @@ class AdminWrites:
         if reverse == "delete_view":
             # Before the look: it opens the row, which takes `reverts` then.
             journal.reverts = row["id"]
+            made = _view_made(row)
             look = self._view(journal, profile, reverse, row["target_id"])
-            return self._delete_view(journal, look, dry_run=dry)
+            return self._delete_view(journal, look, made, dry_run=dry)
         before = before_of(row)
         after = after_of(row) if row["after_json"] else None
         if not isinstance(before, dict) or not isinstance(after, dict):
@@ -847,10 +852,14 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after))
             return answer
 
-    def _delete_view(self, journal: Journal, look: _Look, *, dry_run: bool) -> dict:
-        """DELETE a view; the row keeps the whole view from before it."""
+    def _delete_view(self, journal: Journal, look: _Look, expect: dict | None, *,
+                     dry_run: bool) -> dict:
+        """DELETE a view; the row keeps the whole view from before it. With `expect` (the
+        revert of a create_view), only while it is still as it was made."""
         view_id = look.first["id"]
-        before = _Before(journal, look, lambda view: view)
+        before = _Before(journal, look, lambda view: view, lambda view: _unchanged(
+            "view", expect, lambda key, value: view.get(key) == value,
+            "delete_view deletes it all the same"))
         if dry_run:
             return journal.dry_run(
                 notion_request={"method": "DELETE", "path": f"/v1/views/{view_id}"})
@@ -1006,15 +1015,30 @@ def _view_shown(view: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _view_made(row: sqlite3.Row) -> dict[str, Any]:
+    """What the create_view of `row` left of its view, as Notion answered it: a field
+    not in the answer is as one that is null. A row that does not hold the view is
+    refused: whether someone changed it since is not known."""
+    made = after_of(row)
+    if not isinstance(made, dict) or "name" not in made:
+        raise Refused(
+            "invalid_value",
+            f"write {row['id']} holds no view as it was made: whether it was changed since "
+            "is not known. Look at it (list_views); delete_view deletes it",
+        )
+    return {key: made.get(key) for key in _VIEW_MADE}
+
+
 def _unchanged(what: str, expect: Mapping[str, Any] | None,
-               holds: Callable[[str, Any], bool]) -> None:
+               holds: Callable[[str, Any], bool], instead: str = "undo by hand") -> None:
     """`version_conflict` where `what` no longer holds each field the write being
-    reverted left (`expect`); nothing to compare for another write."""
+    reverted left (`expect`), with what to do `instead`; nothing to compare for another
+    write."""
     moved = sorted(key for key, value in (expect or {}).items() if not holds(key, value))
     if moved:
         raise Refused(
             "version_conflict",
-            f"the {what} changed after the write: {', '.join(moved)}; undo by hand",
+            f"the {what} changed after the write: {', '.join(moved)}; {instead}",
         )
 
 

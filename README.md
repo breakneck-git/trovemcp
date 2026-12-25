@@ -1832,6 +1832,11 @@ its body have changed since. Where the journal has no version of that body (a
 page made from a template, or a body that could not be read after the write),
 such a revert is refused: use `trash_page`.
 
+The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
+while the name, the type, the filter, the sorts, the quick filters and the configuration are
+as the view was made: one that someone changed since is refused `version_conflict`, with
+what changed, by a `dry_run` too. `delete_view` deletes it all the same.
+
 `expected_version` is not a lock. `update_page`, and the `revert` of one, look at
 the page before each time the request is sent, and write nothing if its
 properties have changed; but Notion takes no condition on a write: an edit made

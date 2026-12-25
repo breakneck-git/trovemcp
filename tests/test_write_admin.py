@@ -1588,6 +1588,90 @@ def test_revert_of_create_view_deletes_it(daemon: Daemon, fake: FakeNotion) -> N
     assert again["code"] == "invalid_value", again
 
 
+@pytest.mark.parametrize(("field", "theirs"), [
+    ("name", "Theirs"),
+    ("type", "board"),
+    ("filter", {"property": "Done", "checkbox": {"equals": True}}),
+    ("sorts", None),
+    ("quick_filters", {"Done": {"checkbox": {"equals": True}}}),
+    ("configuration", {"type": "table", "wrap_cells": True}),
+])
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry run", "revert"])
+def test_revert_of_create_view_leaves_a_view_changed_since(
+    daemon: Daemon, fake: FakeNotion, field: str, theirs: object, dry_run: bool
+) -> None:
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table",
+                       sorts=[{"property": "Due", "direction": "ascending"}])
+    view_id = made["view"]["id"]
+    fake.views()[view_id][field] = theirs
+
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"],
+                         dry_run=dry_run)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert answer["error"].endswith(
+        f"the view changed after the write: {field}; delete_view deletes it all the same"), answer
+    assert fake.views()[view_id][field] == theirs
+    assert [m for m, _p, _b in view_requests(fake)] == ["POST"]
+    rows = daemon.writes()
+    assert rows[-1]["state"] == "refused" and rows[0]["reverted_by"] is None
+
+    # What the refusal advises.
+    assert daemon.call(op="delete_view", profile="owner", view_id=view_id)["ok"] is True
+    assert view_id not in fake.views()
+
+
+def test_revert_of_create_view_compares_what_notion_answered_not_what_was_asked(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Notion names a property by its id and writes out the configuration; a key one answer
+    has as null, another may leave out. Its link is no edit of the view."""
+    new_view = fake._new_view
+
+    def spelled(body: dict) -> dict:
+        view = new_view(body)
+        view["sorts"] = [{"property": "edue", "direction": "ascending"}]
+        view["configuration"] = {"type": "table", "properties": [{"property_id": "edue"}]}
+        return dict(view)
+
+    monkeypatch.setattr(fake, "_new_view", spelled)
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table",
+                       sorts=[{"property": "Due", "direction": "ascending"}])
+    view = fake.views()[made["view"]["id"]]
+    del view["filter"], view["quick_filters"]
+    view["url"] = "https://www.notion.so/elsewhere"
+
+    dry = daemon.call(op="revert", profile="owner", write_id=made["write_id"], dry_run=True)
+    assert dry["ok"] is True and view["id"] in fake.views(), dry
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert view["id"] not in fake.views()
+
+
+@pytest.mark.parametrize("held", [None, '{"id": "x", "object": "view"}'],
+                         ids=["none", "the id alone"])
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry run", "revert"])
+def test_revert_of_create_view_without_the_view_it_left_deletes_nothing(
+    daemon: Daemon, fake: FakeNotion, held: str | None, dry_run: bool
+) -> None:
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (held, made["write_id"]))
+
+    answer = daemon.call(op="revert", profile="owner", write_id=made["write_id"],
+                         dry_run=dry_run)
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "holds no view as it was made" in answer["error"], answer
+    assert "delete_view" in answer["error"], answer
+    assert made["view"]["id"] in fake.views()
+
+
 def test_revert_of_update_view_puts_back_its_fields(daemon: Daemon, fake: FakeNotion) -> None:
     (view,) = views_of(fake)
     view["sorts"] = [{"property": "Due", "direction": "descending"}]
