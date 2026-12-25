@@ -261,6 +261,9 @@ def test_the_list_is_read_ever_later_while_it_brings_none_of_the_pages_left_out(
 ) -> None:
     new = unserved(fake, clock, top, count, status)
     whole_at = pages_state(conn)["full_success_at"]
+    ticks(runner, clock, 30)
+    # A pass of the edits that leaves them is none that failed.
+    assert pages_state(conn)["attempt_error"] is None
 
     next_sweep(conn, runner, clock)
 
@@ -269,7 +272,9 @@ def test_the_list_is_read_ever_later_while_it_brings_none_of_the_pages_left_out(
 
     state = pages_state(conn)
     assert not new & live(conn).keys()
-    assert "not read" in state["full_error"] and state["attempt_error"] is None
+    assert state["full_error"].endswith("are not read, for neither they nor the page above "
+                                        f"can be read by id: {count}, {min(new)} among them")
+    assert state["attempt_error"] is None
     assert state["full_success_at"] == whole_at < state["success_at"]
 
 
@@ -332,3 +337,35 @@ def test_a_page_read_by_id_that_gives_no_row_is_no_page_brought(
     next_sweep(conn, runner, clock)
 
     assert [next_sweep(conn, runner, clock) for _ in range(3)] == [900, 1800, 3600]
+
+
+def test_the_error_counts_only_the_pages_left_unread(
+    conn, fake, clock, top, runner, monkeypatch
+) -> None:
+    """One read in the trash is read, and is none of those."""
+    left = unserved(fake, clock, top, 1, 503)
+    trashed = put(fake, 90, under(top), edited=minute(clock))
+    read = runner._client.get_page
+    monkeypatch.setattr(runner._client, "get_page", lambda pid: (
+        {**read(pid), "in_trash": True} if pid == trashed else read(pid)))
+    monkeypatch.setattr(passes, "in_turn", lambda ids, now: sorted(ids, reverse=True))
+
+    next_sweep(conn, runner, clock)
+
+    assert pages_state(conn)["full_error"].endswith(f"by id: 1, {min(left)} among them")
+
+
+def test_a_gap_in_the_list_beside_the_pages_left_out_does_not_have_it_read_soon(
+    conn, fake, clock, top, runner
+) -> None:
+    """A list with a gap alone is read again as soon as one read whole."""
+    for n in range(10, 20):
+        put(fake, n, WORKSPACE, edited=f"2026-09-{n}T09:00:00.000Z")
+    unserved(fake, clock, top, 1, 503)
+    fake.cut_search(2)
+    next_sweep(conn, runner, clock)
+
+    assert [next_sweep(conn, runner, clock) for _ in range(3)] == [900, 1800, 3600]
+
+    error = pages_state(conn)["full_error"]
+    assert "by id: 1, " in error and "; cut at the result limit from both ends" in error
