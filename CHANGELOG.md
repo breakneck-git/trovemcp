@@ -65,8 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   people property, as `["Ada Corran"]`, beside ids. The name is looked for among the users of
   the workspace and the people and groups in the pages Trove holds. One that no one bears, or
   more than one, is refused `invalid_value` before anything is sent, with up to ten who may be
-  meant and their ids. It takes the right *Read user information without email addresses*; a
-  write by ids alone needs none and asks Notion nothing more than before. (#157)
+  meant and their ids. It takes the right *Read user information without email addresses* and
+  a workspace of at most 2,000 users, past which a name is always refused; a write by ids
+  alone needs neither and asks Notion nothing more than before. (#157)
 - README lists every code a refusal begins with, and what each means. Before, the list ended
   in an ellipsis.
 - README, *Watching the sync*, says where to see that the sync fails or does not run, and
@@ -90,7 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   README, *What points at a page*, has it in full.
 - **Breaking:** the tool `briefing` and its tables `[briefing]` and `[[briefing.sections]]`
   are removed. Delete them from `trove.toml` before you upgrade: with them the same two
-  commands end with 2, and the line names every table of a removed tool the file has.
+  commands end with 2, and the line names `[briefing]`, for `[[briefing.sections]]` alone
+  too, and `[dossier]`, whichever the file has.
   Instead, ask each section yourself and keep the set in a prompt or a skill: a section
   with a `group_by` is one call of `aggregate`, any other one of `query`:
   `query("example_db", where={"Due": {"before": "today"}}, sort="Due")`.
@@ -117,12 +119,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pages` too), the table `[export]` with its `[export.contract]`, and the command
   `trove-export-check`, which a script that calls it no longer finds. Delete the keys from
   `trove.toml` before you upgrade: with them the same two commands end with 2, and the
-  line names every place that has one. The folder with the files stays on the disk and is
-  not updated: **a program that goes on reading it gets old data with no word of it.** Move
-  the program first, then delete the folder: the files of 0.3.2 and older may hold email
+  line names every host and source that has one, and `[export]`, for `[export.contract]`
+  too. The folder with the files stays on the disk and is not updated: **a program that
+  goes on reading it gets old data with no word of it.** Move the program first, then
+  delete the folder: the files of 0.3.2 and older may hold email
   addresses of people too. Instead, let a script of yours that is an MCP client ask
   `query("example_db", limit=1000)` and go on with `offset` until it has `count` items: an
-  answer stops at 1000 items or 100,000 characters. The sync may change the collection
+  answer stops at 1000 items or 100,000 characters, though its first item comes whatever
+  its size. The sync may change the collection
   between two parts: README, *Tools*, says how to tell. A collection that cannot be read is
   refused there, where the export wrote a file with `broken`. The schema of the database
   stays 13: 0.3.2 opens it as before. An old `export.last_at` and `export.last_error` go
@@ -164,7 +168,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `where={"Status": {"not_in": ["Resolved"]}, "Shelved": {"not": true}, "Place closed": {"not": true}}`
   for a status, a checkbox and a rollup of a checkbox, and instead of `state="closed"`:
   `where={"any_of": [{"Status": {"in": ["Resolved"]}}, {"Shelved": true}, {"Place closed": {"contains": true}}]}`.
-  They give the same items, those with no status and with an empty rollup among the live.
+  They give the same items, those with no status and with an empty rollup among the live,
+  but an item with a value still of the type its property had before is in neither until the
+  collection is read again (`degraded` counts such values).
   A formula in `archived_fields` that gives a text, a date or a number takes other
   conditions: README, *Live items and finished ones*, has them, and more.
 - **Breaking:** a rollup that shows a relation of another page is followed with nothing in
@@ -278,10 +284,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   round over the collections found is written once for all of them, not once for each, and
   in a long round once per `incremental_interval_s`. So `success_at` and `attempt_at`
   of a collection with no edits may move later than its pass ended: by that interval at
-  the most, and the time the pass then under way still takes. That a pass has begun is
-  written at once only where the last attempt written is older than half of
-  `stale_after_minutes`: while a pass that began sooner waits for Notion for longer than
-  the other half, answers may say that no attempt to sync is made.
+  the most, and the time the pass then under way still takes. A full pass writes at once
+  that it has begun; another does so only where it has something to write or the last attempt
+  written is older than half of `stale_after_minutes`: while one that began sooner and has
+  written nothing waits for Notion for longer than the other half, answers may say that no
+  attempt to sync is made.
 - A page body read again with the text it had is not written again to disk, and neither is
   its part of the search index, many times its size.
 - With tens of thousands of page bodies still to read, the sync reads them as fast as

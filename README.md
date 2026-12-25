@@ -1033,7 +1033,8 @@ the `sqlite3` command line tool.
      as the last export left it: **a program that goes on reading it gets old data with no
      word of it**, so move the program first, then delete the folder. Let a script of
      yours that is an MCP client ask `query` for each collection the program reads: an answer
-     has at most 1000 items and stops at 100,000 characters, so go on with `offset` until
+     has at most 1000 items and stops at 100,000 characters (its first item comes whatever
+     its size), so go on with `offset` until
      it has `count` of them. A file was of one moment, the parts need not be:
      [Tools](#tools) says how to tell;
    - the sync sends no heartbeat any more: delete `heartbeat_interval_s` from `[sync]`
@@ -1799,16 +1800,17 @@ hash of the path of its link, and one hash of the page, the place on it, the nam
 its content.
 
 Taking values out does not shrink the file, and does not always stop it growing.
-A value shorter than a page of SQLite (4 KB) lies inside a page of the table with
-its row; taken out, its space stays in that page, and new rows, which go at the
-end of the table, do not take it: the file grows on with each write. A value
-longer than a page lies in pages of its own; taken out, they go to the file's
-free list and new values reuse them, so the file stops growing only where the
-values taken out are large ones, whole bodies for instance. Measured: 300,000
-rows of two 1,000-character values made a file of 1,203 MB, the same after
-`writes_keep_days` took them out, and 1,323 MB after 30,000 rows more; 60,000
-rows of 8,000 characters made 944 MB, the same after they were taken out and as
-many written again.
+A row shorter than a page of SQLite (4 KB) lies inside a page of the table;
+values taken out of it leave their space in that page, and new rows, which go at the
+end of the table, do not take it: the file grows on with each write. A longer row
+lies partly in the table and partly in pages of its own; taken out, those go to the
+file's free list and new values reuse them, but the part in the table, less than a
+page, stays: the file grows on by it with each write, by little for some lengths, by
+much for others, and by little beside whole bodies. Measured: 300,000 rows of two
+1,000-character values made a file of 1,203 MB, the same after `writes_keep_days`
+took them out, and 1,323 MB after 30,000 rows more; 60,000 rows of two
+8,000-character values made 989 MB, the same after they were taken out, and 1,241 MB
+after as many were written again.
 
 The space comes back only by `VACUUM`, run by hand with `trove-sync` stopped. It
 writes a copy of the database first, so it needs free disk space of the size of
@@ -1906,8 +1908,10 @@ level on that collection only, and a one-way relation, which changes no other
 schema, needs no level on its target.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
-it would send, without sending it. The check is the daemon's, so a dry run needs
-`trove-sync` running too; without it the answer is `sync_down`. The socket path
+it would send, without sending it (the first one for `append_body` and `replace_body`;
+counts or names in its place for `delete_blocks`, `attach_file` and, as a rule, the
+`revert` of a write of a body but `update_block`). The check is the daemon's, so a
+dry run needs `trove-sync` running too; without it the answer is `sync_down`. The socket path
 must fit a unix socket — at most 103 bytes — or the config is refused.
 
 Nothing deletes a page for good: `trash_page` moves it to Notion's trash,
