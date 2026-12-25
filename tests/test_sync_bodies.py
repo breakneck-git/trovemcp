@@ -2334,6 +2334,39 @@ def test_a_gone_page_has_no_body_read(conn, fake) -> None:
     assert body_gets(fake) == [] and stored(conn, 1) is None
 
 
+@pytest.mark.parametrize("waits", [False, True])
+def test_a_body_never_served_does_not_hold_the_others_where_a_full_pass_waits(
+    conn, fake, waits: bool
+) -> None:
+    """One collection alone: its full pass failed in a way that waits for the next full
+    tick, the passes of edits go through. Notion answers, so the body it never serves is
+    that page's own failure, and the bodies after it are read."""
+    for n in range(1, 6):
+        fake.put_page(DS_A, loan(n, edited=f"2026-10-16T10:0{n}:00.000Z"))
+        put_body(fake, page_id(n), [block("paragraph", f"text {n}")])
+    settings = settings_for(LOANS)
+    settings = replace(settings, sync=replace(
+        settings.sync, exclude=(*settings.sync.exclude, db.PAGES)))
+    fake.fail(rf"/blocks/{page_id(5)}/children", 504, times=10**9)
+    clock = FakeClock(T0)
+    runner = runner_for(conn, fake, clock, settings)
+    runner.tick()
+    if waits:
+        fake.fail(r"/query", 400, times=1, code="validation_error")
+        clock.advance(settings.sync.full_interval_s)
+        assert runner.tick() == "full"
+
+    for _ in range(40):
+        clock.advance(15)
+        assert runner.tick() == "incremental"
+        runner._bodies.drain(15, clock.stop)
+
+    assert {row[0] for row in conn.execute("SELECT page_id FROM bodies")} == {
+        page_id(n) for n in range(1, 5)}
+    error = conn.execute("SELECT full_error FROM sync_state WHERE collection = 'loans'").fetchone()
+    assert (error[0] is not None) is waits  # the collection is said to fail all the same
+
+
 def test_a_body_notion_answers_incomplete_waits_its_turn_and_the_next_is_read(
     conn, fake
 ) -> None:

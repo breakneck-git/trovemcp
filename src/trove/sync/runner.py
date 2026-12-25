@@ -165,7 +165,12 @@ class _Held:
 
 class _Waiting(TroveError):
     """The failure of a pass that waits for the next full tick, in the words it was
-    first said in: the log tells one error from another by them."""
+    first said in: the log tells one error from another by them. `edits_read`: the pass
+    of edits of this tick went through before it."""
+
+    def __init__(self, error: str, *, edits_read: bool = False) -> None:
+        super().__init__(error)
+        self.edits_read = edits_read
 
 
 def _fails_alike(exc: TroveError) -> bool:
@@ -310,7 +315,7 @@ class Runner:
         kind = self._choose(now)
         in_backoff = self.backoff.active
         whole = True
-        passed = False
+        answered = False
         found: frozenset[str] | None = None
         skipped: set[str] = set()
         # Ahead of the search too: it is part of what proves a data source gone.
@@ -339,6 +344,7 @@ class Runner:
                         self._incremental_pass(source, started, at, in_backoff)
                 except TroveError as exc:
                     # The pass has recorded it in sync_state and sync_runs.
+                    answered = answered or (isinstance(exc, _Waiting) and exc.edits_read)
                     self._failed(source.name, self._kind_of(source.name, at, kind), exc)
                     if isinstance(exc, SourceInTrash):
                         write.told_of_the_trash(self._conn, source.data_source_id, returns)
@@ -352,15 +358,16 @@ class Runner:
                     # traceback; the other collections go on.
                     self._failed(source.name, self._kind_of(source.name, at, kind), exc)
                 else:
-                    passed = True
+                    answered = True
                     self._passed(source.name)
                     self._journal_full(source.name, at, started)
         finally:
             self._idle.record()
         self._ticks += 1
         # A pass that went through had its answers of Notion: one is enough, for a
-        # source may always fail on its own. A tick of none says that it is down.
-        self._bodies.notion_answers = passed
+        # source may always fail on its own, or be said to for its full pass while its
+        # edits are read. A tick of none says that it is down.
+        self._bodies.notion_answers = answered
         if kind == "full" and whole:
             self._last_full = now
         if kind == "full" and whole and not self._stop.is_set():
@@ -574,15 +581,16 @@ class Runner:
         finally:
             self._incremental[source.name] = _Incremental(started, ok)
         # The edits are in; a collection not read whole has still not recovered.
-        self._raise_held(source, "full")
+        self._raise_held(source, "full", edits_read=True)
 
-    def _raise_held(self, source: Source, kind: Kind, *, waiting: bool = False) -> None:
+    def _raise_held(self, source: Source, kind: Kind, *, waiting: bool = False,
+                    edits_read: bool = False) -> None:
         """Raise the error held of such a pass of the source, with `waiting` only while
         the pass waits: a new exception each time, for one raised again gathers a
-        traceback a tick."""
+        traceback a tick. `edits_read`: as `_Waiting` has it."""
         held = self._held.get((source.name, kind))
         if held is not None and (held.waits or not waiting):
-            raise _Waiting(held.error)
+            raise _Waiting(held.error, edits_read=edits_read)
 
     def _baseline_ok(self, collection: str, started: datetime, in_backoff: bool) -> bool:
         """Whether the pass runs on the base interval without a gap.
