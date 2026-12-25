@@ -59,11 +59,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A write of a body whose requests take all the time of one call, with none left to read where
   the page is before them, is refused `body_too_large` and no longer `busy: call again`: made
   again, it was refused again.
+- A request that writes more than 100 KB of a body is reckoned to take 4.9 s of the 100 s one
+  call has, no longer 2.5: so long were such ones seen to take. A write of some twenty of them
+  or more, which was let through and could end after its answer was no longer waited for, is
+  refused `body_too_large` before anything is written.
 - The `warning` of a write of a body that is not as the write left it no longer says that the
   body was read after it.
 
 ### Fixed
 
+- `append_body` and `replace_body` write a long text whose blocks together are more than the
+  500 KB Notion takes in one request, and `revert` puts such a body back. Notion refused the
+  request (`notion_error`, HTTP 413), and no `revert` of a `replace_body` of such a body could
+  put it back: now it does, that of a write made by 0.4.0 too. Letters other than Latin ones
+  took up to three times their bytes there: 100 paragraphs of 900 Cyrillic letters, refused
+  before, now go in one request. A single block of more than 500 KB is still not written: it is
+  refused `body_too_large` with its number and size, before anything is written. README, *How
+  writes behave*.
+- `update_page` and `update_block` of more than 500 KB are refused with the size before anything
+  is sent, no longer by Notion with HTTP 413.
+- A text with half of a character in it (a surrogate with no pair) is refused `invalid_value`,
+  and the refusal says after which words it stands.
 - Pages whose body Notion does not serve no longer keep the others from being read. With 57
   of them or more, the first read of the bodies of a large base, or its weekly one, all but
   stood still: each was asked again and again before its failure was counted, and their

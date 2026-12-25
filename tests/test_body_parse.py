@@ -15,10 +15,13 @@ from typing import Any
 import pytest
 from test_body import block, other, text
 
+from trove.api_limits import REQUEST_BYTES_MAX, wire
 from trove.body import (
+    AROUND_BYTES,
     DEPTH_MAX,
     LANGUAGES,
     READER_DEPTH,
+    Request,
     next_request,
     parse,
     parsed,
@@ -523,18 +526,67 @@ def test_a_delimiter_row_left_of_an_item_ends_it_as_the_head_of_a_table() -> Non
 # -- the layout of an append ------------------------------------------------------
 
 
-def test_a_request_holds_at_most_a_thousand_blocks_and_leaves_the_rest_for_later() -> None:
-    tree = parse("\n\n".join(
-        f"- item{k}\n\n" + "\n\n".join(f"  - c{n}" for n in range(100)) for k in range(12)))
+def _items(many: int, under: int, text: str = "c") -> str:
+    """Items side by side with so many paragraphs under each."""
+    return "\n\n".join(f"- item{k}\n\n" + "\n\n".join(f"  {text}{n}" for n in range(under))
+                       for k in range(many))
+
+
+def _sent(request: Request) -> int:
+    """The bytes of the longest request that carries it: put after a block."""
+    return len(wire({"children": request.children, "position": {
+        "type": "after_block", "after_block": {"id": "00000000-0000-4000-8000-000000000001"}}}))
+
+
+def test_a_block_that_does_not_fit_what_is_left_of_a_request_begins_the_next_one_whole() -> None:
+    tree = parse(_items(12, 100))
     assert size(tree) == 1212
 
-    request = next_request(tree)
+    first = next_request(tree)
+    second = next_request(tree[first.taken:])
 
-    assert request.taken == 12 and request.blocks <= 1000
-    held = [len(b["bulleted_list_item"].get("children", [])) for b in request.children]
-    assert held[:9] == [100] * 9 and held[9:] == [0, 0, 0]
-    assert [(path, len(kids)) for path, kids in request.later] == [
-        ((9,), 100), ((10,), 100), ((11,), 100)]
+    assert (first.taken, first.blocks, first.later) == (9, 909, [])
+    assert (second.taken, second.blocks, second.later) == (3, 303, [])
+    assert [len(b["bulleted_list_item"]["children"])
+            for b in first.children + second.children] == [100] * 12
+
+
+@pytest.mark.parametrize("markdown", [
+    ("\u0436" * 900 + "\n\n") * 100,          # one request, with no letter escaped
+    ("\u0436" * 3000 + "\n\n") * 100,         # two
+    ("\U0001f600" * 3000 + "\n\n") * 100,
+    ('"\\\\' * 1500 + "\n\n") * 100,          # signs JSON writes as two
+    ("**a**`b`[c](https://example.com/d) " * 24 + "\n\n") * 100,
+    _items(60, 3, "\u0436" * 1900),
+], ids=["cyrillic", "long", "emoji", "escaped", "marks", "nested"])
+def test_no_request_is_of_more_bytes_than_one_takes_nor_than_it_is_reckoned(markdown: str) -> None:
+    tree = parse(markdown)
+    taken = 0
+    while taken < len(tree):
+        request = next_request(tree[taken:])
+        assert request.taken > 0
+        assert _sent(request) <= request.bytes + AROUND_BYTES <= REQUEST_BYTES_MAX
+        taken += request.taken
+
+
+def test_a_request_is_filled_to_the_byte() -> None:
+    """Three paragraphs that take all the room of a request, and a byte more."""
+    room = REQUEST_BYTES_MAX - AROUND_BYTES
+    long = parse(("x" * 190_000 + "\n\n") * 2)
+    left = room - next_request(long).bytes
+
+    def over(signs: int) -> int:
+        return next_request(parse("x" * signs)).bytes - left
+
+    signs = left
+    while over(signs):  # Each 2000 signs are a text object, with keys of its own.
+        signs -= over(signs)
+
+    full = next_request([*long, *parse("x" * signs)])
+    past = next_request([*long, *parse("x" * (signs + 1))])
+
+    assert (full.taken, full.bytes) == (3, room)
+    assert past.taken == 2
 
 
 def test_a_request_holds_two_levels_under_the_top_one() -> None:

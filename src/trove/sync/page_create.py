@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 
 from trove import body as body_blocks
 from trove import db, sources, write_protocol
+from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.flatten import PageMeta, flatten_page, page_url, strip_file
 from trove.notion import (
     NotionClient,
@@ -62,7 +63,7 @@ from trove.sync.write_journal import (
 from trove.sync.write_place import Places
 from trove.version import canonical_json, stored_version
 from trove.write_base import Refused
-from trove.write_values import REQUEST_BYTES_MAX, Planned, emoji_icon
+from trove.write_values import Planned, emoji_icon
 
 
 @dataclass(frozen=True)
@@ -263,13 +264,8 @@ class PageCreates:
         body_read.readable(form.tree, "create")
         if children:
             api["children"] = children
-        size = len(json.dumps(api, ensure_ascii=False).encode())
-        if size > REQUEST_BYTES_MAX:
-            raise Refused(
-                "invalid_value",
-                f"the request is {size} bytes; Notion takes at most 500 KB "
-                f"({REQUEST_BYTES_MAX} bytes) in one",
-            )
+        if (size := len(wire(api))) > REQUEST_BYTES_MAX:
+            raise too_long("the page asked for", size)
         return _Create(**vars(form), api=api, planned=planned, people=people)
 
     def _allow_parent(self, profile: Profile, create: _Create) -> None:

@@ -70,6 +70,7 @@ from trove.write_protocol import (
     UPLOAD_MAX,
     json_line,
     no_operation,
+    request_line,
 )
 
 PROFILE_ENV = "TROVE_PROFILE"
@@ -489,7 +490,7 @@ def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
     """The daemon's answer to the request; `data`, the file it describes, goes once the
     daemon asks for it (`GO`). It asks for none where it puts on the page the upload of an
     earlier call: an answer lost before it asked is as lost as one after (`_lost`)."""
-    line = json_line(request)
+    line = request_line(request)
     if len(line) > MAX_REQUEST:
         # The daemon would close on it unread: say so before anything goes.
         raise Refused("invalid_value", f"the request is {len(line)} bytes, longer than "

@@ -8,6 +8,7 @@ request that made it was refused, more blocks in one request than Notion takes.
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 
 import pytest
@@ -98,6 +99,29 @@ def test_a_request_of_more_than_1000_blocks_is_a_validation_error(
     for error in (created, appended):
         assert (error.status, error.code) == (400, "validation_error")
         assert "1000" in str(error.message)
+
+
+@pytest.mark.parametrize(("size", "ok"), [(512_000, True), (513_234, False)])
+def test_a_request_of_more_bytes_than_notion_takes_is_a_413(
+    fake: FakeNotion, client: NotionClient, size: int, ok: bool
+) -> None:
+    fake.takes_longer = True
+
+    def blocks_of(signs: int) -> dict:
+        """Three paragraphs of 100 texts each, of so many signs in all."""
+        lengths = [signs // 300 + (n < signs % 300) for n in range(300)]
+        return {"children": [{"type": "paragraph", "paragraph": {"rich_text": [
+            {"type": "text", "text": {"content": "x" * length}} for length in lengths[at::3]]}}
+            for at in range(3)]}
+
+    blocks = blocks_of(size - len(json.dumps(blocks_of(0))))
+    assert len(json.dumps(blocks)) == size
+    if ok:
+        client.append_block_children(P1, blocks)
+        return
+    error = refused(lambda: client.append_block_children(P1, blocks))
+    assert (error.status, error.code, error.message) == (413, None, "Request body too large.")
+    assert fake.block_ids(P1) == []
 
 
 def test_the_time_a_page_was_made_is_to_the_minute(client: NotionClient) -> None:

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from trove import answers
+from trove.api_limits import REQUEST_BYTES_MAX
 from trove.body import DEPTH_MAX, NOT_CARRIED
 from trove.profiles import TRASH_LEVEL
 from trove.tool_marks import LIVE_READ, WRITES
@@ -23,6 +24,8 @@ from trove.write_protocol import (
     DELETE_COST_S,
     GET_COST_S,
     LATE_LIST,
+    LONG_PATCH_BYTES,
+    LONG_PATCH_MORE_S,
     PATCH_COST_S,
     UPLOAD_MAX,
     trashes_max,
@@ -36,7 +39,8 @@ if TYPE_CHECKING:
 CONFIRM = {"anthropic/requiresUserInteraction": True}
 # What each request of a body write takes, as the tools say it.
 _PRICES = (f"a read of a list of blocks about {GET_COST_S:g} s, a write of up to 100 "
-           f"blocks {PATCH_COST_S:g} s, a block to the trash {DELETE_COST_S:g} s")
+           f"blocks {PATCH_COST_S:g} s, {PATCH_COST_S + LONG_PATCH_MORE_S:g} s where they are "
+           f"more than {LONG_PATCH_BYTES // 1000} KB, a block to the trash {DELETE_COST_S:g} s")
 
 # `server.build_server`'s `tool`: registers a function as a tool, refusals as text.
 Register = Callable[..., Callable[[Callable[..., str]], Callable[..., str]]]
@@ -244,7 +248,8 @@ def register(tool: Register, tools: Tools) -> None:
             "\"end\" (the default), \"start\" or {\"after_block\": \"<id>\"} with "
             "the id of a block of the body's top level, as a placeholder of "
             "read_body names it. A long text goes in several requests to Notion, "
-            "in order; at most 1000 blocks in one call, none to a body read_body "
+            "in order; at most 1000 blocks in one call, none of more than "
+            f"{REQUEST_BYTES_MAX // 1000} KB by itself, none to a body read_body "
             "does not read before the write and none after which "
             f"read_body could not read the body back (more than {CALL_GETS_MAX} "
             "requests to Notion), and none whose requests together (reading the "

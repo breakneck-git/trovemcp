@@ -1,6 +1,8 @@
 """What the Notion API cannot do, whatever the profile allows (Notion-Version
 2026-03-11): the one list of it, which `describe` shows, and the refusal
-`api_unsupported` of a write that asks for it, made before Notion is asked.
+`api_unsupported` of a write that asks for it, made before Notion is asked. And how
+much one request carries: its bytes as they are sent (`wire`), which all that send or
+count them take from here.
 
 From the API reference: update-data-source-properties, property-object,
 move-page, page-property-values and update-database (its icon and cover take an
@@ -10,6 +12,7 @@ them: taken as not possible.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
@@ -37,6 +40,25 @@ LIMITS: Mapping[str, str] = MappingProxyType({
 _SAYS_INSTEAD = frozenset({"hosted_file"})
 # The groups of a status the API makes.
 _NEW_GROUPS = ("To-do", "In progress", "Complete")
+# A request is at most 500 KB, counted as 500 000 bytes, the stricter reading: Notion was
+# seen to take 512 000 and to refuse 513 234 (HTTP 413).
+REQUEST_BYTES_MAX = 500_000
+
+
+def wire(body: Mapping[str, Any]) -> bytes:
+    """The body of a request as it goes to Notion: JSON in UTF-8. Notion counts the bytes
+    that come, and a letter written as `\\uXXXX` would be six of them."""
+    return json.dumps(body, ensure_ascii=False).encode()
+
+
+def too_long(what: str, size: int, *, block: bool = False) -> Refused:
+    """The refusal of `what`, `size` bytes of a request, more than one carries. A `block` of
+    a body is `body_too_large`: no way of cutting the body into requests takes it."""
+    return Refused("body_too_large" if block else "invalid_value",
+                   f"{what} is {size} bytes; Notion takes at most 500 KB ({REQUEST_BYTES_MAX} "
+                   "bytes) in one request"
+                   + (": split the block into shorter ones" if block else "")
+                   + "; nothing was written")
 
 
 def refused(limit: str, subject: str) -> Refused:

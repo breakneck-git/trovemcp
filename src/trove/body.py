@@ -49,11 +49,12 @@ import hashlib
 import re
 import sys
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 from urllib.parse import quote
 
+from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.flatten import file_url, hosted, strip_file
 from trove.version import canonical_json, normalize_writable
 from trove.write_base import Refused, Span, rich_text
@@ -1292,10 +1293,13 @@ def _words(tok: Any) -> tuple[str, list[str]]:
 
 
 # One request to Notion carries at most this many blocks in an array, this many
-# levels of nesting and this many blocks in all.
+# levels of nesting and this many blocks in all, in REQUEST_BYTES_MAX bytes.
 REQUEST_ARRAY_MAX = 100
 REQUEST_LEVELS_MAX = 2
 REQUEST_BLOCKS_MAX = 1000
+# What is kept of those bytes for the keys around the blocks: `children`, `position` with
+# the id of a block.
+AROUND_BYTES = 1000
 
 
 # A block left out of a request: the children still to append under the block
@@ -1308,6 +1312,7 @@ class Request(NamedTuple):
     taken: int  # how many of the blocks side by side it holds
     blocks: int  # how many blocks it holds in all
     later: list[Later]
+    bytes: int  # how many they take of it; what goes around them, AROUND_BYTES at most
 
 
 def size(tree: Sequence[Mapping[str, Any]]) -> int:
@@ -1315,26 +1320,65 @@ def size(tree: Sequence[Mapping[str, Any]]) -> int:
     return sum(1 + size(b.get("children") or []) for b in tree)
 
 
-def next_request(blocks: Sequence[Mapping[str, Any]]) -> Request:
+def next_request(blocks: Sequence[Mapping[str, Any]],
+                 of: Sequence[Mapping[str, Any]] | None = None) -> Request:
     """The `children` of the next request for `blocks` side by side (`parse`'s
-    tree): as many of the first ones as one request carries, each
-    with its children inside down to two levels — fewer when that is too many
-    blocks. Gives the payload, how many of `blocks` it holds and, in order, the
-    children left out, to append under their block once its id is known."""
+    tree): as many of the first ones as one request carries by its count of blocks and
+    by its bytes, each with its children inside down to two levels. One that does not
+    fit in what is left of the request begins the next one. One that does not fit in a
+    request of its own goes there alone, without its children: those are cut into
+    requests by this same rule, where a level less at a time would leave each kept child
+    a request for its own. Gives the payload, how many of `blocks` it holds and, in
+    order, the children left out, to append under their block once its id is known.
+
+    At least one block is taken: one that passes a request by itself, with no children,
+    is refused `body_too_large`, by its number in `of`, the tree `blocks` are a part of
+    (None: they are all of it)."""
     payload: list[dict[str, Any]] = []
     later: list[Later] = []
-    count = 0
+    count = used = 0
     for i, block in enumerate(blocks[:REQUEST_ARRAY_MAX]):
-        for levels in range(REQUEST_LEVELS_MAX, -1, -1):
+        for levels in (REQUEST_LEVELS_MAX, 0):
             api, n, rest = _in_request(block, levels, (i,))
-            if count + n <= REQUEST_BLOCKS_MAX:
+            takes = _bytes(api)
+            fits = (count + n <= REQUEST_BLOCKS_MAX
+                    and used + takes <= REQUEST_BYTES_MAX - AROUND_BYTES)
+            if fits or payload:
                 break
-        else:
-            break
+        if not fits:
+            if payload:
+                break
+            tree = blocks if of is None else of
+            raise _block_too_long(
+                next(n for n, one in enumerate(_each(tree), 1) if one is block), block)
         payload.append(api)
         later += rest
         count += n
-    return Request(payload, len(payload), count, later)
+        used += takes
+    return Request(payload, len(payload), count, later, used)
+
+
+def _bytes(api: Mapping[str, Any]) -> int:
+    """What a block takes of a request, the comma after it too."""
+    return len(wire(api)) + len(", ")
+
+
+def _each(tree: Sequence[Mapping[str, Any]]) -> Iterator[Mapping[str, Any]]:
+    """The blocks of the tree as it is read, those at any depth."""
+    for block in tree:
+        yield block
+        yield from _each(block.get("children") or [])
+
+
+def _bare_bytes(block: Mapping[str, Any]) -> int:
+    """The bytes of a block with nothing under it."""
+    return _bytes(_in_request(block, 0, ())[0])
+
+
+def _block_too_long(number: int, block: Mapping[str, Any]) -> Refused:
+    """The refusal of a block no request holds, the `number`th of its tree from 1."""
+    return too_long(f"block {number} ({block['type']}; nested blocks count too)",
+                    _bare_bytes(block), block=True)
 
 
 def _in_request(
@@ -1360,12 +1404,19 @@ def _in_request(
 
 def one_request(tree: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The blocks `parse` gives as the `children` of one request. Refused
-    `invalid_value` when they do not fit one request."""
+    `invalid_value` when they do not fit one request, and `body_too_large` where one of
+    them, at any depth, would fit none (`next_request`)."""
     if len(tree) > REQUEST_ARRAY_MAX:
         raise Refused("invalid_value", f"body: {len(tree)} blocks side by side; one "
                       f"request carries at most {REQUEST_ARRAY_MAX}")
     request = next_request(tree)
     if request.later or request.taken < len(tree):
+        whole = sum(_bytes(_in_request(block, REQUEST_LEVELS_MAX, ())[0]) for block in tree)
+        if whole > REQUEST_BYTES_MAX - AROUND_BYTES:
+            for n, block in enumerate(_each(tree), 1):
+                if _bare_bytes(block) > REQUEST_BYTES_MAX - AROUND_BYTES:
+                    raise _block_too_long(n, block)
+            raise too_long("body", whole)
         raise Refused(
             "invalid_value",
             f"body: blocks nested deeper than {REQUEST_LEVELS_MAX} levels under the top "

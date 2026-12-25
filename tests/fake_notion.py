@@ -35,7 +35,7 @@ PROPERTY_PAGE_SIZE = 100
 
 
 class _Rejected(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(self, status: int, code: str | int, message: str) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
@@ -152,6 +152,11 @@ def _check_filter(flt: dict, schema: dict) -> None:
 class FakeNotion:
     def __init__(self, clock: Callable[[], float] | None = None) -> None:
         self.requests: list[tuple[str, str, Any, dict[str, str]]] = []
+        # How many bytes of JSON each of them brought.
+        self.lengths: list[int] = []
+        # Set by a test that sends a request Trove would not: one of more than
+        # TROVE_BYTES_LIMIT otherwise fails it, whatever it is about (`__exit__`).
+        self.takes_longer = False
         # When `clock` is given, the time of each request on that clock.
         self.request_times: list[float] = []
         self._clock = clock
@@ -291,6 +296,9 @@ class FakeNotion:
         self._server.shutdown()
         self._server.server_close()
         self._thread.join()
+        if exc[0] is None and not self.takes_longer:
+            longest = max(self.lengths, default=0)
+            assert longest <= TROVE_BYTES_LIMIT, f"a request of {longest} bytes was sent"
 
     @property
     def base_url(self) -> str:
@@ -617,8 +625,9 @@ class FakeNotion:
         length = int(handler.headers.get("Content-Length") or 0)
         raw = handler.rfile.read(length) if length else b""
         body: Any
+        form = (handler.headers.get("Content-Type") or "").startswith("multipart/")
         try:
-            if (handler.headers.get("Content-Type") or "").startswith("multipart/"):
+            if form:
                 body = _form_file(handler.headers["Content-Type"], raw)
             else:
                 body = json.loads(raw) if raw else None
@@ -626,6 +635,7 @@ class FakeNotion:
             body = raw.decode("utf-8", "replace")
         with self._lock:
             self.requests.append((method, handler.path, body, dict(handler.headers)))
+            self.lengths.append(0 if form else length)
             if self._clock is not None:
                 self.request_times.append(self._clock())
             failure = self._next_failure(method, split.path)
@@ -672,6 +682,8 @@ class FakeNotion:
             )
             return
         try:
+            if not form and length > REQUEST_BYTES_LIMIT:
+                raise _Rejected(413, 413, "Request body too large.")
             status, payload = self._route(method, split.path, split.query, body)
         except _Rejected as exc:
             status = exc.status
@@ -2197,6 +2209,12 @@ _PATCH_PAGE_KEYS = frozenset({
     "notifications", "in_trash", "is_archived"})
 # "Payloads have a maximum size of 1000 block elements and 500KB overall."
 REQUEST_BLOCKS_LIMIT = 1000
+# Seen live on 2026-12-25 (API 2026-03-11): the bytes of the request as they come are
+# counted, a letter sent as `\uXXXX` being six of them. One of 512 000 bytes passes, one of
+# 513 234 is a 413 whose `code` is a number; where between them the limit is was not seen.
+REQUEST_BYTES_LIMIT = 512_000
+# The most Trove sends in one: what Notion documents, at its strictest reading.
+TROVE_BYTES_LIMIT = 500_000
 
 
 def _only_keys(body: dict, allowed: frozenset[str]) -> None:

@@ -1,0 +1,289 @@
+"""A request to Notion holds so many bytes, counted as they are sent: a body longer than
+that goes in more requests, comes back by `revert`, and a block no request holds is refused
+before anything is written. `FakeNotion.__exit__` holds every test to the limit.
+
+Every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+
+import pytest
+from daemon import P1, Daemon
+from fake_notion import TROVE_BYTES_LIMIT, FakeNotion
+from test_body import block
+from test_read_body import _put
+from test_write_create import create
+
+from trove import body, write_protocol
+from trove.sync import body_write
+from trove.write_access import _ask
+from trove.write_base import Refused
+
+ZHE, IDEOGRAPH = "\u0436", "\u5b57"
+# One paragraph as long as `rich_text` lets it be, 600 KB in UTF-8.
+HUGE = IDEOGRAPH * 200_000
+
+
+def _paragraphs(many: int, signs: int) -> str:
+    return "\n\n".join([ZHE * signs] * many) + "\n"
+
+
+def _write(d: Daemon, op: str, markdown: str, **extra: object) -> dict:
+    version = d.read_ok()["body_version"]
+    d.mark = len(d.fake.requests)
+    return d.call(op=op, profile="editor", page_id=P1, markdown=markdown,
+                  expected_body_version=version, **extra)
+
+
+def _refused_unsent(d: Daemon, answer: dict, code: str = "body_too_large") -> str:
+    assert (answer["ok"], answer.get("code")) == (False, code), str(answer)[:600]
+    assert d.sent() == []
+    assert d.writes()[-1]["state"] == "refused"
+    return answer["error"]
+
+
+# -- longer than one request ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("signs", [900, 3000])
+def test_a_long_text_is_appended_and_read_back(
+    daemon: Daemon, fake: FakeNotion, signs: int
+) -> None:
+    """100 paragraphs, one request by their count: of 900 letters they are 551 KB with each
+    escaped, of 3000 past the limit in UTF-8 too."""
+    markdown = _paragraphs(100, signs)
+
+    answer = _write(daemon, "append_body", markdown)
+
+    assert answer["ok"] is True, answer
+    now = daemon.read_ok()
+    assert (now["markdown"], now["body_version"]) == (markdown, answer["body_version"])
+    assert len(fake.appends()) == (1 if signs == 900 else 2)
+
+
+@pytest.mark.parametrize("texts", [[900], [2000, 1000]], ids=["900", "3000"])
+def test_a_long_body_replaced_by_a_word_comes_back(
+    daemon: Daemon, fake: FakeNotion, texts: list[int]
+) -> None:
+    _put(fake, P1, [block("paragraph", *(ZHE * signs for signs in texts)) for _ in range(100)])
+    before = daemon.read_ok()
+    replaced = _write(daemon, "replace_body", "new")
+    assert replaced["ok"] is True, replaced
+
+    answer = daemon.revert(replaced["write_id"])
+
+    assert answer["ok"] is True, answer
+    now = daemon.read_ok()
+    assert (now["markdown"], now["body_version"]) == (before["markdown"], before["body_version"])
+
+
+def test_a_revert_an_earlier_version_was_refused_goes_through(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The version before sent the body in one request, which Notion refused with 413: its row
+    is `failed`, nothing of the body written, and the text is only in `before` of the write."""
+    _put(fake, P1, [block("paragraph", ZHE * 900) for _ in range(100)])
+    before = daemon.read_ok()["body_version"]
+    replaced = _write(daemon, "replace_body", "new")
+    fake.fail(r"/children$", 413, times=1, method="PATCH", raw=json.dumps({
+        "object": "error", "status": 413, "code": 413,
+        "message": "Request body too large."}).encode())
+    refused = daemon.revert(replaced["write_id"])
+    assert refused["code"] == "notion_error" and "HTTP 413" in refused["error"], refused
+    row = daemon.writes()[-1]
+    kept = json.loads(row["after_json"])
+    assert (row["state"], kept["copied"], kept["written"], kept["of"]) == ("failed", False, 0, 100)
+
+    answer = daemon.revert(replaced["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["body_version"] == before
+    assert len(fake.block_ids(P1)) == 100
+
+
+def test_blocks_around_one_that_begins_a_request_stay_in_order(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Small, one with more under it than a request holds, small."""
+    big = "- big\n\n" + "\n\n".join([f"  {ZHE * 3000}"] * 100)
+    markdown = f"first\n\n{big}\n\nlast\n"
+
+    answer = _write(daemon, "append_body", markdown)
+
+    assert answer["ok"] is True, answer
+    now = daemon.read_ok()
+    assert (now["markdown"], now["body_version"]) == (markdown, answer["body_version"])
+
+
+def test_an_item_of_many_long_children_takes_as_few_requests_as_hold_them() -> None:
+    text = ZHE * 1900
+    tree = body.parse("- top\n" + "".join(
+        f"  - mid {i}\n    - {text}\n    - {text}\n" for i in range(90)))
+
+    assert body_write.appends(tree)[:2] == (3, 0)
+
+
+# -- a block no request holds ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+@pytest.mark.parametrize(("markdown", "number"), [
+    (HUGE, 1), (f"a\n\n- b\n\n  - c\n\n    {HUGE}", 4),
+], ids=["alone", "nested"])
+def test_a_block_no_request_holds_is_refused_before_anything_is_written(
+    daemon: Daemon, fake: FakeNotion, op: str, markdown: str, number: int
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+
+    error = _refused_unsent(daemon, _write(daemon, op, markdown))
+
+    assert f"block {number} (" in error and str(TROVE_BYTES_LIMIT) in error, error
+    size = re.search(r"is (\d+) bytes", error)
+    assert size is not None and int(size[1]) > 600_000, error
+    assert daemon.read_ok()["markdown"] == "kept\n"
+
+
+def test_an_append_with_such_a_block_says_whether_a_piece_of_it_goes(daemon: Daemon) -> None:
+    some = _refused_unsent(daemon, _write(daemon, "append_body", f"small\n\n{HUGE}"))
+    none = _refused_unsent(daemon, _write(daemon, "append_body", HUGE))
+
+    assert some.endswith("append less in one call, a smaller piece of it still fits"), some
+    assert "append_body refuses even the smallest piece of this markdown" in none, none
+
+
+@pytest.mark.parametrize(("markdown", "number"), [
+    (f"a\n\n{HUGE}", 2), (f"a\n\n- b\n\n  - c\n\n    {HUGE}", 4),
+], ids=["top", "nested"])
+def test_a_page_with_such_a_block_is_not_made(
+    daemon: Daemon, fake: FakeNotion, markdown: str, number: int
+) -> None:
+    answer = create(daemon, properties={"Name": "No"}, body=markdown)
+
+    assert answer["code"] == "body_too_large", answer
+    assert f"block {number} (" in answer["error"], answer
+    assert fake.posts() == []
+
+
+def test_a_block_is_not_updated_to_such_a_text(daemon: Daemon, fake: FakeNotion) -> None:
+    old = block("paragraph", "old")
+    _put(fake, P1, [old])
+
+    error = _refused_unsent(daemon, _write(daemon, "update_block", HUGE, block_id=old["id"]))
+
+    assert old["id"] in error and str(TROVE_BYTES_LIMIT) in error, error
+
+
+def test_the_revert_of_a_replace_of_such_a_block_says_where_its_text_is(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", *[IDEOGRAPH * 2000] * 100)])
+    replaced = _write(daemon, "replace_body", "new")
+    assert replaced["ok"] is True, replaced
+    daemon.mark = len(fake.requests)
+
+    error = _refused_unsent(daemon, daemon.revert(replaced["write_id"]))
+
+    assert "block 1 (" in error, error
+    assert f"the body before is in 'before' of write {replaced['write_id']}" in error, error
+    assert daemon.read_ok()["markdown"] == "new\n"
+
+
+def test_the_revert_of_an_update_of_such_a_block_says_where_its_text_is(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    old = block("paragraph", *[IDEOGRAPH * 2000] * 100)
+    _put(fake, P1, [old])
+    updated = _write(daemon, "update_block", "new", block_id=old["id"])
+    assert updated["ok"] is True, updated
+    daemon.mark = len(fake.requests)
+
+    error = _refused_unsent(daemon, daemon.revert(updated["write_id"]))
+
+    assert f"the text before is in 'before' of write {updated['write_id']}" in error, error
+
+
+# -- one request that is not cut -------------------------------------------------------
+
+
+def test_a_page_is_made_with_the_body_one_request_holds(daemon: Daemon, fake: FakeNotion) -> None:
+    """What is counted is what is sent: 100 paragraphs of 2400 letters are 496 KB, and were
+    1.4 MB with each letter escaped."""
+    made = create(daemon, properties={"Name": "Yes"}, body=_paragraphs(100, 2400))
+    assert made["ok"] is True, made
+    posts = len(fake.posts())
+
+    answer = create(daemon, properties={"Name": "No"}, body=_paragraphs(100, 2600))
+
+    assert answer["code"] == "invalid_value", answer
+    assert re.search(r"\b53\d{4} bytes", answer["error"]), answer
+    assert str(TROVE_BYTES_LIMIT) in answer["error"], answer
+    assert len(fake.posts()) == posts
+
+
+def test_fields_longer_than_one_request_are_refused(daemon: Daemon) -> None:
+    properties = {"Notes": ZHE * 200_000, "Name": ZHE * 200_000}
+
+    error = _refused_unsent(daemon, daemon.call(
+        profile="editor", page_id=P1, expected_version=daemon.version(P1),
+        properties=properties), "invalid_value")
+
+    assert re.search(r"\b8\d{5} bytes", error) and str(TROVE_BYTES_LIMIT) in error, error
+
+
+# -- half of a character ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("request_of", [
+    lambda d: {"op": "append_body", "page_id": P1, "markdown": "a \ud83d b",
+               "expected_body_version": d.read_ok()["body_version"]},
+    lambda d: {"op": "update_page", "page_id": P1, "properties": {"Notes": "a \ud83d b"},
+               "expected_version": d.version(P1)},
+    lambda d: {"op": "create_page", "parent": {"collection": "example_db"},
+               "properties": {"Name": "a \ud83d b"}},
+    lambda d: {"op": "add_comment", "page_id": P1, "text": "a \ud83d b"},
+    lambda d: {"op": "create_page", "parent": {"collection": "example_db"},
+               "properties": {"Name": "n"}, "idempotency_key": "a \ud83d b"},
+], ids=["append_body", "update_page", "create_page", "add_comment", "key"])
+def test_half_of_a_character_is_refused_by_the_daemon(
+    daemon: Daemon, request_of: Callable[[Daemon], dict]
+) -> None:
+    request = request_of(daemon)
+    daemon.mark = len(daemon.fake.requests)
+
+    answer = daemon.call(profile="editor", **request)
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert "half of a character" in answer["error"] and '": "a \'' in answer["error"], answer
+    assert daemon.since_mark() == [] and daemon.writes() == []
+
+
+def test_half_of_a_character_is_refused_by_the_server(daemon: Daemon) -> None:
+    with pytest.raises(Refused) as refused:
+        _ask(daemon.socket_path, {"op": "append_body", "markdown": "a \ud83d b"},
+             reading=False, op="append_body")
+
+    assert refused.value.code == "invalid_value"
+    assert "half of a character" in refused.value.message
+
+
+# -- what a long request takes ---------------------------------------------------------
+
+
+def test_a_revert_of_more_long_requests_than_a_call_has_time_for_is_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """22 paragraphs of 256 KB, one to a request. At the price of a short request they fit in
+    a call; at what a long one was seen to take, up to 4.9 s, they do not."""
+    assert 22 * write_protocol.PATCH_COST_S < write_protocol.CALL_SECONDS_MAX - 40
+    _put(fake, P1, [block("paragraph", *[ZHE * 2000] * 64) for _ in range(22)])
+    replaced = _write(daemon, "replace_body", "new")
+    assert replaced["ok"] is True, replaced
+    daemon.mark = len(fake.requests)
+
+    error = _refused_unsent(daemon, daemon.revert(replaced["write_id"]))
+
+    assert f"the body before is in 'before' of write {replaced['write_id']}" in error, error

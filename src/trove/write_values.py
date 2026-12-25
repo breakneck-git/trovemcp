@@ -44,9 +44,6 @@ OPTIONS_MAX = 100
 # The keys not taken that one refusal names at most.
 EXTRA_KEYS_SHOWN = 10
 
-# A request is at most 500 KB, counted as 500 000 bytes of its JSON, the
-# stricter reading.
-REQUEST_BYTES_MAX = 500_000
 # The keys of a date as a write sends it.
 DATE_KEYS = ("start", "end", "time_zone")
 # A relation write takes at most 100 pages.

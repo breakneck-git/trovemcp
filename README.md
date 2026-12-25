@@ -1505,7 +1505,7 @@ the files put in another order, with the files Notion hosts left there.
 | `ambiguous_retry` | a repeat with an `idempotency_key` found a page or comment that may be someone else's; nothing was made |
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with |
-| `body_too_large` | the body takes more blocks, requests or time than one call has: made again, the call is refused again |
+| `body_too_large` | the body takes more blocks, requests or time than one call has, or one block of it more bytes than one request: made again, the call is refused again |
 | `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
@@ -1860,6 +1860,14 @@ that holds one of these reads as `lossless: false`, and `replace_body` does not 
 A level takes requests of its own: 39 fit one call to an empty page, and may not where
 the body has many blocks with children (20, say): that is `body_too_large`, nothing
 written, by a `revert` too.
+
+Notion takes at most 500 KB in one request and counts bytes, not letters: a Cyrillic letter
+is two, a Chinese one three. A longer body goes in several requests, as many as one call has
+time for, by `append_body`, `replace_body` and `revert`. One block does not go in parts: one
+of more than 500 KB by itself is refused `body_too_large`, named by its number (the blocks
+under others count too), before anything is written, and has to be split into shorter ones.
+So is an `update_block` of that size. `create_page` sends the page and its body in one
+request, and refuses more: create the page without the body, then `append_body` it.
 
 Two things are written otherwise than the markdown says, and the answer's `warning`
 names each by its line, that of a `dry_run` too. Code in a language Notion does not have

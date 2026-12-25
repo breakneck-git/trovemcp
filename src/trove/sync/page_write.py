@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from trove import db
+from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.flatten import link_path, strip_file, strip_volatile
 from trove.notion import (
     NotionClient,
@@ -138,6 +139,8 @@ class PageWrites:
             body["icon"] = icon
         if not body:
             raise Refused("invalid_value", "nothing to write")
+        if (size := len(wire(body))) > REQUEST_BYTES_MAX:
+            raise too_long("what is to be written to the page", size)
         # A list of 25 or more goes in whole, as read before the write: a revert
         # puts back every member, not the 25 the page shows.
         before = strip_volatile({p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned})

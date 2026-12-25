@@ -5,7 +5,7 @@ the caller read: a body changed since is `version_conflict`. Then the
 markdown, parsed to blocks (`trove.body.parsed`), goes into the page by
 `PATCH /v1/blocks/{id}/children`: as many blocks as one request carries
 (`trove.body.next_request`: ≤ 100 side by side, two levels of nesting under
-the top one, ≤ 1000 in all), the next request anchored after the last block
+the top one, ≤ 1000 in all, ≤ 500 KB), the next request anchored after the last block
 the one before made. Children left out of a request go under their block once
 its id is known: the answer names the blocks of the first level only,
 the ones below are found by `GET /v1/blocks/{id}/children`, one request per
@@ -115,6 +115,7 @@ from functools import partial
 from typing import Any, NamedTuple, TypeVar
 
 from trove import body, db, write_protocol
+from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -214,10 +215,14 @@ def _update_open(
     _updatable(target)
     with nullcontext() if back_of is None else kept_before(back_of):
         sent, changed = _update_of(target, parent, markdown)
+        if (size := len(wire(sent))) > REQUEST_BYTES_MAX:
+            raise too_long(f"block {target['id']} ({target['type']}) with that markdown", size,
+                           block=True)
     # The block's markdown before is what its revert writes back: lossless (`_updatable`).
     journal.update(before_json=canonical_json(body.own(target)[0]),
                    after_json=canonical_json({"block_id": target["id"]}))
-    within_one_call(live, None, 1, 0, "update_block", waited, pace=pace)
+    within_one_call(live, None, 1, 0, "update_block", waited, pace=pace,
+                     long=int(size > write_protocol.LONG_PATCH_BYTES))
     if dry_run:
         return warned(journal.dry_run(notion_request={
             "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent}), changed)
@@ -653,15 +658,18 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> str:
     alone, it is the append refused), nothing of them goes by `append_body`, and it
     says so in the words the way by hand names that end by (`by_hand`)."""
     # Blocks that take the same requests go or do not go together: one is asked.
-    asked: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+    asked: set[tuple[tuple[int, int], Appends]] = set()
     for block in blocks:
-        patches, finds = appends([block])
-        takes = (body_read.reads([block]), (patches, finds))
+        try:
+            sent = appends([block])
+        except Refused:  # More bytes than a request carries: this one does not go at all.
+            continue
+        takes = (body_read.reads([block]), sent)
         if takes in asked:
             continue
         asked.add(takes)
-        if fits_one_call(live, [*live, block], patches, 0, write_protocol.GET_COST_S,
-                         more=finds):
+        if fits_one_call(live, [*live, block], sent.patches, 0, write_protocol.GET_COST_S,
+                         more=sent.finds, long=sent.long):
             return f"{_APPEND_LESS} still fits"
     # Markdown that makes no block is no piece: the two reads alone are too many.
     return _NO_PIECE
@@ -766,10 +774,10 @@ def after_read(
     # A body read_body cannot read after is one no write can follow: its
     # requests are counted with those of the whole call.
     with nullcontext() if replace else or_else(way or partial(_less, live, blocks)):
-        patches, finds = appends(blocks)
-        within_one_call(live, blocks if replace else [*live, *blocks], patches,
+        sent = appends(blocks)
+        within_one_call(live, blocks if replace else [*live, *blocks], sent.patches,
                          len(live) if replace else 0, "replace" if replace else "append",
-                         waited, more=finds, above=above, pace=pace)
+                         waited, more=sent.finds, long=sent.long, above=above, pace=pace)
     anchor = _anchor(position, live)
     writer.there = {bare(b["id"]) for b in live}
     if replace:
@@ -791,20 +799,20 @@ def after_read(
 
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
                      patches: int, trashed: int, op: str, waited: float, *,
-                     more: int = 0, above: float = 0.0, known: Container[str] = (),
-                     pace: Pace | None = None) -> None:
+                     more: int = 0, long: int = 0, above: float = 0.0,
+                     known: Container[str] = (), pace: Pace | None = None) -> None:
     """Refused before anything is written when the write that makes the body
     `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
-    each request at its price: the read before, `patches` appends, a DELETE for
-    each of `trashed` blocks, and the read after (None: none), `more` requests
-    besides those of `after`, none for what is under its blocks `known`
-    (`body_read.reads`). `waited`: the seconds the call spent before its
+    each request at its price: the read before, `patches` appends, `long` of them of many
+    bytes (`write_protocol.LONG_PATCH_BYTES`), a DELETE for each of `trashed` blocks, and
+    the read after (None: none), `more` requests besides those of `after`, none for what
+    is under its blocks `known` (`body_read.reads`). `waited`: the seconds the call spent before its
     first request; `above`: those `admit` took (`admit_trash`). `pace`: how the read before
     went, of a write that cannot be left off half way; it is `busy` too where the
     rest at that pace would end past the wait for the answer
     (`write_protocol.past_answer`). None, of one that stops by the clock
     (`Writer.until`)."""
-    gets, seconds = _priced(live, after, patches, trashed, more, known)
+    gets, seconds = _priced(live, after, patches, trashed, more, known, long)
     code = write_protocol.over_budget(seconds, waited + above)
     if code is None:
         if pace is not None:
@@ -851,38 +859,50 @@ def _answered_in_time(seconds: float, op: str, pace: Pace) -> None:
 
 def fits_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
                    patches: int, trashed: int, waited: float, *, more: int = 0,
-                   known: Container[str] = ()) -> bool:
+                   long: int = 0, known: Container[str] = ()) -> bool:
     """Whether `within_one_call` lets this write through."""
-    seconds = _priced(live, after, patches, trashed, more, known)[1]
+    seconds = _priced(live, after, patches, trashed, more, known, long)[1]
     return write_protocol.over_budget(seconds, waited) is None
 
 
 def _priced(live: list[dict[str, Any]], after: list[dict[str, Any]] | None, patches: int,
-            trashed: int, more: int = 0, known: Container[str] = ()) -> tuple[int, float]:
+            trashed: int, more: int = 0, known: Container[str] = (),
+            long: int = 0) -> tuple[int, float]:
     """The reads of the write that makes the body `live` the body `after`, and
     the seconds of all its requests (`within_one_call`)."""
     gets = body_read.reads(live)[0]
     if after is not None:
         gets += body_read.reads(after, known)[0] + more
-    return gets, write_protocol.call_seconds(gets, patches, trashed)
+    return gets, write_protocol.call_seconds(gets, patches, trashed, long=long)
 
 
-def appends(blocks: list[dict[str, Any]]) -> tuple[int, int]:
-    """The requests `Writer.append` makes to write `blocks`: the appends, and the reads
-    that find the blocks to write under, one of the children of each block above them
-    (`Writer._id_of`)."""
-    patches = finds = 0
+class Appends(NamedTuple):
+    """The requests `Writer.append` makes to write blocks."""
+    patches: int  # the appends
+    finds: int  # the reads that find the blocks to write under, one of the children of
+    # each block above them (`Writer._id_of`)
+    long: int  # of the appends, those of more than `write_protocol.LONG_PATCH_BYTES`
+
+
+def appends(blocks: list[dict[str, Any]], of: list[dict[str, Any]] | None = None) -> Appends:
+    """What `Writer.append` sends to write `blocks`, a part of the tree `of` (None: all of
+    it). Refused `body_too_large` where one of them, at any depth, does not go in a
+    request by itself (`body.next_request`): asked before the first is sent."""
+    whole = blocks if of is None else of
+    patches = finds = long = 0
     while blocks:
-        request = body.next_request(blocks)
+        request = body.next_request(blocks, whole)
         blocks = blocks[request.taken:]
         patches += 1
+        long += request.bytes > write_protocol.LONG_PATCH_BYTES
         finds += len({path[:n] for path, _children in request.later
                       for n in range(1, len(path))})
         for _path, children in request.later:
-            under = appends(children)
-            patches += under[0]
-            finds += under[1]
-    return patches, finds
+            under = appends(children, whole)
+            patches += under.patches
+            finds += under.finds
+            long += under.long
+    return Appends(patches, finds, long)
 
 
 def read_before(

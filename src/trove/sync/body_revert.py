@@ -441,14 +441,14 @@ def _copy_then_trash(
     (`Reverts.left_by_reverts`)."""
     above = admit_trash(live, admit)
     after = [*live, *blocks]
-    patches, finds = appends(blocks)
     known = {b["id"]: b["children"] for b in live if "children" in b}
     with or_else(by_hand(began)):
-        within_one_call(live, after, patches, 0, "revert", waited, more=finds, above=above,
-                         known=known, pace=pace)
+        sent = appends(blocks)
+        within_one_call(live, after, sent.patches, 0, "revert", waited, more=sent.finds,
+                         long=sent.long, above=above, known=known, pace=pace)
     ours = [b["id"] for b in live]
-    taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=patches,
-                                 more=finds, known=known)
+    taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=sent.patches,
+                                 more=sent.finds, long=sent.long, known=known)
     if dry_run:
         return _dry_trashing(journal, writer.of, taken, len(ours) - taken)
     writer.there = set(map(bare, ours))
@@ -555,17 +555,17 @@ def _trash_taken(
 
 def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: float,
                          above: float, *, after: list[dict[str, Any]] | None = None,
-                         patches: int = 0, more: int = 0,
+                         patches: int = 0, more: int = 0, long: int = 0,
                          known: Container[str] = ()) -> int:
     """How many of `blocks` of the top level of `live`, from the first, one
     call sends to the trash: the most whose requests fit in it
     (`within_one_call`): the read before and the DELETEs, no read after.
     Refused when not one fits. With the body before written first (`after`,
-    `patches`, `more`, `known`: its requests, which the caller found to fit)
+    `patches`, `more`, `long`, `known`: its requests, which the caller found to fit)
     none may fit: the trashes are left for a call again."""
     for count in range(min(len(blocks), write_protocol.trashes_max()), 0, -1):
         if fits_one_call(live, after, patches, count, waited + above, more=more,
-                          known=known):
+                          long=long, known=known):
             return count
     if blocks and after is None:
         within_one_call(live, None, 0, 1, "revert", waited, above=above)

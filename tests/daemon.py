@@ -289,12 +289,14 @@ def left_as_passed(d: Daemon, pid: str, passed: list[dict]) -> None:
 
 
 def ask(path: Path, request: dict) -> dict:
-    """One call over the socket: a JSON line out, a JSON line back."""
+    """One call over the socket: a JSON line out, in UTF-8 as the server sends it (but that
+    half of a character goes too), a JSON line back."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(30)
         sock.connect(str(path))
-        sock.sendall(json.dumps(request).encode() + b"\n")
-        data = b""
+        sock.sendall(json.dumps(request, ensure_ascii=False).encode(errors="surrogatepass")
+                     + b"\n")
+        data = bytearray()  # A long body comes in many pieces.
         while not data.endswith(b"\n"):
             chunk = sock.recv(65536)
             if not chunk:

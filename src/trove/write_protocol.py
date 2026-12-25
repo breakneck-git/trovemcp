@@ -12,6 +12,8 @@ import json
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from trove.write_base import Refused
+
 # How long the server waits for the daemon's answer to a call: longer than the call's
 # own requests may take (`CALL_SECONDS_MAX`), for those of other calls go between them.
 # A version before waited 120 s.
@@ -24,6 +26,11 @@ GET_COST_S = 0.77
 # a PATCH appending up to 100 blocks, 1.9-2.5 s (one of 0.8 s and one of 4.0 s
 # outside that run);
 PATCH_COST_S = 2.5
+# and what one of many bytes takes over that: 100 blocks of 191 KB to 512 KB were
+# written in 3.6-4.9 s. None between the short ones and 191 KB was measured: one of more
+# than LONG_PATCH_BYTES is reckoned long.
+LONG_PATCH_BYTES = 100_000
+LONG_PATCH_MORE_S = 2.4
 # a DELETE of a block to the trash, 0.54-0.62 s alone, about 0.83 s over a long
 # run of them (128 DELETEs in 105-110 s), with a margin.
 DELETE_COST_S = 0.85
@@ -39,9 +46,11 @@ SLOWED_MAX = 2.0
 CALL_GETS_MAX = round(CALL_SECONDS_MAX / GET_COST_S)
 
 
-def call_seconds(gets: int, patches: int = 0, deletes: int = 0) -> float:
-    """What these requests to Notion take, each at its price."""
-    return gets * GET_COST_S + patches * PATCH_COST_S + deletes * DELETE_COST_S
+def call_seconds(gets: int, patches: int = 0, deletes: int = 0, *, long: int = 0) -> float:
+    """What these requests to Notion take, each at its price; `long` of the `patches` are
+    of more than LONG_PATCH_BYTES."""
+    return (gets * GET_COST_S + patches * PATCH_COST_S + long * LONG_PATCH_MORE_S
+            + deletes * DELETE_COST_S)
 
 
 def trashes_max() -> int:
@@ -100,6 +109,19 @@ def json_line(message: Mapping[str, Any]) -> bytes:
     """A message of the write socket as it crosses, either way: one JSON object
     on one line."""
     return json.dumps(message, ensure_ascii=False).encode() + b"\n"
+
+
+def request_line(request: Mapping[str, Any]) -> bytes:
+    """A request as its line (`json_line`); Refused where a text of it holds half of a
+    character, which JSON can spell and UTF-8 cannot: neither the socket, the database nor
+    Notion takes it. Both sides hold a request to it, the daemon whoever sent it."""
+    try:
+        return json_line(request)
+    except UnicodeEncodeError as exc:
+        before = exc.object[max(exc.start - 40, 0):exc.start]
+        raise Refused("invalid_value", "the request holds half of a character (a surrogate "
+                      f"with no pair, as a text cut inside an emoji leaves) after {before!r}: "
+                      "nothing was done") from None
 
 
 def no_operation(op: Any) -> str:

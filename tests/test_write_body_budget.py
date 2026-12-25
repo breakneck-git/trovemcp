@@ -61,6 +61,10 @@ SHAPES = {
     "wide": "- a\n" + "".join(f"  - b{n}\n" for n in range(130)),
     "wide below": "- a\n  - b\n" + "".join(f"    - c{n}\n" for n in range(130)),
     "flat": "a\n\nb\n",
+    # Longer than one request holds: 60 items of three long ones, and one item of 90 of two.
+    "long": "".join(f"- a{n}\n" + f"  - {'x' * 3000}\n" * 3 for n in range(60)),
+    "long below": "- a\n" + "".join(f"  - b{n}\n" + f"    - {'x' * 3000}\n" * 2
+                                     for n in range(90)),
 }
 
 

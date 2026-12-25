@@ -36,7 +36,7 @@ from typing import Any
 from trove.errors import ConfigInvalid, SocketNotTaken
 from trove.sync import db_lock
 from trove.write_base import Refused, refusal
-from trove.write_protocol import GO, MAX_REQUEST, json_line
+from trove.write_protocol import GO, MAX_REQUEST, json_line, request_line
 
 log = logging.getLogger("trove.sync.write")
 
@@ -204,6 +204,10 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return refusal("invalid_value", "the request is not one line of JSON")
         if not isinstance(request, dict):
             return refusal("invalid_value", "the request must be a JSON object")
+        try:
+            request_line(request)
+        except Refused as exc:
+            return refusal(exc.code, exc.message)
         return self._handle(request, peer_uid, receive)
 
 

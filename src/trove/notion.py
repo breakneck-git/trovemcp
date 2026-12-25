@@ -41,6 +41,7 @@ from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 from trove import db
+from trove.api_limits import wire
 from trove.errors import TroveError
 
 log = logging.getLogger("trove.notion")
@@ -1218,7 +1219,7 @@ class NotionClient:
             headers["Content-Type"] = body.content_type
             headers["Content-Length"] = str(body.length)  # else it would go chunked
         elif body is not None:
-            data = json.dumps(body).encode()
+            data = wire(body)
         request = _Request(self._base_url + path, data=data, method=method, headers=headers)
         request.limit_s = self._request_s
         if isinstance(body, _Form):
