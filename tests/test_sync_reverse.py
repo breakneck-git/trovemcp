@@ -644,6 +644,34 @@ def test_b_before_window_without_edit_time_is_kept(fake, conn) -> None:
     assert counters.pages_refused == 1
 
 
+def test_b_put_back_into_the_window_while_it_is_read_is_not_cut(fake, conn, monkeypatch) -> None:
+    """Read by id before the window, then given a date in it through the daemon, which
+    writes the row: the answer that would cut it is older than the row."""
+    fake.add_source(DS_LOG, {"title": [], "properties": {
+        "Name": TITLE, "Start": {"id": START, "name": "Start", "type": "date", "date": {}}}})
+    fake.put_page(DS, a_page(1, []))
+    fake.put_page(DS_LOG, log_entry(1, "2026-10-15"))
+    client, daemon = client_for(fake), client_for(fake)
+    passes.full_pass(conn, client, WINDOWED, LOANS, T0)
+    passes.full_pass(conn, client, WINDOWED, ENTRIES, T0)
+    fake.put_page(DS, a_page(1, [b_id(1)], edited=NEW_EDIT))
+    fake.put_page(DS_LOG, log_entry(1, "2026-10-01", edited=B_EDIT))
+    read = client.get_page
+
+    def put_back(page: str) -> dict:
+        found = read(page)
+        fake.put_page(DS_LOG, log_entry(1, "2026-10-16", edited=B_EDIT))
+        passes.write_through(conn, daemon, WINDOWED, ENTRIES, {}, daemon.get_page(page),
+                             daemon.received_at(), None)
+        return found
+
+    monkeypatch.setattr(client, "get_page", put_back)
+    counters = passes.incremental_pass(conn, client, WINDOWED, LOANS, T1)
+
+    assert '"2026-10-16"' in row(conn, b_id(1))["props_json"]
+    assert counters.pages_pruned == 0
+
+
 T2 = "2026-10-17T07:02:00.000Z"
 T3 = "2026-10-17T07:03:00.000Z"
 

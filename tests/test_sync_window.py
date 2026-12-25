@@ -18,6 +18,7 @@ from db_fixtures import host_settings
 from fake_notion import FakeNotion
 from support import client_for
 
+from trove import db
 from trove.settings import Source, SyncSettings
 from trove.sync import passes, write
 from trove.sync.pages import by_id
@@ -340,3 +341,45 @@ def test_trashed_page_with_start_before_window_is_gone_not_cut(fake, conn) -> No
     gone = {row[0] for row in conn.execute("SELECT id FROM pages WHERE gone_at IS NOT NULL")}
     assert gone == {page_id(1)}
     assert (counters.pages_gone, counters.pages_pruned, counters.gone_refuted) == (1, 0, 0)
+
+
+def test_a_page_put_back_into_the_window_while_it_is_checked_is_not_cut(
+    fake, conn, monkeypatch
+) -> None:
+    """The check reads the page before the window, the daemon gives it a date in the window
+    and writes the row: what the check read is older than the row. The page beside it, which
+    nobody wrote, is cut."""
+    for n in (1, 2):
+        fake.put_page(DS, make_entry(n, "2026-10-12"))
+    run_full(fake, conn, EARLIER)
+    for n in (1, 2):
+        fake.put_page(DS, make_entry(n, "2026-10-05"))
+    client, daemon = client_for(fake), client_for(fake)
+    read = client.get_page
+
+    def put_back(page: str) -> dict:
+        found = read(page)
+        if page == page_id(1):
+            fake.put_page(DS, make_entry(1, "2026-10-16"))
+            passes.write_through(conn, daemon, SETTINGS, ENTRIES, {}, daemon.get_page(page),
+                                 daemon.received_at(), None)
+        return found
+
+    monkeypatch.setattr(client, "get_page", put_back)
+    counters = passes.full_pass(conn, client, SETTINGS, ENTRIES, NOW)
+
+    assert stored_ids(conn) == {page_id(1)}
+    assert counters.pages_pruned == 1
+
+
+def test_a_page_the_check_did_not_know_is_not_cut_by_it(conn) -> None:
+    """`held` names the rows as they were when the check began: one it lacks was written
+    since."""
+    write.ensure_source(conn, ENTRIES, None)
+    page = make_entry(1, "2026-10-16")
+    write.upsert_page(conn, ENTRIES, page, by_id(page["properties"]), "v", None, NOW)
+
+    assert write.prune_ids(conn, ENTRIES, [page_id(1)], NOW, held={}) == 0
+    assert write.mark_gone(conn, ENTRIES, [page_id(1)], NOW, held={}) == 0
+    held = {page_id(1): db.stamp(datetime.fromisoformat(NOW))}
+    assert write.prune_ids(conn, ENTRIES, [page_id(1)], NOW, held=held) == 1

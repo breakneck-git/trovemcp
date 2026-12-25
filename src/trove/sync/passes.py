@@ -324,10 +324,9 @@ def full_pass(
                 (source.data_source_id,),
             )
         }
-        left_window = mark_confirmed_gone(
+        mark_confirmed_gone(
             conn, client, source, live - seen, now, settings.sync.gone_check_max, counters, window
         )
-        counters.pages_pruned += write.prune_ids(conn, source, left_window, now)
     except _WindowUnusable as exc:
         # Not a failure to reach Notion: the attempt stays clean, the full pass
         # did not run.
@@ -817,16 +816,16 @@ def mark_confirmed_gone(
     counters: RunCounters,
     window: _Window | None = None,
     read: dict[str, dict] | None = None,
-) -> list[str]:
+) -> None:
     """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
-    counted in `pages_gone`; the live ones of a windowed collection that left its
-    window are returned for the caller to cut. `read`, when given, takes what
+    counted in `pages_gone`, and cut the live ones of a windowed collection that left
+    its window, counted in `pages_pruned`. `read`, when given, takes what
     was read of each candidate (`seen_of`), of one that is no page now too
     (`no_page_now`); one refused otherwise, a 403 too, or left unread has no entry.
 
     The marks are dated by the first answer that showed a page gone. A row written
     while the check ran, a page the daemon restored, is not the one the check asked
-    about and stays as it is (`write.mark_gone`'s `held`)."""
+    about and stays as it is (`held` of `write.mark_gone` and `write.prune_ids`)."""
     held = write.read_times(conn, source, candidates)
     gone, left_window, answered_at = _confirmed_gone(
         client, source, candidates, now, limit, counters, window,
@@ -834,8 +833,8 @@ def mark_confirmed_gone(
         probe=live_page_probe(conn, client, source, exclude=candidates), read=read,
     )
     counters.pages_gone = write.mark_gone(
-        conn, source, [i for i in gone if i in held], now, fetched_at=answered_at, held=held)
-    return left_window
+        conn, source, gone, now, fetched_at=answered_at, held=held)
+    counters.pages_pruned += write.prune_ids(conn, source, left_window, now, held=held)
 
 
 def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> dict | None:

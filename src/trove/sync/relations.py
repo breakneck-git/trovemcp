@@ -256,7 +256,8 @@ def reread_reverse(
     `windows` holds the window — date field, start, zone — of each windowed
     collection by name. A B of such a collection whose date, as read, is now
     before its window is cut, not written: it left the window, as the full
-    pass would find; it counts in `pages_pruned`.
+    pass would find; it counts in `pages_pruned`. One written since its row was looked
+    up stays: its date may be in the window again.
     """
     counters = RunCounters()
     stored: dict[str, sqlite3.Row] = {}
@@ -266,8 +267,8 @@ def reread_reverse(
         if read_at.get(b, 0) > asked[b]:
             continue
         found = conn.execute(
-            "SELECT last_edited_time, data_source_id, parent_json, gone_at FROM pages "
-            "WHERE id = ?", (b,)
+            "SELECT last_edited_time, data_source_id, parent_json, gone_at, fetched_at "
+            "FROM pages WHERE id = ?", (b,)
         ).fetchone()
         if found is not None:
             stored[b] = found
@@ -287,7 +288,8 @@ def reread_reverse(
             moved = page["last_edited_time"] != stored[b]["last_edited_time"]
             window = (windows or {}).get(source.name)
             if window is not None and before_window(page, *window):
-                counters.pages_pruned += prune_ids(conn, source, [b], now)
+                counters.pages_pruned += prune_ids(
+                    conn, source, [b], now, held={b: stored[b]["fetched_at"]})
             else:
                 props, incomplete = to_store(client, page, settings.sync.relation_page_limit)
                 upsert_page(conn, source, page, props, listed_version(page), incomplete, now,

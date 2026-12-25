@@ -535,6 +535,21 @@ def read_times(
         (json.dumps(list(ids)), source.data_source_id))}
 
 
+def _as_held(
+    conn: sqlite3.Connection, page_id: str, held: Mapping[str, str | None] | None
+) -> bool:
+    """Whether the row of the page is the one `held` tells of: the `fetched_at` of each
+    row before Notion was asked about it (`read_times`). Another one now, or a row `held`
+    lacks, was written while the check ran, before the answer or after it: what the check
+    found is not of that row, and the next check asks again. No clock is asked, so one set
+    back meanwhile does not matter. True with no `held`. Asked inside the transaction that
+    writes."""
+    if held is None:
+        return True
+    row = conn.execute("SELECT fetched_at FROM pages WHERE id = ?", (page_id,)).fetchone()
+    return row is not None and page_id in held and row["fetched_at"] == held[page_id]
+
+
 def mark_gone(
     conn: sqlite3.Connection,
     source: Source,
@@ -552,10 +567,8 @@ def mark_gone(
     answer, of a pass that read the page live before, cannot bring it back; a
     row made from a later answer stays as it is.
 
-    With `held`, the `fetched_at` of each row before Notion was asked about it
-    (`read_times`), a row stays as it is when it has another one now: it was written
-    while the check ran, before the answer or after it, and the next check asks again.
-    No clock is asked, so one set back meanwhile does not matter.
+    With `held` in place of that rule, a row written while Notion was asked about it
+    stays as it is (`_as_held`).
 
     A row of a collection set gone has the next pass of the pages outside databases
     sweep (`note_sweep`): the pages under it may have gone with it. The note counts from
@@ -570,10 +583,10 @@ def mark_gone(
             ).fetchone()
             if row is None:
                 continue
-            if held is not None:
-                if row["fetched_at"] != held[page_id]:
-                    continue
-            elif fetched_at is not None and read_later(row["fetched_at"], fetched_at):
+            if not _as_held(conn, page_id, held):
+                continue
+            if held is None and fetched_at is not None and read_later(
+                    row["fetched_at"], fetched_at):
                 continue
             conn.execute(
                 "UPDATE pages SET gone_at = ?, fetched_at = COALESCE(?, fetched_at) "
@@ -641,16 +654,18 @@ def clear_window(conn: sqlite3.Connection, collection: str) -> None:
 
 
 def prune_ids(
-    conn: sqlite3.Connection, source: Source, ids: Collection[str], at: str
+    conn: sqlite3.Connection, source: Source, ids: Collection[str], at: str,
+    *, held: Mapping[str, str | None] | None = None,
 ) -> int:
     """Delete the collection's rows among `ids` that left its window, in the pass begun
     at `at`; how many went.
 
     For a page Notion still serves, read by id, whose date is now before the
-    window: like `prune_window`, no `gone_at`.
+    window: like `prune_window`, no `gone_at`. With `held`, a row written while Notion
+    was asked about it stays (`_as_held`): its date may be in the window again.
     """
     with transaction(conn):
-        return _delete(conn, source, ids, at)
+        return _delete(conn, source, [i for i in ids if _as_held(conn, i, held)], at)
 
 
 def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str], at: str) -> int:
