@@ -497,8 +497,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that the earlier one may have landed.
 - After a pass that met a 429 only what is left of the wait Notion asked for is waited: the
   next pass comes once that is over, and the interval between passes too, which a 429
-  doubles. Before, the whole of the wait was waited again, though the pass had waited it out
-  before it repeated the request, and the next pass came up to 5 minutes late. (#144)
+  doubles, to `backoff_floor_s` at least. Before, the whole of the wait was waited again,
+  though the pass had waited it out before it repeated the request, and the next pass came
+  up to 5 minutes late. (#144)
 - One request to Notion takes 30 s at the most, and the one that sends a file 60 s, from the
   look-up of its name to the last byte of its answer. Before, an answer that came a byte at
   a time, or a name the system looked up for ever, held the sync, or the write that waited
