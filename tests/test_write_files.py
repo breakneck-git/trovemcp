@@ -2,8 +2,8 @@
 MCP tools to the body the fake Notion receives and back into the sync's
 database, refusals before any request, and a revert.
 
-A file Notion hosts is written only by a file upload, which Trove does not
-make: a write or a revert that would need one is refused `api_unsupported`.
+A file Notion hosts is kept where the property holds it (`test_write_files_kept`):
+a write or a revert that names one it does not hold is refused `api_unsupported`.
 The daemon is that of `daemon.py`, whose main collection has a
 `Files` property. Every id, name and link is invented.
 """
@@ -120,7 +120,7 @@ def test_a_file_notion_hosts_is_not_written_by_its_link(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """query shows a file Notion hosts without a link (the link it gives lives an
-    hour); sent back as it reads, it asks for what only a file upload does."""
+    hour); one the property does not hold asks for what only a file upload does."""
     version = daemon.version(P1)
 
     async def body(s):
@@ -155,8 +155,8 @@ def test_revert_puts_back_the_links(daemon: Daemon, fake: FakeNotion) -> None:
 def test_revert_of_a_row_holding_a_file_notion_hosts_is_refused(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """A row written before update_page kept such files holds one from before:
-    its revert would need a file upload, so it is refused and sends nothing."""
+    """A row may hold one the property holds no more, from a version whose update_page
+    lost it: no revert puts it back, so it is refused and sends nothing."""
     done = update(daemon, [BRIEF])
     assert done["ok"] is True, done
     row = daemon.conn.execute("SELECT before_json FROM writes WHERE id = ?",

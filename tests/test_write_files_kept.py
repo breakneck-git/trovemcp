@@ -396,6 +396,111 @@ def test_what_notion_says_of_a_list_of_links_alone_is_given_whole(
     assert f"body.files: {NEW['url']} is not taken" in answer["error"], answer
 
 
+# -- the revert -------------------------------------------------------------------------------
+
+
+def _undone(daemon: Daemon, write_id: int, **more: Any) -> dict[str, Any]:
+    daemon.mark = len(daemon.fake.requests)
+    return daemon.revert(write_id, **more)
+
+
+MOVED = [NEW, keep("q3.pdf"), keep("a.pdf"), keep("q3.pdf")]
+
+
+@pytest.fixture
+def written(daemon: Daemon) -> int:
+    """The write that put the files in another order, a link in and a link out."""
+    answer = update(daemon, MOVED)
+    assert answer["ok"] is True, answer
+    return answer["write_id"]
+
+
+def test_a_revert_and_the_revert_of_it_give_back_the_order_and_the_links(
+    daemon: Daemon, fake: FakeNotion, written: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    after = held_now(fake)
+    was = [link_hash(A), PLAN["url"], link_hash(Q3), link_hash(OTHER_Q3)]
+    with caplog.at_level(logging.DEBUG):
+        dry = _undone(daemon, written, dry_run=True)
+        assert dry["ok"] is True and _patched(daemon) == 0, dry
+
+        back = _undone(daemon, written)
+
+        assert back["ok"] is True and back["page"]["Files"] == ALL, back
+        assert held_now(fake) == was
+
+        again = _undone(daemon, back["write_id"])
+
+    assert again["ok"] is True and again["page"]["Files"] == MOVED, again
+    assert held_now(fake) == after
+    _no_link(fake, dry, back, again, caplog.text, *daemon.writes())
+
+
+def test_a_file_a_person_put_in_place_of_its_namesake_stays_through_the_revert(
+    daemon: Daemon, fake: FakeNotion, written: int
+) -> None:
+    theirs = _by_hand("a.pdf", 77)
+    _files(fake)[2] = theirs
+
+    answer = _undone(daemon, written)
+
+    assert answer["ok"] is True, answer
+    assert held_now(fake) == [link_hash(theirs), PLAN["url"], link_hash(Q3), link_hash(OTHER_Q3)]
+
+
+def _renamed(fake: FakeNotion) -> None:
+    _files(fake)[2]["name"] = "b.pdf"
+
+
+def _taken_out(fake: FakeNotion) -> None:
+    _files(fake).pop(2)
+
+
+@pytest.mark.parametrize("edits", [_another_file, _taken_out, _renamed])
+@pytest.mark.parametrize("when", ["before the revert", "during a 429"])
+def test_the_files_changed_since_stop_the_revert(
+    daemon: Daemon, fake: FakeNotion, written: int, edits: Any, when: str
+) -> None:
+    if when == "during a 429":
+        _waits(fake, lambda: edits(fake))
+    else:
+        edits(fake)
+
+    answer = _undone(daemon, written)
+
+    assert answer["code"] == "version_conflict" and "Files" in answer["error"], answer
+    assert _patched(daemon) == (when == "during a 429")
+    assert len(_files(fake)) == {_another_file: 5, _taken_out: 3, _renamed: 4}[edits]
+
+
+@pytest.mark.parametrize("name", ["theirs.pdf", "a.pdf"])
+def test_a_file_that_came_as_the_list_landed_is_not_taken_out_by_the_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The version after the write is of the page with it, so it does not stop the revert."""
+    real, theirs = fake._files, _by_hand(name, 79)
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "_files", lambda *a: [*real(*a), theirs])
+        done = update(daemon, [*ALL, NEW])
+    assert done["ok"] is True and _names(fake)[-1] == name, done
+
+    answer = _undone(daemon, done["write_id"])
+
+    assert answer["code"] == "version_conflict" and f"({name!r})" in answer["error"], answer
+    assert _patched(daemon) == 0 and held_now(fake)[-1] == link_hash(theirs)
+
+
+def test_the_list_of_a_revert_goes_once_where_its_answer_is_lost(
+    daemon: Daemon, fake: FakeNotion, written: int
+) -> None:
+    _loses(fake)
+
+    answer = _undone(daemon, written)
+
+    assert answer["code"] == "outcome_unknown" and LATE_LIST in answer["error"], answer
+    assert _patched(daemon) == 1 and _undone(daemon, written)["ok"] is True
+
+
 # -- a page that is not made yet ----------------------------------------------------------------
 
 

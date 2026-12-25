@@ -183,7 +183,7 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
             if value.get("date"):
                 api["date"] = _present(value["date"], DATE_KEYS)
     elif kind == "files":
-        api = [_link(name, f) for f in value or []]
+        api = [_link(f) for f in value or []]
     elif kind in ("relation", "people"):
         api = [{"id": v["id"]} for v in value or []]
         if kind == "relation" and len(api) > RELATION_MAX:
@@ -196,11 +196,11 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
     return Planned(pid=pid, name=name, kind=kind, api=api, flat=flatten_value(raw))
 
 
-def _link(name: str, element: Mapping[str, Any]) -> dict[str, Any]:
+def _link(element: Mapping[str, Any]) -> dict[str, Any] | Kept:
     """A file element as a page held it, in the write form: a link stays one; a
-    file Notion hosts is refused, its link lives an hour."""
+    file Notion hosts, whose link lives an hour, is the one the property holds now."""
     if hosted(element):
-        raise _hosted(name, element.get("name"))
+        return Kept(element.get("name") or "")
     url = file_url(element)
     return {"name": element.get("name"), "type": "external", "external": {"url": url}}
 
@@ -250,10 +250,6 @@ def hosted_names(raw: Any) -> list[Any]:
         return []
     return [f.get("name") for f in raw.get("files") or []
             if hosted(f)]
-
-
-def _hosted(name: str, file: Any) -> Refused:
-    return refused("hosted_file", f"{name}, file {file!r}")
 
 
 def _present(value: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]:

@@ -47,7 +47,7 @@ from trove.sync.write_journal import (
 from trove.sync.write_place import Places
 from trove.write_base import Refused
 from trove.write_protocol import WRITE_VALUE_CHARS_MAX
-from trove.write_values import Planned, hosted_names, restore
+from trove.write_values import Planned, hosted_names, restore, with_kept
 
 log = logging.getLogger("trove.sync.write")
 
@@ -448,7 +448,7 @@ class PageReverts:
                 )
             return self._page_writes.carry_out(
                 journal, page_id, source, stored, live, row["version_after"],
-                lambda schema, live, icon_now: _planned_before(before, schema),
+                lambda schema, live, icon_now: _planned_before(before, schema, live),
                 profile=profile, level=REVERSE_LEVEL[reverse], icon=icon, dry_run=dry_run,
                 refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
             )
@@ -572,15 +572,22 @@ def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
         )
 
 
-def _planned_before(before: Mapping[str, Any], schema: dict) -> list[Planned]:
-    """The values a revert writes: the raw objects a row holds from before its
-    write, each in its type's write form."""
+def _planned_before(before: Mapping[str, Any], schema: dict, live: dict) -> list[Planned]:
+    """The values a revert writes: the raw objects a row holds from before its write, each
+    in its type's write form, the files Notion hosts as the page holds them now (`live`)."""
     names = {p.get("id"): n for n, p in (schema.get("properties") or {}).items()}
     planned = []
     for pid, raw in before.items():
         if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):
             raise Refused("invalid_value", f"the journal holds no value of {pid} to put back")
-        planned.append(restore(pid, names.get(pid, pid), raw))
+        name, now = names.get(pid, pid), live.get(pid)
+        # The version a write left is of the page read after it: a file put there as the
+        # write landed is in it, and does not stop the revert by that.
+        if came := list((Counter(hosted_names(now)) - Counter(hosted_names(raw))).elements()):
+            raise Refused("version_conflict", f"{name} holds files Notion hosts that it did not "
+                          f"before the write ({', '.join(map(repr, came))}): the revert would "
+                          "lose them; undo the write by hand")
+        planned.append(with_kept(restore(pid, name, raw), now)[0])
     return planned
 
 
