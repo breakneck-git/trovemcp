@@ -351,11 +351,15 @@ def test_a_value_of_another_type_does_not_satisfy_a_condition(
     _, results = _calls(
         server_config,
         [
-            ("query", {"collection": "loans", "where": {"Fee": 3}}),
+            ("query", {"collection": "loans", "where": {"Fee": "3"}}),
             ("query", {"collection": "loans", "where": {"Name": "Drill"}}),
+            ("query", {"collection": "loans", "where": {"Fee": 3}}),
         ],
     )
-    on_points, on_name = map(_payload, results)
+    on_points, on_name = map(_payload, results[:2])
+    # Fee takes the values of its type now, not of the one it was.
+    assert results[2].is_error
+    assert "Fee is of type rich_text and takes a text, not 3" in results[2].content[0].text
 
     assert on_points["count"] == 0
     assert any(line.startswith("values of another type") for line in on_points["degraded"])
