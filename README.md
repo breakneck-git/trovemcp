@@ -551,12 +551,17 @@ for that may pass; where no pass of the last tick went through, or on a second p
 row, that is taken for Notion being down, and the bodies wait for the next stretch. If
 Notion then answers for another body, or none is left to ask for while the passes go
 through, each of those pages is one it does not serve, and waits as such; not so where no
-pass went through meanwhile. After a read that failed no failed body is tried again for
-three times as long as its requests took, or as `rpm` earns them in where that is longer:
-all the tries again take a quarter of the time at most, and the rest is for the other
-bodies. A sleep of the host, or hours with no network, are not counted. So where many
-pages are not served each is tried less often, 70 of them about every three hours; a page
-edited since is read without that wait. A
+pass went through meanwhile. A connection that fails ends the stretch, for it may be the
+network. Where it fails a second time in a row on the same page, with no more of the body
+read in between and the passes going through, the page waits as after a 5xx. After a read
+that failed no failed body is tried again for three times as long as its requests took,
+or as `rpm` earns them in where that is longer: all the tries again take a quarter of
+the time at most, and the rest is for the other bodies. Not so where connections fail:
+the first failure of each try is not counted, and what was left of its stretch is lost,
+so beside some tens of such pages the others may be read at less than half of `rpm`. A
+sleep of the host, or hours with no network, are not counted. So where many pages are
+not served each is tried less often, 70 of them about every three hours; a page edited
+since is read without that wait. A
 page that does not answer in time may hold the next pass by about half a minute (a
 minute and a half where its answers come bit by bit), one page a pass at most. When the
 passes themselves take longer than the interval, the bodies go slower than `rpm`: about

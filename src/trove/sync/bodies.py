@@ -106,6 +106,8 @@ UNSERVED_CAP_S = 30 * 60
 # After a read that failed no failed body is tried again for this many times as long as
 # that read took: all the tries again take a quarter of the time at most, however many
 # bodies fail and however long each takes, and the rest is for the bodies not failed.
+# Not so where the connection fails: the first cut of a try (`Worker._cuts`) is not counted
+# and ends its round, so each such try costs the others what was left of a round besides.
 RETRY_REST = 3
 # The longest one try of a request takes, the wait before it is sent again with it. The
 # clock may say more of it, the host asleep meanwhile: no more is counted (`Worker._took`).
