@@ -26,6 +26,7 @@ import pytest
 from db_fixtures import build, settings_toml
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from surface import environment
 
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
@@ -163,6 +164,15 @@ def test_the_registry_entry_names_this_release_of_this_package() -> None:
     assert package["registryType"] == "pypi"
     assert package["identifier"] == PROJECT["name"]
     assert package["transport"] == {"type": "stdio"}
+
+
+def test_the_registry_entry_names_every_variable_the_server_reads() -> None:
+    """A client sets the server up from the entry: a variable it leaves out is not offered."""
+    (package,) = _server_json()["packages"]
+    of_the_sync = {"TROVE_NOTION_TOKEN", "TROVE_SYNC_VERSION"}
+
+    assert {v["name"] for v in package["environmentVariables"]} \
+        == set(environment()) - of_the_sync
 
 
 def test_the_page_on_the_index_claims_the_registry_name(dist: Path) -> None:

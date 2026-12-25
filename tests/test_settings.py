@@ -968,6 +968,28 @@ def test_sync_numbers_must_be_in_range(tmp_path: Path, key: str, value: str) -> 
     assert f"[sync] {key}" in message
 
 
+@pytest.mark.parametrize(("key", "value", "says"), [
+    ("full_interval_s", '"900"', "a number"),
+    ("quiet_interval_s", '"900"', "a number"),
+    ("rps", "true", "a number"),
+    ("runs_keep_days", '"7"', "a whole number"),
+    ("writes_keep_days", "true", "a whole number"),
+    ("timezone", "2", "a string"),
+])
+def test_a_sync_key_of_another_type_is_told_what_it_takes(
+    tmp_path: Path, key: str, value: str, says: str
+) -> None:
+    message = load_error(write(tmp_path, f"[sync]\n{key} = {value}\n", HOSTS, SOURCES))
+    assert message.endswith(f"[sync] {key} must be {says}")
+
+
+@pytest.mark.parametrize("value", ['""', '"latest"', '"2026-13-01"', '"20260311"', "2026-03-11"])
+def test_a_notion_version_that_is_no_date_is_refused(tmp_path: Path, value: str) -> None:
+    """Notion names each version of its API by a date."""
+    message = load_error(write(tmp_path, f"[sync]\nnotion_version = {value}\n", HOSTS, SOURCES))
+    assert '[sync] notion_version must be a date in quotes, such as "2026-03-11"' in message
+
+
 def test_writes_keep_days_is_read_from_the_sync_table(tmp_path: Path) -> None:
     path = write(tmp_path, "[sync]\nwrites_keep_days = 30\n", HOSTS, SOURCES)
     assert settings.load_settings(path, host="example-replica").sync.writes_keep_days == 30

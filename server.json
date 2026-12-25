@@ -27,6 +27,21 @@
           "name": "TROVE_CONFIG",
           "description": "Path to trove.toml; without it ~/.config/trove/trove.toml",
           "format": "filepath"
+        },
+        {
+          "name": "TROVE_DB",
+          "description": "Path to the database, in place of the db_path of trove.toml",
+          "format": "filepath"
+        },
+        {
+          "name": "TROVE_PROFILE",
+          "description": "The profile of the profile file that the session writes by; without it, and with no profile whose roots hold the session's folder, the server only reads",
+          "isRequired": false
+        },
+        {
+          "name": "TROVE_CALLER",
+          "description": "Who asks, as the journal of writes records it; without it the name of the profile, @ and the folder of the session",
+          "isRequired": false
         }
       ]
     }

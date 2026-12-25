@@ -14,7 +14,7 @@ import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from datetime import datetime, tzinfo
+from datetime import date, datetime, tzinfo
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, TypeGuard
@@ -456,13 +456,6 @@ def text_value(entry: dict[str, Any], key: str, label: str, where: str, *, optio
     return value
 
 
-def _number(entry: dict[str, Any], key: str, label: str, where: str) -> float:
-    value = entry[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ConfigInvalid(where, f"{label} {key} must be a number")
-    return value
-
-
 def _strings(entry: dict[str, Any], key: str, label: str, where: str) -> tuple[str, ...]:
     """A list of strings. A bare string is refused: tuple("Done") is four letters."""
     value = entry.get(key, [])
@@ -568,14 +561,23 @@ _SYNC_RANGES: dict[str, tuple[bool, float | None]] = {
 
 def _in_range(value: Any, label: str, whole: bool, lowest: float | None, where: str) -> None:
     """lowest None: above 0. Fractions and nan/inf are refused where a count is wanted."""
-    if whole and not isinstance(value, int):
-        raise ConfigInvalid(where, f"{label} must be a whole number")
+    if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
+        raise ConfigInvalid(where, f"{label} must be a {'whole ' if whole else ''}number")
     if not math.isfinite(value):
         raise ConfigInvalid(where, f"{label} must be a finite number")
     if lowest is None and value <= 0:
         raise ConfigInvalid(where, f"{label} must be above 0")
     if lowest is not None and value < lowest:
         raise ConfigInvalid(where, f"{label} must be at least {lowest}")
+
+
+def _is_version(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def _bodies(raw: Any, where: str) -> BodySettings:
@@ -585,8 +587,6 @@ def _bodies(raw: Any, where: str) -> BodySettings:
     if not isinstance(enabled, bool):
         raise ConfigInvalid(where, "[bodies] enabled must be true or false")
     rpm = table.get("rpm", BodySettings.rpm)
-    if isinstance(rpm, bool) or not isinstance(rpm, (int, float)):
-        raise ConfigInvalid(where, "[bodies] rpm must be a number")
     _in_range(rpm, "[bodies] rpm", False, None, where)
     return BodySettings(enabled=enabled, rpm=rpm)
 
@@ -597,17 +597,11 @@ def _sync(raw: Any, where: str) -> SyncSettings:
     reject_unknown(table, known | set(HOST_KEYS), "[sync]", where)
     table = {key: value for key, value in table.items() if key in known}  # the rest: `_host`
     defaults = SyncSettings()
-    for key, value in table.items():
-        if key == "exclude":
-            continue
-        # A key unset by default holds a whole number once set.
-        default = getattr(defaults, key)
-        wanted = int if default is None else type(default)
-        ok = isinstance(value, str) if wanted is str else (
-            isinstance(value, (int, float)) and not isinstance(value, bool)
-        )
-        if not ok:
-            raise ConfigInvalid(where, f"[sync] {key} must be a {wanted.__name__}")
+    if not isinstance(table.get("timezone", ""), str):
+        raise ConfigInvalid(where, "[sync] timezone must be a string")
+    if "notion_version" in table and not _is_version(table["notion_version"]):
+        raise ConfigInvalid(where, "[sync] notion_version must be a date in quotes, such as "
+                            f'"{defaults.notion_version}", as Notion names the versions of its API')
     for key, (whole, lowest) in _SYNC_RANGES.items():
         if key in table:
             _in_range(table[key], f"[sync] {key}", whole, lowest, where)
@@ -699,9 +693,8 @@ def _host(raw: dict[str, Any], wanted: str | None, where: str, config: Path) -> 
             )
         set_here["token_env"] = token_env
     if (key := "incremental_interval_s") in entry:
-        interval = _number(entry, key, label[key], where)
-        _in_range(interval, f"{label[key]} {key}", False, None, where)
-        set_here[key] = interval
+        _in_range(entry[key], f"{label[key]} {key}", False, None, where)
+        set_here[key] = entry[key]
     if "db_path" in entry:
         db_path = _file_path(text_value(entry, "db_path", label["db_path"], where), config)
     if env_db := os.environ.get("TROVE_DB"):

@@ -442,7 +442,7 @@ says otherwise.
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next, answered as live meanwhile and counted in `degraded` of the collection, as is a page Notion refuses to give; a whole number, 0 reads none |
 | `relation_page_limit` | `25` | requests one cut relation, people or text property may take to be read whole; past it the value stays cut and is flagged; a whole number, at least 1 |
 | `rps` | `3.0` | requests to Notion a second at most; below 1 a large read or edit may take longer than the 180 s its answer is waited for |
-| `notion_version` | `"2026-03-11"` | the `Notion-Version` header the sync sends |
+| `notion_version` | `"2026-03-11"` | the `Notion-Version` header the sync sends, a date |
 | `exclude` | `[]` | ids of data sources the sync leaves out though the integration sees them; `"pages"` leaves out the pages outside databases |
 
 One setting of the sync is an environment variable: `TROVE_SYNC_VERSION` is the

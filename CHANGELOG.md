@@ -699,6 +699,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   landed. It ended `outcome_unknown`.
 - A write whose answer was lost is sent again over a date with a time that Python cannot hold, such
   as one of a year past 9999. It ended `outcome_unknown` with "internal error: ValueError".
+- A `[sync] notion_version` that is no date, such as `""` or `"latest"`, is refused at start by its
+  name. It was sent to Notion as it was.
+- A key of `[sync]` with a value of another type is told what it takes in words: `a number` where
+  a fraction will do, which was `a int`.
+- The entry of the MCP registry, `server.json`, names `TROVE_DB`, `TROVE_PROFILE` and `TROVE_CALLER`
+  too, so a client that sets the server up from it offers them.
 - A `revert` of the revert of an `update_options` puts the colours, the descriptions and the groups
   back. It said `ok` and changed nothing.
 

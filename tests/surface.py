@@ -182,7 +182,7 @@ def trees() -> dict[str, ast.Module]:
             for path in sorted(SRC.rglob("*.py"))}
 
 
-def _environment() -> list[str]:
+def environment() -> list[str]:
     """The variables the code asks the environment for by name, spelled there or in a
     constant of the module, and the one `token_env` names by default."""
     read = {settings.Host.token_env}
@@ -318,7 +318,7 @@ PARTS: Mapping[str, Callable[[Path], Any]] = {
     "tools": _tools,
     "trove.toml": lambda _: _config(),
     "profile file": lambda _: _profile_file(),
-    "environment": lambda _: _environment(),
+    "environment": lambda _: environment(),
     "item": lambda _: _item(),
     "rows": _rows,
     "commands": _commands,
