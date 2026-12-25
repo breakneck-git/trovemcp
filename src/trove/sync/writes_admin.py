@@ -854,13 +854,11 @@ class AdminWrites:
                     *, dry_run: bool) -> dict:
         """PATCH a view; with `expect` (a revert), only while it still holds
         what the write being reverted left."""
-        def unchanged(view: dict) -> None:
-            _unchanged("view", expect, lambda key, value: view.get(key) == value)
-
         return self._patch_target(
             journal, look, body, _Target(
                 "view", self._client.get_view, self._client.patch_view,
-                lambda view, key: view.get(key), unchanged,
+                lambda view, key: view.get(key),
+                lambda view: _unchanged_view(expect, view, "undo by hand"),
                 lambda key, now, sent: bool(now == sent), _view_shown,
                 lambda _key, raw: raw, lambda _held: {}, lambda _view: None),
             dry_run=dry_run)
@@ -902,9 +900,8 @@ class AdminWrites:
         """DELETE a view; the row keeps the whole view from before it. With `expect` (the
         revert of a create_view), only while it is still as it was made."""
         view_id = look.first["id"]
-        before = _Before(journal, look, lambda view: view, lambda view: _unchanged(
-            "view", expect, lambda key, value: view.get(key) == value,
-            "delete_view deletes it all the same"))
+        before = _Before(journal, look, lambda view: view, lambda view: _unchanged_view(
+            expect, view, "delete_view deletes it all the same"))
         if dry_run:
             return journal.dry_run(
                 notion_request={"method": "DELETE", "path": f"/v1/views/{view_id}"})
@@ -1085,6 +1082,29 @@ def _unchanged(what: str, expect: Mapping[str, Any] | None,
             "version_conflict",
             f"the {what} changed after the write: {', '.join(moved)}; {instead}",
         )
+
+
+def _unchanged_view(expect: Mapping[str, Any] | None, held: Mapping[str, Any],
+                    instead: str) -> None:
+    """`_unchanged` of a view read as `held`: a property its configuration names is told by
+    its id, for beside it Notion gives the name the property has now."""
+    def same(key: str, value: Any) -> bool:
+        now = held.get(key)
+        return now == value or (key == "configuration" and _by_ids(now) == _by_ids(value))
+
+    _unchanged("view", expect, same, instead)
+
+
+def _by_ids(value: Any) -> Any:
+    """A configuration without each `…property_name` that stands beside the
+    `…property_id` of the same property."""
+    if isinstance(value, list):
+        return [_by_ids(each) for each in value]
+    if not isinstance(value, dict):
+        return value
+    return {key: _by_ids(each) for key, each in value.items()
+            if not (key.endswith("property_name")
+                    and value.get(key.removesuffix("name") + "id") is not None)}
 
 
 def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,

@@ -594,6 +594,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of more than 500 KB are refused with the size before anything is sent, no longer by Notion with
   HTTP 413. The `revert` of an `update_page` that is too long for one request says in which write
   the text before is.
+- The `revert` of an `update_view` tells the properties in `configuration` by their ids. One
+  renamed after the write is no change of the view; before, the `revert` was refused
+  `version_conflict`.
 - A text with half of a character in it (a surrogate with no pair) is refused `invalid_value`,
   and the refusal says after which words it stands.
 - A page moved in Notion from one place Trove reads to another, a database or the pages

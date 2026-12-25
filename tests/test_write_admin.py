@@ -1779,6 +1779,49 @@ def test_revert_of_update_view_puts_back_its_fields(daemon: Daemon, fake: FakeNo
     assert answer["code"] == "version_conflict", answer
 
 
+def _board(column: str, name: str, dated: str = "edue", date: str = "Due",
+           cover: str = "Photo") -> dict:
+    """The configuration of a view as Notion writes it out: beside the id of a property, its
+    name."""
+    return {"type": "board",
+            "properties": [{"property_id": "edue", "property_name": date, "visible": True}],
+            "group_by": {"property_id": column, "property_name": name, "type": "select"},
+            "date_property_id": dated, "date_property_name": date,
+            "cover": {"property_id": None, "property_name": cover}}
+
+
+@pytest.mark.parametrize(("now", "refused"), [
+    (_board("esta", "State", date="Deadline"), False),   # both properties renamed
+    (_board("epri", "Status"), True),                    # another column of the same name
+    (_board("esta", "Status", dated="eopn"), True),
+    (_board("esta", "Status", cover="Scan"), True),      # no id says it is the same one
+], ids=["renamed", "another column", "another date", "a name alone"])
+@pytest.mark.parametrize("op", ["create_view", "update_view"])
+def test_a_property_renamed_since_is_no_change_of_a_view(
+    daemon: Daemon, fake: FakeNotion, op: str, now: dict, refused: bool
+) -> None:
+    """The revert compares the properties of a configuration by their ids."""
+    if op == "create_view":
+        said = daemon.call(op=op, profile="owner", collection="example_db", name="Open",
+                           type="board", configuration=_board("esta", "Status"))
+        view_id = said["view"]["id"]
+    else:
+        (view,) = views_of(fake)
+        view_id = view["id"]
+        said = daemon.call(op=op, profile="owner", view_id=view_id,
+                           configuration=_board("esta", "Status"))
+    assert said["ok"] is True, said
+    fake.views()[view_id]["configuration"] = now
+
+    answer = daemon.call(op="revert", profile="owner", write_id=said["write_id"])
+
+    if refused:
+        assert answer.get("code") == "version_conflict", answer
+        assert "changed after the write: configuration;" in answer["error"], answer
+    else:
+        assert answer["ok"] is True, answer
+
+
 def test_update_view_clears_the_fields_it_names(daemon: Daemon, fake: FakeNotion) -> None:
     """The MCP server drops null arguments: `clear` is how a client clears a field."""
     (view,) = views_of(fake)
