@@ -734,9 +734,10 @@ def record_attempt(
 def record_source_http(conn: sqlite3.Connection, collection: str, status: int | None) -> None:
     """What the data source itself answered: 404 when it is removed or unshared
     (gone), 403 when Notion refuses it for now, None once a GET or query of it
-    succeeds."""
+    succeeds. The same again writes nothing: a question may ask for a GET of it."""
     conn.execute(
-        "UPDATE sync_state SET attempt_http = ? WHERE collection = ?", (status, collection)
+        "UPDATE sync_state SET attempt_http = ? WHERE collection = ? AND attempt_http IS NOT ?",
+        (status, collection, status),
     )
 
 

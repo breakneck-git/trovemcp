@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -96,8 +96,7 @@ class Sync:
         self.client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
                                    rps=rps, stop=self.stop)
         self.asks = Asks()
-        asks = self.asks if quiet is not None else None  # as `main` has it
-        self.runner = Runner(self.conn, self.client, self.settings, asks=asks)
+        self.runner = Runner(self.conn, self.client, self.settings, asks=self.asks)
         self.ticks: list[Kind] = []
         tick = self.runner.tick
 
@@ -109,7 +108,7 @@ class Sync:
         self.runner.start()
         store = ProfileStore(profiles, lambda: sources.names(self.conn, self.settings))
         self.service = WriteService(self.conn, self.client, self.settings, store,
-                                    accounts=accounts.Accounts(None), asks=asks)
+                                    accounts=accounts.Accounts(None), asks=self.asks)
         self.server = WriteServer(self.path, self.service)
         self.server.start()
         self.thread = threading.Thread(target=self.runner.run, args=(self.stop,),
@@ -175,15 +174,14 @@ def edit(fake: FakeNotion, amount: float) -> None:
 # -- without the key -------------------------------------------------------
 
 
-@pytest.mark.parametrize("schema", [False, True])
-def test_without_the_key_a_question_sends_nothing_and_does_not_wait(
-    started, schema: bool
+def test_without_the_key_too_a_question_over_young_data_sends_nothing_and_does_not_wait(
+    started
 ) -> None:
     sync = started(quiet=None, interval=600).run()
     mark = len(sync.fake.requests)
 
     began = time.monotonic()
-    assert sync.check("example_db", schema=schema) == []
+    assert sync.check("example_db") == ["example_db"]
 
     assert time.monotonic() - began < 1.5
     assert sync.fake.requests[mark:] == []
@@ -309,6 +307,21 @@ def test_a_check_that_failed_keeps_no_tick_from_being_quiet(conn, fake) -> None:
 def test_without_the_key_the_passes_come_once_an_interval(conn, fake) -> None:
     assert cadence(conn, fake, quiet=None, rounds=3) == [
         (0, "full"), (60, "incremental"), (120, "incremental")]
+
+
+def test_without_the_key_a_question_for_a_schema_moves_no_pass(conn, fake) -> None:
+    asks = Asks()
+    read: list[int] = []
+
+    def during(n: int, _clock: FakeClock) -> None:
+        read.append([path for _m, path, _b, _h in fake.requests].count(source_of(DS_MAIN)))
+        if n == 1:
+            questioned(asks, "example_db", schema=True)
+
+    ticks = cadence(conn, fake, quiet=None, rounds=3, during=during, asks=asks)
+
+    assert ticks == [(0, "full"), (60, "incremental"), (120, "incremental")]
+    assert read == [read[0], read[0], read[0] + 1]
 
 
 def test_a_full_pass_due_in_a_quiet_pause_does_not_wait_for_its_end(conn, fake) -> None:
@@ -504,9 +517,10 @@ def test_the_passes_and_the_checks_are_made_by_one_thread(started, monkeypatch) 
 # -- a 429 in a check: nothing is sent while Notion asks to wait ----------------
 
 
-def questioned(asks: Asks, name: str) -> None:
+def questioned(asks: Asks, name: str, *, schema: bool = False) -> None:
     """A question over `name` from now on, asked in a thread of its own."""
-    threading.Thread(target=asks.check, args=([name],), daemon=True).start()
+    threading.Thread(target=asks.check, args=([name],), kwargs={"schema": schema},
+                     daemon=True).start()
     until(lambda: asks.waiting)
 
 
@@ -860,8 +874,11 @@ def test_the_schema_is_read_for_a_question_that_asks_for_it_then_the_edits(start
     assert sync.since()[:2] == [source_of(DS_MAIN), of(DS_MAIN)]
 
 
-def test_the_schema_is_read_however_young_the_data_and_once_an_interval(started) -> None:
-    sync = started(interval=600).run()
+@pytest.mark.parametrize("quiet", [QUIET, None], ids=["quiet", "no key"])
+def test_the_schema_is_read_however_young_the_data_and_once_an_interval(
+    started, quiet: float | None
+) -> None:
+    sync = started(quiet=quiet, interval=600).run()
     mark = len(sync.fake.requests)
 
     for _ in range(3):
@@ -870,8 +887,19 @@ def test_the_schema_is_read_however_young_the_data_and_once_an_interval(started)
     assert [path for _m, path, _b, _h in sync.fake.requests[mark:]] == [source_of(DS_MAIN)]
 
 
+def test_a_schema_read_again_and_the_same_writes_nothing(conn, fake) -> None:
+    """Or a misspelt name asked for all day would grow the log of the database."""
+    client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url, rps=1000)
+    passes.refresh_schema(conn, client, MAIN, db.stamp(T0))
+    changes = conn.total_changes
+
+    assert passes.refresh_schema(conn, client, MAIN, db.stamp(T0 + timedelta(hours=1))) is False
+
+    assert conn.total_changes == changes
+
+
 @pytest.mark.parametrize("key", [True, False], ids=["quiet", "no key"])
-def test_the_process_reads_the_schema_for_a_question_only_with_the_key(
+def test_the_process_reads_the_schema_for_a_question_with_the_key_or_without(
     short_dir: Path, fake: FakeNotion, key: bool
 ) -> None:
     """`trove-sync` as it is started."""
@@ -885,10 +913,8 @@ def test_the_process_reads_the_schema_for_a_question_only_with_the_key(
     try:
         until(path.exists)
         request = {"op": "check", "collections": ["example_db"], "schema": True}
-        if key:  # the first pass may outlast the wait of a question
-            until(lambda: ask(path, request)["checked"] == ["example_db"])
-        else:
-            assert ask(path, request)["checked"] == []
+        # The first pass may outlast the wait of a question.
+        until(lambda: ask(path, request)["checked"] == ["example_db"])
     finally:
         sync.terminate()
         assert sync.wait(SOON) == 0

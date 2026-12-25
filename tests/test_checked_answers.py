@@ -151,15 +151,6 @@ def test_without_the_key_old_data_answer_and_nobody_is_asked(
     assert "checked" not in answer["freshness"]
 
 
-def test_without_the_key_a_field_the_copy_lacks_is_refused_and_nobody_is_asked(
-    kept: SyncDb, daemon: Socket
-) -> None:
-    with pytest.raises(BadCondition, match="Term"):
-        tools(kept, daemon.path, key=None).query("loans", {"Term": {"exists": False}})
-
-    assert daemon.asked == []
-
-
 @pytest.mark.parametrize("read", READS)
 def test_data_younger_than_the_interval_answer_and_nobody_is_asked(
     kept: SyncDb, daemon: Socket, read: str
@@ -274,15 +265,16 @@ UNKNOWN: dict[str, tuple[str, Callable[[Tools], dict[str, Any]]]] = {
 }
 
 
+@pytest.mark.parametrize("key", [600, None], ids=["quiet", "no key"])
 @pytest.mark.parametrize("age", [OLD, YOUNG], ids=["old", "young"])
 @pytest.mark.parametrize("how", UNKNOWN)
 def test_a_field_the_copy_does_not_know_has_the_schema_read_and_is_answered(
-    sync_db: SyncDb, daemon: Socket, how: str, age: timedelta
+    sync_db: SyncDb, daemon: Socket, how: str, age: timedelta, key: float | None
 ) -> None:
     collection, read = UNKNOWN[how]
     daemon.do = _with_new_field(sync_db, collection)
 
-    answer = read(tools(sync_db, daemon.path, age=age))
+    answer = read(tools(sync_db, daemon.path, age=age, key=key))
 
     assert answer["collection"] == "loans"
     # One round, whatever the age of the data.

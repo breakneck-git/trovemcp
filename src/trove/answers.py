@@ -91,12 +91,12 @@ def checked(
     or more collections than one check takes, none is made and what was read stands.
 
     Where `read` refuses a field for the copy knows none of that name, Notion may have it
-    since: with `[sync] quiet_interval_s` the schema of its collection is read in that
-    round, then its edits, however young the copy is. The refusal stands where it was not.
+    since: the schema of its collection is read in that round, then its edits, however
+    young the copy is, with `[sync] quiet_interval_s` or without. The refusal stands where it
+    was not, as where there is no `[write]` to ask through.
     That the schema was read says nothing of the edits: the data are checked if they are
     young after it."""
     answer = catalog.answer()
-    ask = ask and answer.asks_first
     done: list[str] = []
     again = False
     try:

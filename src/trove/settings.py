@@ -128,7 +128,8 @@ class SyncSettings:
     full_interval_s: float = 900
     # Seconds between the passes of edits while nobody asks. With it, a question over data
     # older than `incremental_interval_s` has its collections checked first (`sync.asks`).
-    # None: a pass every `incremental_interval_s`, and no question asks for one.
+    # None: a pass every `incremental_interval_s`, and no question asks for one. With it or
+    # without, one over a field the copy does not know has the schema read (`[write]`).
     quiet_interval_s: float | None = None
     overlap_s: float = 120
     reverse_reread_max: int = 25

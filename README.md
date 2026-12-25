@@ -485,12 +485,6 @@ After a pass that Notion did not serve (no network, a 5xx, a 429) the next one d
 wait for `quiet_interval_s`: it comes as without the key, until one goes through. So does
 one after page bodies that Notion did not serve, to tell whether it is down.
 
-A question over a field the copy does not know has the schema of that database read first,
-in the same two and a half seconds: a field added or renamed in Notion since the last full
-pass is known at once. The schema of a database is read so once an `incremental_interval_s`
-at most. The values of the field come with the full pass that follows, and `freshness` says
-so until then.
-
 What it changes besides:
 
 - It needs `[write]`, whose socket the question goes through: without it neither
@@ -502,6 +496,16 @@ What it changes besides:
 - A server of a version without the key does not start with it, and one that was already
   running asks for no check: restart `trove-sync` and the servers of sessions already open
   once the key is in.
+
+### A field new in Notion
+
+A question over a field the copy does not know has the schema of that database read first,
+where `trove-sync` has [`[write]`](#writing-by-profile), with `quiet_interval_s` or without.
+It waits two and a half seconds at most: a field added or renamed in Notion since the last
+full pass is known at once. The schema of a database is read so once an
+`incremental_interval_s` at most. The values of the field come with the full pass that
+follows, and `freshness` says so until then. Without `[write]` such a field is refused until
+the next full pass (`full_interval_s`).
 
 ### Keeping only the recent part of a database
 

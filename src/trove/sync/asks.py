@@ -1,9 +1,9 @@
 """The questions that wait for a collection to be checked.
 
-With `[sync] quiet_interval_s` the passes come rarely, and a question over data older than
-`incremental_interval_s` asks for the edits of its collections to be read first (the
-operation `check` of the write socket), one over a field the copy does not know for the
-schema of its collection too. The thread of its connection only asks and waits here
+A question over a field the copy does not know asks for the schema of its collection to be
+read first (the operation `check` of the write socket). With `[sync] quiet_interval_s` the
+passes come rarely, and one over data older than `incremental_interval_s` asks for the edits
+of its collections. The thread of its connection only asks and waits here
 (`Asks.check`): the one thread that reads Notion for the sync and writes what it read is
 the runner's, which takes the collections asked for one at a time (`first`, `settle`) and
 is woken in its pauses by them (`wait`).

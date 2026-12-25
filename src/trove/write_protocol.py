@@ -141,8 +141,8 @@ LATE_LIST = ("a list of it that lands late takes out what was added since: see t
              "the other files are there")
 
 
-# The operation a question over old data asks with (`[sync] quiet_interval_s`), and one
-# over a field the copy does not know: how long the daemon keeps it waiting, and the most
+# The operation a question over old data asks with (`[sync] quiet_interval_s`), and, with
+# the key or without, one over a field the copy does not know: how long the daemon keeps it waiting, and the most
 # collections one names. One query of a data source takes under a second, and the sync sends
 # them one after another.
 CHECK = "check"

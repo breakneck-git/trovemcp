@@ -50,8 +50,8 @@ What nobody asks for is not asked of Notion meanwhile: a question over data olde
 their edits each, made by this same loop: in its pauses, which a question wakes, between
 two requests of the bodies and between two collections of a tick. Not in a pass: a
 question that comes in a long one gets the data there are. A question over a field the
-copy does not know has the schema of its collection read the same way
-(`Runner._check_schema`).
+copy does not know has the schema of its collection read the same way, with the key or
+without (`Runner._check_schema`).
 """
 
 from __future__ import annotations
@@ -971,7 +971,7 @@ def main() -> None:
                     "whether trove-sync runs (README, Watching the sync), then unset it")
 
     stop = threading.Event()
-    asks = Asks() if settings.sync.quiet_interval_s is not None else None
+    asks = Asks() if settings.write is not None else None
     _stop_on_signals(stop, asks)
 
     client = NotionClient(

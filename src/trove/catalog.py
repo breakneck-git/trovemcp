@@ -596,8 +596,9 @@ class Answer:
 
     @property
     def asks_first(self) -> bool:
-        """Whether a question may have Notion read before it is answered: with
-        `[sync] quiet_interval_s`."""
+        """Whether a question over old data has Notion read before it is answered: with
+        `[sync] quiet_interval_s`. One over a field the copy does not know needs no key
+        (`answers.checked`)."""
         return self._catalog._settings.sync.quiet_interval_s is not None
 
     def to_check(self, names: Iterable[str]) -> list[str]:
