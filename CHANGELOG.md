@@ -705,6 +705,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fraction will do, which was `a int`.
 - The entry of the MCP registry, `server.json`, names `TROVE_DB`, `TROVE_PROFILE` and `TROVE_CALLER`
   too, so a client that sets the server up from it offers them.
+- A body with a quote that has no text of its own and begins with a list, a heading or code
+  (`> - item`) reads as `lossless: true`, so a `replace_body` that wrote one has its `revert`. It was
+  refused for good. A copy the sync keeps says so once the page is read again.
 - A `revert` of the revert of an `update_options` puts the colours, the descriptions and the groups
   back. It said `ok` and changed nothing.
 

@@ -778,6 +778,36 @@ def test_a_template_applied_has_the_body_read_only_once_notion_had_time_to_fill_
     assert P1 not in _queued(daemon)
 
 
+@pytest.mark.parametrize("markdown", ["> - item\n", "> # head\n", "- >\n  > - item\n"],
+                         ids=["item", "heading", "in an item"])
+def test_a_quote_that_begins_with_a_block_under_it_is_reverted(
+    daemon: Daemon, fake: FakeNotion, markdown: str
+) -> None:
+    """A quote with no text of its own: what stands under it is read back as it was."""
+    _old(fake)
+    done = _replace(daemon, markdown)
+    read = daemon.read_ok()
+    assert read["lossless"] is True, read
+
+    back = daemon.revert(done["write_id"])
+    again = daemon.revert(back["write_id"])
+
+    assert back["ok"] is True, back
+    assert again["ok"] is True, again
+    assert daemon.read_ok()["body_version"] == read["body_version"]
+
+
+def test_a_quote_that_begins_with_a_paragraph_under_it_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its markdown would be read as the text of the quote."""
+    _put(fake, P1, [block("quote", "", children=[block("paragraph", "under")])])
+    assert daemon.read_ok()["lossless"] is False
+
+    assert _replace(daemon, "new")["code"] == "invalid_value"
+    assert daemon.sent() == []
+
+
 def _of_runs(count: int) -> dict:
     """A paragraph of `count` texts, bold and plain in turn."""
     return block("paragraph", *(text(f"t{i}", bold=bool(i % 2)) for i in range(count)))

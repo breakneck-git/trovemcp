@@ -394,7 +394,7 @@ class _Out:
         children = self.blocks(block.get("children") or [])
         if kind == "quote":
             inner = text + ([""] + children if children else [])
-            if children and not any(text):
+            if children and not any(text) and _begins_with_text(block):
                 self.lossless = False
             return ["> " + line if line else ">" for line in inner]
         marker = {"bulleted_list_item": "- ", "numbered_list_item": "1. "}.get(kind)
@@ -408,8 +408,7 @@ class _Out:
             # blank line there would end it.
             if any(text) or kind == "to_do":
                 out.append("")
-            elif (block.get("children") or [{}])[0].get("type") == "paragraph":
-                # ...and a paragraph there would be read as the item's own text.
+            elif _begins_with_text(block):
                 self.lossless = False
             out += [indent + line if line else "" for line in children]
         return out
@@ -559,6 +558,12 @@ class _Out:
                 out.append(f"]({self.piped(_url(run.href))})")
         close(0)
         return out
+
+
+def _begins_with_text(block: Mapping[str, Any]) -> bool:
+    """Whether the first block under this one is a paragraph: where this one has no text,
+    markdown would read that as its text."""
+    return (block.get("children") or [{}])[0].get("type") == "paragraph"
 
 
 def _beside_text(kind: str, payload: Mapping[str, Any]) -> dict[str, Any]:
