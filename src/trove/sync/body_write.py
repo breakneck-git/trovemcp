@@ -827,10 +827,10 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
             (waited, "waiting for its turn and reading where the page is"),
             (above, "reading the pages above it, for the level the pages and databases in the "
                     + "blocks need")) if took >= 0.05]
-        # Those pages are read in every call, and once more for where the page is: what is
-        # left of `waited` is the wait. Where it was the lesser, a call again is refused too.
+        # The pages above are read in every call: made again as it is, it may be refused so
+        # again, and of these writes a delete alone names its blocks.
         less = (", with fewer blocks if it is refused so again"
-                if trashed > 1 and above > waited - above else "")
+                if op == "delete_blocks" and trashed > 1 else "")
         raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
                       f"Notion, and of the call's {whole:.0f} s went {' and '.join(spent)}; "
                       f"nothing was written: call again{less}")

@@ -599,9 +599,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of an `update_view` tells the properties in `configuration` by their ids. One
   renamed after the write is no change of the view; before, the `revert` was refused
   `version_conflict`.
-- A `delete_blocks` refused `busy` for the time it takes to read the pages above, which every call
-  reads, says to name fewer blocks if it is refused so again. Before, it said to call again and no
-  more, and could be refused so for ever.
+- A `delete_blocks` of two blocks or more refused `busy` for the time gone before it says to name
+  fewer blocks if it is refused so again. Before, it said to call again and no more, and on a page
+  deep below the root of the profile it could be refused so for ever.
 - A text with half of a character in it (a surrogate with no pair) is refused `invalid_value`,
   and the refusal says after which words it stands.
 - A page moved in Notion from one place Trove reads to another, a database or the pages
