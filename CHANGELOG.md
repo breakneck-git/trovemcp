@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `update_page` keeps the files Notion hosts in a files property it writes, where the list names
+  them as `query` shows them, `{name, url: null}`: links can be added and taken out beside them,
+  and the order changed. It refused any list over such a file. The `revert` of such a write puts
+  the list back too, and `update_page_destructive` loses only the files its list does not name.
+  README, *Files in a property*. A list over such files whose answer is lost goes to Notion once,
+  no longer twice, and is `outcome_unknown` where the page does not hold it.
 - A repeat of a `create_page` or an `add_comment` by its `idempotency_key` after a lost answer, in
   which Trove itself fails before it sends anything, is `outcome_unknown`, and its row in `writes`
   is `unknown`: the first call may have made the page or the comment. It was `internal_error`,

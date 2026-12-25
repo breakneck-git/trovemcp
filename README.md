@@ -1149,7 +1149,7 @@ tools; the rest appear only when you allow them.
 | `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); an empty body read live under a page or a database in the trash is refused `body_not_kept`, naming that page or database, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
 | `comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
-| `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts | profile: `write` |
+| `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts, which the first keeps ([Files in a property](#files-in-a-property)) | profile: `write` |
 | `create_page` | creates a page in a collection, with properties and a body | profile: `write` |
 | `append_body`, `replace_body` | adds to or replaces a page's body from markdown | profile: `write` |
 | `update_block` | makes one block of a page's body, as `read_body` with `with_ids` names it, the given markdown, and reads the body before the write only; a block inside a copy of a synced block belongs to the original's page and is refused, by `delete_blocks` too | profile: `write` |
@@ -1451,6 +1451,31 @@ and `revert` refuses that write with `version_conflict`: take the file out by ha
 - a file no longer there is `invalid_value`: there is nothing to revert.
 
 To put the file back, call `attach_file` again.
+
+### Files in a property
+
+`update_page` replaces the list of a files property whole, in the order you give. A link is
+`{"name": "Plan", "url": "https://…"}`. A file Notion hosts is `{"name": "q3.pdf", "url": null}`,
+as `query` shows it: that keeps the one the property holds. So links are added and taken out, and
+the files put in another order, with the files Notion hosts left there.
+
+- A name that the property holds no such file under is `api_unsupported`: a new file is put there
+  by `attach_file`, and none is renamed.
+- Of several files of one name name them all, as many times as there are, or none. Fewer is
+  `invalid_value`, in `update_page_destructive` too: which one to keep cannot be told. Take one
+  out in Notion.
+- A write that leaves a file out loses it: `update_page` refuses it and names the file, and
+  `update_page_destructive`, which a person confirms, loses only what the list does not name.
+  That has no `revert`.
+- The `revert` of an `update_page` gives back the links and the order. The files Notion hosts are
+  those the property holds by then: one that a person put in place of another of the same name
+  stays.
+- Where Notion's answer to such a list is lost and the page does not hold what was sent, the call
+  is `outcome_unknown` and the list is not sent again. It may land late and take out a file added
+  since: see that all of them are there.
+- Notion takes a name of at most 100 characters in a property. If one there is longer, Notion may
+  refuse the whole list, and nothing on the page changes. A property of a hundred files, the most
+  a write takes, goes back in one request.
 
 ### Refusal codes
 

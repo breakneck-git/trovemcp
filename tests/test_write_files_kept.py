@@ -31,6 +31,7 @@ from test_attach_file_property import (
     _put,
 )
 from test_revert_attach_file import _undo
+from test_server_write import CALLER, Session, _config, _payload, _session
 
 from trove.write_protocol import LATE_LIST
 
@@ -499,6 +500,23 @@ def test_the_list_of_a_revert_goes_once_where_its_answer_is_lost(
 
     assert answer["code"] == "outcome_unknown" and LATE_LIST in answer["error"], answer
     assert _patched(daemon) == 1 and _undone(daemon, written)["ok"] is True
+
+
+# -- what an agent is told ----------------------------------------------------------------------
+
+
+def test_the_tools_say_how_a_file_notion_hosts_is_kept(daemon: Daemon) -> None:
+    async def body(s: Session) -> tuple[dict[str, str], str]:
+        tools = await s.tools()
+        limits = _payload(await s.call("describe"))["api_limits"]
+        return {name: one.description or "" for name, one in tools.items()}, limits["hosted_file"]
+
+    told, limit = _session(_config(daemon), body, TROVE_PROFILE="editor", TROVE_CALLER=CALLER)
+
+    assert "url null keeps" in told["update_page"] and LATE_LIST in told["update_page"]
+    assert "does not name" in told["update_page_destructive"]
+    assert "files Notion hosts" in told["revert"]
+    assert "{name, url: null}" in limit and "attach_file" in limit
 
 
 # -- a page that is not made yet ----------------------------------------------------------------

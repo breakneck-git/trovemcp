@@ -22,6 +22,7 @@ from trove.write_protocol import (
     CALL_SECONDS_MAX,
     DELETE_COST_S,
     GET_COST_S,
+    LATE_LIST,
     PATCH_COST_S,
     UPLOAD_MAX,
     trashes_max,
@@ -67,10 +68,12 @@ def register(tool: Register, tools: Tools) -> None:
             "for a place (no lookup from a name or address), {state: \"verified\", "
             "date?} (start and end with a time) or {state: \"unverified\"} for a "
             "verification (wiki databases only; Notion sets verified_by), a list "
-            "of {name, url} for files, each an https link, the whole list replaced "
-            "(a file Notion hosts, which query shows with url null, is not written "
-            "by its link: api_unsupported; a write that would lose one is "
-            "update_page_destructive). "
+            "of {name, url} for files, each an https link, the whole list replaced, in "
+            "its order (of a file Notion hosts, which query shows so, url null keeps the one the "
+            "property holds, under its name: a new one is attach_file, a rename api_unsupported; "
+            "of several of one name give all, or none; a write that leaves one out loses it, and "
+            "is update_page_destructive; outcome_unknown of a list over such files: "
+            f"{LATE_LIST}). "
             "Formulas, rollups and other computed properties are refused. "
             "'expected_version' is the version query gave for the page; if the "
             "page changed since, nothing is written (version_conflict). The version "
@@ -104,10 +107,9 @@ def register(tool: Register, tools: Tools) -> None:
     @tool(
         name="update_page_destructive",
         description=(
-            "The write of update_page, in the same arguments, for one that replaces "
-            "files Notion hosts — in a files property, whose write replaces the whole "
-            "list, or the page's icon: Notion takes such a file back only by a file "
-            "upload, so they are lost. A "
+            "The write of update_page, in the same arguments, for one that loses files "
+            "Notion hosts — those of a files property its list does not name ({name, url: "
+            "null} keeps one), or the page's icon: no link puts them back. A "
             "person confirms each call. There is no revert. An edit made in Notion at "
             "the same moment is written over, as by update_page. A write that loses no "
             "such file is refused here (invalid_value): it is update_page."
@@ -611,7 +613,8 @@ def register(tool: Register, tools: Tools) -> None:
             "update_page gets back the values the page held before it, formatting "
             "included, if the page has not changed since (else version_conflict: "
             "undo by hand; so too where it wrote the icon and Notion hosts the "
-            "one there now); a create_page goes to the trash; an option either of "
+            "one there now), a files property the files Notion hosts that it holds, in the "
+            "order before: one of the same name put there since stays; a create_page goes to the trash; an option either of "
             "them made (options_created) stays in the schema; a trash_page is "
             "restored, a restore_page trashed; a "
             "revert is undone the same way. A revert that trashes a page (of a "

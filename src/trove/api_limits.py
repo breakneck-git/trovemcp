@@ -28,8 +28,8 @@ LIMITS: Mapping[str, str] = MappingProxyType({
     "move": "a database or a block is not moved",
     "database_icon_cover": "the icon or the cover of a database is not removed",
     "hosted_file": (
-        "a file Notion hosts is not written by a link to it; the Notion API keeps "
-        "or attaches one only by a file upload, which Trove does not make"
+        "a file Notion hosts is not written by a link to it: {name, url: null} keeps one "
+        "the property holds, and attach_file puts a new one there by a file upload"
     ),
 })
 # The limits whose text says what the API does instead; any other is done, where
