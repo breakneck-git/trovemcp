@@ -89,7 +89,8 @@ Then for each release:
    `[<version>] - <date>`, and at the bottom point `[Unreleased]` at
    `compare/v<version>...HEAD` and add the link of `[<version>]`.
 4. Run `uv run pytest tests/test_packaging.py tests/test_site.py`: they fail
-   while one of these is behind. Commit and push to `main`.
+   while one of these is behind. Commit and push to `main`. Then see that the run of
+   "CI (lowest versions)" on that commit succeeded: the release does not run it.
 5. Push the tag `v<version>` on that commit: `.github/workflows/release.yml` runs
    the tests of CI, checks that the tag, `pyproject.toml` and both versions of
    `server.json` agree, builds from a fresh checkout and publishes to PyPI. Then,
