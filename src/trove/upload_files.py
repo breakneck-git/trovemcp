@@ -35,6 +35,9 @@ from trove.write_base import Refused
 
 # The longest name of a file Notion takes, its extension included.
 NAME_MAX_BYTES = 900
+# And in a files property, in characters: it uploads a file of a longer one, and refuses
+# to put it there.
+FIELD_NAME_MAX = 100
 # The longest path asked about: Linux takes none longer, and macOS none of a quarter
 # of it. The time it takes to resolve one grows with the square of its length.
 _PATH_MAX_BYTES = 4096

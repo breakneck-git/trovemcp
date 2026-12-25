@@ -89,7 +89,7 @@ from trove.sync.write_journal import (
 )
 from trove.sync.write_place import Places
 from trove.sync.write_socket import Receive
-from trove.upload_files import NAME_MAX_BYTES, block_of
+from trove.upload_files import FIELD_NAME_MAX, NAME_MAX_BYTES, block_of
 from trove.version import canonical_json
 from trove.write_base import Refused
 from trove.write_protocol import UPLOAD_MAX
@@ -122,6 +122,9 @@ class Described(NamedTuple):
             # Not said again, as `block_of` says it: here it is of any length.
             raise Refused("invalid_value", f"name is {length} bytes; Notion takes at most "
                                            f"{NAME_MAX_BYTES} bytes")
+        if request.get("property") is not None and len(name) > FIELD_NAME_MAX:
+            raise Refused("invalid_value", f"name is {len(name)} characters; in a files property "
+                          f"Notion takes at most {FIELD_NAME_MAX}, and more in the body")
         if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= UPLOAD_MAX:
             raise Refused("invalid_value", f"size must be the bytes of the file, 1 to {UPLOAD_MAX}")
         if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):

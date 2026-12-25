@@ -226,6 +226,25 @@ def test_a_profile_without_the_right_is_told_nothing_of_the_properties(
     assert "property" not in answer["error"]
 
 
+def test_a_name_of_a_hundred_characters_is_the_longest_a_property_takes(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    longest = "\u0444" * 96 + ".pdf"
+    assert len(longest) == 100
+    assert _put(daemon, sender, name=longest)[0]["created"] is True
+    assert _names(fake) == [longest]
+
+    over = "\u0444" + longest
+    for dry_run in (True, False):
+        answer, asked = _put(daemon, sender, name=over, dry_run=dry_run)
+        assert (answer["ok"], answer["code"], asked) == (False, "invalid_value", False), answer
+        assert "101 characters" in answer["error"] and "at most 100" in answer["error"]
+        assert over not in answer["error"] and daemon.since_mark() == []
+    assert _names(fake) == [longest]
+    # The body takes it.
+    assert _again(daemon, sender, name=over)[0]["created"] is True
+
+
 def test_a_full_property_is_refused_before_the_bytes(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:

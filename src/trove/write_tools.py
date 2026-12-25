@@ -16,6 +16,7 @@ from trove import answers
 from trove.body import DEPTH_MAX, NOT_CARRIED
 from trove.profiles import TRASH_LEVEL
 from trove.tool_marks import LIVE_READ, WRITES
+from trove.upload_files import FIELD_NAME_MAX
 from trove.write_protocol import (
     CALL_GETS_MAX,
     CALL_SECONDS_MAX,
@@ -541,7 +542,8 @@ def register(tool: Register, tools: Tools) -> None:
             "version_conflict and writes nothing: look there. "
             "'warning' says where a revert of it whose outcome is unknown may still take it off. "
             "In a property the file goes last, and the files there stay, one of the same name "
-            "too; it holds at most 100. The answer then has 'property'; that of a call "
+            "too; it holds at most 100, each of a name of at most "
+            f"{FIELD_NAME_MAX} characters. The answer then has 'property'; that of a call "
             "that wrote it, or found what an earlier one without an outcome wrote, also the "
             "'version' of the page after it; and 'not_as_asked', the names of the files the "
             "property does not hold as sent. One found there after "
