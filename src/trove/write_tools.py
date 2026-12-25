@@ -641,6 +641,10 @@ def register(tool: Register, tools: Tools) -> None:
             "where the move put it. "
             "A create_view has its view deleted, for good, if nobody has changed it since "
             "(else version_conflict: delete_view deletes it all the same). "
+            "A create_database or a restore_database has its database go to the trash with "
+            "every row in it, whoever made them: 'rows' says how many, in a dry_run too, 100 "
+            "with 'rows_more' true where there are more, null with a 'warning' where the "
+            "number is not known; a revert of that revert brings them back. "
             "An append_body sends the blocks it made to the trash, as many as one "
             "call holds: the answer's 'left' lists those still to trash, and a "
             "revert of the same write_id again goes on with them, until 'left' is "
@@ -866,7 +870,8 @@ def register(tool: Register, tools: Tools) -> None:
             "Trove syncs the new collection at once; the answer gives its name: to "
             "write its pages, name it in the profile. A lost answer is not looked "
             "for: outcome_unknown, look in Notion before making it again. revert "
-            "moves the database to the trash. 'dry_run' returns the request it "
+            "moves the database to the trash with the rows made in it since, and says how "
+            "many ('rows'), its dry_run too. 'dry_run' returns the request it "
             "would send."
         ),
         annotations=WRITES,

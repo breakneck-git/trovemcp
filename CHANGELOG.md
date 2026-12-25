@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `revert` of an `attach_file` takes the file off the page, where nobody changed it since. Notion
   keeps it in its storage, from which its API deletes nothing. 0.4.0 and older have no such
   `revert`: before you go back to one, undo what you want undone (README, *Going back*).
+- The `revert` of a `create_database` or a `restore_database` says how many rows go to the trash
+  with the database: `rows` in its answer and in that of its `dry_run`, 100 with `rows_more` true
+  where there are more, null with a `warning` where the number is not known.
 
 ### Changed
 

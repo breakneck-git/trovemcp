@@ -252,10 +252,11 @@ class Daemon:
         return [(m, p) for m, p, _b, _h in self.requests()]
 
     def sent(self, writes_only: bool = True, prefix: str | None = None) -> list[tuple[str, str]]:
-        """The requests since the mark: those that are not reads unless
-        `writes_only` is off, of the paths that start with `prefix`."""
+        """The requests since the mark: those that are not reads (a query of rows is
+        one) unless `writes_only` is off, of the paths that start with `prefix`."""
         return [(m, p) for m, p in self.since_mark()
-                if not (writes_only and m == "GET") and p.startswith(prefix or "")]
+                if not (writes_only and (m == "GET" or p.endswith("/query")))
+                and p.startswith(prefix or "")]
 
 
 def edited_and_passed_before(d: Daemon, path_regex: str, pid: str, *, after: int = 0) -> list[dict]:

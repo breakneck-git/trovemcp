@@ -54,6 +54,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from trove import sources
@@ -61,11 +62,14 @@ from trove.api_limits import check_change, check_new_status, refused
 from trove.body import same_text
 from trove.flatten import hosted, strip_file
 from trove.notion import (
+    PAGE_SIZE,
     NotionClient,
     NotionHTTPError,
+    NotionIncomplete,
     NotionUnavailable,
     RateLimited,
     Stopped,
+    next_cursor,
 )
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
@@ -147,6 +151,8 @@ REVERSE: Mapping[str, str] = {
 # The pages of each property in `lost_files` that an answer or a refusal names;
 # the rest are counted. The journal row keeps every one.
 LOST_PAGES_SHOWN = 20
+# Of how many data sources of one database the rows are counted, a request each.
+COUNTED_SOURCES_MAX = 3
 # Whether a relation is two-way, as writes of pages read it here: the plan's rule.
 two_way = schema_plan.two_way
 
@@ -187,7 +193,7 @@ class _Target:
     holds: Callable[[str, Any, Any], bool]
     shown: Callable[[dict], dict[str, Any]]
     flat: Callable[[str, Any], Any]
-    extra: Callable[[dict], dict[str, bool]]
+    extra: Callable[[dict], dict[str, Any]]
     then: Callable[[dict], None]
 
 
@@ -446,9 +452,9 @@ class AdminWrites:
         if reverse in ("trash_database", "restore_database"):
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
-            return self._write_database(journal, look,
-                                        {"in_trash": reverse == "trash_database"}, None,
-                                        dry_run=dry)
+            trashes = reverse == "trash_database"
+            return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry,
+                                        says=self._rows_of(look.first) if trashes else {})
         if reverse == "update_view":
             journal.reverts = row["id"]
             look = self._view(journal, profile, reverse, row["target_id"])
@@ -678,12 +684,13 @@ class AdminWrites:
 
     def _write_database(self, journal: Journal, look: _Look, body: dict,
                         expect: dict | None, *, dry_run: bool,
-                        says_revertible: bool = False) -> dict:
+                        says_revertible: bool = False,
+                        says: Mapping[str, Any] = MappingProxyType({})) -> dict:
         """PATCH the database; with `expect` (a revert), only while it still holds
         what the write being reverted left. `says_revertible`: the answer says
         whether a revert can put back the icon and the cover the write sets — an
         update_database's; a trash, a restore and a revert are writes whose answer
-        does not say it.
+        does not say it. `says`: what else the answer and the dry run say.
 
         One taken out of the trash is no longer confirmed gone (`db.GONE_AT`), for which
         the passes between two full ones leave it out: the answer to the PATCH says so,
@@ -705,16 +712,49 @@ class AdminWrites:
                     passes.schema_read_again(self._conn, self._client, source)
                     write.brought_back(self._conn, source.data_source_id)
 
-        def revertible(held: dict) -> dict[str, bool]:
-            return {"revertible": _database_revertible(held)} if says_revertible else {}
+        def extra(held: dict) -> dict[str, Any]:
+            return {**({"revertible": _database_revertible(held)} if says_revertible else {}),
+                    **says}
 
         return self._patch_target(
             journal, look, body, _Target(
                 "database", self._client.get_database, self._client.patch_database,
                 lambda database, key: strip_file(database.get(key)),
                 lambda database: _unchanged_flat("database", expect, database),
-                _database_holds, _database_shown, _database_flat, revertible, follow),
+                _database_holds, _database_shown, _database_flat, extra, follow),
             dry_run=dry_run)
+
+    def _rows_of(self, database: dict) -> dict[str, Any]:
+        """How many rows go to the trash with the database, for the answer: `rows`, as
+        Notion counts them, for the sync may not have read them yet, and `rows_more` where
+        there are more, for no more than the first page of each data source is asked for.
+        Null where it is not known: the write does not wait for it, nor stop."""
+        def unknown(why: str) -> dict[str, Any]:
+            return {"rows": None, "warning": "how many rows go to the trash with the database "
+                    f"is not known: {why}"}
+
+        held = database.get("data_sources") or []
+        if len(held) > COUNTED_SOURCES_MAX:
+            return unknown(f"it holds {len(held)} data sources, and those of more than "
+                           f"{COUNTED_SOURCES_MAX} are not counted")
+        rows, more = 0, False
+        for source in held:
+            try:
+                with self._client.raising_429():
+                    answer = self._client.query_data_source(source["id"], filter=None)
+                more = next_cursor(answer, None) is not None
+            except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped):
+                return unknown("Notion did not say")
+            found = answer.get("results")
+            cut = (answer.get("request_status") or {}).get("type") == "incomplete"
+            if not isinstance(found, list) or (cut and not more):
+                return unknown("Notion did not say")
+            rows += len(found)
+            if more or rows > PAGE_SIZE:
+                rows = min(rows, PAGE_SIZE)
+                return {"rows": rows, "rows_more": True,
+                        "warning": f"more than {rows} rows go to the trash with the database"}
+        return {"rows": rows}
 
     # -- views ----------------------------------------------------------------
 

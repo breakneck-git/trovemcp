@@ -198,6 +198,164 @@ def test_the_revert_takes_admin_on_the_new_collection(d: Daemon) -> None:
     assert d.fake.patches() == []
 
 
+def fill(d: Daemon, ds_id: str, rows: int, first: int = 100) -> None:
+    """`rows` pages a person made in the data source."""
+    for n in range(first, first + rows):
+        d.fake.put_page(ds_id, {"id": _id(n), "last_edited_time": "2026-10-17T08:00:00.000Z",
+                                "properties": {}})
+
+
+def counted(d: Daemon) -> list[tuple[str, Any]]:
+    """The queries of rows since the mark: the path and the body of each."""
+    return [(p, body) for m, p, body, _h in d.requests() if p.endswith("/query")]
+
+
+def both(d: Daemon, write_id: int) -> tuple[dict, dict]:
+    """The answers to a dry run of the revert of `write_id` and to the revert, the log
+    marked before the second."""
+    dry = d.call(op="revert", profile="star_admin", write_id=write_id, dry_run=True)
+    assert d.fake.patches() == []
+    d.mark = len(d.fake.requests)
+    return dry, d.call(op="revert", profile="star_admin", write_id=write_id)
+
+
+@pytest.mark.parametrize("rows", [0, 3, 100])
+def test_the_revert_says_how_many_rows_go_with_the_database(d: Daemon, rows: int) -> None:
+    """As Notion holds them: none of them was read by the sync yet."""
+    made = make(d, "star_admin")
+    fill(d, made["data_source_id"], rows)
+
+    dry, answer = both(d, made["write_id"])
+
+    for said in (dry, answer):
+        assert said["ok"] is True, said
+        assert said["rows"] == rows
+        assert "rows_more" not in said and "warning" not in said, said
+    assert d.fake.database(made["database"]["id"])["in_trash"] is True
+    assert counted(d) == [
+        (f"/v1/data_sources/{made['data_source_id']}/query", {"page_size": 100})]
+
+
+def test_the_revert_counts_no_more_than_the_first_hundred_rows(d: Daemon) -> None:
+    made = make(d, "star_admin")
+    fill(d, made["data_source_id"], 101)
+
+    for said in both(d, made["write_id"]):
+        assert (said["ok"], said["rows"], said["rows_more"]) == (True, 100, True), said
+        assert said["warning"] == "more than 100 rows go to the trash with the database"
+    assert len(counted(d)) == 1
+
+
+@pytest.mark.parametrize(("status", "times", "asked"), [(400, 1, 1), (429, 1, 1), (502, 3, 3)])
+def test_rows_that_cannot_be_counted_do_not_hold_the_revert(
+    d: Daemon, status: int, times: int, asked: int
+) -> None:
+    """Told to wait, the count is given up: it is not worth the time of the write."""
+    made = make(d, "star_admin")
+    fill(d, made["data_source_id"], 3)
+    d.mark = len(d.fake.requests)
+    d.fake.fail("/query$", status, times, retry_after="30")
+
+    answer = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert answer["rows"] is None and "rows_more" not in answer
+    assert answer["warning"] == ("how many rows go to the trash with the database is not known: "
+                                 "Notion did not say")
+    assert d.fake.database(made["database"]["id"])["in_trash"] is True
+    assert len(counted(d)) == asked
+
+
+@pytest.mark.parametrize("cut", ["said to be incomplete", "no word of more"])
+def test_a_count_that_may_be_short_is_not_given(d: Daemon, cut: str) -> None:
+    made = make(d, "star_admin")
+    if cut == "no word of more":
+        fill(d, made["data_source_id"], 101)
+        d.fake.drop_has_more()
+    else:
+        fill(d, made["data_source_id"], 9)
+        d.fake.limit_results(made["data_source_id"], 5)
+
+    for said in both(d, made["write_id"]):
+        assert said["ok"] is True and said["rows"] is None, said
+        assert "is not known" in said["warning"]
+
+
+def test_a_count_of_an_answer_with_no_rows_in_it_is_not_known(d: Daemon) -> None:
+    made = make(d, "star_admin")
+    d.fake.fail("/query$", 200, 1, raw=b'{"object": "list", "has_more": false}')
+
+    answer = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+
+    assert answer["ok"] is True and answer["rows"] is None, answer
+    assert "is not known" in answer["warning"]
+
+
+def together(d: Daemon, rows: list[int]) -> dict:
+    """The answer to a create_database whose database holds as many data sources as `rows`
+    names, each with that many rows."""
+    made = [make(d, "star_admin", title=f"Shelf {n}") for n in range(len(rows))]
+    base = d.fake.database(made[0]["database"]["id"])
+    base["data_sources"] = [{"id": m["data_source_id"], "name": ""} for m in made]
+    for n, (m, count) in enumerate(zip(made, rows, strict=True)):
+        fill(d, m["data_source_id"], count, first=1000 * (n + 1))
+    return made[0]
+
+
+@pytest.mark.parametrize(("rows", "told", "asked"), [
+    ([2, 0, 3], {"rows": 5}, 3),
+    ([60, 60, 1], {"rows": 100, "rows_more": True}, 2),   # enough is known by then
+    ([1, 1, 1, 1], {"rows": None}, 0),
+])
+def test_the_rows_of_every_data_source_of_the_database_are_counted(
+    d: Daemon, rows: list[int], told: dict, asked: int
+) -> None:
+    made = together(d, rows)
+
+    for said in both(d, made["write_id"]):
+        assert said["ok"] is True, said
+        assert {k: v for k, v in said.items() if k.startswith("rows")} == told
+        assert ("warning" in said) is (told["rows"] != 5)
+    assert len(counted(d)) == asked
+
+
+def test_the_rows_are_counted_once_though_the_revert_is_sent_again(d: Daemon) -> None:
+    made = make(d, "star_admin")
+    fill(d, made["data_source_id"], 2)
+    d.mark = len(d.fake.requests)
+    d.fake.fail("/v1/databases/", 429, 1, retry_after="1", method="PATCH",
+                then=lambda: fill(d, made["data_source_id"], 1, first=900))
+
+    answer = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+
+    assert (answer["ok"], answer["rows"], len(counted(d))) == (True, 2, 1), answer
+    assert len(d.fake.patches()) == 2
+
+
+def test_only_a_revert_that_trashes_a_database_counts_its_rows(d: Daemon) -> None:
+    made = make(d, "star_admin")
+    fill(d, made["data_source_id"], 3)
+
+    def call(**request: Any) -> tuple[dict, int]:
+        d.mark = len(d.fake.requests)
+        answer = d.call(profile="star_admin", **request)
+        assert answer["ok"] is True, answer
+        return answer, len(counted(d))
+
+    named = {"collection": made["collection"]}
+    trashed, asked = call(op="trash_database", **named)
+    assert "rows" not in trashed and asked == 0
+    back, asked = call(op="revert", write_id=trashed["write_id"])
+    assert "rows" not in back and asked == 0
+    # The revert of what brought it back trashes it: of that revert, and of a restore.
+    again, asked = call(op="revert", write_id=back["write_id"])
+    assert again["rows"] == 3 and asked == 1
+    restored, asked = call(op="restore_database", **named)
+    assert "rows" not in restored and asked == 0
+    again, asked = call(op="revert", write_id=restored["write_id"])
+    assert again["rows"] == 3 and asked == 1
+
+
 def test_the_profile_file_may_name_the_new_collection(d: Daemon, short_dir: Path) -> None:
     """The name the answer gives is a collection the profile file may name now."""
     made = make(d, "star_admin")

@@ -120,7 +120,7 @@ def _gets(d: Daemon, fake: FakeNotion) -> list[str]:
 def _look(d: Daemon, fake: FakeNotion) -> list[str]:
     """What was read between the first request that writes and the second."""
     asked = [(m, p.rpartition("/")[2]) for m, p, _b, _h in d.requests()]
-    first, second = [i for i, (m, _p) in enumerate(asked) if m != "GET"]
+    first, second = [i for i, (m, p) in enumerate(asked) if m != "GET" and p != "query"]
     return [p for _m, p in asked[first + 1:second]]
 
 

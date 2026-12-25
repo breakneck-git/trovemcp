@@ -428,7 +428,8 @@ def test_a_write_nothing_stands_against_goes_after_one_look(
     _done(ready.send())
 
     assert daemon.writes()[-1]["state"] == "done"
-    first, second = (body for m, _p, body, _h in daemon.requests() if m != "GET")
+    first, second = (body for m, p, body, _h in daemon.requests()
+                     if m != "GET" and not p.endswith("/query"))
     assert first == second
     look = _read_by_look(what, ready.target)
     if look[0] == "":  # the data source of the database made by the test

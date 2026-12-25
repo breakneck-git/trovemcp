@@ -1837,6 +1837,14 @@ while the name, the type, the filter, the sorts, the quick filters and the confi
 as the view was made: one that someone changed since is refused `version_conflict`, with
 what changed, by a `dry_run` too. `delete_view` deletes it all the same.
 
+The `revert` of a `create_database` or a `restore_database` sends the database to the trash
+with every row in it, those that people made since too. Its answer, and that of its
+`dry_run`, says how many in `rows`, asked of Notion then. Only the first hundred are counted:
+where there are more, `rows` is 100 and `rows_more` is true. `rows` is null where Notion did
+not say, or where the database holds more than three data sources: the database goes to the
+trash all the same, and `warning` says that the number is not known. The `revert` of that
+`revert` brings the database back with its rows. `trash_database` itself does not count them.
+
 `expected_version` is not a lock. `update_page`, and the `revert` of one, look at
 the page before each time the request is sent, and write nothing if its
 properties have changed; but Notion takes no condition on a write: an edit made
