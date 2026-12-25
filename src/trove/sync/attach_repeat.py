@@ -10,8 +10,9 @@ nothing; nor does it hide the row before it.
 
 The file is known by the path of its link (`flatten.path_hash`), which the row keeps. A
 block whose link has another path may show another file a person put in it, or ours, Notion
-having spelled the paths anew: it has ours where the token's user edited it last, and
-otherwise that cannot be told, and the call is refused (`Earlier._in_place`).
+having spelled the paths anew: it has ours where the token's user edited it last and its
+name, where Notion gives one, is ours; otherwise that cannot be told, and the call is
+refused (`Earlier._in_place`).
 
 In a files property the file is known after a lost answer by not being one of those of its
 name that were there before (`namesakes`). That is no proof, not even in the call that lost
@@ -234,8 +235,8 @@ class Earlier:
         return self._get(arrived, lambda _me: self._bot(), "me")
 
     def edited_by_me(self, block: Mapping[str, Any], arrived: float) -> bool:
-        """Whether the token's user is the last editor of `block`. A person who moved it
-        within the page is that too."""
+        """Whether the token's user is the last editor of `block`: a person who moved it
+        within the page is its last editor, as after an edit."""
         return (block.get("last_edited_by") or {}).get("id") == self.me(arrived)
 
     def settled(self, row: sqlite3.Row, asked: Asked,
