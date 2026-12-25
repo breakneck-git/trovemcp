@@ -255,18 +255,22 @@ def upsert_pages(
     *,
     keep_body: bool = False,
     skip_equal: bool = False,
+    held: Mapping[str, str | None] | None = None,
 ) -> list[Upsert]:
     """Write the pages of one listing answer in one transaction, each as `_upsert_row`
     writes it, in order: a page given twice is left as the last. Each collection whose
     data changed (this one, and one a page moved here from) has `data_rev` moved once.
     Nothing is read from Notion here: the rows come whole. With nothing to write, no
     transaction is begun. With `skip_equal`, a page the row holds as it came is not
-    written."""
+    written. With `held`, neither is one whose row was written while Notion was asked
+    about it (`_as_held`)."""
     if not rows:
         return []
     touched: set[str] = set()
     with transaction(conn):
         results = [_upsert_row(conn, source, row, now, keep_body, touched, skip_equal)
+                   if _as_held(conn, row.page["id"], held)
+                   else Upsert(changed=False, revived=False)
                    for row in rows]
         for data_source_id in sorted(touched):
             _touch_state(conn, data_source_id)
@@ -675,13 +679,15 @@ def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str], at: 
 
     With a live page under a row of a wiki database among them, the next pass of the
     pages outside databases sweeps (`note_sweep`, from `at`): it is one of them now, and
-    no edit of it tells that."""
+    no edit of it tells that. Not for the rows of those pages themselves: one cut there
+    was moved into a database, before its window."""
     rows = [row for page_id in dict.fromkeys(ids) if (row := conn.execute(
         "SELECT id, gone_at, parent_json FROM pages WHERE id = ? AND data_source_id = ?",
         (page_id, source.data_source_id),
     ).fetchone()) is not None]
-    if any(row["gone_at"] is None and row["parent_json"] is not None
-           and json.loads(row["parent_json"]).get("type") in ELSEWHERE for row in rows):
+    if source.data_source_id != db.PAGES and any(
+            row["gone_at"] is None and row["parent_json"] is not None
+            and json.loads(row["parent_json"]).get("type") in ELSEWHERE for row in rows):
         note_sweep(conn, at)
     deleted = [row["id"] for row in rows]
     body_queue.forget(conn, deleted)

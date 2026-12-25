@@ -1071,7 +1071,8 @@ class Answer:
          too_large, render_rev, queued, held) = tuple(rows[0])
         if gone_at is not None:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
-                          f"trashed, archived or deleted in Notion at {gone_at}")
+                          "trashed, archived or deleted in Notion, or moved where the "
+                          f"sync does not read, at {gone_at}")
         if not settings.keeps_bodies(source):
             raise NotKept(_no_bodies_of(source.name))
         if not read:

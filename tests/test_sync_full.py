@@ -232,28 +232,49 @@ def test_gone_confirmed_by_each_flag(fake, conn, flag) -> None:
     assert page_row(conn, 2)["gone_at"] == T1
 
 
+MOVED_OUT = [
+    {"type": "page_id", "page_id": "00000000-0000-4000-8000-0000000000aa"},
+    {"type": "workspace", "workspace": True},
+    {"type": "block_id", "block_id": "00000000-0000-4000-8000-0000000000bb"},
+]
+
+
 @pytest.mark.parametrize(
     "parent",
     [
         {"type": "data_source_id", "data_source_id": OTHER_DS, "database_id": "db-1"},
-        {"type": "page_id", "page_id": "00000000-0000-4000-8000-0000000000aa"},
-        {"type": "workspace", "workspace": True},
-        {"type": "block_id", "block_id": "00000000-0000-4000-8000-0000000000bb"},
         # A wiki database: Notion names it, not its data source.
         {"type": "database_id", "database_id": database_of(OTHER_DS)},
+        *MOVED_OUT,
     ],
 )
-def test_moved_to_other_parent_is_gone(fake, conn, parent) -> None:
+def test_moved_to_a_parent_the_sync_does_not_read_is_gone(fake, conn, parent) -> None:
+    settings = replace(SETTINGS, sync=replace(SETTINGS.sync, exclude=(db.PAGES,)))
     fill(fake, 2)
     client = client_for(fake)
-    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+    passes.full_pass(conn, client, settings, SOURCE, T0)
 
     fake.set_parent(page_id(2), parent)  # alive, no flags, but somewhere else
-    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+    counters = passes.full_pass(conn, client, settings, SOURCE, T1)
 
     assert page_gets(fake) == [page_id(2)]
     assert page_row(conn, 2)["gone_at"] == T1
     assert counters.pages_gone == 1 and counters.gone_refuted == 0
+
+
+@pytest.mark.parametrize("parent", MOVED_OUT)
+def test_moved_out_of_the_databases_goes_to_the_pages(fake, conn, parent) -> None:
+    fill(fake, 2)
+    client = client_for(fake)
+    passes.full_pass(conn, client, SETTINGS, SOURCE, T0)
+
+    fake.set_parent(page_id(2), parent)
+    counters = passes.full_pass(conn, client, SETTINGS, SOURCE, T1)
+
+    assert page_gets(fake) == [page_id(2)]
+    row = page_row(conn, 2)
+    assert (row["data_source_id"], row["gone_at"]) == (db.PAGES, None)
+    assert (counters.pages_gone, counters.pages_upserted, counters.gone_refuted) == (0, 1, 0)
 
 
 @pytest.mark.parametrize("configured", [BARE_DS, BARE_DS.upper(), DS.upper()])
@@ -277,7 +298,7 @@ def test_own_parent_matches_whatever_the_id_spelling(conn, configured) -> None:
     assert counters.gone_refuted == 1 and counters.pages_gone == 0
 
 
-def test_moved_into_synced_collection_revives(fake, conn) -> None:
+def test_moved_into_synced_collection_is_there_at_once(fake, conn) -> None:
     other = Source(name="members", data_source_id=OTHER_DS)
     settings = Settings(sync=SyncSettings(), host=SETTINGS.host, sources=(SOURCE, other))
     fake.add_source(OTHER_DS, {"title": [], "properties": {}})
@@ -290,13 +311,13 @@ def test_moved_into_synced_collection_revives(fake, conn) -> None:
         page_id(2), {"type": "data_source_id", "data_source_id": OTHER_DS, "database_id": "db-1"}
     )
     passes.full_pass(conn, client, settings, SOURCE, T1)
-    assert page_row(conn, 2)["gone_at"] == T1
-
-    passes.full_pass(conn, client, settings, other, T1)
 
     row = page_row(conn, 2)
     assert row["gone_at"] is None
     assert row["data_source_id"] == OTHER_DS
+
+    passes.full_pass(conn, client, settings, other, T1)
+    assert dict(page_row(conn, 2)) == dict(row)
 
 
 @pytest.mark.parametrize(

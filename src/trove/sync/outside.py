@@ -11,8 +11,9 @@ the whole list (one the network or Notion broke on its way is tried again after
 `full_interval_s`, doubled for each such failure in a row, a day at most; any that
 failed while none has passed yet, an hour at most) and asks Notion by id about each live page it did not meet
 (`passes.mark_confirmed_gone`): gone on 404, a trash flag, a parent that is a
-data source or a database now, or a page that is a database now, turned into a wiki one
-with its id kept (`passes.no_page_now`).
+data source or a database the sync does not read, or a page that is a database now,
+turned into a wiki one with its id kept (`passes.no_page_now`); a page moved into a
+database the sync reads goes to the collection of that.
 
 A page under a page in the trash goes with it: Notion carries in_trash down to the
 pages under a page in the trash, a grandchild too, and to those under a row of a
@@ -21,8 +22,8 @@ above it in it and nothing above it is read; the pages above one search listed a
 climbed, as search's flags were not measured; a page under a block is not followed
 up (below). What tells is the trash flag of the page above, as read in the
 pass, not that the page above is marked gone: one Notion answers 404
-for, one moved into a database or one turned into one is marked gone too, and the
-pages under it stay
+for, one moved into a database left out or one turned into one is marked gone too, and
+the pages under it stay
 (`_Trash`). A page met under one marked gone is held to the end of the reads, then
 written if the page above is not in the trash after all (it came back, or went for
 another reason), and is no candidate for the sweep's reads by id. Once the pages
@@ -181,7 +182,7 @@ def outside_pass(
             asked_at = client.received_at() or now  # before the first of the reads
             read: dict[str, dict] = {}
             passes.mark_confirmed_gone(
-                conn, client, source, candidates, now, max(trash.left, 0),
+                conn, client, settings, source, candidates, now, max(trash.left, 0),
                 counters, read=read,
             )
             met.seen.update(read)

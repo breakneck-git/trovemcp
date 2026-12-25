@@ -4,7 +4,8 @@ A full pass lists the whole collection, writes the pages of each listing answer
 in one transaction (`Answer`) and only then — after a listing that came back whole
 and without an error — reads the pages it did not see by id and marks gone those
 Notion confirms deleted: a page missing because of a failure cannot be told from a
-deleted one, so a failed pass marks nothing.
+deleted one, so a failed pass marks nothing. One it finds moved to another collection
+the sync reads goes there with what was read (`_Checked.moved`).
 
 A windowed collection is listed only from the start of its window, rows
 without the window's date included; older rows are cut without `gone_at`, and only
@@ -21,7 +22,7 @@ import hashlib
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 
@@ -325,7 +326,8 @@ def full_pass(
             )
         }
         mark_confirmed_gone(
-            conn, client, source, live - seen, now, settings.sync.gone_check_max, counters, window
+            conn, client, settings, source, live - seen, now, settings.sync.gone_check_max,
+            counters, window,
         )
     except _WindowUnusable as exc:
         # Not a failure to reach Notion: the attempt stays clean, the full pass
@@ -774,7 +776,7 @@ def left_source(page: dict, source: Source, database_id: str | None = None) -> b
     A page outside databases left `pages` when a data source took it in, or a
     database: Notion names the parent of a row of a wiki database by the database.
     A row of a collection left it for a database other than `database_id`, the one
-    its data source is in (`_database_of`); of a row in that one, or where it is not
+    its data source is in (`relations.database_of`); of a row in that one, or where it is not
     given, such a parent does not tell."""
     parent = page.get("parent")
     if not isinstance(parent, dict):
@@ -797,17 +799,23 @@ def left_source(page: dict, source: Source, database_id: str | None = None) -> b
     return None
 
 
-def _database_of(conn: sqlite3.Connection, source: Source) -> str | None:
-    """The database the data source of `source` is in, by its schema as last read;
-    None where that does not say it."""
-    parent = write.stored_schema(conn, source).get("parent")
-    found = parent.get("database_id") if isinstance(parent, dict) else None
-    return found if isinstance(found, str) and found else None
+@dataclass
+class _Checked:
+    """What the reads by id found of the pages missing from a listing."""
+
+    gone: list[str] = field(default_factory=list)
+    # When the first answer that showed one gone came.
+    gone_seen_at: str | None = None
+    # Live, but before the window: of their collection, or of the one they moved to.
+    left_window: list[str] = field(default_factory=list)
+    # Moved to another collection the sync reads, by its name: the rows to write there.
+    moved: dict[str, tuple[Source, list[write.Row]]] = field(default_factory=dict)
 
 
 def mark_confirmed_gone(
     conn: sqlite3.Connection,
     client: NotionClient,
+    settings: Settings,
     source: Source,
     candidates: set[str],
     now: str,
@@ -817,23 +825,28 @@ def mark_confirmed_gone(
     read: dict[str, dict] | None = None,
 ) -> None:
     """Set `gone_at` on the candidates Notion confirms deleted (`_confirmed_gone`),
-    counted in `pages_gone`, and cut the live ones of a windowed collection that left
-    its window, counted in `pages_pruned`. `read`, when given, takes what
+    counted in `pages_gone`; write those that moved to another collection the sync reads
+    into it, counted in `pages_upserted`; and cut the live ones before the window of
+    their collection, counted in `pages_pruned`. `read`, when given, takes what
     was read of each candidate (`seen_of`), of one that is no page now too
     (`no_page_now`); one refused otherwise, a 403 too, or left unread has no entry.
 
     The marks are dated by the first answer that showed a page gone. A row written
     while the check ran, a page the daemon restored, is not the one the check asked
-    about and stays as it is (`held` of `write.mark_gone` and `write.prune_ids`)."""
+    about and stays as it is (`write._as_held`)."""
     held = write.read_times(conn, source, candidates)
-    gone, left_window, answered_at = _confirmed_gone(
-        client, source, candidates, now, limit, counters, window,
-        database_id=_database_of(conn, source),
+    found = _confirmed_gone(
+        conn, client, settings, source, candidates, now, limit, counters, window,
         probe=live_page_probe(conn, client, source, exclude=candidates), read=read,
     )
+    for home, rows in found.moved.values():
+        written = write.upsert_pages(
+            conn, home, rows, now, keep_body=settings.keeps_bodies(home), held=held)
+        counters.pages_upserted += sum(result.changed for result in written)
     counters.pages_gone = write.mark_gone(
-        conn, source, gone, now, fetched_at=answered_at, held=held)
-    counters.pages_pruned += write.prune_ids(conn, source, left_window, now, held=held)
+        conn, source, found.gone, now, fetched_at=found.gone_seen_at, held=held)
+    counters.pages_pruned += write.prune_ids(
+        conn, source, found.left_window, now, held=held)
 
 
 def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> dict | None:
@@ -857,7 +870,9 @@ def no_page_now(client: NotionClient, page_id: str, exc: NotionHTTPError) -> dic
 
 
 def _confirmed_gone(
+    conn: sqlite3.Connection,
     client: NotionClient,
+    settings: Settings,
     source: Source,
     candidates: set[str],
     now: str,
@@ -865,18 +880,19 @@ def _confirmed_gone(
     counters: RunCounters,
     window: _Window | None = None,
     *,
-    database_id: str | None = None,
     probe: Callable[[set[str]], bool] | None = None,
     read: dict[str, dict] | None = None,
-) -> tuple[list[str], list[str], str | None]:
-    """The candidates Notion itself confirms deleted from `source`, read by id,
-    those of a windowed collection that are live but left its window, and when
-    the first answer that showed one gone came (None if none did).
+) -> _Checked:
+    """The candidates Notion itself confirms deleted from `source`, read by id, those
+    that moved to another collection, and those that are live but before the window.
 
     A listing has no guaranteed order and may skip a page, so being absent from
     it proves nothing. Gone: 404, a trash or archive flag, or a parent that
-    is not this collection (`left_source`; `database_id` is the database the
-    collection is in); a parent of unknown shape is not. Gone too: a page that
+    is not this collection (`left_source`) nor any other the sync reads
+    (`relations.home_of`; one confirmed gone it does not read); a parent of unknown
+    shape is not. A page of another collection the sync reads is taken over there
+    (`_take_over`), whether that was read whole or not: its next full pass may fail, or
+    have ended before the move. Gone too: a page that
     is a database now, turned into a wiki one with its id kept, which Notion refuses
     to give as a page (`no_page_now`). A 403 is not:
     Notion gives it when the token lacks a permission, on the page or on every
@@ -893,9 +909,11 @@ def _confirmed_gone(
     (`PageRefusals`), and the rest wait as well.
     """
     order = sorted(candidates, key=lambda i: hashlib.sha256((now + i).encode()).hexdigest())
-    gone: list[str] = []
-    left_window: list[str] = []
-    answered_at: str | None = None
+    found = _Checked()
+    database_id = relations.database_of(conn, source)
+    not_read = db.gone(conn)
+    synced = [s for s in sources.known(conn, settings) if s.name not in not_read]
+    windows = windows_of(conn, settings, now)
     # Counted down as each is read, so an interrupt partway leaves the true count.
     counters.gone_unchecked = len(order)
     refusals = PageRefusals(probe)
@@ -916,8 +934,8 @@ def _confirmed_gone(
                             source.name, now, page_id, exc)
                 continue
             refusals.read()
-            gone.append(page_id)
-            answered_at = answered_at or client.received_at()
+            found.gone.append(page_id)
+            found.gone_seen_at = found.gone_seen_at or client.received_at()
             counters.gone_unchecked -= 1
             if read is not None:
                 read[page_id] = went
@@ -925,17 +943,56 @@ def _confirmed_gone(
         except (NotionUnavailable, RateLimited):
             break
         refusals.read()
-        counters.gone_unchecked -= 1
+        fetched_at = client.received_at() or now
         if read is not None:
             read[page_id] = seen_of(page)
-        if flagged_gone(page) or left_source(page, source, database_id):
-            gone.append(page_id)
-            answered_at = answered_at or client.received_at()
+        left = not flagged_gone(page) and left_source(page, source, database_id)
+        if left and (homes := relations.home_of(conn, page, synced)):
+            if not _take_over(conn, client, settings, homes, windows, page, fetched_at,
+                              counters, found):
+                continue  # it stays where it is, unchecked
+        elif left or flagged_gone(page):
+            found.gone.append(page_id)
+            found.gone_seen_at = found.gone_seen_at or fetched_at
         elif window is not None and before_window(page, *window):
-            left_window.append(page_id)
+            found.left_window.append(page_id)
         else:
             counters.gone_refuted += 1
-    return gone, left_window, answered_at
+        counters.gone_unchecked -= 1
+    return found
+
+
+def _take_over(
+    conn: sqlite3.Connection,
+    client: NotionClient,
+    settings: Settings,
+    homes: tuple[Source, ...],
+    windows: Mapping[str, _Window],
+    page: dict,
+    fetched_at: str,
+    counters: RunCounters,
+    found: _Checked,
+) -> bool:
+    """Put a live page that moved to one of `homes` among those `found` moved, or, where
+    its date is before the window of that collection, among those to cut; a window that
+    cannot cut (`window_usable`) cuts nothing. False, the page left where it is, for one
+    that may be in several, or whose edit time cannot be read."""
+    if len(homes) > 1:
+        return False
+    try:
+        edited_at(page)
+    except EditTimeRefused as exc:
+        refused(exc, counters)
+        return False
+    (home,) = homes
+    window = windows.get(home.name)
+    if window is not None and before_window(page, *window) and window_usable(
+            write.stored_schema(conn, home), window[0]) is None:
+        found.left_window.append(page["id"])
+        return True
+    _, rows = found.moved.setdefault(home.name, (home, []))
+    rows.append(relations.row_of(client, page, fetched_at, settings.sync.relation_page_limit))
+    return True
 
 
 def live_page_probe(

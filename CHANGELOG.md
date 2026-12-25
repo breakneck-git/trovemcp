@@ -80,6 +80,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is sent, no longer by Notion with HTTP 413.
 - A text with half of a character in it (a surrogate with no pair) is refused `invalid_value`,
   and the refusal says after which words it stands.
+- A page moved in Notion from one place Trove reads to another, a database or the pages
+  outside databases, stays in the answers: it is found at its old place until Trove sees that
+  it left, and from then on at the new one. It was in no answer from then until the next full
+  pass of the new database, 15 minutes by default, and for as long as that pass kept failing,
+  with no word of it. Its body goes with it and is not read from Notion again. A page moved
+  where Trove does not read goes from the answers as before, and `read_body` now says that it
+  may have been moved, not only "trashed, archived or deleted".
+- A page whose date was put back into the window of its database (`window_days`) through Trove,
+  just while a pass was finding it out of the window, is no longer dropped until the next pass.
 - Pages whose body Notion does not serve no longer keep the others from being read. With 57
   of them or more, the first read of the bodies of a large base, or its weekly one, all but
   stood still: each was asked again and again before its failure was counted, and their

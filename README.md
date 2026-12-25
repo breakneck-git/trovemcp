@@ -571,6 +571,12 @@ failed ones: search does not list it again, and that sweep finds the page above 
 trash (or, when Trove trashed it, has it marked gone already) and marks the pages under
 it in the same pass.
 
+A page moved in Notion into a database Trove has not found yet, one made since the last
+full pass, may be in no answer for a time: Trove learns that the page left its old place
+before it knows of the new one. The next full pass (`full_interval_s`, 15 minutes by
+default) finds the database and gives the page there. `read_body` says of such a page that
+it may have been moved where the sync does not read.
+
 ### Watching the sync
 
 Trove sends no signal of its own. Whether the sync works is told in three places.

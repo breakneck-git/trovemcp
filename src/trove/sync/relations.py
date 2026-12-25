@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, tzinfo
 from typing import Any
 
@@ -36,7 +36,14 @@ from trove.sync.pages import (
     refused,
     under_held,
 )
-from trove.sync.write import Row, RunCounters, prune_ids, upsert_pages
+from trove.sync.write import (
+    ELSEWHERE,
+    Row,
+    RunCounters,
+    prune_ids,
+    stored_schema,
+    upsert_pages,
+)
 from trove.version import page_version
 
 log = logging.getLogger("trove.sync")
@@ -215,7 +222,38 @@ def sides(conn: sqlite3.Connection, page_ids: Iterable[str]) -> dict[str, set[st
     return out
 
 
-def _source_of(page: dict, synced: tuple[Source, ...], held: sqlite3.Row) -> Source | None:
+def database_of(conn: sqlite3.Connection, source: Source) -> str | None:
+    """The database the data source of `source` is in, by its schema as last read;
+    None where that does not say it."""
+    parent = stored_schema(conn, source).get("parent")
+    found = parent.get("database_id") if isinstance(parent, dict) else None
+    return found if isinstance(found, str) and found else None
+
+
+def home_of(
+    conn: sqlite3.Connection, page: dict, synced: Sequence[Source]
+) -> tuple[Source, ...]:
+    """The collections of `synced` that may hold a page read by id, by its parent. None
+    where the sync does not read the place, or the parent cannot be read. More than one
+    for a row of a wiki database of several data sources synced: Notion names the parent
+    of such a row by the database, and which of them has it is not known."""
+    parent = page.get("parent")
+    if not isinstance(parent, dict):
+        return ()
+    kind = parent.get("type")
+    if kind in ELSEWHERE:
+        return tuple(s for s in synced if is_pages(s))
+    named = parent.get(kind) if kind in ("data_source_id", "database_id") else None
+    if not isinstance(named, str) or not named:
+        return ()
+    return tuple(
+        s for s in synced if not is_pages(s) and bare(named) == bare(
+            s.data_source_id if kind == "data_source_id" else database_of(conn, s) or ""))
+
+
+def _source_of(
+    conn: sqlite3.Connection, page: dict, synced: Sequence[Source], held: sqlite3.Row
+) -> Source | None:
     """The synced collection the page read by id lives in; None if none or unreadable.
     Notion names it for a row, but not for a row of a wiki database, whose parent is the
     database, nor for a page under one, whose parent is the row: such a page is still in
@@ -224,15 +262,13 @@ def _source_of(page: dict, synced: tuple[Source, ...], held: sqlite3.Row) -> Sou
     parent = page.get("parent")
     if not isinstance(parent, dict):
         return None
-    ds_id = parent.get("data_source_id")
-    if parent.get("type") != "data_source_id":
-        live = held["gone_at"] is None and under_held(page, held["parent_json"])
-        ds_id = held["data_source_id"] if live else None
-    if not isinstance(ds_id, str):
+    if parent.get("type") == "data_source_id":
+        return next(iter(home_of(conn, page, synced)), None)
+    if held["gone_at"] is not None or not under_held(page, held["parent_json"]):
         return None
     # `pages` holds a page for its title alone: nothing there has a relation to read.
     return next((s for s in synced
-                 if bare(s.data_source_id) == bare(ds_id) and not is_pages(s)), None)
+                 if s.data_source_id == held["data_source_id"] and not is_pages(s)), None)
 
 
 def reread_reverse(
@@ -292,7 +328,7 @@ def reread_reverse(
         try:
             page = client.get_page(b)
             fetched_at = client.received_at() or now
-            source = _source_of(page, synced, stored[b])
+            source = _source_of(conn, page, synced, stored[b])
             if source is None or flagged_gone(page):
                 counters.rel_deferred += 1
                 continue
