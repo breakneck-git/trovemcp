@@ -554,10 +554,10 @@ class Journal:
         """Whose call a taken row (`take`) is of, whichever write this call makes inside: that
         of the one whose request made what it is of, or may have. So it names this call while
         a request of it is on its way, should the daemon stop then, and stays so once Notion
-        took it or its answer was lost. Refused, a 429 too, or never sent, the request did
-        nothing: the row is of the call it was of before, whose request may land yet; as it
-        is where this call only finds what that one made. A row of its own names it from the
-        start."""
+        took it or its answer was lost, however a later one ends. Refused, a 429 too, or never
+        sent, with none such before it, the request did nothing: the row is of the call it was
+        of before, whose request may land yet; as it is where this call only finds what that
+        one made. A row of its own names it from the start."""
         def named(by: Mapping[str, Any]) -> None:
             if self._was_by:
                 self.update(**{key: by[key] for key in self._was_by})

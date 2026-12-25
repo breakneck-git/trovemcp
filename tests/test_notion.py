@@ -15,6 +15,7 @@ import threading
 import urllib.error
 import urllib.request
 import warnings
+from contextlib import AbstractContextManager
 from email.message import Message
 from typing import Any, Self
 
@@ -34,6 +35,7 @@ from trove.notion import (
     RequestStats,
     ResultLimit,
     Stopped,
+    WriteUncertain,
 )
 
 DS = "00000000-0000-4000-8000-0000000000f1"
@@ -922,6 +924,71 @@ def test_a_look_that_raises_stops_the_write_and_is_forgotten_after(
     with pytest.raises(RateLimited):
         client.patch_page(page_id(1), {"in_trash": False})
     assert len(fake.patches()) == 2
+
+
+def _patch_ends(client: NotionClient, fake: FakeNotion, end: str) -> None:
+    """One write of `client` that Notion took, refused, or whose answer was lost."""
+    if end == "taken":
+        client.patch_page(page_id(1), {"in_trash": False})
+        return
+    status, raised = {"refused": (400, NotionHTTPError), "limited": (429, RateLimited),
+                      "lost": (503, WriteUncertain)}[end]
+    fake.fail("/v1/pages/", status, times=1, method="PATCH", applied=end == "lost")
+    with pytest.raises(raised):
+        client.patch_page(page_id(1), {"in_trash": False})
+
+
+@pytest.mark.parametrize(("ends", "expected"), [
+    (("taken", "refused"), ["going", "going"]),
+    (("taken", "limited"), ["going", "going"]),
+    (("lost", "refused"), ["going", "going"]),
+    (("lost", "limited"), ["going", "going"]),
+    (("refused", "taken"), ["going", "nothing done", "going"]),
+    (("refused", "refused"), ["going", "nothing done", "going", "nothing done"]),
+    (("refused", "taken", "refused"), ["going", "nothing done", "going", "going"]),
+])
+def test_nothing_done_is_told_only_while_no_write_was_taken_or_lost(
+    fake: FakeNotion, time_: FakeTime, ends: tuple[str, ...], expected: list[str]
+) -> None:
+    """What the first of two writes did, or may have, a refusal of the second leaves done."""
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    told: list[str] = []
+
+    with client.telling(lambda: told.append("going"), lambda: told.append("nothing done")):
+        for end in ends:
+            _patch_ends(client, fake, end)
+
+    assert told == expected
+
+
+@pytest.mark.parametrize("end", ["taken", "lost"])
+def test_what_one_telling_saw_done_is_not_carried_to_another(
+    fake: FakeNotion, time_: FakeTime, end: str
+) -> None:
+    """The one inside, the one around it and the next of the thread each tell of their own
+    writes."""
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    told: list[str] = []
+
+    def telling(name: str) -> AbstractContextManager[None]:
+        return client.telling(lambda: None, lambda: told.append(name))
+
+    with telling("outer"):
+        with telling("inner"):
+            _patch_ends(client, fake, end)
+        _patch_ends(client, fake, "refused")
+        assert told == ["outer"]
+        _patch_ends(client, fake, end)
+        with telling("inner"):
+            _patch_ends(client, fake, "refused")
+        assert told == ["outer", "inner"]
+        _patch_ends(client, fake, "refused")
+        assert told == ["outer", "inner"]
+    with telling("next"):
+        _patch_ends(client, fake, "refused")
+    assert told == ["outer", "inner", "next"]
 
 
 def test_reads_page_data_source_and_property_item(

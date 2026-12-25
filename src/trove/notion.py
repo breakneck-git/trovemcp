@@ -388,6 +388,16 @@ class _Exchange:
             return True
 
 
+@dataclass
+class _Told:
+    """What one `telling` tells of its writes, and whether Notion took one of them, or may
+    have: its answer was lost."""
+
+    going: Callable[[], object]
+    nothing_done: Callable[[], object]
+    may_have_landed: bool = False
+
+
 @dataclass(frozen=True)
 class _Form:
     """The body of a request that is no JSON: `multipart/form-data` of one file, in the
@@ -1045,10 +1055,11 @@ class NotionClient:
         """Each request that writes and that this thread sends inside is told of, one sent
         again too: `going` right before it goes, past every look, and `nothing_done` as soon
         as it is known to have done nothing: Notion refused it, a 429 before its pause is
-        waited out, or it never went. Notion took it, or its answer was lost: nothing more is
-        told."""
+        waited out, or it never went. Once Notion took one, or its answer was lost,
+        `nothing_done` is told no more, however those after it end. An inner context tells of
+        its own requests alone, in place of the outer's."""
         before = getattr(self._mine, "told", None)
-        self._mine.told = (going, nothing_done)
+        self._mine.told = _Told(going, nothing_done)
         try:
             yield
         finally:
@@ -1061,16 +1072,18 @@ class NotionClient:
         if told is None:
             yield
             return
-        going, nothing_done = told
-        going()
+        told.going()
         sent = self.writes_sent()
         try:
             yield
         except BaseException as exc:
             # A write is a `_Retry` after a 429 alone (`_send`).
-            if isinstance(exc, (_Retry, NotionHTTPError)) or self.writes_sent() == sent:
-                nothing_done()
+            if not isinstance(exc, (_Retry, NotionHTTPError)) and self.writes_sent() != sent:
+                told.may_have_landed = True
+            elif not told.may_have_landed:
+                told.nothing_done()
             raise
+        told.may_have_landed = True
 
     def look_before_repeat(self) -> None:
         """Take the look this thread declared (`before_repeat`), for a caller that
