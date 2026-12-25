@@ -504,17 +504,18 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
 
 
 def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
-         data: bytes | None = None, timeout: float = ANSWER_TIMEOUT_S) -> dict[str, Any]:
+         data: bytes | None = None, timeout: float | None = None) -> dict[str, Any]:
     """The daemon's answer to the request; `data`, the file it describes, goes once the
     daemon asks for it (`GO`). It asks for none where it puts on the page the upload of an
-    earlier call: an answer lost before it asked is as lost as one after (`_lost`)."""
+    earlier call: an answer lost before it asked is as lost as one after (`_lost`).
+    `timeout` is how long it is waited for, `ANSWER_TIMEOUT_S` without one."""
     line = request_line(request)
     if len(line) > MAX_REQUEST:
         # The daemon would close on it unread: say so before anything goes.
         raise Refused("invalid_value", f"the request is {len(line)} bytes, longer than "
                       f"the {MAX_REQUEST} bytes the daemon takes; nothing was sent")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(timeout)
+        sock.settimeout(ANSWER_TIMEOUT_S if timeout is None else timeout)
         try:
             sock.connect(str(path))
         except OSError as exc:
