@@ -16,6 +16,8 @@ import pytest
 from daemon import DS_MAIN, NOW, P1, P2, PROFILES, Daemon
 from db_fixtures import spellings
 from fake_notion import FakeNotion
+from test_append_body import priced
+from test_body import block
 from test_sync_pages import turned_into_a_wiki
 
 from trove import db, sources
@@ -613,3 +615,35 @@ def test_a_page_under_the_root_of_the_profile_is_read_once(daemon: Daemon) -> No
     asked = asked_after_setup(daemon)
     before = asked[:asked.index(("PATCH", f"/v1/pages/{CHILD}"))]
     assert before.count(("GET", f"/v1/pages/{CHILD}")) == 1, asked
+
+
+@pytest.mark.parametrize(("sent", "wait", "advice"), [
+    (2, 0, "call again, with fewer blocks if it is refused so again"),
+    (1, 0, "call again"),    # there are no fewer
+    (2, 60, "call again"),   # the wait took more, and another call may not wait
+], ids=["two blocks", "one block", "a long wait"])
+def test_a_delete_the_pages_above_leave_no_time_for_is_told_to_name_fewer_blocks(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, sent: int, wait: int, advice: str
+) -> None:
+    """Those pages are read in every call: made again as it is, it may be refused so again."""
+    page = _id(115)
+    own = [{"object": "block", "id": _id(900 + n), "type": "child_page",
+            "child_page": {"title": "Sub"}, "has_children": False} for n in range(2)]
+    daemon.fake.put_children(page, [block("paragraph", "kept"), *own])
+    version = daemon.read_ok(page)["body_version"]
+    clock = priced(monkeypatch, 12)
+    waits = [wait]
+
+    def takes() -> None:
+        clock.now += 1 + (waits.pop() if waits else 0)
+
+    daemon.fake.slow("GET", takes)
+
+    answer = daemon.call(op="delete_blocks", profile="root_delete", page_id=page,
+                         block_ids=[each["id"] for each in own[:sent]],
+                         expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert "reading the pages above it" in answer["error"], answer
+    assert answer["error"].endswith(f"; nothing was written: {advice}"), answer
+    assert daemon.fake.deletes() == []

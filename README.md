@@ -1611,7 +1611,7 @@ the files put in another order, with the files Notion hosts left there.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again |
+| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again, with fewer blocks where the refusal says so |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -1693,7 +1693,9 @@ nothing written: call again. The refusal names the last operation it waited for,
 others may have gone before that one. An edit of a body whose read went so slowly that
 the answer would come too late is refused `busy` too, before anything is written, and
 the refusal says why: the requests of others went between its own, or some were sent
-again (after a 429 or a 529, another 5xx, a network error).
+again (after a 429 or a 529, another 5xx, a network error). A `delete_blocks`, and a
+`revert` that only sends blocks to the trash, are not refused for that: they stop when the
+time of the call is out, and name the blocks they left in `left`.
 
 An `attach_file` uploads its file before it stands in its line, so the upload holds up no write
 but the next `attach_file`: files go one at a time. It may wait up to a minute for the file
