@@ -62,7 +62,7 @@ log = logging.getLogger("trove.sync.write")
 # holds it shows the write did not land, or was undone since.
 _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
 # Those whose own outcome, not known, their row and the body tell (`Reverts.known`).
-_TOLD_BY_BODY = frozenset({"append_body"})
+_TOLD_BY_BODY = frozenset({"append_body", "delete_blocks"})
 # Where a delete_blocks has no revert, or its revert no way on, for the blocks
 # it sent to the trash: the one wording of every refusal that says so.
 _DELETE_FROM_HISTORY = "bring back from the page history in Notion what is left of the delete"

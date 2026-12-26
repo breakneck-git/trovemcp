@@ -249,7 +249,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   left on the page.
 - The `revert` of a `create_page` whose body could not be read after it was made trashes the page
   where the body is the one it was made with. Before, it was refused.
-- An `append_body` whose outcome is not known, an answer lost or `trove-sync`
+- An `append_body` or a `delete_blocks` whose outcome is not known, an answer lost or `trove-sync`
   killed in the middle, has a `revert`: it tells by the body what landed and takes that back.
   Before, it was refused. An `append_body` whose last request landed with no answer still is, and
   the refusal names the blocks known to be its own. So is a write an older version was

@@ -11,9 +11,10 @@ its id is known: the answer names the blocks of the first level only,
 the ones below are found by `GET /v1/blocks/{id}/children`, one request per
 parent.
 
-An `append_body` keeps that in its row after each request answered (`_keep_landed`): where the
-process ends among the requests, or an answer is lost, the revert tells by it and by the body
-what landed (`body_revert.Reverts.known`).
+An `append_body` keeps that in its row after each request answered (`_keep_landed`), and a
+`delete_blocks` the blocks it is to trash before its first DELETE (`"left"`): where the process
+ends among the requests, or an answer is lost, the revert tells by them and by the body what
+landed (`body_revert.Reverts.known`).
 
 A request is never sent twice: a second append is a second copy. A failure in
 the middle leaves the blocks already written; the row and the answer say how
@@ -313,7 +314,7 @@ def _delete_open(
                      "delete_blocks", waited, above=above)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
-    journal.update(after_json=canonical_json(writer.kept()))
+    journal.update(after_json=canonical_json({"left": writer.old, **writer.kept()}))
     try:
         with body_kept(conn, client, page_id, expected, writer, live):
             writer.trash_old()

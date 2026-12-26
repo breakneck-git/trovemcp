@@ -385,10 +385,11 @@ def test_the_revert_of_a_delete_whose_child_back_is_not_at_the_end_of_its_parent
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []
 
 
-def test_a_delete_whose_own_outcome_is_unknown_still_has_no_revert(
+def test_a_delete_whose_own_outcome_is_unknown_is_reverted_by_what_is_in_the_trash(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
+    before = daemon.read_ok()["markdown"]
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 1, method="DELETE", applied=True,
               then=lambda: break_reads(daemon, fake, r"^/v1/blocks/", "stops"))
     lost = _delete(daemon, [blocks[4]["id"]])
@@ -397,5 +398,5 @@ def test_a_delete_whose_own_outcome_is_unknown_still_has_no_revert(
 
     answer = daemon.revert(lost["write_id"])
 
-    assert answer.get("code") == "invalid_value" and "unknown" in answer["error"], answer
-    assert _restores(fake) == []
+    assert answer["ok"] is True and answer["restored"] == 1, answer
+    assert daemon.read_ok()["markdown"] == before

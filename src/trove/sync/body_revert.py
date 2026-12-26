@@ -117,6 +117,7 @@ from trove.sync.write_journal import (
     broke_once_sent,
     once_sent,
     past_keep,
+    read,
 )
 from trove.tool_names import LIST_WRITES
 from trove.version import canonical_json
@@ -669,6 +670,15 @@ def _not_told(row: sqlite3.Row, progress: dict[str, Any]) -> Refused:
         f"blocks known to be its own are {', '.join(progress['made'])}")
 
 
+def _delete_not_told(row: sqlite3.Row, asked: list[str], why: str) -> Refused:
+    """The refusal of the revert of a delete_blocks whose outcome is not known, of the blocks
+    `asked`, where the body does not tell it (`Reverts.known`)."""
+    return Refused("invalid_value", f"write {row['id']} is unknown: it was to trash "
+                   f"{', '.join(asked)}, and {why}: someone edited the body since; nothing was "
+                   "sent; read_body, and bring back from the page history in Notion those of "
+                   "them it trashed")
+
+
 class Reverts:
     """The rows of the reverts of one write in the journal: what of the write is
     still to carry back, and at which version of the body (`left_by_reverts`),
@@ -717,7 +727,7 @@ class Reverts:
         return settled
 
     def known(self, row: sqlite3.Row, page_id: str, since: Came) -> sqlite3.Row:
-        """`row` of an append_body whose outcome is not known, closed by
+        """`row` of an append_body or a delete_blocks whose outcome is not known, closed by
         what the body as read now tells of it: `done` where all of it landed, `failed` where a
         part did, with that part and the version of the body to revert it at. Where none of it
         stands, closed `failed` and refused: there is nothing to revert. Where the body does
@@ -725,7 +735,8 @@ class Reverts:
         fails is `Failed`, raised. A call again finds the row closed and reads nothing here."""
         progress = after_of(row)
         with since.once(self._client):
-            whole, fields = self._known_append(row, page_id, progress)
+            whole, fields = (self._known_delete if row["op"] == "delete_blocks"
+                             else self._known_append)(row, page_id, progress)
         closed = Journal(self._conn)
         closed.id = row["id"]
         if fields is None:
@@ -757,6 +768,37 @@ class Reverts:
             body_write.copy_behind(self._conn, page_id, version)
             raise _not_told(row, progress)
         return whole, {"version_after": version}
+
+    def _known_delete(self, row: sqlite3.Row, page_id: str, progress: dict[str, Any],
+                      ) -> tuple[bool, dict[str, Any] | None]:
+        """Of `known`: whether all the blocks are in the trash, and what the row is to say;
+        None where none is. The blocks not in the body are read one by one; the rest must
+        stand as the delete found them, at the end of their parents, where Notion brings those
+        back. An edit elsewhere in the body does not matter."""
+        siblings, left = progress.get("siblings"), progress.get("left")
+        if siblings is None or left is None:  # of an older version
+            raise _not_told(row, {})
+        asked = [*(progress.get("trashed_ids") or []), *left]
+        live = body_read.tree(self._conn, self._client, page_id)
+        trashed = [b for b in asked if found_block(live, b, None) is None]
+        for block_id in trashed:
+            now = read(self._client.get_block, block_id, unreadable_none=True)
+            if now is None or not now.get("in_trash"):
+                raise _delete_not_told(row, asked, f"block {block_id} is neither in the body "
+                                       "nor in the trash")
+        if not trashed:
+            return False, None
+        gone = set(map(bare, trashed))
+        for parent_id, stood in siblings.items():
+            rest = [b for b in stood if bare(b) not in gone]
+            if bare(parent_id) != bare(page_id) and found_block(live, parent_id, None) is None \
+                    or rest and not at_the_end(live, page_id, {parent_id: rest}):
+                raise _delete_not_told(row, asked, "the blocks beside them do not stand as the "
+                                       "write found them")
+        return len(trashed) == len(asked), {
+            "after_json": canonical_json({**progress, "trashed_ids": trashed, "left": [
+                b for b in asked if bare(b) not in gone]}),
+            "version_after": body.render(live).version}
 
     def _by_hand_after(self, row: sqlite3.Row, progress: dict[str, Any]) -> str:
         """How the write of a body `row` is undone by hand, its body edited since."""
