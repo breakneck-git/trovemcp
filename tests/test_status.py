@@ -154,6 +154,42 @@ def test_a_refusal_of_the_source_that_is_over_makes_no_full_pass_late(
     assert _loans_problems(sync_db, "10:32") == [f"{OVERDUE}, the last failed: {failed}"]
 
 
+def _full_error(sync_db: SyncDb, clock: str) -> str | None:
+    """`freshness.full_error` of an answer over loans at `clock`."""
+    catalog = Catalog(settings_for(sync_db.path),
+                      now=lambda: datetime.fromisoformat(_at(clock)))
+    return catalog.answer().freshness(["loans"]).full_error
+
+
+@pytest.mark.parametrize("failed", REFUSED_SOURCE)
+def test_a_refusal_of_the_source_that_is_over_is_no_full_error(
+    sync_db: SyncDb, failed: str
+) -> None:
+    """The next full pass may be hours away. `sync_state` keeps what the last one ended with."""
+    _full_failed(sync_db, "10:00", failed)
+    assert _full_error(sync_db, "10:00") == f"loans: {failed}"
+    _edits_read(sync_db, "10:01")
+
+    assert _full_error(sync_db, "10:01") is None
+    state = Tools(Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)).inspect_sync()
+    assert state["sync_state"]["loans"]["full_error"] == failed
+
+    # Refused again, though the edits are read: it is the full pass that is refused.
+    _full_failed(sync_db, "10:15", failed)
+    _edits_read(sync_db, "10:16")
+    assert _full_error(sync_db, "10:16") == f"loans: {failed}"
+
+
+@pytest.mark.parametrize("failed", OF_THE_PASS)
+def test_a_failure_of_the_full_pass_is_told_though_the_edits_are_read(
+    sync_db: SyncDb, failed: str
+) -> None:
+    _full_failed(sync_db, "10:00", failed)
+    _edits_read(sync_db, "10:01")
+
+    assert _full_error(sync_db, "10:01") == f"loans: {failed}"
+
+
 @pytest.mark.parametrize(("wrote", "late_at"), [(True, "10:01"), (False, "10:17")],
                          ids=["edits", "no edits"])
 def test_a_full_pass_refused_time_after_time_is_late_though_the_edits_are_read(

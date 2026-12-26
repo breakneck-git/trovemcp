@@ -62,6 +62,9 @@ META_KEYS = frozenset(
         "sync_version",
         "host",
         "process_started_at",
+        # When the sync made this database in place of one it had worked on before, gone
+        # or emptied since.
+        "made_anew_at",
         # When the process last stopped on being asked to; "" while it runs, and
         # left as it was when it ended any other way.
         "process_stopped_at",

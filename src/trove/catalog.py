@@ -219,6 +219,9 @@ _KEPT = (
 )
 
 
+# How long `inspect_sync` says that the database was made anew.
+MADE_ANEW_SAID = timedelta(days=7)
+
 # Why no body is kept, said alike to a condition on `body` and to `kept_body`.
 _NO_BODIES = ("page bodies are not kept on this host (trove.toml had no enabled = true under "
               "[bodies] when this server started)")
@@ -1021,15 +1024,22 @@ class Answer:
             raise refusal(field_name, _missing(schema, field_name), lacks=name)
 
     def problems(self) -> list[str]:
-        """That the sync failed or is gone, every collection's degradation or refusal as
-        `<collection>: <line>`, a full pass that has not passed for twice the time it is
-        due in (`_full_overdue`), and the last search for databases while it is a failed
-        one: `freshness` does not tell it, for the collections known are read as before."""
+        """That the sync failed or is gone, that the database was made anew
+        (`MADE_ANEW_SAID`), every collection's degradation or refusal as
+        `<collection>: <line>`, a full pass that has not passed for twice the time it is due
+        in (`_full_overdue`), and the last search for databases while it is a failed one:
+        `freshness` does not tell it, for the collections known are read as before."""
         out: list[str] = []
         now = self._catalog._now()
         meta, down = self._of_the_sync()
         if down:
             out.append(down)
+        made = _moment(meta.get("made_anew_at"))
+        if made is not None and now - made < MADE_ANEW_SAID:
+            out.append(f"the database was made anew at {meta['made_anew_at']}, for the one before "
+                       "was gone or empty: the journal of writes began again, and no write before "
+                       "that can be reverted, unless you put the journal back (Trove's README, "
+                       '"A damaged database")')
         started_at = _catching_up_since(meta)
         for name in self.names:
             try:
@@ -1487,6 +1497,13 @@ def _full_overdue(
             f"{period_s / 60:g} minutes" + (f", the last failed: {error}" if error else ""))
 
 
+def _answers_again(row: dict[str, Any], answers_since: str | None) -> bool:
+    """Whether the refusal that failed the last full pass is over: the source answers the
+    edits since (`Answer._answers_since`), and no full pass begun after that was refused."""
+    since, failed = _moment(answers_since), _moment(row["full_error_at"])
+    return since is not None and failed is not None and failed <= since
+
+
 def _source_refused(error: str | None) -> bool:
     """Whether a full pass failed on a refusal of the data source itself: it is in the
     trash, a 404, a 403. A pass of the edits that passes says that one is over; of what
@@ -1541,7 +1558,9 @@ def _freshness(
     # A refusal the warning names already is not told again as the failure.
     failed = [row for row in failed if row["collection"] not in refused
               or _cause(row["attempt_http"], row["attempt_error"])[1] is not None]
-    full_error = _errors([row for row in rows if row["full_error"] != STOPPED], "full_error")
+    full_error = _errors([
+        row for row in rows if row["full_error"] != STOPPED
+        and not _answers_again(row, (answers_since or {}).get(row["collection"]))], "full_error")
     moment = _moment(success_at)
     age = None if moment is None else int((now - moment).total_seconds() // 60)
     too_old = age is not None and age > threshold

@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +146,81 @@ def test_a_reader_that_holds_the_state_leaves_the_sync_to_work_without_it(
 
     assert state_of(path).read_bytes() == left
     assert told(env) == {"warning": None, "stale": False, "problems": []}
+
+
+def made_anew(at: str) -> str:
+    return (f"the database was made anew at {at}, for the one before was gone or empty: the "
+            "journal of writes began again, and no write before that can be reverted, unless "
+            "you put the journal back (Trove's README, \"A damaged database\")")
+
+
+@pytest.mark.parametrize("lost", ["gone", "empty"])
+def test_a_database_made_anew_is_told_by_every_process_since(
+    tmp_path: Path, fake, lost: str
+) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path):
+        first = started(path)
+        assert told(env)["problems"] == []
+    for end in ("", "-wal", "-shm"):
+        path.with_name(path.name + end).unlink()
+    if lost == "empty":
+        path.touch()
+
+    with syncing(env, path):
+        anew = started(path)
+        assert anew > first
+        assert told(env) == {"warning": None, "stale": False, "problems": [made_anew(anew)]}
+    with syncing(env, path):
+        started(path, after=anew)
+        assert told(env)["problems"] == [made_anew(anew)]
+
+
+def _began(path: Path, fake, now: datetime = NOW_DT, *, dies: bool = False) -> str | None:
+    """A process of the sync began at `now`, and died before or after it wrote that in the
+    database: since when that is said to be new."""
+    clock = FakeClock(now)
+    keeper = sync_mark.Keeper(path, db.stamp(now))
+    with closing(db.open_writer(path)) as conn:
+        if not dies:
+            Runner(conn, client_for(fake), runner_settings(), clock=clock, sleep=clock.sleep,
+                   keeper=keeper).start()
+        row = conn.execute("SELECT value FROM sync_meta WHERE key = 'made_anew_at'").fetchone()
+    keeper.close()
+    return row and row[0]
+
+
+def test_a_first_database_is_not_said_to_be_made_anew(tmp_path: Path, fake) -> None:
+    """Nor where the first process died before it wrote anything in it."""
+    path = tmp_path / "t.db"
+
+    assert _began(path, fake, dies=True) is None
+    assert _began(path, fake) is None
+    assert _began(path, fake) is None
+
+
+def test_a_database_made_anew_is_told_though_the_process_that_made_it_died(
+    tmp_path: Path, fake
+) -> None:
+    path = tmp_path / "t.db"
+    _began(path, fake)
+    path.unlink()
+    later = NOW_DT + timedelta(minutes=5)
+
+    assert _began(path, fake, dies=True) is None
+    assert _began(path, fake, later) == db.stamp(later)
+
+
+def test_a_database_made_anew_is_told_for_seven_days(sync_db: SyncDb) -> None:
+    db.set_meta(sync_db.conn, "made_anew_at", NOW, NOW)
+
+    def problems(after: timedelta) -> list[str]:
+        answer = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT + after).answer()
+        return [line for line in answer.problems() if "made anew" in line]
+
+    assert problems(timedelta(days=7) - timedelta(seconds=1)) == [made_anew(NOW)]
+    assert problems(timedelta(days=7)) == []
 
 
 def _catalog(sync_db: SyncDb) -> Catalog:

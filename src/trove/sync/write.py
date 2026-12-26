@@ -717,6 +717,12 @@ def stamp_taken(conn: sqlite3.Connection, collection: str, stamp: str) -> bool:
     return bool(row[0])
 
 
+def has_begun(conn: sqlite3.Connection) -> bool:
+    """Whether a process of the sync ever began on this database."""
+    return conn.execute(
+        "SELECT 1 FROM sync_meta WHERE key = 'process_started_at'").fetchone() is not None
+
+
 def record_process_start(conn: sqlite3.Connection, at: str) -> None:
     """The process started at `at`: it is no longer stopped. Whether the one before
     it stopped on being asked to is kept (`previous_stopped_at`)."""

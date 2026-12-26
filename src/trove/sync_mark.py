@@ -33,12 +33,14 @@ HOLD_WAIT_S = 1.0
 @dataclass(frozen=True)
 class Mark:
     """What the file says. `process`: when the last process began. `recorded`: whether it
-    came to write that in the database (`process_started_at`). `failed_at`, `why`: of the
+    came to write that in the database (`process_started_at`). `had_database`: whether any
+    process did, this one or one before it. `failed_at`, `why`: of the
     first failure since a process last went through a whole round, and `last_why` of the last
     one: started again and again, it may fail of what the first one led to."""
 
     process: str
     recorded: bool = False
+    had_database: bool = False
     failed_at: str | None = None
     why: str | None = None
     last_why: str | None = None
@@ -63,6 +65,7 @@ def _parsed(text: bytes) -> Mark | None:
     except (ValueError, TypeError, RecursionError):
         return None
     whole = (isinstance(mark.process, str) and isinstance(mark.recorded, bool)
+             and isinstance(mark.had_database, bool)
              and all(text is None or isinstance(text, str)
                      for text in (mark.failed_at, mark.why, mark.last_why)))
     return mark if whole else None
@@ -154,9 +157,15 @@ class Keeper:
                 os.fchown(self._fd, -1, of.st_gid)
             os.fchmod(self._fd, stat.S_IMODE(of.st_mode) & 0o640 | 0o600)
 
+    @property
+    def had_database(self) -> bool:
+        """Whether the sync has worked on a database here before: one in which no process
+        began is not that one."""
+        return self._mark.had_database
+
     def recorded(self, process: str) -> None:
         """The database says now that the process began at `process`."""
-        self._mark = replace(self._mark, process=process, recorded=True)
+        self._mark = replace(self._mark, process=process, recorded=True, had_database=True)
         self._write()
 
     def failed(self, now: str, why: str) -> None:

@@ -680,7 +680,8 @@ a collection the answer reads failed, or its data is older than `[sync]
 stale_after_minutes`, and `warning` says why; a database confirmed gone is not counted
 ([how](#four-things-it-refuses-to-fake)). `full_error` is why the last full pass failed:
 edits may come in all the same, so `stale` can be false beside it, but what was deleted
-is not noticed.
+is not noticed. Where Notion refused the database itself, as one in the trash, and has
+answered for its edits since, `full_error` is empty again before the next full pass.
 A sync that works makes `stale` true too, and `warning` says so: after the properties of a
 database change (`schema changed at`), and for a database new to the sync (`no successful
 sync pass yet`), until a full pass has read all its pages. That pass is under way or the
@@ -913,7 +914,8 @@ the account that runs `trove-sync`.
 
    Take nothing else from `recovered.db`: what it lost would go unnoticed, and the
    sync has read the rest from Notion.
-6. **Start `trove-sync`** and the clients. Delete the damaged file once you need it
+6. **Start `trove-sync`** and the clients. For seven days `problems` of `inspect_sync`
+   says that the database was made anew. Delete the damaged file once you need it
    no more: it holds the same private data.
 
 ## What stays stable
