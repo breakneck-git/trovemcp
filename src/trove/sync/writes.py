@@ -117,7 +117,7 @@ from typing import Any
 
 from trove import body as body_blocks
 from trove import db, sources, write_protocol
-from trove.errors import ConfigInvalid
+from trove.errors import ConfigInvalid, kind_without_values
 from trove.notion import (
     NotionClient,
     Stopped,
@@ -329,11 +329,10 @@ def _block_ids(value: Any) -> list[str]:
 
 def _in_words(exc: Exception) -> str:
     """What broke a call in the daemon, for its caller: the type of the error, and of one
-    of the database its words too ("database or disk is full")."""
+    of SQLite its words too ("database or disk is full")."""
     if isinstance(exc, Stopped):
         return "the daemon is stopping"
-    said = f": {exc}" if isinstance(exc, sqlite3.Error) else ""
-    return f"internal error: {type(exc).__name__}{said}"
+    return f"internal error: {kind_without_values(exc)}"
 
 
 def _read_failed(exc: Exception) -> dict:

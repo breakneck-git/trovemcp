@@ -161,13 +161,25 @@ KEEP_DAMAGED = ("do not delete it, the journal of writes is nowhere else; what t
 NO_VERSION = "in its table `sync_meta` is no version of a Trove database"
 
 
-def without_values(exc: Exception) -> str:
-    """What to say of a failure that none of our own errors names: the words of SQLite, and
-    of any other its kind alone, for it may quote what is in the database. So does one of
-    Python's own `sqlite3` module, of the same types: it has no code of SQLite."""
+def _words_of_sqlite(exc: BaseException) -> str | None:
+    """What SQLite itself says of a failure; None for any other error, whose text may quote
+    what is in the database. So does one of Python's own `sqlite3` module, of the same types:
+    it has no code of SQLite."""
     if isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", None) is not None:
         return str(exc)
-    return f"internal error: {type(exc).__name__}"
+    return None
+
+
+def without_values(exc: Exception) -> str:
+    """What to say of a failure that none of our own errors names: the words of SQLite, and
+    of any other its kind alone."""
+    return _words_of_sqlite(exc) or f"internal error: {type(exc).__name__}"
+
+
+def kind_without_values(exc: BaseException) -> str:
+    """As `without_values`, where the kind is told of an error of SQLite too."""
+    said = _words_of_sqlite(exc)
+    return f"{type(exc).__name__}: {said}" if said else type(exc).__name__
 
 
 class DatabaseUnfit(TroveError):

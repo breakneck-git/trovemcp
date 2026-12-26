@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 
 from trove import db, sources
-from trove.errors import TroveError
+from trove.errors import TroveError, kind_without_values
 from trove.notion import (
     CLOCK_AHEAD_OK_S,
     GONE,
@@ -348,13 +348,12 @@ def full_pass(
 
 
 def describe(exc: BaseException) -> str:
-    """An exception as the attempt and the journal record it. Ours say what went
-    wrong in their text; any other is named by its type too: a KeyError's text
-    alone is the missing key."""
-    text = str(exc)
+    """An exception as the attempt and the journal record it, and so the answers tell it.
+    Ours say what went wrong in their text; any other is named by its type, with the words
+    of SQLite alone, for its text may quote what is in the database: that is in the log."""
     if isinstance(exc, TroveError):
-        return text or type(exc).__name__
-    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+        return str(exc) or type(exc).__name__
+    return kind_without_values(exc)
 
 
 class NoBaseline(Exception):

@@ -170,6 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meanwhile, every pass was a full one, and the answers said `schema changed at` a time to come,
   until the clock came there; and the age of the data could be below zero. Until the first pass
   after the clock is set right, the answers say `no successful sync pass yet`.
+- An answer that tells of an internal error names its kind alone, and so do the errors kept in the
+  database. Before, the text of some of them could hold a value of a page. The log has the text,
+  and the words of SQLite itself, `database or disk is full` say, are told as before.
 
 ## [0.4.0] - 2026-12-25
 

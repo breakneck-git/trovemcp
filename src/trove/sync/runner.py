@@ -189,6 +189,16 @@ class _Held:
     waits: bool = True
 
 
+class _Failing(NamedTuple):
+    """The last error of a collection whose passes fail: as it is recorded, its own text, how
+    many times it came again since it was logged, and the failed ticks in a row."""
+
+    error: str
+    text: str
+    repeats: int
+    ticks: int
+
+
 class _Outcome(NamedTuple):
     """What came of a pass: whether the edits of the collection were read, and whether it
     failed for Notion not serving it then: the network, a 5xx or a 429."""
@@ -288,8 +298,7 @@ class Runner:
         self._unserved = False  # whether Notion did not serve a pass of it (`_Outcome`)
         self._last_full: datetime | None = None
         self._incremental: dict[str, _Incremental] = {}
-        # source -> (its error as last logged, failed ticks since then, all failed ticks)
-        self._failing: dict[str, tuple[str, int, int]] = {}
+        self._failing: dict[str, _Failing] = {}
         # (source, kind of pass) -> the error of such a pass that would come again at
         # once (`_full_pass`, `_incremental_pass`): while it waits, the pass is not tried
         # again before the next full tick. That of a full pass stays until one goes
@@ -624,18 +633,21 @@ class Runner:
         counted and said with the next line of that source (a changed error, or its
         recovery); the attempts themselves stay in `sync_runs`. An error that is no
         TroveError is a bug or an answer we do not expect: logged as an error, with
-        its traceback."""
+        its traceback, where alone its text is; one of another text is another error."""
         error = passes.describe(exc)
+        text = error if isinstance(exc, TroveError) else str(exc)
         last = self._failing.get(source)
-        if last is not None and last[0] == error:
-            self._failing[source] = (error, last[1] + 1, last[2] + 1)
+        # Raised again by `_raise_held`, it has the words it was recorded in, not its text.
+        if last is not None and last.error == error and text in (error, last.text):
+            self._failing[source] = last._replace(repeats=last.repeats + 1, ticks=last.ticks + 1)
             return
-        repeated = f" (the previous one repeated {last[1]} more times)" if last and last[1] else ""
+        repeated = (f" (the previous one repeated {last.repeats} more times)"
+                    if last and last.repeats else "")
         if isinstance(exc, TroveError):
             log.warning("%s: %s pass failed: %s%s", source, kind, advised(error, exc), repeated)
         else:
             log.error("%s: %s pass failed: %s%s", source, kind, error, repeated, exc_info=exc)
-        self._failing[source] = (error, 0, (last[2] if last else 0) + 1)
+        self._failing[source] = _Failing(error, text, 0, (last.ticks if last else 0) + 1)
 
     def _kind_of(self, source: str, at: str, tick: Kind) -> Kind:
         """The kind of the pass of `source` stamped `at`, as its journal row says:
@@ -668,7 +680,7 @@ class Runner:
     def _passed(self, source: str) -> None:
         last = self._failing.pop(source, None)
         if last is not None:
-            log.info("%s: recovered after %d failed ticks", source, last[2])
+            log.info("%s: recovered after %d failed ticks", source, last.ticks)
 
     def _choose(self, now: datetime) -> Kind:
         if self._pushes_full() or not self._every_source_has_a_mark():

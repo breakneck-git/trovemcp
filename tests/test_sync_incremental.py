@@ -17,6 +17,7 @@ from dataclasses import replace
 
 import pytest
 from db_fixtures import host_settings, page_id, upsert_one
+from failing_database import FULL, disk_full
 from fake_notion import FakeNotion
 from interrupting import Interrupting
 from support import client_for
@@ -249,7 +250,7 @@ def test_pages_of_a_failed_pass_with_no_relation_are_not_marked(
 
 @pytest.mark.parametrize(
     ("exc", "error"),
-    [(sqlite3.OperationalError("disk I/O error"), "OperationalError: disk I/O error"),
+    [(disk_full(), f"OperationalError: {FULL}"),
      (KeyboardInterrupt(), "KeyboardInterrupt")],
     ids=["db_error", "interrupt"],
 )

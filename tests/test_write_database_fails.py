@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from daemon import P1, Daemon
-from failing_database import FailingDatabase
+from failing_database import FULL, FailingDatabase, disk_full
 from fake_notion import FakeNotion
 from test_write_create import age, create
 
@@ -71,7 +71,7 @@ def test_a_write_on_a_full_disk_says_that_nothing_went_to_notion(
     answer = _update(daemon)
 
     assert answer["code"] == "internal_error", answer
-    assert "database or disk is full" in answer["error"], answer
+    assert FULL in answer["error"], answer
     assert answer["error"].endswith("nothing was written"), answer
     assert daemon.sent() == []
 
@@ -84,7 +84,7 @@ def test_a_write_whose_disk_filled_once_it_was_sent_may_have_landed(
     answer = _update(daemon)
 
     assert answer["code"] == "outcome_unknown", answer
-    assert "database or disk is full" in answer["error"], answer
+    assert FULL in answer["error"], answer
     assert "may have landed" in answer["error"], answer
     assert "nothing was written" not in answer["error"], answer
     assert len(daemon.sent()) == 1
@@ -105,14 +105,14 @@ def test_a_read_the_database_fails_is_answered_as_one_that_read_nothing(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(*_args: object, **_kwargs: object) -> dict:
-        raise sqlite3.OperationalError("disk I/O error")
+        raise disk_full()
 
     monkeypatch.setattr(body_read, "read_body_asked", broken)
 
     answer = daemon.call(op="read_body", page_id=P1)
 
     assert answer["code"] == "sync_down", answer
-    assert "disk I/O error" in answer["error"] and "nothing was read" in answer["error"], answer
+    assert FULL in answer["error"] and "nothing was read" in answer["error"], answer
 
 
 def test_a_write_a_stop_ends_before_it_was_sent_is_told_that_nothing_was_written(
@@ -197,7 +197,7 @@ def test_a_call_with_a_key_that_failed_past_its_own_row_names_no_earlier_one(
 ) -> None:
     """It has a row of its own once the key was looked for: no earlier call held it."""
     def broken(*_args: object) -> dict:
-        raise sqlite3.OperationalError("disk I/O error")
+        raise disk_full()
 
     monkeypatch.setattr(NotionClient, "create_page", broken)
 

@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from db_fixtures import host_settings, page_id, upsert_one
+from failing_database import FULL, disk_full
 from fake_notion import FakeNotion, database_of
 from interrupting import Interrupting
 from support import NOTION_VERSION, client_for
@@ -1281,7 +1282,7 @@ def test_pass_interrupted_right_after_a_begin_records_the_interrupt(fake, conn) 
 
 @pytest.mark.parametrize(
     ("exc", "error"),
-    [(sqlite3.OperationalError("disk I/O error"), "OperationalError: disk I/O error"),
+    [(disk_full(), f"OperationalError: {FULL}"),
      (KeyboardInterrupt(), "KeyboardInterrupt")],
     ids=["db_error", "interrupt"],
 )
