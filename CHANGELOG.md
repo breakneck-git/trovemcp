@@ -85,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A full pass over a collection that did not change no longer writes its schema again. Before,
   the id Notion gives each answer was kept with the schema, and made every one look new: with
   20 collections, some 9 MB written to disk a day.
+- A page whose body could not be read while the clock of the computer was ahead is tried again
+  within its usual wait once the clock is set right. Before, it waited until the clock came to
+  the time it had been put off to: a day, where the clock had been a day ahead. A clock set
+  back by less than an hour no longer delays the look for bodies due for their weekly check.
 
 ## [0.4.0] - 2026-12-25
 

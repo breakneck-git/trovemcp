@@ -407,6 +407,44 @@ def test_a_read_that_fails_part_way_keeps_the_old_body_and_is_tried_again(
     assert queued(conn) == {}
 
 
+@pytest.mark.parametrize(("tries", "within"), [(1, 3), (4, 17)])
+def test_a_body_that_failed_while_the_clock_was_ahead_does_not_wait_for_that_time(
+    conn, fake, tries: int, within: int
+) -> None:
+    """The clock is an hour ahead while the reads fail, then set right."""
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", "text")])
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=tries)
+    clock = FakeClock(T0 + timedelta(hours=1), stop_after=1)
+    runner = runner_for(conn, fake, clock, settings_for())
+    while queued(conn).get(page_id(1), {}).get("attempts") != tries:
+        run_once(runner, clock)
+
+    clock.now -= timedelta(hours=1)
+    clock.advance(60 * within)
+    run_once(runner, clock)
+
+    assert stored(conn, 1)["markdown"] == "text\n"
+
+
+def test_a_failed_body_waits_its_time_out(conn, fake) -> None:
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", "text")])
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=2)
+    clock = FakeClock(T0, stop_after=1)
+    runner = runner_for(conn, fake, clock, settings_for())
+    while queued(conn).get(page_id(1), {}).get("attempts") != 2:
+        run_once(runner, clock)
+    due = datetime.fromisoformat(queued(conn)[page_id(1)]["not_before"])
+
+    while clock.now < due:
+        assert stored(conn, 1) is None
+        run_once(runner, clock)
+    run_once(runner, clock)
+
+    assert stored(conn, 1)["markdown"] == "text\n"
+
+
 def test_a_body_too_large_to_read_is_kept_as_a_row_without_text(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2762,14 +2800,14 @@ def test_a_round_with_nothing_to_read_saves_no_more_than_one_request(conn, fake)
     for n in (1, 2, 3):  # one request a body
         put_body(fake, page_id(n), [block("paragraph", f"body {n}")])
     worker = worker_for(conn, fake, clock, settings_for(rpm=60))
-    with db.transaction(conn):  # nothing due for the first rounds
-        conn.execute("UPDATE body_queue SET not_before = ?",
+    with db.transaction(conn):  # nothing due for the first rounds: six failures behind each
+        conn.execute("UPDATE body_queue SET attempts = 6, not_before = ?",
                      (db.stamp(clock.now + timedelta(hours=1)),))
     stop = threading.Event()
     for _ in range(3):
         after(worker, clock, 10, stop)  # ten requests each, none spent
     with db.transaction(conn):
-        conn.execute("UPDATE body_queue SET not_before = NULL")
+        conn.execute("UPDATE body_queue SET attempts = 0, not_before = NULL")
 
     after(worker, clock, 1, stop)  # one request of its own, and at most one saved
     assert len(body_gets(fake)) == 2  # not the thirty unspent
@@ -4119,15 +4157,23 @@ def test_a_body_due_within_the_hour_is_read_at_the_next_look_or_the_next_start(
     assert stored(conn, 1)["markdown"] == "changed again\n"
 
 
-def test_a_clock_set_back_puts_off_no_look_for_the_weekly_check(conn, fake) -> None:
+@pytest.mark.parametrize("back", [timedelta(minutes=40), timedelta(days=1)])
+def test_a_clock_set_back_puts_off_no_look_for_the_weekly_check(
+    conn, fake, back: timedelta
+) -> None:
     clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1)
     worker = worker_for(conn, fake, clock)
-    after(worker, clock, 15)
-    clock.now -= timedelta(days=1)
 
-    assert _looks_for_the_weekly_check(conn, lambda: after(worker, clock, 15)) == 1
-    assert _looks_for_the_weekly_check(conn, lambda: after(worker, clock, 15)) == 0
+    def rounds(minutes: int) -> None:
+        for _ in range(minutes * 4):
+            after(worker, clock, 15)
+
+    assert _looks_for_the_weekly_check(conn, lambda: rounds(50)) == 1
+    clock.now -= back
+
+    assert _looks_for_the_weekly_check(conn, lambda: rounds(11)) == 1
+    assert _looks_for_the_weekly_check(conn, lambda: rounds(1)) == 0
 
 
 def test_a_look_for_the_weekly_check_that_fails_is_made_again_the_next_round(
@@ -4209,14 +4255,14 @@ def test_the_sweep_leaves_a_page_already_queued_as_it_is(conn, fake) -> None:
     read_at(conn, 1, clock.now - 2 * WEEK)
     later = db.stamp(clock.now + timedelta(hours=1))
     conn.execute("INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts) "
-                 "VALUES (?, 'edited', ?, ?, 1)", (page_id(1), db.stamp(clock.now), later))
+                 "VALUES (?, 'edited', ?, ?, 6)", (page_id(1), db.stamp(clock.now), later))
     worker = worker_for(conn, fake, clock)
     mark = len(fake.requests)
 
     worker.drain(15, threading.Event())
 
     entry = queued(conn)[page_id(1)]
-    assert (entry["reason"], entry["not_before"], entry["attempts"]) == ("edited", later, 1)
+    assert (entry["reason"], entry["not_before"], entry["attempts"]) == ("edited", later, 6)
     assert body_gets(fake, mark) == []
 
 

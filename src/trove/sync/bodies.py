@@ -262,9 +262,9 @@ class Worker:
         # the rounds after.
         self._carried = 0.0
         self._filled = clock()
-        # When the bodies due for the weekly check were last looked for (`_sweep`); None
-        # in a new process, whose first round looks.
-        self._swept: datetime | None = None
+        # What is left of the time to the next look for the bodies due for the weekly check
+        # (`_sweep`); None in a new process, whose first round looks.
+        self._sweep_in: Stretch | None = None
         # A write journaled `pending` before this is one an earlier process left:
         # no write of this one is under way under it (`_written`).
         self._born = db.utc_now()
@@ -413,14 +413,14 @@ class Worker:
 
     def _sweep(self, keeping: list[str], now: datetime) -> None:
         """Queue the bodies due for the weekly check (`body_queue.sweep`), unless that was
-        done less than `SWEEP_EVERY_S` ago. A clock set back to before it puts off no look."""
-        if (self._swept is not None
-                and 0 <= (now - self._swept).total_seconds() < SWEEP_EVERY_S):
+        done less than `SWEEP_EVERY_S` ago, as the rounds count it: a clock set back puts off
+        no look."""
+        if self._sweep_in is not None and self._sweep_in.left() > 0:
             return
         with db.transaction(self._conn):
             body_queue.sweep(self._conn, keeping, db.stamp(now - timedelta(seconds=SWEEP_S)),
                              db.stamp(now))
-        self._swept = now
+        self._sweep_in = Stretch(SWEEP_EVERY_S, self._clock, now)
 
     def _index(self, stretch: Stretch, stop: threading.Event) -> bool:
         """Build the index of the bodies' text on (`body_search.build`), each batch a
@@ -561,16 +561,22 @@ class Worker:
 
     def _due(self, keeping: list[str], rest: str, *given: object) -> list[_Item]:
         """The queued pages of these data sources that may be read now, those `rest` of
-        the query leaves, in its order."""
+        the query leaves, in its order. One put off for longer than any wait of a page with
+        as many failures, the first `RETRY_BASE_S` with a little over (`_store`), was put off
+        by a clock since set back: it may be read now too."""
+        now = db.stamp(self._clock())
         return [((row[0], row[1], row[2], row[3]), row[4]) for row in self._conn.execute(
             "SELECT q.page_id, q.queued_at, p.last_edited_time, q.attempts, d.collection "
             "FROM body_queue q JOIN pages p ON p.id = q.page_id "
             "JOIN data_sources d ON d.id = p.data_source_id "
             "LEFT JOIN bodies b ON b.page_id = q.page_id "
-            "WHERE p.gone_at IS NULL AND (q.not_before IS NULL OR q.not_before <= ?) "
+            "WHERE p.gone_at IS NULL AND (q.not_before IS NULL OR q.not_before <= ? "
+            "OR q.not_before > strftime('%Y-%m-%dT%H:%M:%fZ', ?, "
+            "(min(?, ? << min(q.attempts, 20)) + ?) || ' seconds')) "
             f"AND +p.data_source_id IN ({', '.join('?' * len(keeping))}) "
             f"AND q.page_id NOT IN (SELECT value FROM json_each(?)) {rest}",
-            (db.stamp(self._clock()), *keeping, json.dumps(sorted(self._down)), *given))]
+            (now, now, RETRY_CAP_S, RETRY_BASE_S, RETRY_BASE_S, *keeping,
+             json.dumps(sorted(self._down)), *given))]
 
     def _read(self, reading: _Reading, stretch: Stretch, gets: float,
               stop: threading.Event) -> bool | None:
