@@ -845,7 +845,8 @@ class WriteService:
             api["erase_content"] = True
         journal.open("pending")
         if expected is not None:
-            body_write.read_before(self._conn, self._client, journal, page_id, expected,
+            body_write.read_before(self._conn, journal, page_id, expected,
+                                   body_read.tree(self._conn, self._client, page_id),
                                    erased_by=("apply_template_destructive", "apply_template"))
         notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": api}
         if request["dry_run"]:

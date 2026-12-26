@@ -281,8 +281,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused `version_conflict` each time. A call that sends blocks to the trash is
   `outcome_unknown` where the answer to a request was lost and the block had not gone when last
   read, whatever ended the call; before, it was done with that block in `left`, `partial_write` or
-  `notion_error`. A `replace_body` that ends so has no `revert`, as any whose outcome is not
-  known; before, it had one, refused where the request landed late.
+  `notion_error`. The `revert` of a `replace_body` that ends so goes on where the request landed
+  late too, and sends that block to the trash again before it writes the body before: all the
+  blocks of that body are new ones, though none of the old ones had gone.
 - A `revert` called again after one whose outcome is not known reads the body once, not twice.
   Before, it was refused `body_too_large` each time for a body whose reads take most of a call.
 - The `revert` of a `delete_blocks` brings a page inside the body back. Before, Notion refused

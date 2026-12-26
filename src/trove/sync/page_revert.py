@@ -111,6 +111,8 @@ class _Undo:
     progress: dict  # `after_json` of the row
     dry_run: bool
     since: body_write.Came
+    # A replace_body whose last trash may land yet (`Reverts.replaced`).
+    settle: Callable[[str], None] | None = None
 
 
 class PageReverts:
@@ -203,7 +205,10 @@ class PageReverts:
         with self._places.held(profile, REVERSE_LEVEL[reverse], source,
                                page_id) as (live, admit):
             journal.reverts = write_id
-            if row["state"] == UNKNOWN:
+            settle = None
+            if row["state"] == UNKNOWN and done == "replace_body":
+                row, settle = self._reverts.replaced(row, page_id, since)
+            elif row["state"] == UNKNOWN:
                 row = self._reverts.known(row, page_id, since)
             if self._reverts.last_revert(write_id, True) is None:
                 # The body is as the write left it, or edited since: no revert moved it.
@@ -211,7 +216,7 @@ class PageReverts:
                     row, page_id, since,
                     way=_trash_all_the_same(page_id) if done == "create_page" else None)
             u = _Undo(journal, profile, row, done, reverse, page_id, source, stored, live, admit,
-                      after_of(row), request["dry_run"], since)
+                      after_of(row), request["dry_run"], since, settle)
             if reverse == TAKE_OFF:
                 return self._undo_attach(u)
             # A revert of a part of its revert wrote the body anew: the blocks it
@@ -239,7 +244,8 @@ class PageReverts:
             self._stopped(profile, row)
         if row["state"] == UNKNOWN or (broke_once_sent(row) and not past_keep(row)):
             self._file_unknown(row)
-        by_body = row["state"] == UNKNOWN and row["op"] in _TOLD_BY_BODY
+        by_body = row["state"] == UNKNOWN and (row["op"] in _TOLD_BY_BODY or (
+            row["op"] == "replace_body" and "versions" in after_of(row)))
         if row["state"] == UNKNOWN and not by_body:
             raise Refused(
                 "invalid_value",
@@ -470,14 +476,14 @@ class PageReverts:
         # revert that wrote the body before back found all it left to trash.
         # One that moved no block found the body it left, all of it: its
         # `of_old`, where it keeps one, counts what it was to trash.
-        stood = None if u.progress.get("trashed") else (
+        stood = None if u.progress.get("trashed") or u.settle is not None else (
             len(u.progress.get("left") or []) if "copied" in u.progress
             else None if u.row["op"] == "revert" and not moved_blocks(u.progress)
             else u.progress.get("of_old", 0), began["version_before"])
         try:
             return body_revert.unreplace(
                 self._conn, self._client, u.journal, u.page_id, back, stood, admit=u.admit,
-                since=u.since, began=began["id"], whose=whose, part_by=part_by,
+                since=u.since, began=began["id"], whose=whose, part_by=part_by, settle=u.settle,
                 row_out=began["version_before"] if self._reverts.took_a_row(u.row, u.progress)
                 else None)
         except Refused as exc:

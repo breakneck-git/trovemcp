@@ -222,8 +222,7 @@ def _update_open(
     since: Came, back_of: int | None,
     parse: Callable[[str], body.Parsed],
 ) -> dict:
-    waited = since.spent(client)
-    live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
+    waited, live, pace = read_on(conn, client, journal, page_id, expected, since)
     writer.pace = pace
     target, parent = _target(live, page_id, block_id)
     _updatable(target)
@@ -278,8 +277,7 @@ def _delete_open(
     block_ids: list[str], expected: str, writer: Writer, *, admit: Callable[[str], None],
     dry_run: bool, since: Came,
 ) -> dict:
-    waited = since.spent(client)
-    live = read_before(conn, client, journal, page_id, expected)
+    waited, live, _pace = read_on(conn, client, journal, page_id, expected, since)
     targets, parents = [], []
     for block_id in block_ids:
         found = _target(live, page_id, block_id)
@@ -782,11 +780,10 @@ def _after_open(
     request: dict, made: body.Parsed, position: Any, expected: str,
     writer: Writer, *, replace: bool, admit: Callable[[str], None] | None, since: Came,
 ) -> dict:
-    waited = since.spent(client)
     # A body one call does not read takes no piece by append_body, however small.
     with nullcontext() if replace else or_else(_NO_PIECE):
-        live, pace = read_paced(
-            conn, client, journal, page_id, expected, arrived=since.at,
+        waited, live, pace = read_on(
+            conn, client, journal, page_id, expected, since,
             erased_by=("replace_body", "append_body") if replace else None)
     answer = after_read(conn, client, journal, page_id, request, made.blocks, position,
                         expected, writer, live, replace=replace, admit=admit, waited=waited,
@@ -830,7 +827,7 @@ def after_read(
     admit: Callable[[str], None] | None, waited: Spent, pace: Pace,
     way: str | None = None,
 ) -> dict:
-    """The write of `blocks` to the body `live`, read at `expected` (`read_paced`).
+    """The write of `blocks` to the body `live`, read at `expected` (`read_on`).
     `waited`: how long after the call came that read began; `pace`: how it went.
     `way`: what a refusal `body_too_large` says is next; None, that of an append
     (`_less`)."""
@@ -858,7 +855,7 @@ def after_read(
                                                "path": f"/v1/blocks/{page_id}/children",
                                                "body": _body(first.children, anchor)})
     if not replace:
-        def left() -> list[dict[str, Any]]:
+        def left(_more: int = 0) -> list[dict[str, Any]]:
             return _placed(live, writer.tree, anchor)
 
         if journal.reverts is None:
@@ -866,7 +863,8 @@ def after_read(
         return carried_out(conn, client, journal, page_id, blocks, anchor, writer, left=left)
     with body_kept(conn, client, page_id, expected, writer, live):
         return carried_out(conn, client, journal, page_id, blocks, anchor, writer,
-                            left=lambda: [*_without_trashed(live, writer), *writer.tree],
+                            left=lambda more=0: [*_without_trashed(live, writer, more=more),
+                                                 *writer.tree],
                             trashes=True)
 
 
@@ -939,8 +937,8 @@ class Came:
     lost_s: float  # `NotionClient.lost_s`
     parsed: float = 0.0  # the seconds the parse of its markdown took, before its turn
     closing: float = 0.0  # the seconds of `once`
-    # The body read to tell what a revert before left (`reads`), and what was spent before.
-    found: tuple[Spent, list[dict[str, Any]]] | None = None
+    # The body read to tell what a write before left (`reads`).
+    found: Found | None = None
 
     def spent(self, client: NotionClient) -> Spent:
         now, asked = time.monotonic(), client.asked() - self.asked
@@ -968,14 +966,17 @@ class Came:
         self.asked += client.asked() - asked
         self.lost_s += client.lost_s() - lost_s
 
-    def reads(self, conn: sqlite3.Connection, client: NotionClient, page_id: str,
-              ) -> list[dict[str, Any]]:
-        """The body as read now, to tell what a revert before left: the call goes on from
+    def reads(self, conn: sqlite3.Connection, client: NotionClient, page_id: str) -> Found:
+        """The body as read now, to tell what a write before left: the call goes on from
         this read, with no second one (`read_on`)."""
-        spent = self.spent(client)
+        waited = self.spent(client)
+        began, before = time.monotonic(), client.lost_s()
         live = body_read.tree(conn, client, page_id)
-        self.found = spent, live
-        return live
+        lost = client.lost_s() - before
+        price = write_protocol.call_seconds(body_read.reads(live)[0])
+        self.found = Found(waited, live,
+                           Pace(self.at, time.monotonic() - began - lost, price, lost))
+        return self.found
 
 
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
@@ -1088,34 +1089,19 @@ def appends(blocks: list[dict[str, Any]], of: list[dict[str, Any]] | None = None
 
 
 def read_before(
-    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    expected: str, *, erased_by: tuple[str, str] | None = None,
-    live: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """The body as read now (`live`, where the call read it), kept in the row as the body
-    before it; Failed
+    conn: sqlite3.Connection, journal: Journal, page_id: str, expected: str,
+    live: list[dict[str, Any]], *, erased_by: tuple[str, str] | None = None,
+) -> None:
+    """The body `live`, as read now, kept in the row as the body before the write; Failed
     version_conflict when it is not the body read at `expected`. `erased_by`
     (the op that takes the body away, the one that does not): Refused when the
     markdown kept is not all of the body."""
-    if live is None:
-        live = body_read.tree(conn, client, page_id)
     before = body.render(live)
     journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
     _at_version(conn, page_id, before, expected)
     if erased_by is not None:
         op, instead = erased_by
         carries_all(before, op, f"use {instead} or edit it in Notion")
-    return live
-
-
-def read_on(
-    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    expected: str, since: Came,
-) -> tuple[Spent, list[dict[str, Any]]]:
-    """`read_before` of a revert, and what the call spent before that read: the one that told
-    what the revert before left, where there was one (`Came.reads`)."""
-    waited, live = since.found or (since.spent(client), None)
-    return waited, read_before(conn, client, journal, page_id, expected, live=live)
 
 
 class Pace(NamedTuple):
@@ -1136,16 +1122,24 @@ class Pace(NamedTuple):
                                           self.took / self.price)
 
 
-def read_paced(
+class Found(NamedTuple):
+    """The body a call read (`live`), what the call spent before that read (`waited`), and how
+    the read went (`pace`)."""
+
+    waited: Spent
+    live: list[dict[str, Any]]
+    pace: Pace
+
+
+def read_on(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    expected: str, *, arrived: float, erased_by: tuple[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], Pace]:
-    """`read_before`, and how it went in the call that came at `arrived`."""
-    began, before = time.monotonic(), client.lost_s()
-    live = read_before(conn, client, journal, page_id, expected, erased_by=erased_by)
-    lost = client.lost_s() - before
-    price = write_protocol.call_seconds(body_read.reads(live)[0])
-    return live, Pace(arrived, time.monotonic() - began - lost, price, lost)
+    expected: str, since: Came, *, erased_by: tuple[str, str] | None = None,
+) -> Found:
+    """The body a write goes on from, `read_before` it: read now, but where the call has read
+    it already, to tell what a write before left (`Came.reads`)."""
+    found = since.found or since.reads(conn, client, page_id)
+    read_before(conn, journal, page_id, expected, found.live, erased_by=erased_by)
+    return found
 
 
 def carries_all(before: body.Body, op: str, way: str) -> None:
@@ -1264,12 +1258,13 @@ def carried_out(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     blocks: list[dict[str, Any]], anchor: dict | None, writer: Writer, *,
     kept: list[dict[str, Any]] | None = None,
-    left: Callable[[], list[dict[str, Any]]] | None = None,
+    left: Callable[..., list[dict[str, Any]]] | None = None,
     trashes: bool = False,
 ) -> dict:
     """`kept`: the body read before, of a write that only trashes. `left`: the body
     any other leaves, by what of it landed, asked once it ended (`read_after`), and
-    told in its row where it could not be read (`left_as`).
+    told in its row where it could not be read (`left_as`); given a number, without so many
+    more of the blocks it trashes.
     `trashes`: the write is one that trashes the blocks before it (a replace),
     and says how many, though the body had none."""
     try:
@@ -1279,7 +1274,8 @@ def carried_out(
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc),
-                      versions=_either(kept, writer) if isinstance(exc, Unknown) else None,
+                      versions=_either(kept, writer, left if trashes else None)
+                      if isinstance(exc, Unknown) else None,
                       left=left and left(), told_later=True)
     after = finished(conn, client, journal, page_id, writer.progress(),
                       _reckoned(kept, writer), left=left and left(), told_later=True)
@@ -1544,10 +1540,15 @@ def _reckoned(kept: list[dict[str, Any]] | None, writer: Writer,
     return body.render(_without_trashed(kept, writer, more=more)).version
 
 
-def _either(kept: list[dict[str, Any]] | None, writer: Writer) -> list[str] | None:
-    """The revert of an append whose last trash has no outcome known: the
-    version of the body after it as that trash did not land, and as it did
-    (`versions` in its row, read by `body_revert.unappended_at`). None with no body kept."""
+def _either(kept: list[dict[str, Any]] | None, writer: Writer,
+            left: Callable[..., list[dict[str, Any]]] | None = None) -> list[str] | None:
+    """A write whose last trash has no outcome known: what tells the body after it as that
+    trash did not land, and as it did (`versions` in its row). Of the revert of an append, its
+    version (read by `body_revert.unappended_at`). Of a replace, `left` its body, what tells
+    the blocks as sent (`body.kept_as`, read by `body_revert.Reverts.replaced`). None with no
+    body kept, and where no trash was sent."""
+    if left is not None and writer.lost is not None:
+        return [body.kept_as(left(more)) for more in (0, 1)]
     if kept is None or writer.rest is None:
         return None
     return [v for v in (_reckoned(kept, writer), _reckoned(kept, writer, more=1)) if v]
@@ -1773,6 +1774,11 @@ class Writer:
             return f"revert write {journal.reverts} again to take them out of the trash"
         if self.rest is not None:
             return f"revert write {journal.reverts} again to trash them"
+        # A replace whose last trash may land yet, and its revert, stopped at that block.
+        if journal.reverts is not None and self.old:
+            return f"revert write {journal.reverts} again to bring the body before back"
+        if self.lost is not None:
+            return f"revert write {journal.id} to bring the body before back"
         return "read the body before writing it again"
 
     def in_time(self, cost: float) -> bool:
@@ -1790,7 +1796,10 @@ class Writer:
             raise EditOutOfTime()
 
     def trash_old(self) -> None:
-        self._each_old(self.trash, write_protocol.DELETE_COST_S, self.old)
+        self._each_old(self.trash, write_protocol.DELETE_COST_S, self.old[self.trashed:])
+
+    def trash_first(self) -> None:
+        self._each_old(self.trash, write_protocol.DELETE_COST_S, self.old[:1])
 
     def restore_old(self, looked: list[dict[str, Any]]) -> None:
         """The first of the `old`, each as `looked` at by its id, out of the trash; the rest

@@ -327,7 +327,7 @@ def register(tool: Register, tools: Tools) -> None:
             "changed since, in parts where one call does not hold it: its answer's "
             "'left' lists the blocks still to trash, and revert again goes on (see "
             "revert). The blocks then are new ones, but where the replace stopped "
-            "before it trashed an old one. A refusal starts with its code."
+            "before it asked for the trash of an old one. A refusal starts with its code."
         ),
         annotations=WRITES,
     )

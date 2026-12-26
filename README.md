@@ -2392,7 +2392,7 @@ not hold it. That of an append sends its blocks to the trash; the `revert` of th
 revert puts back only those blocks, where they stood, by one append, the blocks around
 them left as they are, and its own `revert` sends to the trash the blocks it made. That
 of a replace brings
-back the body before it: where the replace stopped before it trashed an old block, only
+back the body before it: where the replace stopped before it asked Notion to trash an old block, only
 its own blocks go to the trash and the old ones keep their ids; otherwise the body before
 is written anew at the end, as new blocks, and read back, and only then the blocks that
 stood before it go to the trash. A call trashes as many blocks as it has time for and
@@ -2548,8 +2548,10 @@ it says so. An `append_body` broken off before the answer to one of its requests
 where that request landed: the refusal names the blocks known to be its own, and the rest are
 taken out by hand. It is refused so too where someone edited the body since. For a
 `delete_blocks` an edit elsewhere in the body does not matter; one that moved its blocks, or
-changed what stands at the end where they stood, does. A `replace_body` broken off so has
-no `revert`, nor has a write that an older version of `trove-sync` was killed in.
+changed what stands at the end where they stood, does. A `replace_body` has a `revert` only
+where the answer to the trash of an old block was lost (below). One that lost the answer to the
+new text, or that `trove-sync` ended in the middle of, has none, nor has a write that an older
+version of `trove-sync` was killed in.
 
 **After an answer that was lost.** The request may land once the call has ended. So where a
 block to send to the trash, or to take out of it, had not moved when it was last read, the call is
@@ -2557,8 +2559,15 @@ block to send to the trash, or to take out of it, had not moved when it was last
 `append_body`, a `replace_body` or a `delete_blocks` that ended so does not stop the next one:
 call `revert` again with the same `write_id`. It reads the body and goes on from there, with that
 block moved since or not, or is refused `version_conflict`, nothing sent, where that body is not
-one the first could have left. After a wait the revert of a
-`delete_blocks` does not read the body again: a block taken out of the trash twice takes no edit
+one the first could have left.
+
+A `replace_body` that ended so has a `revert` too, from the body with that old block and from the
+one without. Where the block still stands, the revert first sends it to the trash again, and
+writes the body before once it is there: a request that lands late then takes nothing of that
+body away. So all its blocks are new ones, though the replace may have trashed none. While Notion
+does not take that request, the revert writes nothing, and is to be called again.
+
+After a wait the revert of a `delete_blocks` does not read the body again: a block taken out of the trash twice takes no edit
 away.
 
 **What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
