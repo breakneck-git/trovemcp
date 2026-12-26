@@ -1820,7 +1820,7 @@ the files put in another order, with the files Notion hosts left there.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again, with fewer blocks where the refusal says so |
+| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again, with fewer blocks where the refusal says so. Or `trove-sync` had 64 calls under way: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -1906,6 +1906,11 @@ the refusal says why: the requests of others went between its own, or some were 
 again (after a 429 or a 529, another 5xx, a network error). A `delete_blocks`, and a
 `revert` that only sends blocks to the trash, are not refused for that: they stop when the
 time of the call is out, and name the blocks they left in `left`.
+
+`trove-sync` carries out 64 calls at once at most, reads through it and those kept waiting
+counted. One more is refused `busy` at once: nothing was read or written, call again.
+`read_body` answers then from the copy, where Trove keeps one, as it does while `trove-sync`
+is down.
 
 An `attach_file` uploads its file before it stands in its line, so the upload holds up no write
 but the next `attach_file`: files go one at a time. It may wait up to a minute for the file

@@ -285,7 +285,7 @@ class Tools:
             # read empty while the page or one above it is in the trash
             # (`body_read.trash_refused`). The copy answers as once the sync
             # holds it, an empty one too.
-            if (exc.code not in ("sync_down", "body_too_large", "body_not_kept")
+            if (exc.code not in ("sync_down", "busy", "body_too_large", "body_not_kept")
                     # Asked for because no check was made: that costs nobody the copy.
                     and not unchecked):
                 raise

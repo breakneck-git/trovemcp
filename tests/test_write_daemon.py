@@ -53,6 +53,7 @@ from daemon import (
 )
 from db_fixtures import upsert_one, write_toml
 from fake_notion import FakeNotion
+from test_write_two_turns import _until
 
 from trove import db, sources, write_access
 from trove.notion import Stopped
@@ -819,6 +820,35 @@ def test_a_daemon_that_stops_does_not_wait_for_a_line_that_does_not_end(
     assert stopped, "close waits for the line"
     assert answer["ok"] is False and answer["code"] == "sync_down", answer
     assert "stopping" in answer["error"] and daemon.writes() == []
+
+
+def test_past_the_most_calls_at_once_a_caller_is_told_so_and_a_call_that_ends_makes_room(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(write_socket, "CALLS_MAX", 2)
+    asked = {"op": "update_page", "profile": "editor", "page_id": P1,
+             "expected_version": daemon.version(P1), "properties": {"Done": True}}
+    daemon.mark = len(daemon.fake.requests)
+
+    def ask(**more: Any) -> dict:
+        return write_access.ask(daemon.socket_path, {**asked, **more}, reading=False,
+                                op="update_page")
+
+    with _unending(daemon, drips=False), _unending(daemon, drips=False) as second:
+        _until(lambda: len(daemon.server._server.receiving) == 2, "two calls under way")
+        # A line the daemon does not read, short or long: the answer is there all the same.
+        refused = [ask(), ask(caller="x" * 900_000)]
+        assert daemon.since_mark() == [] and daemon.writes() == []
+
+        second.shutdown(socket.SHUT_WR)
+        assert _told(second)["code"] == "invalid_value"
+        _until(lambda: ask()["ok"] is True, "room for a call")
+
+    for answer in refused:
+        assert answer["ok"] is False and answer["code"] == "busy", answer
+        assert "2 calls" in answer["error"] and "nothing was read or written" in answer["error"]
+    assert [r.message for r in caplog.records if "calls at once" in r.message] == [
+        "2 calls at once are under way: no other is taken until one ends"]
 
 
 def test_a_line_longer_than_the_daemon_takes_is_refused_as_soon_as_it_is_past(

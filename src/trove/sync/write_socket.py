@@ -7,7 +7,8 @@ describes it in its line, is told to go on (`write_protocol.GO`), and sends them
 (`_Handler._received`). Each call is taken in a thread of its own,
 beside the sync loop, at once: a read of Notion live takes seconds, and a call
 left in the listen queue while it ran would be turned away once the queue is
-full. The service behind the socket decides and writes, and keeps its writes
+full. No more than `CALLS_MAX` are carried out at once: one past them is refused `busy`.
+The service behind the socket decides and writes, and keeps its writes
 in their turns itself (`NotionClient.body_turn`, `NotionClient.write_turn`).
 
 Who connected is the kernel's word, asked of each connection before its line
@@ -47,6 +48,12 @@ READ_TIMEOUT_S = 10.0
 RECEIVE_S = 20.0
 # The most of them taken at a time.
 _CHUNK = 1 << 20
+# The most calls carried out at once, each a thread and a file descriptor. One that writes
+# takes several requests to Notion, which go one at a time: of so many waiting for their
+# turn the last would be refused `busy` anyway (`writes.WRITE_WAIT_S`). And the daemon stays
+# far from the 256 descriptors launchd lets a process open, past which it could open neither
+# its database nor a connection to Notion.
+CALLS_MAX = 64
 _TAKEN = "another process takes writes on it; give each sync a socket of its own"
 _STOPPING = "the daemon is stopping; nothing was written"
 # The name of the thread a call is carried out in.
@@ -231,6 +238,9 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.stopping = False
         # The connections a line or a file is waited for by.
         self.receiving: set[socket.socket] = set()
+        self._calls = 0  # those under way, under `_counted`
+        self._full = False  # whether the last connection was one too many
+        self._counted = threading.Lock()
         super().__init__(path, _Handler)
 
     def stop_receiving(self) -> None:
@@ -241,9 +251,40 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             with suppress(OSError):  # the caller left, or the call ended meanwhile
                 conn.shutdown(socket.SHUT_RD)
 
+    def process_request(self, request: Any, client_address: Any) -> None:
+        """A thread for the call, or a refusal where `CALLS_MAX` are under way: told by the
+        thread that takes connections, so without a wait, and before its line is read."""
+        with self._counted:
+            told, self._full = self._full, self._calls >= CALLS_MAX
+            if not self._full:
+                self._calls += 1
+        if self._full:
+            if not told:
+                log.warning("%d calls at once are under way: no other is taken until one ends",
+                            CALLS_MAX)
+            with suppress(OSError):  # the caller left
+                request.setblocking(False)
+                request.sendall(json_line(refusal(
+                    "busy", f"trove-sync carries out {CALLS_MAX} calls at once and as many are "
+                            "under way; nothing was read or written: call again")))
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # no thread was started to count the call off
+            self._ended()
+            raise
+
+    def _ended(self) -> None:
+        with self._counted:
+            self._calls -= 1
+
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         threading.current_thread().name = CALL_THREAD
-        super().process_request_thread(request, client_address)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._ended()
 
     def answer(self, line: bytes, peer_uid: int | None, receive: Receive) -> dict[str, Any]:
         if len(line) > MAX_REQUEST:

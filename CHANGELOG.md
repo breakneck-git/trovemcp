@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The description of `create_page` says that its `revert` takes the level `delete`, and that of
   `offset` in `query` that the counts of `outside_window` of several pieces are not to be added up.
 
+- `trove-sync` carries out 64 calls at once at most, and refuses one more `busy` at once, with
+  nothing read or written. Before, it took any number, each in a thread of its own with a file
+  open for it, until the system gave no more.
+
 ### Fixed
 
 - `aggregate` by a relation Trove does not follow no longer has a group `""`: an empty text left

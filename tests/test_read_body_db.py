@@ -548,6 +548,20 @@ def test_with_the_daemon_down_a_copy_behind_is_answered_as_stale(setup: Setup) -
     assert answer["body_synced_at"] == _kept_row(setup, LOAN)["synced_at"]
 
 
+def test_with_the_daemon_at_its_most_calls_a_copy_behind_is_answered_as_stale(
+    setup: Setup,
+) -> None:
+    setup.keep((LOAN, [block("paragraph", "Kept text")]))
+    setup.sync.put("loans", 11, Name="Drill", edited="2026-10-18T07:59:00.000Z")
+    setup.daemon_up({"ok": False, "code": "busy", "error": "busy: as many are under way"})
+
+    answer = _payload(setup.read(LOAN))
+
+    assert (answer["source"], answer["markdown"]) == ("db", "Kept text\n")
+    assert answer["body_stale"] is True and "busy" in answer["warning"], answer
+    assert len(setup.requests()) == 1
+
+
 def test_a_collection_behind_with_the_daemon_down_answers_its_current_copy_as_stale(
     setup: Setup,
 ) -> None:
