@@ -72,7 +72,6 @@ from trove.sync.body_write import (
     admit_trash,
     after_read,
     appends,
-    as_sent,
     asked_of,
     at_the_end,
     body_kept,
@@ -388,8 +387,7 @@ def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
             row = body.parse(middle)
         except Refused:
             continue
-        if not row or body.render(
-                [*live[:at], *map(as_sent, row), *live[at:]]).version != version:
+        if not row or body.render([*live[:at], *row, *live[at:]]).version != version:
             continue
         if at == len(live):
             return row, "end"

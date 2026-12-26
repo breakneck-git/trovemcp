@@ -237,6 +237,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the words of the refusal are not known, it says both to revert again and the way by hand.
 - An `update_block` that Notion refused has no `version_after` in the journal. Before, it held the
   version from before the edit.
+- The `revert` of the `revert` of an `append_body` that wrote nested blocks puts back only those
+  blocks, as it says. Before, it wrote the whole body anew and sent the blocks around them to the
+  trash, their comments and the links to them with them; beside a block markdown does not carry,
+  a table say, it was refused `invalid_value`.
 
 ## [0.4.0] - 2026-12-25
 
