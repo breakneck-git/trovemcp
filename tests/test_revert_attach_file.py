@@ -522,7 +522,7 @@ def _settled_by_the_next(daemon: Daemon, fake: FakeNotion, made: dict[str, Any],
     again = _undo(daemon, made["write_id"])
 
     _off(daemon, again, made)
-    assert (again["write_id"] == lost["id"]) is landed
+    assert again["write_id"] == lost["id"] and len(daemon.writes()) == 2
     assert len(daemon.sent()) == (0 if landed else 1)
 
 
@@ -630,13 +630,92 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
     answer = _undo(daemon, made["write_id"])
 
     _off(daemon, answer, made)
-    if landed:
-        # Its own request had done it: that write is done, and no other is made.
-        assert answer["write_id"] == lost and daemon.sent() == []
-    else:
-        row = daemon.writes()[1]
-        assert (row["id"], row["state"], row["reason"]) == (lost, "failed", "not_landed")
-        assert answer["write_id"] != lost and len(daemon.sent()) == 1
+    # The row of that write goes on, and is done, whichever request did it.
+    assert answer["write_id"] == lost and len(daemon.sent()) == (0 if landed else 1)
+    assert [row["state"] for row in daemon.writes()] == ["done", "done", "dry_run"]
+
+
+@pytest.mark.parametrize("fails", [
+    {"status": 400}, {"status": 429, "retry_after": "1"}, {"status": 503},
+], ids=["refused", "asked to wait", "lost"])
+def test_a_revert_sent_again_that_fails_leaves_the_one_before_it_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any, fails: dict[str, Any]  # noqa: F811
+) -> None:
+    """The DELETE of the first call comes to the page once the second one has ended."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    fake.fail("/blocks/", times=99, method="DELETE", **fails)
+
+    answer = _undo(daemon, made["write_id"])
+
+    fake.clear_failures()
+    may_have_landed(answer)
+    assert answer["write_id"] == lost, answer
+    assert f"revert write {made['write_id']} again" in answer["error"]
+    assert [row["state"] for row in daemon.writes()] == ["done", "unknown"]
+    fake._trash_block(made["block_id"])
+    settled = _undo(daemon, made["write_id"])
+    _off(daemon, settled, made)
+    assert settled["write_id"] == lost and daemon.sent() == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_page_that_cannot_be_read_any_more_does_not_say_that_the_file_is_off_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, dry_run: bool  # noqa: F811
+) -> None:
+    """The integration loses its access between the read of the page and that of the block:
+    Notion answers as for a block that is not there."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    fake.fail("/blocks/", 404, times=9, method="GET", code="object_not_found")
+    fake.fail(f"/pages/{P1}$", 404, times=9, after=1, method="GET", code="object_not_found")
+
+    answer = _undo(daemon, made["write_id"], dry_run=dry_run)
+
+    fake.clear_failures()
+    assert answer["ok"] is False and daemon.sent() == [], answer
+    assert daemon.writes()[1]["state"] == "unknown"
+    assert fake.block_ids(P1) == [made["block_id"]]
+    settled = _undo(daemon, made["write_id"])
+    _off(daemon, settled, made)
+    assert settled["write_id"] == lost
+
+
+def test_a_page_put_in_the_trash_while_notion_asked_to_wait_keeps_its_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE",
+              then=lambda: fake.trash(P1))
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert answer["code"] == "invalid_value" and "restore it first" in answer["error"], answer
+    assert len(daemon.sent()) == 1 and daemon.writes()[0]["reverted_by"] is None
+
+
+def test_the_comments_on_the_block_are_said_to_go_with_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Whether there are any is not asked of Notion."""
+    made = _sent(sender)
+
+    said = [_undo(daemon, made["write_id"], dry_run=dry_run)["warning"]
+            for dry_run in (True, False)]
+
+    for warning in said:
+        assert "comments people left on its block go to the trash with it" in warning
+        assert "storage" in warning
+
+
+def test_what_is_read_and_sent_to_take_a_file_off(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+    assert sorted(_gets(daemon)) == ["block", "me", "page"] and len(daemon.sent()) == 1
 
 
 def test_a_revert_refused_leaves_the_one_before_it_unknown(
@@ -765,7 +844,8 @@ def test_a_bug_of_ours_as_the_revert_before_is_settled_says_what_may_have_landed
         assert answer["write_id"] == lost
     else:
         assert answer["code"] == "internal_error", answer
-        assert "nothing was written" in answer["error"] and answer["write_id"] != lost
+        assert "nothing was written by this call" in answer["error"]
+        assert answer["write_id"] != lost
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
 

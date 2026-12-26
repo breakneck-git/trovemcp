@@ -346,10 +346,13 @@ def _read_failed(exc: Exception) -> dict:
 def _nothing_written(journal: _Journal, args: Mapping[str, Any]) -> str:
     """What a call says that ended before any request of it went. One with a key that
     ended with no row of its own, nor an earlier one taken up, may have ended before it
-    looked for that: it cannot say that an earlier call with the key made nothing."""
+    looked for that: it cannot say that an earlier call with the key made nothing. Nor can an
+    attach_file or a revert, which goes on with an earlier write left without an outcome."""
     if journal.id is None and args.get("idempotency_key") is not None:
         return ("nothing was written by this call; an earlier one with its idempotency_key "
                 "may have landed: retry with the same key")
+    if args.get("op") in ("attach_file", "revert"):
+        return "nothing was written by this call"
     return "nothing was written"
 
 

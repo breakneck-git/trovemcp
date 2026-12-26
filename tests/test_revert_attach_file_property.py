@@ -303,12 +303,45 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
     answer = _undo(daemon, made["write_id"])
 
     _off(daemon, answer, made)
-    assert (answer["write_id"] == first) is (landed != "never")
+    assert answer["write_id"] == first
     assert _patched(daemon) == (1 if landed == "never" else 0)
     assert _files(fake) == [_by_hand("q3.pdf", 5)] or _names(fake) == ["q3.pdf"]
     rows = {row["id"]: row for row in daemon.writes()}
-    assert rows[first]["state"] == ("failed" if landed == "never" else "done")
+    assert {row["state"] for row in rows.values()} == {"done", "dry_run"}
     assert "namesakes" not in _kept(rows[first])
+
+
+def test_a_list_sent_again_that_notion_refuses_leaves_the_one_before_it_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The row goes on with the files of its name that the second list was made of."""
+    made, _ = _put(daemon, sender)
+    first = _unknown(daemon, fake, made, landed=False)
+    _one_more(fake)
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert (answer["code"], answer["write_id"]) == ("outcome_unknown", first), answer
+    row = daemon.writes()[-1]
+    assert (row["id"], row["state"]) == (first, "unknown")
+    assert _kept(row)["namesakes"] == [link_hash(_files(fake)[-1])]
+    del _files(fake)[0]  # the list of the first call takes the file out, late
+    settled = _undo(daemon, made["write_id"])
+    _off(daemon, settled, made)
+    assert settled["write_id"] == first and daemon.sent() == []
+
+
+def test_a_page_put_in_the_trash_while_notion_asked_to_wait_keeps_its_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _put(daemon, sender)
+    fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH", then=lambda: fake.trash(P1))
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert answer["code"] == "invalid_value" and "restore it first" in answer["error"], answer
+    assert _patched(daemon) == 1 and daemon.writes()[0]["reverted_by"] is None
 
 
 def test_a_list_notion_refused_leaves_nothing_of_the_files_beside_it_in_the_journal(

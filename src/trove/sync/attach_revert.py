@@ -8,16 +8,17 @@ DELETE would take them along. A file is known by the path of its link, and one t
 not taken off, whoever edited the block last: a repeat of the attach_file that takes another
 file for ours does no harm, a DELETE does. A block a person only moved stays too: Notion
 names them as its last editor, as after an edit.
-Comments on the block are not looked at: one with comments goes all the same. Notion takes no
-condition on a request: what a person changes after that read goes with the block, which the
+Comments on the block are not looked at: one with comments goes all the same, and every answer
+says so. Notion takes no condition on a request: what a person changes after that read goes with the block, which the
 page history of Notion still holds.
 
 The DELETE sent again does no harm, so its lost answer is looked into and it is sent once
 more (`Writer.trash`). Where that second one fails too, or a look stops it, the first may
-land yet, and the outcome is not known. The row of a revert left so is settled by the next
-revert of the same write, which reads the block anyway: off the page, that revert is done;
-on it, as the write left it, its request never landed. A revert refused settles nothing. The
-file itself stays in the storage of Notion, whose API deletes none.
+land yet, and the outcome is not known. The next revert of the same write goes on with the
+row of a revert left so, and reads the block anyway: off the page, that revert is done; on
+it, as the write left it, the request goes again. That of the first may land yet, so the row
+stays `unknown` where the second fails too. A revert refused settles nothing. The file itself
+stays in the storage of Notion, whose API deletes none.
 
 The list of a property goes once in a call. One that lands late puts the property back as it
 was when the list was made, and takes out of it all that was added since, the same file
@@ -32,7 +33,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from functools import partial
 from typing import Any
 
@@ -62,6 +63,7 @@ from trove.sync.write_journal import (
     in_trash,
     once_sent,
     outcome_unknown,
+    revert_again,
     send_write,
 )
 from trove.upload_files import block_of
@@ -74,6 +76,8 @@ TAKE_OFF = "take_file_off"
 TAKE_OUT = "take_file_out"
 _STORED = ("only the page loses the file: Notion's API deletes no file from its storage, so "
            "Notion keeps it")
+# Whether there are any is not asked: it would take a request.
+_COMMENTS = "the comments people left on its block go to the trash with it"
 
 
 def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, journal: Journal,
@@ -84,40 +88,64 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     `Places.held`, whose look at the page is followed by one at the block before the request
     goes again; a list is made of the page as `again` reads it."""
     page_id = at.page_id
-    if flagged_gone(live):
-        raise in_trash(page_id)
-    journal.takes_file_off = True
+
+    def there(page: dict) -> dict:
+        if flagged_gone(page):
+            raise in_trash(page_id)
+        return page
+
+    def there_still() -> dict:
+        return there(again())
+
+    there(live)
+    journal.way_on = revert_again(row["id"])
     before = files.left_open(row["id"])
     none_landed = "nothing was written" + ("" if before is None else " by this call")
     in_field = "property" in after_of(row)
     off: _Block | _Element = (
-        _Element(client, files, journal, at, row, live, before, again, arrived, none_landed)
+        _Element(client, files, journal, at, row, live, before, again, there_still, arrived,
+                 none_landed)
         if in_field
-        else _Block(conn, client, files, journal, page_id, row, arrived, none_landed))
+        else _Block(conn, client, files, journal, page_id, row, there_still, arrived,
+                    none_landed))
     now = off.now()
     if before is not None and now is None:
+        if not in_field:
+            # Notion answers so of a block it lets the integration read no more, too: then
+            # it does not give the page either.
+            there_still()
         if dry_run:
             return journal.dry_run(**{**off.told, "warning": (
                 f"the file is off the page already, and nothing would be sent: write "
-                f"{before['id']}, a revert whose outcome is not known, would end done; {_STORED}")})
+                f"{before['id']}, a revert whose outcome is not known, would end done; "
+                f"{off.told['warning']}")})
         journal.take(before)
         return off.done()
     off.as_it_was(now)
     if dry_run:
         return journal.dry_run(**off.told, **off.would)
     if before is not None:
+        # Its request may land yet, whatever becomes of that of this call.
         journal.take(before)
-        journal.not_landed()
-    journal.open("pending", **off.opens)
+        if off.opens:
+            journal.update(**off.opens)
+        journal.send_again()
+    else:
+        journal.open("pending", **off.opens)
     try:
-        off.send()
+        with nullcontext() if before is None else once_sent():
+            off.send()
     except Unknown as exc:
         unknown = exc
     except Failed as exc:
-        if off.lost is None:
+        if off.lost is not None:
+            # The page was read after whatever ended the call: a read that fails is `Unknown`.
+            unknown = Unknown(f"{off.left()}; what ended the call: {exc.message}")
+        elif before is not None:
+            unknown = Unknown("the answer to taking the file off the page was lost before, and "
+                              f"it could not be taken off now ({exc.message})")
+        else:
             raise
-        # The page was read after whatever ended the call: a read that fails is `Unknown`.
-        unknown = Unknown(f"{off.left()}; what ended the call: {exc.message}")
     else:
         return off.done()
     if in_field:
@@ -126,25 +154,26 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
 
 
 class _Block:
-    """The block the write of `row` made. `none_landed`: the words that no request to take
-    it off landed, for as long as none can have."""
+    """The block the write of `row` made. `there_still`: the page read anew, Refused where it
+    is in the trash; `none_landed`: the words that no request to take the file off landed, for
+    as long as none can have."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, files: Earlier,
-                 journal: Journal, page_id: str, row: sqlite3.Row, arrived: float,
-                 none_landed: str) -> None:
+                 journal: Journal, page_id: str, row: sqlite3.Row,
+                 there_still: Callable[[], dict], arrived: float, none_landed: str) -> None:
         made = after_of(row)
         self._id, self._name, self._write_id = made["block_id"], made["name"], row["id"]
         self._known = made.get("path_hash")
         self._conn, self._client, self._files = conn, client, files
         self._journal, self._page_id, self._arrived = journal, page_id, arrived
-        self._none_landed = none_landed
+        self._there_still, self._none_landed = there_still, none_landed
         self._writer = Writer(client, 0)
         # What the answer says of the file taken off, and a dry run alone; what its row opens
         # with.
         self.would: dict[str, Any] = {}
         self.opens: dict[str, Any] = {}
         self.told = {"page_id": page_id, "block_id": self._id, "name": self._name,
-                     "warning": _STORED}
+                     "warning": f"{_STORED}; {_COMMENTS}"}
 
     @property
     def lost(self) -> str | None:
@@ -168,8 +197,14 @@ class _Block:
                  "take the file off the page")
 
     def send(self) -> None:
-        """The file taken off the page, looked at again before each later request."""
-        with before_repeat(self._client, lambda: self.as_it_was(self.now()), also=True):
+        """The file taken off the page, both looked at again before each later request, or
+        once the client paused since: in place of the look of `Places.held`, which
+        `there_still` takes."""
+        def look() -> None:
+            self._there_still()
+            self.as_it_was(self.now())
+
+        with before_repeat(self._client, look, since=self._client.looked_at()):
             self._writer.trash(self._id)
 
     def left(self) -> str:
@@ -192,14 +227,15 @@ class _Element:
 
     def __init__(self, client: NotionClient, files: Earlier, journal: Journal, at: Row,
                  row: sqlite3.Row, live: dict[str, Any], before: sqlite3.Row | None,
-                 again: Callable[[], dict], arrived: float, none_landed: str) -> None:
+                 again: Callable[[], dict], there_still: Callable[[], dict], arrived: float,
+                 none_landed: str) -> None:
         made = after_of(row)
         self._kept = {key: made[key] for key in ("name", "property", "path_hash") if key in made}
         self._name: str = self._kept["name"]
         self._field = Field.asked(at.stored, self._kept["property"])
         self._files, self._journal, self._at, self._row = files, journal, at, row
         self._page, self._again, self._arrived = live, again, arrived
-        self._none_landed = none_landed
+        self._there_still, self._none_landed = there_still, none_landed
         self._list = FileList(client, at.page_id, self._field, self._without_it)
         journal.sends_list = True
         # Those of its name last seen beside it, by this call or by the one of `before`: with
@@ -256,7 +292,7 @@ class _Element:
         return left
 
     def send(self) -> None:
-        with self._list.read_anew(self._page, self._again):
+        with self._list.read_anew(self._page, self._there_still):
             sent = send_write(self._patch, self._landed, times=1)
         if isinstance(sent, NotLanded):
             raise Unknown(f"{self.left()}, and it had the file still when last read")

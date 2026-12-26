@@ -184,6 +184,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the one with its file.
 - The `warning` of `attach_file` that a `revert` of the file may still land says what to do where
   a new `revert` is refused: take the file off by hand.
+- The `revert` of an `attach_file` called again after `outcome_unknown` goes on with the write of
+  the first call, whose request may still land: its `write_id` is the same, and where Notion does
+  not take the second request either, the answer is `outcome_unknown` again. Before, the first
+  write was said not to have landed, the answer was `notion_error`, and a file that the first
+  request took off later was not known to be reverted.
+- That `revert`, called again, no longer says that the file is off the page where the integration
+  lost its access to the page meanwhile.
+- The `revert` of an `attach_file` leaves the file where the page was put in the trash while Notion
+  asked to wait, and says to restore the page first. Before, it took the file off.
+- The `revert` of an `attach_file` in a body, and its `dry_run`, say in `warning` that the
+  comments on the block of the file go to the trash with it.
+- An `attach_file` or a `revert` that an error in `trove-sync` ended says "nothing was written by
+  this call": an earlier one, its answer lost, may have landed. Before, it said "nothing was
+  written".
 
 ## [0.4.0] - 2026-12-25
 

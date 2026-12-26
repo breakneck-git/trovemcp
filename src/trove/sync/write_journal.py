@@ -602,8 +602,9 @@ class Journal:
         # The row this call reverts: its own row's `reverts` when it opens, and
         # the reverted row's `reverted_by` when this one is done.
         self.reverts: int | None = None
-        # Whether that row is an attach_file, whose file this call takes off its page.
-        self.takes_file_off = False
+        # What to do once the outcome is not known, where the target alone does not say it
+        # (`next_step`).
+        self.way_on: str | None = None
         # Whether the write sends a files property as a whole list that a file Notion hosts is
         # in or is lost by (`attach_field.FileList`, `PageWrites.carry_out`).
         self.sends_list = False
@@ -626,15 +627,14 @@ class Journal:
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
         target, or, for one that makes a database or a view, whether it was made. An
-        attach_file looks itself, and so does the revert of one. Nothing is read for it: it
+        attach_file looks itself, and so does the revert of one (`way_on`). Nothing is read for it: it
         is said where the database fails too."""
         late = f"; in a files property, {write_protocol.LATE_LIST}" if self.sends_list else ""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
                     f"there only where Notion says it is not{late}")
-        if self.takes_file_off:
-            assert self.reverts is not None
-            return revert_again(self.reverts) + late
+        if self.way_on is not None:
+            return self.way_on + late
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"

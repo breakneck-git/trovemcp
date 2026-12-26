@@ -1053,7 +1053,7 @@ def test_a_row_past_its_hour_ended_and_no_other_opened_wrote_nothing(
         answer, asked = _again(daemon, sender)
 
     assert asked and answer["code"] == "internal_error", answer
-    assert "nothing was written" in answer["error"] and daemon.sent() == []
+    assert "nothing was written by this call" in answer["error"] and daemon.sent() == []
 
 
 def test_a_name_is_told_from_another_as_notion_keeps_it(
