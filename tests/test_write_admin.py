@@ -30,7 +30,7 @@ from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, _config, _session
 from test_write_broken_look import _logged
 
-from trove.notion import REQUEST_S, Stopped
+from trove.notion import REQUEST_S, SOURCE_NOT_FOUND, Stopped
 from trove.sync import passes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
@@ -160,6 +160,30 @@ def test_a_request_longer_than_notion_takes_is_refused_unsent(
 
     assert answer["code"] == "invalid_value", str(answer)[:300]
     assert "500000 bytes" in answer["error"] and daemon.sent() == [], str(answer)[:300]
+
+
+@pytest.mark.parametrize("asked", [
+    {"op": "update_schema", "changes": [
+        {"op": "add_property", "name": "Extra", "config": {"type": "checkbox"}}]},
+    {"op": "update_schema_destructive", "changes": [
+        {"op": "delete_property", "property": "Points"}]},
+    {"op": "update_database", "is_locked": True},
+    {"op": "trash_database"},
+    {"op": "create_view", "name": "Open", "type": "table"},
+], ids=lambda asked: asked["op"])
+def test_a_404_of_the_collection_says_what_to_look_at(
+    daemon: Daemon, fake: FakeNotion, asked: dict
+) -> None:
+    """Each looks at the data source of the collection before it writes."""
+    if asked["op"].startswith("update_schema"):
+        asked = {**asked, "expected_schema_hash": stored_hash(daemon)}
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 404, 1, code="object_not_found")
+
+    answer = daemon.call(profile="owner", collection="example_db", **asked)
+
+    assert answer["code"] == "notion_error", answer
+    assert SOURCE_NOT_FOUND in answer["error"], answer
+    assert (fake.posts(), fake.patches()) == ([], [])
 
 
 def test_update_schema_at_another_hash_is_a_version_conflict(
