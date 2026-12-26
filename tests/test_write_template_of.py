@@ -13,6 +13,8 @@ import pytest
 from daemon import DS_MAIN, DS_OTHER, P1, Daemon
 from fake_notion import FakeNotion
 
+from trove.notion import SOURCE_NOT_FOUND
+
 OWN = "00000000-0000-4000-8000-0000000000f1"
 ELSEWHERE = "00000000-0000-4000-8000-0000000000f2"
 
@@ -123,3 +125,21 @@ def test_a_template_found_past_the_first_hundred_is_taken(
     answer = daemon.call(op="apply_template", profile="wide", page_id=P1, template=OWN)
 
     assert answer["ok"] is True, answer
+
+
+@pytest.mark.parametrize("asked", [
+    {"op": "create_page", "parent": {"collection": "example_db"}, "properties": {"Name": "Made"}},
+    {"op": "apply_template", "page_id": P1},
+    {"op": "apply_template_destructive", "page_id": P1},
+], ids=lambda asked: asked["op"])
+def test_a_404_of_the_collection_says_what_to_look_at(
+    daemon: Daemon, templates: FakeNotion, asked: dict
+) -> None:
+    """As it does for `list_templates`: a template named by its id is looked for there."""
+    templates.fail(f"/v1/data_sources/{DS_MAIN}/templates", 404, 1, code="object_not_found")
+
+    answer = daemon.call(profile="wide", template=OWN, **asked)
+
+    assert answer["code"] == "notion_error", answer
+    assert SOURCE_NOT_FOUND in answer["error"], answer
+    assert (templates.posts(), templates.patches()) == ([], [])

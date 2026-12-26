@@ -510,6 +510,28 @@ def test_a_403_for_a_page_above_one_in_the_trash_withholds_the_copy_and_a_404_do
     assert "HTTP 403" in refused.value.message
 
 
+@pytest.mark.parametrize("with_ids", [False, True], ids=["no copy", "with_ids"])
+def test_a_403_for_a_page_above_one_in_the_trash_is_told_where_no_copy_may_answer(
+    daemon: Daemon, fake: FakeNotion, with_ids: bool
+) -> None:
+    """Not `body_not_kept`: whether the page above is in the trash is not known."""
+    if with_ids:
+        tools = behind(daemon, fake)
+    else:
+        tools = Tools(Catalog(daemon.settings, now=db.now_utc),
+                      Access(socket_path=daemon.socket_path))
+    _put(fake, P1, [])
+    fake.trash(P1)
+    fake.set_parent(P1, {"type": "page_id", "page_id": TOP})
+    fake.fail(rf"^/v1/pages/{TOP}$", 403, 99, method="GET")
+
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1, with_ids=with_ids)
+
+    assert refused.value.code == "notion_error"
+    assert "HTTP 403" in refused.value.message
+
+
 # -- reads at once: the daemon takes each call while it lives -------------------
 
 
