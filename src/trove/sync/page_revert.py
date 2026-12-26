@@ -151,96 +151,9 @@ class PageReverts:
             # revert again, which takes up what it left in the trash.
             return self.revert(journal, profile, {**request, "write_id": row["reverts"]},
                                since)
-        if row["state"] == UNKNOWN and row["reason"] == STOPPED \
-                and self._done_op(row) in _BEFORE_SENT:
-            self._stopped(profile, row)
-        if row["state"] == UNKNOWN or (broke_once_sent(row) and not past_keep(row)):
-            self._file_unknown(row)
-        if row["state"] == UNKNOWN:
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} is unknown: it may or may not have landed; look at the "
-                f"{target_name(row['target_kind'])} first and write what it should hold",
-            )
-        if past_keep(row):
-            raise Refused("invalid_value", f"journal row {write_id} past writes_keep_days: "
-                          "what it overwrote is no longer kept")
-        partly = _body_partly_written(row, self._done_op(row))
-        if partly and row["version_after"] in (None, VERSION_UNKNOWN) \
-                and self._done_op(row) == "delete_blocks":
-            progress = after_of(row)
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} sent blocks to the trash and failed part way, and "
-                f"{NOT_KNOWN}: read_body, and bring back from the page "
-                "history in Notion those it trashed "
-                f"({', '.join(progress.get('trashed_ids') or [])}); "
-                f"it left {', '.join(progress.get('left') or [])}",
-            )
-        if partly and row["version_after"] in (None, VERSION_UNKNOWN):
-            # An edit of someone else's, a trash of its own that landed late, or a body
-            # not read after: the row does not tell.
-            progress = after_of(row)
-            if "made" not in progress:
-                then = ("read_body, then replace_body with this row's before_json, any edit "
-                        "of the body carried over into it")
-            elif progress.get("made_whole"):
-                then = ('read_body with_ids, then delete_blocks the blocks "made" in this '
-                        "row's after_json names that nobody has edited since")
-            else:  # `made` is not all it made, or (an older row) not only that
-                then = "read_body and remove what it wrote by hand"
-            changed = row["reason"] == "version_conflict"
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} is partly written"
-                + (", stopped as the body was not as it had read it" if changed else "")
-                + f": {then}",
-            )
-        # A body partly written, with the body it left known, is reverted as a
-        # done row is: the version check keeps it safe.
-        if not partly and row["state"] == "failed" and broke_once_sent(row):
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} landed in Notion, but the daemon failed after it "
-                f"({row['reason']}), so the journal holds no state after it to check "
-                "against: look at the page and write what it should hold",
-            )
-        if row["state"] == "pending":
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} is pending: it may still land; see `{LIST_WRITES}` and "
-                "revert it once it has ended",
-            )
-        if row["state"] != "done" and not partly:
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} is {row['state']}: it did not land as far as the daemon "
-                "saw, or was undone since; nothing to revert",
-            )
-        if row["reverted_by"] is not None:
-            # The reverts of these two have no revert of their own (below).
-            again = {"delete_blocks": "to trash the blocks again, delete_blocks them",
-                     "attach_file": "to put the file there again, attach_file it",
-                     }.get(row["op"], "revert that one to do it again")
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} is already reverted by write {row['reverted_by']}; {again}",
-            )
         done = self._done_op(row)
-        if done == "update_page_destructive":
-            lost = _lost(row)
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} replaced files Notion hosts{f' ({lost})' if lost else ''}: "
-                "Notion cannot bring them back through its API; attach them again by hand",
-            )
-        if done == "apply_template_destructive":
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} erased the body of the page: Notion cannot bring it back "
-                "through its API — the row holds the body before as markdown "
-                "(`before`), to write again with append_body or by hand from page history",
-            )
+        self._refuse_by_state(profile, row, done)
+        _refuse_by_op(row, done)
         if row["target_kind"] != "page":
             return self._admin.revert(journal, profile, row, done,
                                       dry_run=request["dry_run"])
@@ -465,6 +378,86 @@ class PageReverts:
                 back_of=write_id,
             )
 
+    def _refuse_by_state(self, profile: Profile, row: sqlite3.Row, done: str) -> None:
+        """Refused where the state of the row leaves nothing to revert, or nothing to check a
+        revert against. The order is part of the answer: a row may be refused by several."""
+        write_id = row["id"]
+        if row["state"] == UNKNOWN and row["reason"] == STOPPED \
+                and done in _BEFORE_SENT:
+            self._stopped(profile, row)
+        if row["state"] == UNKNOWN or (broke_once_sent(row) and not past_keep(row)):
+            self._file_unknown(row)
+        if row["state"] == UNKNOWN:
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is unknown: it may or may not have landed; look at the "
+                f"{target_name(row['target_kind'])} first and write what it should hold",
+            )
+        if past_keep(row):
+            raise Refused("invalid_value", f"journal row {write_id} past writes_keep_days: "
+                          "what it overwrote is no longer kept")
+        partly = _body_partly_written(row, done)
+        if partly and row["version_after"] in (None, VERSION_UNKNOWN) \
+                and done == "delete_blocks":
+            progress = after_of(row)
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} sent blocks to the trash and failed part way, and "
+                f"{NOT_KNOWN}: read_body, and bring back from the page "
+                "history in Notion those it trashed "
+                f"({', '.join(progress.get('trashed_ids') or [])}); "
+                f"it left {', '.join(progress.get('left') or [])}",
+            )
+        if partly and row["version_after"] in (None, VERSION_UNKNOWN):
+            # An edit of someone else's, a trash of its own that landed late, or a body
+            # not read after: the row does not tell.
+            progress = after_of(row)
+            if "made" not in progress:
+                then = ("read_body, then replace_body with this row's before_json, any edit "
+                        "of the body carried over into it")
+            elif progress.get("made_whole"):
+                then = ('read_body with_ids, then delete_blocks the blocks "made" in this '
+                        "row's after_json names that nobody has edited since")
+            else:  # `made` is not all it made, or (an older row) not only that
+                then = "read_body and remove what it wrote by hand"
+            changed = row["reason"] == "version_conflict"
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is partly written"
+                + (", stopped as the body was not as it had read it" if changed else "")
+                + f": {then}",
+            )
+        # A body partly written, with the body it left known, is reverted as a
+        # done row is: the version check keeps it safe.
+        if not partly and row["state"] == "failed" and broke_once_sent(row):
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} landed in Notion, but the daemon failed after it "
+                f"({row['reason']}), so the journal holds no state after it to check "
+                "against: look at the page and write what it should hold",
+            )
+        if row["state"] == "pending":
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is pending: it may still land; see `{LIST_WRITES}` and "
+                "revert it once it has ended",
+            )
+        if row["state"] != "done" and not partly:
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is {row['state']}: it did not land as far as the daemon "
+                "saw, or was undone since; nothing to revert",
+            )
+        if row["reverted_by"] is not None:
+            # The reverts of these two have no revert of their own (`revert`).
+            again = {"delete_blocks": "to trash the blocks again, delete_blocks them",
+                     "attach_file": "to put the file there again, attach_file it",
+                     }.get(row["op"], "revert that one to do it again")
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is already reverted by write {row['reverted_by']}; {again}",
+            )
+
     def _file_unknown(self, row: sqlite3.Row) -> None:
         """Refused where the row, its outcome not known, is of an attach_file or of the revert
         of one: the same call made again tells what became of it. One whose file was still on
@@ -574,6 +567,25 @@ class PageReverts:
             undone = self._conn.execute(
                 "SELECT * FROM writes WHERE reverted_by = ?", (row["id"],)).fetchone()
         return "" if undone is None else REVERSE.get(self._done_op(undone), "")
+
+
+def _refuse_by_op(row: sqlite3.Row, done: str) -> None:
+    """Refused where Notion cannot bring back what the write took."""
+    write_id = row["id"]
+    if done == "update_page_destructive":
+        lost = _lost(row)
+        raise Refused(
+            "invalid_value",
+            f"write {write_id} replaced files Notion hosts{f' ({lost})' if lost else ''}: "
+            "Notion cannot bring them back through its API; attach them again by hand",
+        )
+    if done == "apply_template_destructive":
+        raise Refused(
+            "invalid_value",
+            f"write {write_id} erased the body of the page: Notion cannot bring it back "
+            "through its API — the row holds the body before as markdown "
+            "(`before`), to write again with append_body or by hand from page history",
+        )
 
 
 def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
