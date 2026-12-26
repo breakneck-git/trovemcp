@@ -96,9 +96,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a file whose name Notion changed in the body of a page, a blank in it too, takes
   the file off, and a call made again after a lost answer finds it, one an earlier version put
   there too. Before, the `revert` was refused `version_conflict` ("shows another file now"), and
-  the call said `outcome_unknown`. It still says so of two files whose answers were both lost, of a
-  long name or put there by an earlier version, where the names differ in no letter or digit of
-  ASCII, `.` or `-`: `①.txt` and `②.txt` are both `.txt` as uploads.
+  the call said `outcome_unknown`. It still says so of two files whose answers were both lost,
+  where the names differ in no letter or digit of ASCII, `.` or `-` (`①.txt` and `②.txt` are both
+  `.txt` as uploads) and one of the two is of a long name or was put there by an earlier version:
+  a new file beside one such is enough.
 - `update_database` refuses an empty title, `invalid_value`, as `create_database` does. Notion
   takes one and calls the database `New database`: with its answer lost, a write that had landed
   was `outcome_unknown`. A title of nothing but characters Notion leaves out is refused by both.

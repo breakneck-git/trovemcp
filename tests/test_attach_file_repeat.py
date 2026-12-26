@@ -1474,7 +1474,8 @@ def test_a_block_another_lost_write_may_have_made_under_the_name_of_its_upload_i
 
 
 @pytest.mark.parametrize(("name", "other"), [("a.b.txt", "ab.txt"), ("a-b.txt", "a b.txt"),
-                                             ("aB.txt", "ab.txt"), ("a1.txt", "a2.txt")])
+                                             ("aB.txt", "ab.txt"), ("a1.txt", "a2.txt"),
+                                             ("A.txt", "B.txt"), ("a.txt", "b.txt")])
 def test_files_of_an_earlier_version_are_told_by_the_signs_an_upload_is_known_to_keep(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
     name: str, other: str
@@ -1501,6 +1502,21 @@ def test_files_of_an_earlier_version_that_differ_by_other_letters_are_not_told_a
         assert (answer["code"], answer["write_id"], asked) == (
             "outcome_unknown", row["id"], False), answer
         assert f"write {other['id']}" in answer["error"] and daemon.sent() == []
+
+
+def test_a_new_file_beside_a_lost_one_of_an_earlier_version_is_not_told_from_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Though its own block stands there with its name: as README and CHANGELOG say."""
+    with before_names(monkeypatch):
+        other = _lost(daemon, fake, sender, name="\u2460.txt")
+    row = _lost(daemon, fake, sender, name="\u2461.txt")
+    assert _block(fake, fake.block_ids(P1)[-1])["file"]["name"] == "\u2461.txt"
+
+    answer, asked = _again(daemon, sender, name="\u2461.txt")
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+    assert f"write {other['id']}" in answer["error"] and daemon.sent() == []
 
 
 def test_the_block_of_an_earlier_version_is_not_taken_for_one_sent_with_that_name(

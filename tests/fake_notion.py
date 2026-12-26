@@ -2335,7 +2335,7 @@ def _bound_kept(bound: str | None) -> str | None:
 # What Notion was seen to leave out of the name of an upload, of ASCII, and the signs beyond
 # it that it was seen to keep. It left out each other one asked of: accented and Greek letters,
 # Arabic and Indic ones with their digits, superscripts, enclosed signs, emoji. ASSUMPTION: the
-# letters of Russian not asked of stay, as the 14 that were, and any other sign goes.
+# letters of Russian not asked of stay, as each one asked of did, and any other sign goes.
 _NOT_IN_A_FILENAME = "#%/:\x07"
 _KEPT_IN_A_FILENAME = "\u6f22\ud55c\u3299\uff21\uff11\u3042\u0401\u0451" + "".join(
     map(chr, range(0x410, 0x450)))

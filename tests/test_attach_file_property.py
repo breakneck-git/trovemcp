@@ -491,6 +491,17 @@ def test_neither_the_link_of_a_file_nor_its_path_is_kept_or_told(
         assert part.encode() not in disk and part not in said + caplog.text, part
 
 
+def test_a_property_shows_the_name_and_its_row_does_not_say_it_was_sent(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    """That is said of the block of a `file` alone, whose name an earlier version did not send."""
+    answer, _ = _put(daemon, sender, name="a.txt")
+
+    [row] = daemon.writes()
+    assert answer["ok"] is True, answer
+    assert set(_kept(row)) == {"name", "size", "property", "upload_id", "path_hash"}
+
+
 def test_a_list_notion_refused_leaves_nothing_of_the_files_beside_it_in_the_journal(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:

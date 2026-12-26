@@ -1806,8 +1806,10 @@ its write.
 A block whose name Notion changed, one of a long name or one an earlier version of Trove put
 there, is known by the name Notion gives of its upload. It was seen to give that two days after;
 whether it does later is not known, and without it such a `revert` is refused. If the answers of
-two such files were both lost, and their names differ in no letter or digit of ASCII, `.` or `-`,
-Trove does not choose between them: sending either again says `outcome_unknown`.
+two files were both lost, one of them such a file, and their names differ in no letter or digit
+of ASCII, `.` or `-`, Trove may not choose between them, though the other is a new one that kept
+its name: sending it again says `outcome_unknown`. So it always is with two names like `①.txt`
+and `②.txt`, which have no such letter or digit to differ in.
 
 Refused even there: a file whose name, or that of a folder between it and the one you named,
 begins with a dot; a symbolic link that leads out of the folders; one of several hard links to a
