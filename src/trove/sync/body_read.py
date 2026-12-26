@@ -19,7 +19,7 @@ stops at once with `body_too_large`.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Container, Generator, Mapping
+from collections.abc import Container, Generator, Iterator, Mapping
 from functools import partial
 from typing import Any
 
@@ -29,6 +29,7 @@ from trove.sync import pages
 from trove.sync.write_journal import Failed, failure, read
 from trove.write_base import (
     Refused,
+    cut,
 )
 from trove.write_protocol import CALL_GETS_MAX
 
@@ -41,6 +42,11 @@ TREE_GETS_MAX = 2000
 ABOVE_MAX = 16
 # A block of these is a page or a database of its own: its children are not the body.
 OWN_CONTENT = frozenset({"child_page", "child_database"})
+# How an answer names each of those, and how many of them and how much of a title it holds:
+# with more it would not fit an answer.
+_INSIDE_AS = {"child_page": "page", "child_database": "database"}
+INSIDE_MAX = 100
+INSIDE_TITLE_MAX = 200
 
 
 class OutOfGets(Refused):
@@ -62,16 +68,40 @@ def is_copy(block: dict) -> bool:
     return not isinstance(payload, dict) or payload.get("synced_from", True) is not None
 
 
-def own_content(blocks: list[dict]) -> frozenset[str]:
-    """The types of `OWN_CONTENT` among `blocks` and the blocks in them, at any
-    depth: the pages and databases that go where the blocks go. What is inside
-    one of those is not this body, and not looked at."""
-    found: set[str] = set()
+def own_blocks(blocks: list[dict], *, copies: bool = True) -> Iterator[dict]:
+    """The blocks of `OWN_CONTENT` among `blocks` and in them, at any depth, in the order
+    of the body. What is inside one of those is not this body, and not looked at. Without
+    `copies`, not those in a copy of a synced block: they live on the page of the original."""
     for block in blocks:
         if block.get("type") in OWN_CONTENT:
-            found.add(block["type"])
-        found |= own_content(block.get("children") or [])
-    return frozenset(found)
+            yield block
+        if copies or not is_copy(block):
+            yield from own_blocks(block.get("children") or [], copies=copies)
+
+
+def own_content(blocks: list[dict]) -> frozenset[str]:
+    """The types of the pages and databases that go where the blocks go (`own_blocks`)."""
+    return frozenset(block["type"] for block in own_blocks(blocks))
+
+
+def told_inside(tree: list[dict]) -> dict[str, Any]:
+    """The keys of an answer that say what goes to the trash with a page of the body `tree`."""
+    found = list(own_blocks(tree, copies=False))
+    if not found:
+        return {"inside": []}
+    # A `child_database` is a database of the page or a linked view of one elsewhere: the
+    # block does not say which.
+    counted = "1 page or database" if len(found) == 1 else f"{len(found)} pages and databases"
+    return {
+        "inside": [{"type": _INSIDE_AS[block["type"]], "id": block["id"],
+                    "title": cut((block.get(block["type"]) or {}).get("title") or "",
+                                 INSIDE_TITLE_MAX)}
+                   for block in found[:INSIDE_MAX]],
+        **({"inside_more": True} if len(found) > INSIDE_MAX else {}),
+        "warning": "the page goes to the trash with what is inside it, as it is now: "
+                   f"{counted}, not looked into; of a linked view of a database only the view "
+                   "goes",
+    }
 
 
 class Reader:

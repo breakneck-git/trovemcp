@@ -2114,6 +2114,18 @@ its body have changed since. Where the journal has no version of that body (a
 page made from a template, or a body that could not be read after the write),
 such a revert is refused: use `trash_page`.
 
+**What goes to the trash along with a page.** The pages and databases inside it go too, as they
+are now, with what people wrote in them since. A linked view of a database that stands elsewhere
+goes alone: the database stays. The answer, and that of the `dry_run`, lists them in `inside`:
+`type`, `id` and `title` of each that stands in the body of the page, in the order of the body; a
+linked view is a `database` there too. The list holds the first hundred; where there are more,
+`inside_more` is true and `warning` gives their number. `inside` is empty where there are none.
+What is inside those pages and databases is not looked at, and an edit made there is not told of.
+Such an edit does not stop the revert; a page or a database put into the page, renamed or taken
+out since the write does, as a change of its body. The icon, the cover and comments are not
+compared and not named. `restore_page` brings all of it back while Notion keeps it. Comments on a
+block go with the block.
+
 The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
 while the collection it shows, the name, the type, the filter, the sorts, the quick filters
 and the configuration are as the view was made: one that someone changed since is refused
@@ -2130,6 +2142,7 @@ where there are more, `rows` is 100 and `rows_more` is true. `rows` is null wher
 not say, or where the database holds more than three data sources: the database goes to the
 trash all the same, and `warning` says that the number is not known. The `revert` of that
 `revert` brings the database back with its rows. `trash_database` itself does not count them.
+Nor does `trash_page` name the pages inside the page.
 
 `expected_version` is not a lock. `update_page`, and the `revert` of one, look at
 the page before each time the request is sent, and write nothing if its
@@ -2156,9 +2169,9 @@ had to wait itself is taken anew, three times in all at most, then the write sto
 with the schema, the database and every data source in it, the view, or the place a
 database is made in.
 
-The way to the trash is not a lock either. The icon, the cover and comments are
-not compared (nor is the body, by `trash_page` with `expected_version`), and an
-edit made in Notion at the same moment, after the daemon's last look, goes to
+The way to the trash is not a lock either. The icon, the cover, comments and the pages
+inside the page are not compared (nor is the body, by `trash_page` with `expected_version`),
+and an edit made in Notion at the same moment, after the daemon's last look, goes to
 the trash with the page.
 `restore_page` brings it back.
 

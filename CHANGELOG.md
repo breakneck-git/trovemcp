@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `list_views` gives `property_ids`, the id of each property by its name: a `configuration` of
   `create_view` and `update_view` names a property by its id, which no tool gave.
+- The `revert` of a `restore_page`, or of the `revert` of a `trash_page`, lists in `inside` the
+  pages and databases that go to the trash with the page, in its `dry_run` too: the type, id and
+  title of each, the first 100 in the order of the body, with `inside_more` true where there are
+  more. Before, an edit made in one of them went to the trash with no word of it. What is inside
+  them is not looked at, and `warning` says so, and that of a linked view of a database only the
+  view goes. The `revert` of a `create_page` has the key too.
 
 ### Changed
 

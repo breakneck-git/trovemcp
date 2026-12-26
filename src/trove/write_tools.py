@@ -586,6 +586,8 @@ def register(tool: Register, tools: Tools) -> None:
             "profile allows (level delete). Notion keeps a page in the trash for "
             "30 days and then deletes it for good; until then restore_page or "
             "revert brings it back. Nothing in Trove deletes a page for good. "
+            "The pages and databases inside the page go to the trash with it (of a linked "
+            "view of a database, only the view), and the answer does not name them. "
             "'expected_version', if given, is the version query gave: a page "
             "changed since is not trashed (version_conflict). The version is of the "
             "properties: the body, the icon, the cover and comments are not "

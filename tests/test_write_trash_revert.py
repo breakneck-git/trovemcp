@@ -33,6 +33,7 @@ from daemon import (
 )
 from db_fixtures import ITEM_KEYS, upsert_one
 from fake_notion import FakeNotion
+from test_body import block, other
 
 from trove import db
 from trove.sync import passes
@@ -430,6 +431,193 @@ def test_revert_of_a_restore_trashes(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="revert", profile="cleaner", write_id=restored["write_id"])
     assert answer["ok"] is True, answer
     assert fake.page(P1)["in_trash"] is True
+
+
+# -- 2a. what is inside a page a revert sends to the trash ---------------------------------
+
+
+INSIDE_WARNING = ("the page goes to the trash with what is inside it, as it is now: {}, not looked "
+                  "into; of a linked view of a database only the view goes")
+
+
+def inner(title: str, kind: str = "child_page") -> dict:
+    """The block of a page or a database inside a page."""
+    return {**other(kind, {"title": title}), "has_children": True}
+
+
+def holding(fake: FakeNotion, kind: str, payload: dict, *blocks: dict) -> dict:
+    """A block of the type `kind` with `blocks` in it."""
+    holder = {**other(kind, payload), "has_children": True}
+    fake.put_children(holder["id"], list(blocks))
+    return holder
+
+
+def restored(d: Daemon, fake: FakeNotion, *blocks: dict) -> int:
+    """P1 with the body `blocks`, sent to the trash and brought back: the write that did."""
+    fake.put_children(P1, list(blocks))
+    assert d.call(op="trash_page", profile="keeper", page_id=P1)["ok"] is True
+    answer = d.call(op="restore_page", profile="keeper", page_id=P1)
+    assert answer["ok"] is True and "inside" not in answer, answer
+    return answer["write_id"]
+
+
+def created(d: Daemon, fake: FakeNotion) -> tuple[int, str]:
+    """A page made with a paragraph: the write that did, and its id."""
+    answer = d.call(op="create_page", profile="keeper", parent={"collection": "example_db"},
+                    properties={"Name": "Made"}, body="One.")
+    assert answer["ok"] is True, answer
+    return answer["write_id"], answer["id"]
+
+
+def test_the_revert_of_a_restore_lists_what_is_inside_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    page, base, deep = inner("Sub"), inner("Base", "child_database"), inner("Deep")
+    # The order is that of the body, not of the last edits.
+    for day, each in enumerate((deep, page, base), start=1):
+        each["last_edited_time"] = f"2026-07-0{day}T00:00:00.000Z"
+    toggle = holding(fake, "toggle", {"rich_text": []}, deep)
+    write_id = restored(daemon, fake, block("paragraph", "a"), page, toggle, base)
+
+    dry = daemon.revert(write_id, "keeper", dry_run=True)
+    done = daemon.revert(write_id, "keeper")
+
+    assert dry["ok"] is True and done["ok"] is True, (dry, done)
+    assert fake.page(P1)["in_trash"] is True
+    for answer in (dry, done):
+        assert answer["inside"] == [
+            {"type": "page", "id": page["id"], "title": "Sub"},
+            {"type": "page", "id": deep["id"], "title": "Deep"},
+            {"type": "database", "id": base["id"], "title": "Base"},
+        ]
+        assert "inside_more" not in answer
+        assert answer["warning"] == INSIDE_WARNING.format("3 pages and databases")
+
+
+def test_a_revert_that_trashes_a_page_takes_the_edits_inside_it_along(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """An edit in a page inside is no change of the page: the revert goes on, and the page is
+    named."""
+    sub = inner("Sub")
+    fake.put_children(sub["id"], [block("paragraph", "before")])
+    write_id = restored(daemon, fake, block("paragraph", "a"), sub)
+    fake.put_children(sub["id"], [block("paragraph", "EDITED"), block("paragraph", "more")])
+
+    answer = daemon.revert(write_id, "keeper")
+
+    assert answer["ok"] is True, answer
+    assert [each["id"] for each in answer["inside"]] == [sub["id"]]
+    assert fake.page(P1)["in_trash"] is True
+
+
+def test_no_more_than_100_are_listed_and_the_warning_has_the_number(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    many = [inner(f"Sub {n}") for n in range(100)]
+    whole = daemon.revert(restored(daemon, fake, *many), "keeper", dry_run=True)
+    cut = daemon.revert(restored(daemon, fake, *many, inner("One more")), "keeper", dry_run=True)
+
+    assert [each["id"] for each in whole["inside"]] == [each["id"] for each in many]
+    assert "inside_more" not in whole and "100 pages and databases" in whole["warning"]
+    assert cut["inside"] == whole["inside"]
+    assert cut["inside_more"] is True and "101 pages and databases" in cut["warning"]
+
+
+def test_a_long_title_of_a_page_inside_is_cut(daemon: Daemon, fake: FakeNotion) -> None:
+    write_id = restored(daemon, fake, inner("t" * 200), inner("t" * 900))
+
+    whole, cut = daemon.revert(write_id, "keeper", dry_run=True)["inside"]
+
+    assert whole["title"] == "t" * 200
+    assert len(cut["title"]) == 200 and cut["title"].endswith("(cut: 900 characters in all)")
+
+
+def test_a_page_with_nothing_inside_says_so(daemon: Daemon, fake: FakeNotion) -> None:
+    for write_id in (restored(daemon, fake, block("paragraph", "a")), created(daemon, fake)[0]):
+        for answer in (daemon.revert(write_id, "keeper", dry_run=True),
+                       daemon.revert(write_id, "keeper")):
+            assert answer["ok"] is True and answer["inside"] == [], answer
+            assert "warning" not in answer and "inside_more" not in answer
+
+
+def test_a_revert_that_sends_no_page_to_the_trash_says_nothing_of_what_is_inside(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.put_children(P1, [inner("Sub")])
+    trashed = daemon.call(op="trash_page", profile="keeper", page_id=P1)
+    dry = daemon.revert(trashed["write_id"], "keeper", dry_run=True)
+    back = daemon.revert(trashed["write_id"], "keeper")
+
+    for answer in (trashed, dry, back):
+        assert answer["ok"] is True and "inside" not in answer, answer
+
+
+@pytest.mark.parametrize("op", ["create_page", "restore_page"])
+def test_a_page_put_inside_since_the_write_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    write_id, pid = created(daemon, fake) if op == "create_page" \
+        else (restored(daemon, fake, block("paragraph", "a")), P1)
+    fake.put_children(pid, [*fake._children[pid], inner("Theirs")])
+
+    answer = daemon.revert(write_id, "keeper")
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "body" in answer["error"] and "inside" not in answer
+    assert fake.page(pid)["in_trash"] is False
+
+
+@pytest.mark.parametrize("edit", ["renamed", "added"])
+def test_a_page_inside_renamed_in_the_wait_of_a_429_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, edit: str
+) -> None:
+    """What is inside is told of the body at the version the write left; at another there is
+    no revert, so what the first look told is never out of date."""
+    sub = inner("Sub")
+    write_id = restored(daemon, fake, sub)
+    since = [{**sub, "child_page": {"title": "Renamed"}}] if edit == "renamed" \
+        else [sub, inner("Theirs")]
+    fake.fail(f"^/v1/pages/{P1}$", 429, times=1, method="PATCH", code="rate_limited",
+              retry_after="30", then=lambda: fake.put_children(P1, since))
+    before = len(fake.patches())
+
+    answer = daemon.revert(write_id, "keeper")
+
+    assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "body" in answer["error"] and "inside" not in answer
+    assert len(fake.patches()) == before + 1
+    assert fake.page(P1)["in_trash"] is False
+
+
+def test_a_page_in_a_copy_of_a_synced_block_is_not_listed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """It lives on the page of the original, and stays there."""
+    own = inner("Own")
+    original = holding(fake, "synced_block", {"synced_from": None}, own)
+    copy = holding(fake, "synced_block", {"synced_from": {"block_id": "x"}}, inner("Elsewhere"))
+    write_id = restored(daemon, fake, original, copy)
+
+    answer = daemon.revert(write_id, "keeper", dry_run=True)
+
+    assert [each["id"] for each in answer["inside"]] == [own["id"]], answer
+    assert answer["warning"] == INSIDE_WARNING.format("1 page or database")
+
+
+def test_inside_costs_no_request(daemon: Daemon, fake: FakeNotion) -> None:
+    toggle = holding(fake, "toggle", {"rich_text": []}, inner("Deep"))
+    write_id = restored(daemon, fake, inner("Sub"), toggle)
+    daemon.mark = len(fake.requests)
+
+    assert daemon.revert(write_id, "keeper", dry_run=True)["ok"] is True
+
+    # The page, its body to compare, and the page again: what a revert read before it said
+    # what is inside.
+    assert [path.partition("?")[0] for _, path in daemon.since_mark()] == [
+        f"/v1/pages/{P1}", f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children",
+        f"/v1/blocks/{toggle['id']}/children", f"/v1/pages/{P1}",
+    ]
 
 
 def test_revert_needs_the_level_of_the_reverse_operation(

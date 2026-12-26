@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
+from trove import body as body_blocks
 from trove import db
 from trove.api_limits import check_size
 from trove.flatten import link_path, strip_file, strip_volatile
@@ -371,11 +372,17 @@ class PageWrites:
                           f"write {body_since[0]}; {then}")
         moved = expected is not None and page_values.moved(page, read, expected)
 
+        # What goes to the trash with the page, for the answer. The version of a body holds
+        # each page and database in it: every reading at the same version says the same.
+        inside: dict[str, Any] = {}
+
         def body_edited(since: tuple[int, Any]) -> bool:
             # Not `version_after`, which answers `unknown` for any failure: a body
             # that cannot be read fails as that, not as an edit.
-            now = body_read.read_body(self._conn, self._client, page_id)["body_version"]
+            tree = body_read.tree(self._conn, self._client, page_id)
+            now = body_blocks.render(tree).version
             if now == since[1]:
+                inside.update(body_read.told_inside(tree))
                 return False
             body_write.copy_behind(self._conn, page_id, now)
             return True
@@ -418,7 +425,8 @@ class PageWrites:
         diff = {"in_trash": [was, trash]}
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
-            return journal.dry_run(version=version, notion_request=notion_request, diff=diff)
+            return journal.dry_run(version=version, notion_request=notion_request, diff=diff,
+                                   **inside)
 
         def holds(seen: dict) -> tuple[bool, bool]:
             # Of two values, one not sent is the one before.
@@ -447,6 +455,7 @@ class PageWrites:
                 "version": version_after,
                 "diff": {"in_trash": [was, flagged_gone(patched)]},
                 "db_fresh": fresh,
+                **inside,
             }
             after: dict[str, Any] = {"in_trash": flagged_gone(patched)}
             if not trash:
