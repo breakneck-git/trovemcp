@@ -2,17 +2,22 @@
 
 It names the version of the package, holds every file it loads, takes nothing from
 another host, links to parts of itself and of the repository that are there, and shows the
-tools the server lists.
+tools the server lists. .github/workflows/pages.yml deploys it only while the release it
+names has the code it describes.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import textwrap
 import tomllib
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import pytest
 from markdown_it import MarkdownIt
 from surface import listed_tools
 
@@ -226,3 +231,87 @@ def test_the_tools_and_their_numbers_are_those_the_server_lists(tmp_path: Path) 
     # Each tool of the first group is explained below the groups, and what page texts add.
     explained = re.findall(r"<div><dt>(\w+)</dt>", section.split('<div class="writing">')[0])
     assert sorted(explained) == sorted(bare | {"search"})
+
+
+def _git(repo: Path, *command: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=Example", "-c", "user.email=dev@example.com",
+         "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *command],
+        cwd=repo, check=True, capture_output=True)
+
+
+def _write(repo: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Change")
+
+
+@pytest.fixture
+def released(tmp_path: Path) -> Path:
+    """A repository at the commit of its release 0.1.0, which its page names."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _write(repo, {"src/app.py": "status = 1\n", "server.json": "{}\n",
+                  "site/index.html": "<code>pip install app==0.1.0</code>\n"})
+    _git(repo, "tag", "-a", "v0.1.0", "-m", "0.1.0")
+    return repo
+
+
+def _deploy(repo: Path) -> subprocess.CompletedProcess[str]:
+    """Run the scripts of pages.yml one after another, as its job does, up to one that
+    fails. For them the latest version on PyPI is 0.1.0."""
+    workflow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
+    scripts = [
+        textwrap.dedent(body)
+        for _, body in re.findall(r"^( +)run: \|\n((?:\1 +.*\n|\n)+)", workflow, re.MULTILINE)
+    ]
+    assert scripts and len(scripts) == len(re.findall(r"^[ -]+run:", workflow, re.MULTILINE))
+    # An expression is put into a script as text, so an input in one would be run.
+    assert not [script for script in scripts if "${{" in script]
+    (tools := repo.parent / "tools").mkdir()
+    for name, script in {"curl": "", "jq": "echo 0.1.0\n"}.items():
+        (tools / name).write_text(f"#!/bin/sh\n{script}", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    (passed_on := repo.parent / "github_env").touch()
+    env = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+           "GITHUB_ENV": str(passed_on)}
+    for script in scripts:
+        lines = passed_on.read_text(encoding="utf-8").splitlines()
+        done = subprocess.run(
+            ["bash", "-ec", script], cwd=repo, check=False, capture_output=True, text=True,
+            timeout=30, env={**env, **dict(line.split("=", 1) for line in lines)})
+        if done.returncode:
+            break
+    return done
+
+
+def test_the_page_of_a_release_is_deployed(released: Path) -> None:
+    done = _deploy(released)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_fix_of_the_page_alone_is_deployed_between_releases(released: Path) -> None:
+    _write(released, {"site/index.html": "<code>pip install 'app==0.1.0'</code>\n",
+                      "README.md": "The page is fixed.\n"})
+    done = _deploy(released)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_page_of_code_that_is_not_released_is_refused(released: Path) -> None:
+    """Until a release the page of main names the version before it, which is the latest
+    on PyPI, and describes the tools of main."""
+    _write(released, {"src/app.py": "inspect = 1\n"})
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "code that release v0.1.0 does not have" in done.stdout
+    assert "branch from the tag v0.1.0" in done.stdout
+
+
+def test_a_page_of_a_version_with_no_tag_is_refused(released: Path) -> None:
+    _git(released, "tag", "-d", "v0.1.0")
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "no tag v0.1.0" in done.stdout

@@ -2,13 +2,19 @@ name: Pages
 
 # site/ is the product's web page, served by GitHub Pages. It is deployed after a
 # release has succeeded, from the commit of its tag, and by hand for a fix of the
-# page between releases; a push alone deploys nothing.
+# page between releases, from the commit given; a push alone deploys nothing.
 
 on:
   workflow_run:
     workflows: [Release]
     types: [completed]
+  # Run on main, the one branch the environment lets deploy; the page is of `ref`.
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or full commit SHA to take site/ from, with src/ as in the last release
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -38,24 +44,43 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ inputs.ref || github.event.workflow_run.head_sha }}
+          # The step below needs the tag of the release.
+          fetch-depth: 0
           persist-credentials: false
+      # Until a release main names the version before it, the latest on PyPI, while
+      # its page may describe what only main has. So the code beside the page has to
+      # be that of the release it names.
+      # tests/test_site.py reads the versions of the page by the same pattern, and
+      # runs the scripts of this job.
+      - name: The page is of code that is released
+        run: |
+          set -euo pipefail
+          version="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html | sort -u | paste -sd' ' -)"
+          tag="v$version"
+          if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" > /dev/null; then
+            echo "::error::site/index.html names version $version, and there is no tag $tag"
+            exit 1
+          fi
+          if ! git diff --quiet "refs/tags/$tag" HEAD -- src/; then
+            echo "::error::the page is of code that release $tag does not have: src/ differs from that of the tag. Make a branch from the tag $tag, change only the page there, and run this workflow on main with that branch as ref"
+            exit 1
+          fi
+          echo "PAGE_VERSION=$version" >> "$GITHUB_ENV"
       # The page tells a visitor to install the version it names, so it is
       # deployed only while that is the latest one on PyPI: not one PyPI lacks,
       # and not an older one, which a run again of an old release would bring back.
       # PyPI serves the latest version from a cache for up to 15 minutes, so just
       # after a release the step waits for it.
-      # tests/test_site.py reads the versions of the page by the same pattern.
       - name: Wait for the version of the page to be the latest on PyPI
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          named="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html | sort -u | paste -sd' ' -)"
           package="$(jq -e -r '.packages[0].identifier' server.json)"
           url="https://pypi.org/pypi/$package/json"
           until latest="$(curl --fail --silent --show-error --location --max-time 30 "$url" \
-            | jq -e -r .info.version)" && [ "$named" = "$latest" ]; do
-            echo "site/index.html names version $named, the latest on PyPI is ${latest:-not read}"
+            | jq -e -r .info.version)" && [ "$PAGE_VERSION" = "$latest" ]; do
+            echo "site/index.html names version $PAGE_VERSION, the latest on PyPI is ${latest:-not read}"
             sleep 30
           done
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

@@ -100,11 +100,16 @@ Then for each release:
    with no token of the repository, it publishes `server.json` to the MCP Registry
    (`mcp-publisher` signed in by GitHub OIDC) and makes a GitHub Release of the tag
    with the version's section of `CHANGELOG.md` and the files built. When the
-   release has succeeded, `.github/workflows/pages.yml` deploys `site/`; a change
-   of the page between releases is deployed by running that workflow by hand. Do
+   release has succeeded, `.github/workflows/pages.yml` deploys `site/`. Do
    not publish a build made in a working clone. If a job failed or the macOS job
    got no runner ("The job was not acquired by Runner of type hosted"), re-run the
    failed jobs of that run: what is already published is skipped.
+
+   To change the page between releases, make a branch from the tag of the last
+   release, change `site/` there and push the branch. Then run `pages.yml` by hand
+   on `main`, with the branch as `ref`: it refuses a page whose `src/` is not that
+   of the release, as the page of `main` may describe what is not released yet.
+   Make the change on `main` too where it holds there, or the next release undoes it.
 6. To raise the `mcp-publisher` the workflow uses, set `MCP_PUBLISHER_VERSION` to
    its release tag and `MCP_PUBLISHER_SHA256` to the digest of
    `mcp-publisher_linux_amd64.tar.gz` in that release's checksums file.
