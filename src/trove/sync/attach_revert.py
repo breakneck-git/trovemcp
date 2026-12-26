@@ -47,8 +47,8 @@ from trove.sync.attach_field import (
     Files,
     Row,
     missing,
-    named,
     names,
+    namesakes,
 )
 from trove.sync.attach_repeat import Earlier, shows, time_for
 from trove.sync.body_write import Writer, then_queued
@@ -296,10 +296,9 @@ class _Element:
         one = self._find(files)
         self.as_it_was(one)
         left = [other for other in files if other is not one]
-        # Beside those of the lists before, one of which may land yet and bring them back.
-        if new := set(named(left, self._name)).difference(self._namesakes):
-            self._namesakes = [*self._namesakes, *sorted(new)]
-            self._journal.sending(namesakes=self._namesakes)
+        if (beside := namesakes(self._namesakes, left, self._name)) != self._namesakes:
+            self._namesakes = beside
+            self._journal.sending(namesakes=beside)
         return left
 
     def send(self) -> None:

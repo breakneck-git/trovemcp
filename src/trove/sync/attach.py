@@ -181,8 +181,9 @@ class InBody:
         self._upload_id = upload_id
         return before_repeat(self._client, again, since=self._client.looked_at())
 
-    def learnt(self) -> dict:
-        """What the row is to keep of the place before the request goes."""
+    def learnt(self, _kept: Mapping[str, Any]) -> dict:
+        """What the row is to keep of the place before the request goes; `_kept`: what it
+        keeps already, of an earlier request too."""
         return {}
 
     def put(self) -> dict:
@@ -308,7 +309,7 @@ class Attachments:
                 self._client.look_if_paused()
                 in_time()
                 if waiting is None:
-                    journal.sending(upload_id=kept["upload_id"], **to.learnt())
+                    journal.sending(upload_id=kept["upload_id"], **to.learnt(kept))
             try:
                 if waiting is not None:
                     # After the page was read (`held`): asked before it, and the file landing
@@ -415,7 +416,7 @@ class Attachments:
             journal.send_again()
 
         def learnt() -> None:
-            if kept_too := to.learnt():
+            if kept_too := to.learnt(kept):
                 journal.sending(**kept_too)
 
         def look() -> None:

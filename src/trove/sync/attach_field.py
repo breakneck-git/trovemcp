@@ -76,6 +76,14 @@ def named(files: Files, name: str) -> list[str]:
             if hosted(one) and as_compared(str(one.get("name"))) == as_compared(name)]
 
 
+def namesakes(before: list[str], files: Files, name: str) -> list[str]:
+    """What a row keeps of the files called `name` beside its own: those `before`, of a list
+    sent earlier, and those among `files`, of the one to go now. One of the earlier list that
+    is gone may be there again, put back by a person or by that list, landing late: it is not
+    the file of the write for that."""
+    return list(dict.fromkeys([*before, *named(files, name)]))
+
+
 def missing(sent: Files, now: Files) -> list[str]:
     """The names of the files `sent` that the property does not hold `now`, each as many
     times as it was sent."""
@@ -198,9 +206,9 @@ class InField:
         self._upload_id = upload_id
         return self._list.read_anew(page, again)
 
-    def learnt(self) -> dict:
+    def learnt(self, kept: Mapping[str, Any]) -> dict:
         """What the file is told by where the answer is lost: those of its name before it."""
-        return {"namesakes": named(self._list.held, self._name)}
+        return {"namesakes": namesakes(kept.get("namesakes", []), self._list.held, self._name)}
 
     def put(self) -> dict:
         self._page, now = self._list.patch()

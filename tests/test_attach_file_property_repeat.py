@@ -559,6 +559,34 @@ def test_a_file_that_landed_and_cannot_be_told_leaves_the_outcome_unknown(
     assert daemon.writes()[0]["id"] == row["id"]
 
 
+@pytest.mark.parametrize("refused", ["at once", "once Notion asked to wait"])
+def test_a_namesake_of_the_first_list_put_back_since_is_not_taken_for_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any, refused: str  # noqa: F811
+) -> None:
+    """A person put another file of its name in place of the one the first list held, and the
+    list sent again was refused. Then the person takes that back, the first list lands, and
+    the file of the write is removed."""
+    held, since = _by_hand("q3.pdf", 5), _by_hand("q3.pdf", 6)
+    _files(fake).append(held)
+    row = _lost(daemon, fake, sender, landed=False)
+    _files(fake)[:] = [since]
+    if refused != "at once":
+        fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH")
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
+    assert _put(daemon, sender)[0]["code"] == "outcome_unknown"
+    _files(fake)[:] = [held]
+    _late_inside(fake)
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
+    _gone(fake)
+
+    error = _nothing_sent(daemon, *_put(daemon, sender), "outcome_unknown")
+
+    assert "renamed or removed" in error and _files(fake) == [held]
+    [still] = daemon.writes()
+    assert (still["id"], still["state"]) == (row["id"], "unknown")
+    assert _kept(still)["namesakes"] == [link_hash(held), link_hash(since)]
+
+
 def test_two_writes_of_one_name_without_an_outcome_are_not_taken_for_each_other(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
