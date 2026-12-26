@@ -546,7 +546,9 @@ def test_a_page_moved_while_a_block_was_read_after_a_lost_answer_keeps_the_next_
     daemon.mark = len(fake.requests)
     method = "PATCH" if what == "revert of a delete_blocks" else "DELETE"
     fake.fail("^/v1/blocks/[^/]+$", 502, 1, method=method, applied=True)
-    _pause(fake, f"^/v1/blocks/(?!{P2})[^/]+$", lambda: _away(fake))
+    # A restore reads each block before the first, too.
+    _pause(fake, f"^/v1/blocks/(?!{P2})[^/]+$", lambda: _away(fake),
+           after=len(case.blocks) if method == "PATCH" else 0)
 
     answer = send(case)
 
