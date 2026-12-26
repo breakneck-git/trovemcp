@@ -95,15 +95,17 @@ class Above:
     `arrived`: when the call came.
 
     What the write read before those reads is old by then, however they ended: they make the
-    look it declares due (`NotionClient.look_due`). That look asks for no more where it finds
-    the page or the database in the same place, and none does past `_CLIMBS_MAX`, so the
-    looks come to an end wherever a person moves it meanwhile."""
+    look it declares due (`NotionClient.look_due`), for the last read before the request to be
+    of what is written. That look asks for no more where it finds the page or the database in
+    the same place, or asks before it reads what is written (`before_source`), and none does
+    past `_CLIMBS_MAX`, so the looks come to an end wherever a person moves it meanwhile."""
 
     def __init__(self, places: Places, client: NotionClient, journal: Journal,
                  arrived: float) -> None:
         self._places, self._client, self._journal = places, client, journal
         self._arrived = arrived
         self._parent: Mapping[str, Any] | None = None
+        self._source: Mapping[str, Any] | None = None
         self._climbs = 0
         self._row: dict[str, Any] = {}
 
@@ -113,36 +115,52 @@ class Above:
 
     def of_source(self, data_source: Mapping[str, Any]) -> None:
         """It is the database that holds `data_source`, one read from Notion, which does not
-        say where that stands: each look reads the database, until a read of it fails."""
+        say where that stands: the database is read for it, unless `before_source` read that
+        one for this look."""
+        if self._source is not None and parent_of(self._source) == parent_of(data_source):
+            return
+        self._source, self._parent = data_source, None
+        self._read_database(data_source)
+
+    def before_source(self) -> None:
+        """The data source given last (`of_source`) is about to be read again: its database is
+        read first, for where it stands now. Each look does so, until a read of it fails."""
+        if self._source is not None:
+            self._read_database(self._source, ahead=True)
+
+    def _read_database(self, data_source: Mapping[str, Any], *, ahead: bool = False) -> None:
         if self._climbs == _CLIMBS_MAX:
             return
         asked = self._client.asked()
         parent = self._places.database_stands(data_source, self._arrived)
         if parent is not None:
-            self._at(parent, asked)
+            self._at(parent, asked, ahead=ahead)
             return
         self._climbs = _CLIMBS_MAX
-        self._due_since(asked)
+        if not ahead:
+            self._due_since(asked)
 
-    def _at(self, parent: Mapping[str, Any], asked: int) -> None:
+    def _at(self, parent: Mapping[str, Any], asked: int, *, ahead: bool = False) -> None:
+        """`asked`: the client's count of requests before those made for `parent`. `ahead`:
+        what is written is read after them, so they make no look due."""
         if parent == self._parent:
             return
         self._parent = parent
         holder: Mapping[str, Any] = {}
         if self._climbs < _CLIMBS_MAX:
             holder = self._places.page_above(parent, self._arrived)
-            self._climbs += self._due_since(asked)
+            self._climbs += self._client.asked() != asked
+            if not ahead:
+                self._due_since(asked)
         row = self._journal.under(parent, holder)
         if row != self._row:
             self._journal.update(after_json=canonical_json(row))
             self._row = row
 
-    def _due_since(self, asked: int) -> bool:
-        """Whether Notion was asked for anything since its count `asked`: a look is due then."""
-        if self._client.asked() == asked:
-            return False
-        self._client.look_due()
-        return True
+    def _due_since(self, asked: int) -> None:
+        """A look is due where Notion was asked for anything since its count `asked`."""
+        if self._client.asked() != asked:
+            self._client.look_due()
 
 
 class Places:

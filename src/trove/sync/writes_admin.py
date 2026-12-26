@@ -399,6 +399,7 @@ class AdminWrites:
                 above.of_source(live)
 
         def look_again() -> None:
+            above.before_source()
             live = look()
             plan.before = planned(live).before
             name_above(live)

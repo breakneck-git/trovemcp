@@ -365,3 +365,143 @@ def test_a_title_set_over_the_one_a_person_gave_meanwhile_queues_the_body_above(
     assert answer["ok"] is True, answer
     assert "".join(t["plain_text"] for t in TITLED[op](fake)) == "As asked"
     assert _refreshed(daemon) == {P1}
+
+
+def _as_read(d: Daemon, fake: FakeNotion, path: str, nth: int,
+             then: Callable[[FakeNotion], None]) -> None:
+    """`then` as Notion answers the read of `path` the `nth` time since the mark."""
+    def hook() -> None:
+        if (fake.requests[-1][1] == path
+                and len([1 for m, p in d.since_mark() if (m, p) == ("GET", path)]) == nth):
+            then(fake)
+
+    fake.slow("GET", hook)
+
+
+# The database of a data source is read at the first look, at the one it makes due, and, the
+# request answered 429, at the one after that.
+DATABASE_READS = (1, 2, 3)
+
+
+def _repeated_at(fake: FakeNotion, nth: int) -> None:
+    if nth == DATABASE_READS[-1]:
+        method, path = REQUEST["update_schema"]
+        fake.fail(path, 429, times=1, method=method, retry_after="1")
+
+
+@pytest.mark.parametrize("nth", DATABASE_READS)
+@pytest.mark.parametrize("reverted", [False, True], ids=["write", "revert"])
+def test_a_property_added_as_the_database_is_read_stops_the_title_of_its_collection(
+    daemon: Daemon, fake: FakeNotion, reverted: bool, nth: int  # noqa: F811
+) -> None:
+    """Whichever look reads it: the last read before the request is of what is written."""
+    _blocks, send = _ready(daemon, fake, "update_schema", depth=0, reverted=reverted)
+    _repeated_at(fake, nth)
+    _as_read(daemon, fake, f"/v1/databases/{BASE}", nth, _property_added)
+
+    answer = send()
+
+    assert answer.get("code") == "version_conflict", answer
+    assert len(daemon.sent()) == int(nth == DATABASE_READS[-1])  # the one answered 429
+
+
+@pytest.mark.parametrize("nth", DATABASE_READS)
+def test_a_title_given_as_the_database_is_read_is_the_one_a_revert_puts_back(
+    daemon: Daemon, fake: FakeNotion, nth: int  # noqa: F811
+) -> None:
+    _blocks, send = _ready(daemon, fake, "update_schema", depth=0)
+    _repeated_at(fake, nth)
+    _as_read(daemon, fake, f"/v1/databases/{BASE}", nth, _source_edited)
+
+    done = send()
+
+    assert done["ok"] is True, done
+    assert json.loads(daemon.writes()[-1]["before_json"])["title"][0]["plain_text"] == EDITED
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["moved", "moved, then edited"])
+@pytest.mark.parametrize("to", [P1, P2], ids=["the same page", "another page"])
+def test_a_collection_moved_to_another_database_meanwhile_is_looked_at_after_that_one(
+    daemon: Daemon, fake: FakeNotion, to: str, edited: bool  # noqa: F811
+) -> None:
+    """The look finds the data source in a database not read yet: that one is read, for the
+    page it is under, and the data source once more after it."""
+    fake.database(DB_MAIN)["parent"] = {"type": "page_id", "page_id": to}
+    _blocks, send = _ready(daemon, fake, "update_schema", depth=0)
+
+    def then() -> None:
+        last = fake.requests[-1][1]
+        reads = [p for _m, p in daemon.since_mark()]
+        if last == f"/v1/databases/{BASE}" and reads.count(last) == 2:
+            _collection_moved(fake)
+        if edited and last == f"/v1/databases/{DB_MAIN}":
+            _property_added(fake)
+
+    fake.slow("GET", then)
+
+    answer = send()
+
+    fake.slow("GET", lambda: None)
+    if edited:
+        assert answer.get("code") == "version_conflict", answer
+        assert daemon.sent() == []
+    else:
+        assert answer["ok"] is True, answer
+        assert _refreshed(daemon) == {P1, to}
+
+
+@pytest.mark.parametrize("what", ["still", "moved", "not read"])
+def test_a_title_reads_the_database_and_the_collection_twice_before_it_is_set(
+    daemon: Daemon, fake: FakeNotion, what: str  # noqa: F811
+) -> None:
+    """However the second read of the database ends, the collection is read after it: no look
+    more is due."""
+    _blocks, send = _ready(daemon, fake, "update_schema", depth=0)
+    if what == "moved":
+        _as_read(daemon, fake, f"/v1/databases/{BASE}", 2, lambda _fake: _put_under(
+            fake, "update_schema", {"type": "page_id", "page_id": P2}))
+    if what == "not read":
+        fake.fail(f"/v1/databases/{BASE}$", 503, times=1, method="GET", after=1)
+
+    assert send()["ok"] is True
+
+    asked = daemon.since_mark()
+    upto = next(n for n, (method, _p) in enumerate(asked) if method != "GET")
+    source, database = f"/v1/data_sources/{DS_OTHER}", f"/v1/databases/{BASE}"
+    assert [p for _m, p in asked[:upto]] == [source, database, database, source]
+
+
+@pytest.mark.parametrize("op", ["trash_page", "update_database"])
+def test_one_moved_between_pages_is_still_looked_for_once_it_is_in_a_block(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    """Under a page nothing is read up from it: only looking for one in a block counts."""
+    _blocks, send = _ready(daemon, fake, op, depth=0)
+    into = {**other("toggle", {"rich_text": text("Open")}), "has_children": True}
+    fake.put_children(P2, [into])
+    places = iter([{"type": "page_id", "page_id": AWAY},
+                   {"type": "block_id", "block_id": into["id"]}])
+    method, path = REQUEST[op]
+    fake.fail(path, 429, times=2, method=method, retry_after="1",
+              then=lambda: _put_under(fake, op, next(places)))
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    assert P2 in _refreshed(daemon)
+
+
+@pytest.mark.parametrize("op", ["update_database", "trash_database", "restore_database",
+                                "update_schema"])
+def test_a_database_under_no_page_leaves_a_refused_write_with_nothing_after_it(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    _blocks, send = _ready(daemon, fake, op, depth=0)
+    fake.database(BASE)["parent"] = {"type": "workspace", "workspace": True}
+    method, path = REQUEST[op]
+    fake.fail(path, 400, times=1, method=method)
+
+    answer = send()
+
+    assert answer["ok"] is False, answer
+    assert daemon.writes()[-1]["after_json"] is None
