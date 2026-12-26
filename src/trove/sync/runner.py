@@ -60,6 +60,7 @@ import logging
 import os
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -987,11 +988,30 @@ def main() -> None:
         token_env=settings.host.token_env,
     )
     try:
+        _check_place(settings.host.db_path)
         with db_lock.held(settings.host.db_path):
             _sync(settings, client, stop, writers, peer, asks)
     except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
+
+
+def _check_place(path: Path) -> None:
+    """DatabaseNotOpened for a directory at `path`, and for a symbolic link to no file: the
+    system and SQLite name neither. Before the lock, whose file would be left beside them.
+    What else is wrong with the path is said by what meets it."""
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise DatabaseNotOpened(
+                path, f"it is a symbolic link, and there is no file at {os.path.realpath(path)}: "
+                      "put the file back there, or, for a new database, an empty one") from None
+        return
+    except OSError:
+        return
+    if stat.S_ISDIR(mode):
+        raise DatabaseNotOpened(path, "it is a directory: name a file in it")
 
 
 # What SQLite answers when it is not let at the file; any other error of its own is a

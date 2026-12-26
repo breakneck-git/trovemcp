@@ -345,6 +345,47 @@ def test_a_database_that_cannot_be_opened_is_one_line(tmp_path: Path, fake, brok
     assert fake.requests == []
 
 
+def a_directory(root: Path) -> tuple[Path, str]:
+    (root / "place").mkdir(mode=0o755)
+    return root / "place", "it is a directory: name a file in it"
+
+
+def a_link_to_a_directory(root: Path) -> tuple[Path, str]:
+    a_directory(root)
+    (root / "link.db").symlink_to(root / "place")
+    return root / "link.db", "it is a directory: name a file in it"
+
+
+def a_link_to_no_file(root: Path) -> tuple[Path, str]:
+    (root / "link.db").symlink_to(root / "gone.db")
+    return root / "link.db", f"it is a symbolic link, and there is no file at {root / 'gone.db'}"
+
+
+def a_link_into_no_directory(root: Path) -> tuple[Path, str]:
+    """As one that leads to a volume not mounted."""
+    target = root / "volume" / "t.db"
+    (root / "link.db").symlink_to(target)
+    return root / "link.db", f"it is a symbolic link, and there is no file at {target}"
+
+
+@pytest.mark.parametrize("broken", [
+    a_directory, a_link_to_a_directory, a_link_to_no_file, a_link_into_no_directory])
+def test_a_path_that_is_no_file_is_said_for_what_it_is_and_nothing_is_made(
+    tmp_path: Path, fake, broken
+) -> None:
+    root = Path(os.path.realpath(tmp_path))
+    env = process_env(root, fake.base_url)
+    path, why = broken(root)
+    env["TROVE_DB"] = str(path)
+    before = {file: file.lstat().st_mode for file in root.rglob("*")}
+
+    line = refused(env)
+
+    assert f"the database {path} cannot be opened: {why}" in line
+    assert {file: file.lstat().st_mode for file in root.rglob("*")} == before
+    assert fake.requests == []
+
+
 def _smash_a_page_of_pages(path: Path) -> None:
     """Bytes of no meaning over one leaf in the middle of the table `pages`."""
     raw = bytearray(path.read_bytes())
