@@ -803,7 +803,8 @@ class Runner:
         """Tick until `stop` is set, pausing between ticks as the backoff says;
         then mark the stop (`process_stopped_at`). An exception ends it unmarked:
         that is no stop on purpose. So does one of `still_held`, asked before each
-        round whether the database is still this sync's alone (`db_lock.held`)."""
+        round, and before the mark, which would be taken for another's, whether the
+        database is still this sync's alone (`db_lock.held`)."""
         self._stop = stop
         while not stop.is_set():
             still_held()
@@ -832,6 +833,7 @@ class Runner:
             self._pause(pause, stop, began=began)
             if self._keeper is not None and not stop.is_set():
                 self._keeper.went_round()
+        still_held()
         with write.transaction(self._conn):
             write.record_process_stop(self._conn, db.stamp(self._clock()))
 
@@ -1009,6 +1011,8 @@ def main() -> None:
             keeper = Keeper(settings.host.db_path, db.utc_now())
             try:
                 _sync(settings, client, stop, writers, peer, asks, still_held, keeper)
+            except DatabaseLockGone:
+                raise  # not told: the answers are of the one that may be at work by now
             except Exception as exc:
                 keeper.failed(db.utc_now(), _why(exc))
                 raise

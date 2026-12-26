@@ -146,9 +146,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new one. Leave the file the name `db_path` gives and delete the other: README, *One sync on a
   database*, says how to find it, and what to look at first. For a copy use `.backup` of
   `sqlite3`.
-- A `trove-sync` whose lock file was deleted as it worked ends with 2 before its next round, and
-  says so; its service manager starts it again. Before, a second one could work beside it, and
-  once that one had stopped, the answers said that the sync was stopped.
 - An answer says at once that `trove-sync` failed or was killed, in `warning`, and `inspect_sync`
   in `problems`, with the reason: a full disk, a damaged file, a database another program kept
   locked. Before, the answers called the data fresh until it was older than
@@ -164,6 +161,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `freshness.full_error` no longer names a refusal of a database, one in the trash say, that has
   answered for its edits since. Before, it stood until the next full pass. `sync_state` in
   `inspect_sync` still has it.
+- A `trove-sync` whose lock file was deleted as it worked ends with 2 before its next round, or
+  once asked to stop, and says so; its service manager starts it again. Before, a second one
+  could work beside it, and once one of the two had stopped, the answers said that the sync was
+  stopped.
 
 ## [0.4.0] - 2026-12-25
 

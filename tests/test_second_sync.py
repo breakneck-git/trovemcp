@@ -37,7 +37,7 @@ from test_sync_runner import (  # noqa: F401 - fixture
     wait_for_runs,
 )
 
-from trove import body_search, db
+from trove import body_search, db, sync_mark
 from trove.errors import DatabaseLockGone, SocketNotTaken
 from trove.notion import NotionClient
 from trove.settings import load_settings
@@ -255,6 +255,29 @@ def test_a_sync_whose_lock_file_was_deleted_ends_before_its_next_round(
         with syncing(env, path):
             started(path, after=its)
             assert status(env)["stopped_at"] is None
+
+
+def test_a_sync_whose_lock_file_was_deleted_does_not_say_that_the_sync_was_stopped(
+    tmp_path: Path, fake
+) -> None:
+    """Asked to stop in its pause, with another at work: it says nothing of the other, in
+    the database or in the file of the state they share."""
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path) as first:
+        mine = started(path)
+        lock_of(path).unlink()
+        with syncing(env, path) as second:
+            started(path, after=mine)
+            first.terminate()
+
+            assert first.wait(timeout=30) == 2
+            assert second.poll() is None
+            assert {key: value for key, value, _ in meta(path)}["process_stopped_at"] == ""
+            said = status(env)
+            assert (said["stopped_at"], said["warning"]) == (None, None)
+            found = sync_mark.seen(path)
+            assert found is not None and found[0].failure() is None
 
 
 def test_a_lock_is_lost_only_with_its_file(tmp_path: Path) -> None:

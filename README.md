@@ -770,9 +770,12 @@ trove-sync: another trove-sync (pid 4242) is at work on /path/to/trove.db; stop 
 The first goes on. The lock is on a file beside the database, `trove.db-sync.lock`, and
 ends with the process that took it, a `kill -9` included: the file stays, holds nobody
 up, and is not to be deleted while a sync runs. A sync whose lock file was deleted ends
-with 2 before its next round, for another may have begun: started again, it takes the
-lock, or says who has it.
-Clients and the server never meet it. Beside it lies `trove.db-sync.state`, by which the
+with 2 before its next round, or once asked to stop, for another may have begun: started
+again, it takes the lock, or says who has it. Until then the two work side by side, for a
+pass and the pause after it at the most (*Watching the sync*, "How old the data of a
+healthy sync may get").
+
+Clients and the server never meet the lock. Beside it lies `trove.db-sync.state`, by which the
 answers tell whether the sync runs and why it last failed. It has the mode and the group
 of the database, but is never open to all, and is always 4,096 bytes, so that a full
 disk takes it.
@@ -795,8 +798,8 @@ names to another directory. Then leave the file the name that `db_path` gives, a
 the others: with only another name left the sync finds no database, and makes a new one,
 without the journal of writes. But if a `-wal` lies beside another name alone
 (`other.db-wal`), a sync that worked by that name was killed, and its last writes are in
-there: leave that name then, and put it into `db_path`. A hard link is no copy, for the sync changes the file under both names: make a
-copy with `.backup` of `sqlite3`.
+there: leave that name then, and put it into `db_path`. A hard link is no copy, for the
+sync changes the file under both names: make a copy with `.backup` of `sqlite3`.
 
 With `[write]` it holds a lock on a file beside the socket too, `<socket>-sync.lock`:
 a sync whose socket is taken by another, or cannot be made, does not start. Both locks
