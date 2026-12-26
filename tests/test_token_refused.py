@@ -27,9 +27,10 @@ from test_sync_runner import process_env, trove_sync, wait_for_runs
 from trove import db
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, NothingRegistered
-from trove.notion import token_refused
+from trove.notion import NotionClient, Stopped, token_refused
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
+from trove.sync import write
 from trove.sync.runner import Runner
 
 VARIABLE = "EXAMPLE_SYNC_TOKEN"
@@ -221,6 +222,9 @@ def test_with_a_new_token_no_answer_says_to_change_it_again(
 
     assert quoted, "no answer quoted the old refusal: the test shows nothing"
     assert ("no sweep has passed yet" in caplog.text) is not synced_before
+    # A run that went well had an answer of Notion: the token was accepted in it.
+    assert conn.execute("SELECT count(*) FROM sync_runs WHERE ok AND kind != 'bodies' "
+                        "AND requests = 0").fetchone()[0] == 0
     assert ADVICE not in caplog.text
 
 
@@ -243,6 +247,62 @@ def test_a_token_refused_still_is_told_of_after_a_restart(
         for said in told_of(settings)[:2]:
             assert said.count(ADVICE) == 1 and SINCE not in said, said
     assert ("bodies" in last) is bodies
+
+
+def test_a_token_refused_for_longer_than_the_journal_is_kept_is_told_of(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings
+) -> None:
+    """Only a full pass that went well drops old rows, so none of a token refused since."""
+    assert settings.sync.runs_keep_days < 20
+    Sync(conn, fake, settings, hours=24 * 30).full_pass()
+    revoke(fake)
+    Sync(conn, fake, settings, hours=24 * 29).full_pass()
+    assert told_of(settings)[1].count(ADVICE) == 1  # the sync is down since
+
+    Sync(conn, fake, settings).full_pass()
+
+    assert told_of(settings)[1].count(ADVICE) == 1
+    since = conn.execute("SELECT min(started_at) FROM sync_runs WHERE instr(error, ?)",
+                         (ANSWERED,)).fetchone()[0]
+    assert since < db.stamp(T0 - timedelta(days=28))
+
+
+def test_a_refusal_the_journal_has_dropped_is_over(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings
+) -> None:
+    revoke(fake)
+    Sync(conn, fake, settings, hours=1).full_pass()
+    fake.clear_failures()
+    Sync(conn, fake, settings, hours=0.7).runner.tick()
+    assert write.prune_runs(conn, db.stamp(T0)) > 0  # as that pass does, days later
+    assert conn.execute("SELECT count(*) FROM sync_runs WHERE instr(error, ?)",
+                        (ANSWERED,)).fetchone()[0] == 0
+
+    pages = told_of(settings)[0]
+    assert ANSWERED in pages and SINCE in pages and ADVICE not in pages
+
+    revoke(fake)
+    Sync(conn, fake, settings, hours=0.5).full_pass()
+    assert told_of(settings)[1].count(ADVICE) == 1
+
+
+def test_a_run_cut_short_by_a_stop_does_not_say_the_token_is_accepted(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stopped(*_args: object, **_more: object) -> dict:
+        raise Stopped
+
+    Sync(conn, fake, settings, hours=3).full_pass()
+    revoke(fake)
+    Sync(conn, fake, settings, hours=2).full_pass()
+    monkeypatch.setattr(NotionClient, "_send", stopped)
+    before = conn.execute("SELECT max(id) FROM sync_runs").fetchone()[0]
+    Sync(conn, fake, settings).full_pass()
+
+    ended = conn.execute("SELECT DISTINCT kind, ok FROM sync_runs WHERE id > ?", (before,))
+    assert {tuple(row) for row in ended} == {("discover", 0), ("incremental", 0), ("full", 0)}
+    assert told_of(settings)[1].count(ADVICE) == 1
 
 
 def test_a_token_revoked_again_is_told_of_again(
