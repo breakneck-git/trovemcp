@@ -224,44 +224,49 @@ def annotate(block: dict[str, Any], *notes: Notes) -> None:
         block["degraded"] = list(dict.fromkeys([*block["degraded"], *lines]))
 
 
-def parse_path(answer: Answer, name: str, text: str) -> Path | None:
+def parse_path(
+    answer: Answer, name: str, text: str, refusal: type[BadCondition] = BadCondition
+) -> Path | None:
     """The path `text` stands for in collection `name`, or None when it is a field
     (a name with a dot in it is a field when the schema has it) or has no dot.
 
-    BadCondition for one that cannot be followed: a name the collection lacks, a name
-    in the middle that is not a relation, an empty name. A collection on the way that
+    `refusal` for one that cannot be followed: a name the collection lacks, a name
+    in the middle that is not a relation, an empty name. It is the caller's, who knows the
+    argument the path was given in. A collection on the way that
     the sync cannot read is `CollectionUnavailable`, raised by the read.
     """
     if "." not in text or answer.has_field(name, text):
         return None
     parts = text.split(".")
     if not all(parts):
-        raise BadCondition(text, "a path is field names joined by dots, none of them empty")
+        raise refusal(text, "a path is field names joined by dots, none of them empty")
     steps: list[Step] = []
     here = name
     for part in parts[:-1]:
-        _refuse_problem(answer, text, here, part)
+        _refuse_problem(answer, text, here, part, refusal)
         target = answer.collection(here).relations.get(part)
         if target is None and answer.unfollowed(here, part):
             declare = f"; {_DECLARE}" if answer.declarable(here, part) else ""
-            raise BadCondition(text, f"{part} in {here} {_nowhere(answer, here, part)}, so the "
-                                     f"path cannot go on through it{declare}")
+            raise refusal(text, f"{part} in {here} {_nowhere(answer, here, part)}, so the "
+                                f"path cannot go on through it{declare}")
         if target is None:
-            raise BadCondition(
+            raise refusal(
                 text, f"{part} is not a relation of {here}, so the path cannot go on through it"
             )
         steps.append(Step(here, part, target))
         here = target
-    _refuse_problem(answer, text, here, parts[-1])
+    _refuse_problem(answer, text, here, parts[-1], refusal)
     return Path(text, tuple(steps), here, parts[-1])
 
 
-def _refuse_problem(answer: Answer, text: str, here: str, part: str) -> None:
-    """BadCondition of the path `text` where `here` cannot answer for its field `part`."""
+def _refuse_problem(
+    answer: Answer, text: str, here: str, part: str, refusal: type[BadCondition]
+) -> None:
+    """`refusal` of the path `text` where `here` cannot answer for its field `part`."""
     problem = answer.field_problem(here, part)
     if problem:
-        raise BadCondition(text, f"{part} in {here}: {problem}",
-                           lacks=here if answer.lacks(here, part) else None)
+        raise refusal(text, f"{part} in {here}: {problem}",
+                      lacks=here if answer.lacks(here, part) else None)
 
 
 def cut_fields(answer: Answer, name: str, fields: list[str]) -> list[str]:

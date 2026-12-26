@@ -86,6 +86,29 @@ def test_an_argument_out_of_its_values_is_refused_by_its_own_name(
     assert str(refused.value) == f"invalid_value: {said}"
 
 
+@pytest.mark.parametrize(("path", "said"), [
+    ("Member.Nope", "Nope in members: no such field"),
+    ("Name.Nope", "Name is not a relation of loans"),
+    ("Member..Name", "a path is field names joined by dots"),
+])
+def test_a_path_that_cannot_be_followed_is_refused_by_the_argument_it_was_given_in(
+    sync_db: SyncDb, path: str, said: str
+) -> None:
+    tools = tools_for(sync_db)
+    for named, call in {
+        "condition on": lambda: tools.query("loans", {path: 1}),
+        "sort by": lambda: tools.query("loans", sort=path),
+        "fields:": lambda: tools.query("loans", fields=["Name", path]),
+        "group_by": lambda: tools.aggregate("loans", path),
+        "value_field": lambda: tools.aggregate("loans", "Name", metric="sum", value_field=path),
+    }.items():
+        with pytest.raises(BadCondition) as refused:
+            call()
+        assert str(refused.value).startswith(f"{named} '{path}': {said}")
+        # What the copy may have to read the schema of anew for (`checked`), as before.
+        assert refused.value.lacks == ("members" if path == "Member.Nope" else None)
+
+
 # -- limit: one refusal in every tool -----------------------------------------------
 
 

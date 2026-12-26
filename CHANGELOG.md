@@ -196,7 +196,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database. Before, the text of some of them could hold a value of a page. The log has the text,
   and the words of SQLite itself, `database or disk is full` say, are told as before.
 - A wrong `order`, `limit`, `offset`, `since` or `group_by`, and an empty `collections`, are refused
-  as `invalid_value`. Before, the refusal called each a condition: `condition on 'order'`.
+  as `invalid_value`. Before, the refusal called each a condition: `condition on 'order'`. That of
+  a path that cannot be followed names its argument too: `group_by 'Member.Nope'`.
 - `outside_window` no longer counts an empty text as an entry outside the window: a page not read
   since its text column became a relation into a collection with a window gave one.
 - A search with case aside finds the nine Greek letters of two marks, such as `ΐ`, by their

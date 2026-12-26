@@ -22,6 +22,13 @@ class Calendar:
     zone: tzinfo
     today: date
 
+    def is_utc(self) -> bool:
+        """Whether the clock of the zone is that of UTC, whatever its name, in every month of
+        the last twenty years, which is more than a page of Notion is old."""
+        return not any(datetime(year, month, 1, tzinfo=self.zone).utcoffset()
+                       for year in range(self.today.year - 19, self.today.year + 1)
+                       for month in range(1, 13))
+
 
 # Stands in a value for what lies behind a missing page on the way of a path: it equals
 # no operand, so such a value is neither empty nor anything a condition names.

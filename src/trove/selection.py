@@ -223,13 +223,14 @@ def _in_utc(
     """For each time of the page that `where` looks for a part of: that its text is in UTC,
     where the sync timezone is another. Not of the end of a path, where no day is compared
     otherwise."""
-    if str(calendar.zone) == "UTC":
+    looked = [field for field in condition_fields(where)
+              if answer.path(collection, field) is None
+              and part_of_time(where, field, answer.kind(collection, field))]
+    if not looked or calendar.is_utc():
         return []
     return [f"{field}: contains looks in the text of the time, which is in UTC; for a day of "
             f"the sync timezone ({calendar.zone}) use on_or_after and on_or_before"
-            for field in condition_fields(where)
-            if answer.path(collection, field) is None
-            and part_of_time(where, field, answer.kind(collection, field))]
+            for field in looked]
 
 
 def _bodies_behind(

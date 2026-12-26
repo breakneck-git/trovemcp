@@ -288,6 +288,40 @@ def test_archived_asked_for_what_a_page_here_can_be_is_answered(
     assert found(tools, where) == kept
 
 
+@pytest.mark.parametrize("field, test, said", [
+    ("Member.archived", {"contains": [False]}, "contains looks for one value"),
+    ("Member.archived", {"eq": True, "after": "2026-10-01"}, "after cannot compare|after does not select by"),
+    ("archived", {"eq": True, "after": "2026-10-01"}, "after does not select by"),
+    *[(field, test, said) for field in ("archived", "Member.archived") for test, said in (
+        ({"eq": True, "in": True}, "in expects a list of values"),
+        ({"eq": True, "not_in": False}, "not_in expects a list of values"),
+        ({"eq": True, "exists": "yes"}, "exists expects true or false"),
+        ({"eq": True, "like": 1}, "unknown operator 'like'"),
+        ({}, "an empty test"))],
+], ids=str)
+def test_a_test_of_archived_that_cannot_be_read_is_refused_for_that(
+    tools: Tools, field: str, test: dict[str, Any], said: str
+) -> None:
+    """Though no page would meet it."""
+    with pytest.raises(BadCondition, match=said) as refused:
+        tools.query("loans", {field: test})
+    assert "leave the condition out" not in str(refused.value)
+
+
+def test_archived_is_asked_of_a_page_known_beside_one_the_database_lacks(tmp_path: Path) -> None:
+    """Only such a loan has a member not archived and is more than a list of one false."""
+    sync = SyncDb(tmp_path / "trove.db")
+    sync.register()
+    sync.put("members", 1, Name="Greta")
+    sync.put("loans", 11, Name="known", Member=[page_id(1)])
+    sync.put("loans", 12, Name="both", Member=[page_id(1), page_id(98)])
+    sync.succeed_all()
+    tools = Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
+
+    assert found(tools, {"Member.archived": {"eq": False, "not": [False]}}) == [12]
+    sync.close()
+
+
 # --- a part of a time is looked for in its text, which is in UTC --------------------
 
 
@@ -296,21 +330,23 @@ def _late(tmp_path: Path) -> SyncDb:
     sync.register()
     sync.put("members", 1, Name="Greta")
     sync.put("loans", 11, Name="late", Member=[page_id(1)])
-    sync.conn.execute("UPDATE pages SET created_time = '2026-10-01T23:30:00.000Z'")
+    sync.conn.execute("UPDATE pages SET created_time = '2026-10-01T23:30:00.000Z', "
+                      "last_edited_time = '2026-10-01T23:30:00.000Z'")
     sync.succeed_all()
     return sync
 
 
+@pytest.mark.parametrize("field", ["created_time", "last_edited_time"])
 @pytest.mark.parametrize("timezone, days", [("+05:00", 0), ("Asia/Tokyo", 0), ("UTC", 1),
                                             (None, 1)])
 def test_a_part_of_a_time_says_that_it_is_of_the_text_in_utc(
-    tmp_path: Path, timezone: str | None, days: int
+    tmp_path: Path, timezone: str | None, days: int, field: str
 ) -> None:
     """The page was made at 23:30 of the first in UTC, which is the second to the east."""
     sync = _late(tmp_path)
     tools = Tools(Catalog(settings_for(sync.path, timezone=timezone), now=lambda: NOW_DT))
-    part = {"created_time": {"contains": "2026-10-01"}}
-    day = {"created_time": {"on_or_after": "2026-10-01", "on_or_before": "2026-10-01"}}
+    part = {field: {"contains": "2026-10-01"}}
+    day = {field: {"on_or_after": "2026-10-01", "on_or_before": "2026-10-01"}}
 
     said = [tools.query("loans", part)["degraded"],
             tools.query("loans", {"any_of": [part, {"Name": "x"}]})["degraded"],
@@ -323,10 +359,28 @@ def test_a_part_of_a_time_says_that_it_is_of_the_text_in_utc(
     else:
         assert said[0] == said[1] == said[2] and len(said[0]) == 1
         [line] = said[0]
-        for word in ("created_time", "contains", "UTC", "on_or_after", "on_or_before"):
+        for word in (field, "contains", "UTC", "on_or_after", "on_or_before"):
             assert word in line
-    # A day compared as one, a whole time, and the end of a path say nothing.
-    for where in (day, {"created_time": "2026-10-01T23:30:00.000Z"},
-                  {"Member.created_time": {"contains": "2026-10-01"}}):
+    # A day compared as one, a whole time, the end of a path, a part of any other text, and a
+    # part that is none say nothing.
+    for where in (day, {field: "2026-10-01T23:30:00.000Z"}, {field: {"contains": None}},
+                  {f"Member.{field}": {"contains": "2026-10-01"}}, {"Name": {"contains": "la"}}):
         assert tools.query("loans", where)["degraded"] == []
+    sync.close()
+
+
+@pytest.mark.parametrize("timezone, lines", [
+    *[(name, 0) for name in ("Etc/UTC", "GMT", "Etc/GMT", "Zulu", "+00:00", "Africa/Abidjan")],
+    ("Europe/London", 1), ("Africa/Casablanca", 1),
+])
+def test_a_part_of_a_time_says_nothing_where_the_clock_is_always_that_of_utc(
+    tmp_path: Path, timezone: str, lines: int
+) -> None:
+    """Whatever the zone is called; that of London is not in summer."""
+    sync = _late(tmp_path)
+    tools = Tools(Catalog(settings_for(sync.path, timezone=timezone), now=lambda: NOW_DT))
+
+    answer = tools.query("loans", {"created_time": {"contains": "2026-10"}})
+
+    assert len(answer["degraded"]) == lines
     sync.close()

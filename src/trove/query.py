@@ -385,11 +385,11 @@ _ARCHIVED_REACHED = (Reached(), Reached([False]), Reached([UNSEEN], lost=True),
 def refuse_archived(where: Any, field: str, reached: bool) -> None:
     """BadCondition for a test of the page's own `archived`, at the end of a path where
     `reached`, that no page meets, whatever it is: one in the trash is in no answer, and a
-    count of 0 would read as an empty trash."""
+    count of 0 would read as an empty trash. A test that cannot be read is refused for that."""
     for test in _tests_of(where, field):
-        given = test if isinstance(test, dict) else {"eq": test}
-        if not given or not given.keys() <= _OPERATORS.keys():
+        if isinstance(test, dict) and not test.keys() <= _OPERATORS.keys():
             continue  # refused by `run_query`, or as a range on no date
+        _validate({field: test}, None, None)
         if not any(_matches_one({field: value}, field, test, None, None)
                    for value in (_ARCHIVED_REACHED if reached else _ARCHIVED)):
             raise BadCondition(
@@ -401,7 +401,8 @@ def part_of_time(where: Any, field: str, kind: str | None) -> bool:
     """Whether the condition looks for a part of the text of `field`, of the type `kind`, a
     created or a last edited time."""
     return kind in _TIMES and any(
-        operator == "contains" for operator, _ in _compared(where, field))
+        operator == "contains" and operand is not None
+        for operator, operand in _compared(where, field))
 
 
 def _is_day(text: str) -> bool:

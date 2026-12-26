@@ -976,9 +976,12 @@ class Answer:
                     or self.has_field(name, field_name)
                     or field_name in self.page_keys_shown(name))
 
-    def path(self, name: str, text: str) -> JoinPath | None:
-        """The path a field name stands for (join.py), None for a field."""
-        return parse_path(self, name, text)
+    def path(
+        self, name: str, text: str, refusal: type[BadCondition] = BadCondition
+    ) -> JoinPath | None:
+        """The path a field name stands for (join.py), None for a field; `refusal` for one
+        that cannot be followed."""
+        return parse_path(self, name, text, refusal)
 
     def kind(self, name: str, field_name: str) -> str | None:
         """The type of a field in Notion; a key of the page, which shadows the property
@@ -1029,7 +1032,7 @@ class Answer:
         if sort:
             asked.append((sort, False, False, BadSort))
         for field_name, is_condition, path_ok, refusal in asked:
-            if (path := self.path(name, field_name)) is not None:
+            if (path := self.path(name, field_name, refusal)) is not None:
                 if is_condition and not self.by_id_alone(path.collection, path.last):
                     refuse_mistyped(where, field_name, self.kind(path.collection, path.last), True)
                     if path.last == "archived":
