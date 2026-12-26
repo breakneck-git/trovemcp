@@ -475,6 +475,13 @@ def build(path: Path) -> SyncDb:
     return sync
 
 
+def put_in_place(whole: SyncDb, sync: SyncDb) -> None:
+    """The file of `whole` at the path of `sync`, whose own is gone; both are closed."""
+    for each in (sync, whole):
+        db.close_writer(each.conn, each.path)
+    whole.path.rename(sync.path)
+
+
 def build_wide(path: Path) -> SyncDb:
     """`build` with `WIDE_FIELDS` filled in."""
     sync = SyncDb(path, WIDE_FIELDS)

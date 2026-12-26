@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from db_fixtures import NOW, NOW_DT, SyncDb, build, page_id, settings_for
+from db_fixtures import NOW, NOW_DT, SyncDb, build, page_id, put_in_place, settings_for
 from support import FakeClock
 
 from trove import catalog as catalog_module
@@ -533,6 +533,28 @@ def test_failed_reread_closes_its_transaction(cat: Catalog, sync: SyncDb) -> Non
     sync.put("loans", 15, Name="After", Member=[page_id(1)])
     assert checkpoint(sync.conn)[0] == 0
     assert {page_id(14), page_id(15)} <= set(by_id(cat.answer().load("loans").items))
+
+
+@pytest.mark.parametrize("by", ["refusal", "close"])
+def test_a_database_put_in_the_place_of_another_is_read_anew(
+    cat: Catalog, sync: SyncDb, tmp_path: Path, by: str
+) -> None:
+    """Its `data_rev` may be the one the pages held from the file before were read at."""
+    sync.put("loans", 11, Name="Before")
+    assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "Before"
+    whole = build(tmp_path / "whole.db")
+    whole.put("loans", 11, Name="After")
+    assert whole.data_rev("loans") == sync.data_rev("loans")
+    if by == "close":
+        cat.close()
+    else:
+        reader = cat._conn
+        assert reader is not None
+        reader.set_authorizer(lambda *_: sqlite3.SQLITE_DENY)
+        with pytest.raises(DatabaseUnreadable):
+            cat.answer()
+    put_in_place(whole, sync)
+    assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "After"
 
 
 def test_every_read_goes_through_an_answer() -> None:

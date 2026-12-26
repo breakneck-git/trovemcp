@@ -17,8 +17,10 @@ from db_fixtures import (
     NOW_DT,
     TOOL,
     SyncDb,
+    build,
     ds_id,
     page_id,
+    put_in_place,
     schema,
     settings_for,
     settings_toml,
@@ -826,6 +828,25 @@ def test_the_schema_of_the_database_between_moves_where_a_rollup_leads(sync_db: 
     write.store_schema(sync_db.conn, sync_db.sources["loans"], schema("loans"), NOW)
     assert "Borrower" not in cat.answer().collection("checkins").relations
     assert cat.answer().load("checkins") is held
+
+
+def test_a_rollup_leads_by_the_schemas_of_the_database_put_in_the_place_of_another(
+    sync_db: SyncDb, tmp_path: Path
+) -> None:
+    """Their `data_rev` may be the one the schemas held from the file before were read at."""
+    whole = build(tmp_path / "whole.db")
+    cat = Catalog(undeclared(with_borrowers(sync_db)), now=lambda: NOW_DT)
+    with_borrowers(whole)
+    raw = schema("loans", {"Keeper": KEEPER})
+    raw["properties"]["Keeper"]["relation"]["data_source_id"] = ds_id(4)
+    write.store_schema(sync_db.conn, sync_db.sources["loans"], raw, NOW)
+    write.store_schema(whole.conn, whole.sources["loans"], schema("loans"), NOW)
+    assert cat.answer().collection("checkins").relations["Borrower"] == "branches"
+    assert whole.data_rev("loans") == sync_db.data_rev("loans")
+
+    cat.close()
+    put_in_place(whole, sync_db)
+    assert "Borrower" not in cat.answer().collection("checkins").relations
 
 
 def test_a_schema_that_cannot_be_read_takes_nothing_from_the_other_collections(

@@ -478,6 +478,9 @@ class Catalog:
             except sqlite3.DatabaseError as exc:
                 conn.close()
                 raise self._refusal(exc) from None
+            # Another file may be at the path by now, its `data_rev` counted from its own start.
+            self._cache.clear()
+            self._schemas.clear()
             self._conn = conn
         return self._conn
 
