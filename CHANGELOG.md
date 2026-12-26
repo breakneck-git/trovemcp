@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the page and its body again after a request that landed but whose answer was lost: a block
   edited or moved in Notion meanwhile is left as it is, and the write stops. It went to the
   trash, with an `ok`.
-- The row in `writes` of a call made again with its `idempotency_key`, or with the same file,
+- The row in the journal of a call made again with its `idempotency_key`, or with the same file,
   names the account, the `caller` and the profile of the call whose request made it, or may have,
   its answer lost: it named the first ones, though another account made the page. Where the call
   made again only finds what the first one made, or Notion refuses its request, the row stays the
