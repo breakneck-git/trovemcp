@@ -240,9 +240,9 @@ class Tools:
     def _whole_body(self, page_id: str, with_ids: bool) -> dict[str, Any]:
         """The body of a page: the sync's copy while it is current and the sync
         has not fallen behind on the page's collection, checked first where its
-        data are old (`answers.checked`), else read live by the daemon; with the
-        daemon down or the body past one live read, a copy behind is answered as
-        stale. With no daemon at all (no [write]) only
+        data are old (`answers.checked`), else read live by the daemon; where that
+        read gives none and the copy may stand in for it (`_copy_serves`), a copy behind
+        is answered as stale. With no daemon at all (no [write]) only
         the copy answers, never Notion. An id in braces or after `urn:uuid:`
         is read as the page id it names, from the copy and live alike. A body
         the sync holds is never read live: its copy answers, and where there is
@@ -285,9 +285,7 @@ class Tools:
             # read empty while the page or one above it is in the trash
             # (`body_read.trash_refused`). The copy answers as once the sync
             # holds it, an empty one too.
-            if (exc.code not in ("sync_down", "busy", "body_too_large", "body_not_kept")
-                    # Asked for because no check was made: that costs nobody the copy.
-                    and not unchecked):
+            if not _copy_serves(exc, unchecked):
                 raise
             if kept is None or kept.markdown is None:
                 if exc.code != "body_too_large":
@@ -517,6 +515,17 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
         **({"window_start": windows, "window_note": WINDOW_NOTE} if windows else {}),
         **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
     }
+
+
+def _copy_serves(exc: Refused, unchecked: bool) -> bool:
+    """Whether the sync's copy answers for a live read refused so. Not where Notion refuses
+    the page itself: it may be deleted, or closed to the integration, and its text is not
+    given then. Any other failure of Notion says nothing of the page. A daemon of an older
+    version does not tell the two apart: of its `notion_error` the copy answers only where
+    the read was made for want of a check (`unchecked`), which costs nobody the copy."""
+    if exc.withheld is not None:
+        return not exc.withheld
+    return unchecked or exc.code in ("sync_down", "busy", "body_too_large", "body_not_kept")
 
 
 def _copy_only(answer: Answer, page_id: str) -> dict[str, Any]:
@@ -1150,7 +1159,7 @@ def build_server(tools: Tools) -> MCPServer:
                 "daemon's socket (no profile is needed), any page Notion lets the "
                 "sync's token read — a row of a collection or a page outside "
                 "databases — is otherwise read from Notion now ('source': 'live'); "
-                "with the daemon down, a copy that may be behind comes with "
+                "with the daemon down or Notion failing, a copy that may be behind comes with "
                 "'body_stale': true and a 'warning'. With no [write] only the copy "
                 "answers: one that may be behind comes with 'body_stale': true and a "
                 "'warning', and a page whose body the sync does not keep is refused "

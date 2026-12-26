@@ -489,7 +489,8 @@ class Access:
             raise Refused(code, f"trove-sync is of an older version than this server and {lacks}: "
                                 "update it and restart it; nothing was "
                                 + ("read" if reading else "written"))
-        raise Refused(code, said)
+        withheld = answer.get("withheld")
+        raise Refused(code, said, withheld=withheld if isinstance(withheld, bool) else None)
 
 
 def _tools_of(profile: Profile) -> Iterator[str]:

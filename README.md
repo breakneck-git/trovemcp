@@ -479,7 +479,8 @@ full pass of a collection is under way, the last check of it failed or Notion as
 fewer requests a moment ago, the question is of more than three collections, `search`
 names none, or it is of the pages outside databases, which no check reads. `read_body`
 reads the page in Notion instead, and gives its copy, with `body_stale: true` and the
-reason in `warning`, where that is refused too.
+reason in `warning`, where that fails too, unless Notion refuses the page itself (403 or
+404).
 
 After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
 wait for `quiet_interval_s`: it comes as without the key, until one goes through. So does
@@ -739,7 +740,8 @@ refused, and the refusal names that error.
 
 **When Notion no longer accepts the token**, revoked or replaced in Notion, the answers from
 the copy go on, with `stale` true, and what is read or written in Notion is refused
-`notion_error`. `warning`, those refusals and the log of `trove-sync` say `401` and what to
+`notion_error`, but for a body the sync keeps: `read_body` without `with_ids` gives that copy,
+marked `body_stale`. `warning`, those refusals and the log of `trove-sync` say `401` and what to
 do: check the secret of the integration, put a valid one in the variable `[sync] token_env`
 names (`TROVE_NOTION_TOKEN` by default), where the service of `trove-sync` takes its
 environment from, and restart `trove-sync`. It reads the token only as it starts. The server
@@ -2596,8 +2598,11 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   little more behind; read live (a page edited since, or `with_ids`), it is current.
   `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
-  reads live otherwise; with the daemon down, or with no `[write]`, a copy that
-  may be behind comes marked `body_stale`. The requests spent on the bodies of a collection, and
+  reads live otherwise; with the daemon down, with no `[write]`, or where Notion does
+  not answer, asks to wait or does not accept the token, a copy that may be behind comes
+  marked `body_stale`, with the reason in `warning`. Where Notion refuses the page itself
+  (403 or 404), the call is refused `notion_error`, for the page may be deleted, or closed
+  to the integration. The requests spent on the bodies of a collection, and
   how many bodies they read, add up in its `sync_runs` row of kind `bodies`,
   one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:

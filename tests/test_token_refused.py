@@ -21,6 +21,7 @@ import pytest
 from daemon import MAIN, P1, PEOPLE, PROFILES, TOKEN, Daemon
 from fake_notion import FakeNotion
 from support import FakeClock, client_for
+from test_read_body import behind
 from test_sync_discover import T0, settings_for, tools_over
 from test_sync_runner import process_env, trove_sync, wait_for_runs
 
@@ -430,6 +431,19 @@ def test_a_call_says_what_to_do(daemon: Daemon, fake: FakeNotion, op: str) -> No
     revoke(fake)
 
     refused_by_the_token(daemon, daemon.call(op=op, **request))
+
+
+def test_the_copy_of_a_body_given_in_place_of_a_live_read_says_what_to_do(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    tools = behind(daemon, fake)
+    revoke(fake)
+
+    answer = tools.read_body(P1)
+
+    assert (answer["source"], answer["body_stale"]) == ("db", True), answer
+    assert REFUSED in answer["warning"], answer
+    assert TOKEN not in json.dumps(answer)
 
 
 def test_a_write_that_looks_for_a_person_by_name_says_what_to_do(

@@ -436,12 +436,82 @@ def test_a_live_read_refused_after_a_failed_check_gives_the_copy(
     assert answer["freshness"]["checked"] is False
 
 
-@pytest.mark.parametrize(("key", "age"), [(None, OLD), (600, YOUNG)])
-def test_a_live_read_due_without_a_check_is_refused_as_before(
-    kept: SyncDb, daemon: Socket, key: float | None, age: timedelta
-) -> None:
+def _behind(kept: SyncDb) -> None:
+    """The sync has fallen behind on the loans: a body of theirs is read live, no check asked."""
     kept.fail("loans", db.stamp(NOW_DT), "Notion is unavailable: HTTP 503")
-    daemon.live = {"ok": False, "code": "notion_error", "error": "notion_error: HTTP 503"}
+
+
+def _failed(*, withheld: bool) -> dict[str, Any]:
+    """A live read that Notion failed; `withheld`: it refused the page itself."""
+    return {"ok": False, "code": "notion_error", "error": "notion_error: HTTP 5xx",
+            "withheld": withheld}
+
+
+def test_a_live_read_that_notion_fails_gives_the_copy(kept: SyncDb, daemon: Socket) -> None:
+    _behind(kept)
+    daemon.live = _failed(withheld=False)
+
+    answer = tools(kept, daemon.path, key=None).read_body(LOAN)
+
+    assert (answer["markdown"], answer["source"], answer["body_stale"]) == (
+        "kept text\n", "db", True)
+    assert "HTTP 5xx" in answer["warning"]
+
+
+def test_a_page_notion_refuses_is_refused_though_a_copy_is_kept(
+    kept: SyncDb, daemon: Socket
+) -> None:
+    _behind(kept)
+    daemon.live = _failed(withheld=True)
+
+    with pytest.raises(Refused) as refused:
+        tools(kept, daemon.path, key=None).read_body(LOAN)
+
+    assert (refused.value.code, refused.value.message) == ("notion_error", "HTTP 5xx")
+
+
+def test_a_page_notion_refuses_is_refused_after_a_failed_check_too(
+    kept: SyncDb, daemon: Socket
+) -> None:
+    daemon.reply = _says({"ok": True, "checked": []})
+    daemon.live = _failed(withheld=True)
+
+    with pytest.raises(Refused) as refused:
+        tools(kept, daemon.path).read_body(LOAN)
+
+    assert refused.value.code == "notion_error"
+
+
+def test_a_read_with_ids_that_notion_fails_gives_no_copy(kept: SyncDb, daemon: Socket) -> None:
+    _behind(kept)
+    daemon.live = _failed(withheld=False)
+
+    with pytest.raises(Refused) as refused:
+        tools(kept, daemon.path, key=None).read_body(LOAN, with_ids=True)
+
+    assert refused.value.code == "notion_error"
+
+
+def test_a_read_that_notion_fails_with_no_copy_kept_is_refused_in_its_words(
+    kept: SyncDb, daemon: Socket
+) -> None:
+    daemon.live = _failed(withheld=False)
+
+    with pytest.raises(Refused) as refused:
+        tools(kept, daemon.path, key=None).read_body(page_id(9999))
+
+    assert (refused.value.code, refused.value.message) == ("notion_error", "HTTP 5xx")
+
+
+@pytest.mark.parametrize("said", [{}, {"withheld": None}, {"withheld": "no"}],
+                         ids=["no key", "null", "a text"])
+@pytest.mark.parametrize(("key", "age"), [(None, OLD), (600, YOUNG)])
+def test_a_live_read_refused_by_a_daemon_that_does_not_say_of_what_is_refused(
+    kept: SyncDb, daemon: Socket, key: float | None, age: timedelta, said: dict[str, Any]
+) -> None:
+    """One of an older version: it does not tell a failure of Notion from a page refused."""
+    _behind(kept)
+    daemon.live = {"ok": False, "code": "notion_error", "error": "notion_error: HTTP 503", **said}
 
     with pytest.raises(Refused) as refused:
         tools(kept, daemon.path, key=key, age=age).read_body(LOAN)

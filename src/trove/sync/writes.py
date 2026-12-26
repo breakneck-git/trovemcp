@@ -119,6 +119,7 @@ from trove import body as body_blocks
 from trove import db, sources, write_protocol
 from trove.errors import ConfigInvalid
 from trove.notion import (
+    REFUSED,
     NotionClient,
     Stopped,
     WriteTurn,
@@ -511,8 +512,12 @@ class WriteService:
             with_ids = request.get("with_ids", False)
             if not isinstance(with_ids, bool):
                 raise Refused("invalid_value", "with_ids must be true or false")
-            return body_read.read_body_asked(self._conn, self._client, page_id,
-                                             with_ids=with_ids)
+            try:
+                return body_read.read_body_asked(self._conn, self._client, page_id,
+                                                 with_ids=with_ids)
+            except _Failed as exc:
+                # Whether the server may give its copy instead (`server._copy_serves`).
+                return {**refusal(exc.code, exc.message), "withheld": exc.status in REFUSED}
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
         except Exception as exc:  # noqa: BLE001 - logged and answered there

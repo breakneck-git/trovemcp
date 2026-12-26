@@ -233,6 +233,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `attach_file` or a `revert` that an error in `trove-sync` ended says "nothing was written by
   this call": an earlier one, its answer lost, may have landed. Before, it said "nothing was
   written".
+- `read_body` gives the copy the sync keeps, with `body_stale: true` and the reason in `warning`,
+  where Notion fails the live read: it does not answer, asks to wait or does not accept the token.
+  Before, it was refused `notion_error`, though with `trove-sync` stopped the same copy was given.
+  A page Notion refuses itself (403 or 404) is refused as before, and now also where the age of
+  the data could not be checked. Both the server and `trove-sync` are to be updated for it.
 
 ## [0.4.0] - 2026-12-25
 

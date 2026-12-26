@@ -8,21 +8,28 @@ invented.
 
 from __future__ import annotations
 
+import dataclasses
+import re
+import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from daemon import DS_MAIN, EDITED, P1, Daemon, page_id
 from fake_notion import FakeNotion, database_of
+from support import aged
 from test_body import block, other
 
-from trove import notion
+from trove import db, notion
 from trove.body import REQUEST_BLOCKS_MAX, render
+from trove.catalog import Catalog
 from trove.notion import PAGE_SIZE, Stopped
-from trove.sync import body_read
+from trove.server import Tools
+from trove.settings import BodySettings
+from trove.sync import bodies, body_read
 from trove.write_access import Access
 from trove.write_base import (
     Refused,
@@ -301,6 +308,70 @@ def test_a_daemon_stopping_is_sync_down(
     answer = _read(daemon, LOOSE)
 
     assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
+
+
+# -- which failures of Notion the copy answers for ------------------------------
+
+
+def behind(daemon: Daemon, fake: FakeNotion) -> Tools:
+    """The tools of a server beside the daemon, whose sync keeps the body of P1, edited since."""
+    _put(fake, P1, [block("paragraph", "kept", children=[block("paragraph", "below")])])
+    settings = dataclasses.replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=600))
+    worker = aged(bodies.Worker(daemon.conn, daemon.client, settings, db.now_utc))
+    worker.start()
+    worker.drain(60, threading.Event())
+    daemon.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, 'edited', ?) "
+        "ON CONFLICT(page_id) DO UPDATE SET reason = 'edited'", (P1, db.utc_now()))
+    return Tools(Catalog(settings, now=db.now_utc), Access(socket_path=daemon.socket_path))
+
+
+def _answers(status: int, **how: Any) -> Callable[[Daemon, FakeNotion], None]:
+    return lambda _daemon, fake: fake.fail("/blocks/", status, 99, **how)
+
+
+def _no_connection(daemon: Daemon, fake: FakeNotion) -> None:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    daemon.client._base_url = re.sub(r":\d+", f":{port}", fake.base_url)
+
+
+@pytest.mark.parametrize(("breaks", "said"), [
+    *((_answers(status), str(status)) for status in (400, 401, 408, 409, 500, 503)),
+    (_answers(529), "rate_limited"),
+    (_answers(429, retry_after="0"), "rate_limited"),
+    (_answers(200, raw=b"<html>"), "JSON"),
+    (_no_connection, "Notion is unavailable"),
+], ids=["400", "401", "408", "409", "500", "503", "529", "429", "not json", "no connection"])
+def test_a_copy_behind_answers_where_notion_fails(
+    daemon: Daemon, fake: FakeNotion, breaks: Callable[[Daemon, FakeNotion], None], said: str
+) -> None:
+    tools = behind(daemon, fake)
+    assert tools.read_body(P1)["source"] == "live"
+    breaks(daemon, fake)
+
+    answer = tools.read_body(P1)
+
+    assert (answer["source"], answer["markdown"], answer["body_stale"]) == (
+        "db", "kept\n\nbelow\n", True), answer
+    assert said in answer["warning"] and "notion_error" in answer["warning"], answer
+
+
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("path", [
+    f"/blocks/{P1}$", f"/blocks/{P1}/children", f"/blocks/(?!{P1})",
+], ids=["the page", "its blocks", "a block below"])
+def test_no_copy_answers_for_a_page_notion_refuses(
+    daemon: Daemon, fake: FakeNotion, status: int, path: str
+) -> None:
+    tools = behind(daemon, fake)
+    fake.fail(path, status, 99)
+
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1)
+
+    assert refused.value.code == "notion_error" and f"HTTP {status}" in refused.value.message
 
 
 # -- reads at once: the daemon takes each call while it lives -------------------
