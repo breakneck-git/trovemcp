@@ -2352,7 +2352,9 @@ put them in the caption: a caption shows on the page, and a body with one reads 
 `add_comment` says it of the comment by its first line; `create_page`, `update_page` and
 `update_page_destructive` say it of a title, a text, a `url`, an `email`, a `phone_number` or
 the name of a link in a files property, by the name of the property; `attach_file` says it of the
-name of the file. So it is with the title and the description of a database. The name of a
+name of the file. So it is with the title and the description of a database. Of a `url`, an
+`email` and a `phone_number` Notion was seen to leave out U+0007, U+200B and U+2029; that it
+leaves out the others there too is taken from what it does with a text. The name of a
 property, of an option and of a view Notion keeps as sent.
 A comment with nothing else in it is refused as empty, unless its `idempotency_key` finds
 the one an earlier version made of it. A blank outside the first and the

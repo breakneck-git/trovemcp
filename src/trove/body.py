@@ -53,7 +53,7 @@ import sys
 import unicodedata
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from itertools import combinations
+from itertools import combinations, groupby
 from typing import Any, NamedTuple
 from urllib.parse import quote
 
@@ -66,6 +66,7 @@ from trove.write_base import (
     TEXT_OBJECTS_MAX,
     Refused,
     Span,
+    kept_pieces,
     kept_text,
     left_out,
     rich_text,
@@ -788,7 +789,7 @@ def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
     payload = dict(block.get(kind) or {})
 
     def kept(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
-        return [_kept_item(item) for item in rich] if carried(block) else _kept_runs(rich)
+        return _kept_items(rich) if carried(block) else _kept_runs(rich)
 
     if "rich_text" in payload:
         payload["rich_text"] = kept(payload["rich_text"])
@@ -800,17 +801,25 @@ def _as_kept(block: Mapping[str, Any]) -> dict[str, Any]:
 
 def _kept_runs(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
     """The text as its runs, every space kept, in the forms Notion keeps it in."""
-    runs = [r for r in _runs([_kept_item(item) for item in rich]) if r.text or r.kind != "text"]
+    runs = [r for r in _runs(_kept_items(rich)) if r.text or r.kind != "text"]
     return [run.dump() for run in _merged(runs)]
 
 
-def _kept_item(item: Mapping[str, Any]) -> Mapping[str, Any]:
-    (run,) = _runs([item])
-    if run.kind != "text":
-        return item
-    url = run.href and _address(run.href)
-    return {**item, "href": url, "text": {"content": kept_text(run.text),
-                                          "link": {"url": url} if url else None}}
+def _kept_items(rich: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The items of a text in the forms Notion keeps them in, whatever pieces it is cut
+    in: the texts between two mentions are taken as one (`kept_pieces`)."""
+    items: list[Mapping[str, Any]] = []
+    for kind, group in groupby(zip(rich, _runs(rich), strict=True), lambda one: one[1].kind):
+        told = list(group)
+        if kind != "text":
+            items += [item for item, _ in told]
+            continue
+        kept = kept_pieces([run.text for _, run in told])
+        for (item, run), text in zip(told, kept, strict=True):
+            url = run.href and _address(run.href)
+            items.append({**item, "href": url, "text": {
+                "content": text, "link": {"url": url} if url else None}})
+    return items
 
 
 _WEB = re.compile(r"(https?)://([^/?#]+)(/[^?#]*)?(\?[^#]*)?(#.*)?", re.IGNORECASE | re.DOTALL)

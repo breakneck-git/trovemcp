@@ -8,6 +8,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate
 from types import MappingProxyType
 from typing import Any
 
@@ -85,9 +86,10 @@ def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str,
 # U+007F and U+0085. The tag characters go only outside a flag, which is a black flag with
 # tags after it to their end, U+E007F: the group, kept whole. One flag was seen live, that
 # of England. A `url`, an `email` and a `phone_number` were seen to lose U+0007, U+200B and
-# U+2029; that they lose the others too is taken from a text, not seen. The name of a
-# property, of an option or of a view, and the description of an option, keep them: only
-# U+0000 is refused there.
+# U+2029; that they lose the others too is taken from a text, not seen. Names keep such
+# characters: that of a property or of an option, and the description of an option, were seen
+# to keep eight of them (U+0007, U+000B to U+000D, U+001B, U+200B, U+2028, U+2029), and U+0000
+# was refused there; that of a view was seen to keep U+0007, U+200B, U+2028 and U+2029.
 _LEFT_OUT = re.compile(
     "(\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f)"
     "|[\x00-\x08\x0b-\x1f\u200b\u2028\u2029\U000e0001\U000e0020-\U000e007f]")
@@ -97,6 +99,17 @@ def kept_text(text: str) -> str:
     """The text without the characters Notion leaves out of one: what was sent and what is
     read back are compared so. It is sent as asked."""
     return _LEFT_OUT.sub(lambda found: found[1] or "", text)
+
+
+def kept_pieces(pieces: Sequence[str]) -> list[str]:
+    """What is kept (`kept_text`) of each piece of one text, taken as a whole: a flag may
+    begin in one piece and end in the next."""
+    gone = {one.start() for one in _LEFT_OUT.finditer("".join(pieces)) if not one[1]}
+    if not gone:
+        return list(pieces)
+    starts = accumulate(map(len, pieces), initial=0)
+    return ["".join(sign for n, sign in enumerate(piece, start) if n not in gone)
+            for start, piece in zip(starts, pieces, strict=False)]
 
 
 def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
@@ -117,7 +130,8 @@ def as_compared(text: str) -> str:
     characters Notion leaves out (`kept_text`), composed (NFC), without the blanks at its
     ends. In this order: such a character may stand between a letter and its mark, or
     between a blank and the end."""
-    # Of a name of a file U+200B alone was seen to go live; the others, of a text.
+    # Seen live to go: of the name of a link in a files property U+0007, U+200B, U+2028 and
+    # U+2029, of the `name` of a file block U+0007, U+200B and U+2029; the others, of a text.
     return unicodedata.normalize("NFC", kept_text(text)).strip()
 
 

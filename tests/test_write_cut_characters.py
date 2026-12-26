@@ -14,6 +14,7 @@ from test_body_after_write import CUT
 from test_check_on_read import add_field
 from test_write_create import create, daemon  # noqa: F401
 
+from trove import body
 from trove.notion import NotionClient
 from trove.write_base import kept_text, left_out
 
@@ -58,6 +59,51 @@ def test_a_tag_character_is_left_out_only_outside_a_flag(
 ) -> None:
     assert kept_text(said) == kept
     assert left_out("Notes", said) == ([f"Notes: {codes}: {LEAVES_OUT}"] if codes else [])
+
+
+# A flag the most signs of one text object end in the middle of, and two of them.
+AT_THE_CUT = {"a flag": "x" * 1995 + FLAG + "y" * 10, "two flags": "x" * 1990 + FLAG * 2}
+
+
+def _as_read(block: dict, *, whole: bool) -> dict:
+    """The block as Notion would give it back, its text in the pieces it was sent in or in
+    one: which of the two live Notion does was not asked."""
+    rich = block[block["type"]]["rich_text"]
+    if whole:
+        said = "".join(one["text"]["content"] for one in rich)
+        rich = [{**rich[0], "text": {**rich[0]["text"], "content": said}}]
+    return {**block, "id": "b-1", block["type"]: {**block[block["type"]], "rich_text": rich}}
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["in one piece", "in the same pieces"])
+@pytest.mark.parametrize("form", ["{}", "**{}**", "[{}](https://example.org/a)", "- {}\n  - under"])
+@pytest.mark.parametrize("said", AT_THE_CUT.values(), ids=AT_THE_CUT)
+def test_a_flag_two_text_objects_divide_is_read_back_as_sent(
+    said: str, form: str, whole: bool
+) -> None:
+    (sent,) = body.parse(form.format(said))
+    kind = sent["type"]
+    assert len(sent[kind]["rich_text"]) == 2
+
+    read = _as_read(sent, whole=whole)
+
+    assert body.alike([sent], [read]) and body.holds(read, sent)
+    # The text alone is the same in any pieces; its marks, its link and a sign of it are not.
+    for other in ({"annotations": {"code": True}},
+                  {"text": {"content": "y", "link": {"url": "https://example.org/b"}}},
+                  {"text": {"content": "z"}}):
+        last = {**read[kind]["rich_text"][-1], **other}
+        edited = {**read, kind: {**read[kind],
+                                 "rich_text": [*read[kind]["rich_text"][:-1], last]}}
+        assert not body.alike([sent], [edited])
+
+
+def test_a_flag_at_a_change_of_marks_keeps_them() -> None:
+    (sent,) = body.parse(f"a{FLAG[:3]}**{FLAG[3:]}b**")
+    plain = _as_read(sent, whole=True)
+
+    assert body.alike([sent], [_as_read(sent, whole=False)])
+    assert not body.alike([sent], [plain])
 
 
 @pytest.mark.parametrize("op", ["create_page", "update_page"])
