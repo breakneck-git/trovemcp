@@ -209,6 +209,41 @@ def test_an_edit_does_not_hide_a_full_pass_refused_time_after_time(sync_db: Sync
     assert _full_error(sync_db, "09:26") == f"loans: {failed}"
 
 
+@pytest.mark.parametrize("first", ["edits", "no edits"])
+@pytest.mark.parametrize(("refused", "back"), [
+    (("09:35", "09:50"), ("10:10", "10:11", "10:12")),
+    (("09:05", "09:20"), ("09:30", "09:31", "09:32")),
+], ids=["in the next hour", "in the same hour"])
+def test_a_refusal_of_two_full_passes_that_is_over_is_no_full_error(
+    sync_db: SyncDb, refused: tuple[str, ...], back: tuple[str, ...], first: str
+) -> None:
+    """No pass passed between them, and it stays so with each pass that finds no edits."""
+    for clock in refused:
+        _full_failed(sync_db, clock, REFUSED_SOURCE[0])
+    said = []
+    for n, clock in enumerate(back):
+        _edits_read(sync_db, clock, wrote=first == "edits" and n == 0)
+        said.append(_full_error(sync_db, clock))
+
+    assert said == [None] * 3
+
+
+@pytest.mark.parametrize(("refused", "told"), [(("09:05",), False), (("09:05", "09:20"), True)],
+                         ids=["once", "twice"])
+def test_a_pass_with_no_edits_in_the_hour_before_two_refusals_leaves_open_whether_they_are_over(
+    sync_db: SyncDb, refused: tuple[str, ...], told: bool
+) -> None:
+    """The hour has one row for them all: whether one passed between the refusals too, it
+    does not tell, and a refusal that goes on is not to be hidden."""
+    failed = REFUSED_SOURCE[0]
+    _edits_read(sync_db, "09:02", wrote=False)
+    for clock in refused:
+        _full_failed(sync_db, clock, failed)
+    _edits_read(sync_db, "09:31", wrote=False)
+
+    assert _full_error(sync_db, "09:31") == (f"loans: {failed}" if told else None)
+
+
 @pytest.mark.parametrize("failed", OF_THE_PASS)
 def test_a_failure_of_the_full_pass_is_told_though_the_edits_are_read(
     sync_db: SyncDb, failed: str

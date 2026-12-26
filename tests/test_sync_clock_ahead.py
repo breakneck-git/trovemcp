@@ -262,6 +262,17 @@ def test_a_pass_of_a_clock_that_was_ahead_says_nothing_of_the_age(conn, fake, cl
     assert told.to_check(["loans"]) == ["loans"]  # asked for before the answer
 
 
+def test_a_clock_that_was_ahead_makes_no_full_pass_late(conn, fake, clock) -> None:
+    """The last pass of the edits is later than the last full one by the time it was ahead."""
+    runner = started(conn, fake, clock)
+    ticks(runner, clock, 60)
+    clock.advance(7200)
+    write.record_success(conn, "loans", db.stamp(clock.now))
+    clock.advance(-7200)
+
+    assert answer(conn, runner, clock).freshness(["loans"]).warning is None
+
+
 def test_a_schema_is_looked_at_beside_another_program_that_writes(conn) -> None:
     """The look at every tick takes no lock where there is nothing to put right."""
     write.store_schema(conn, LOANS, {"properties": {}}, db.stamp(datetime.fromisoformat(

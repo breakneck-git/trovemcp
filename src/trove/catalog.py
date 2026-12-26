@@ -195,14 +195,15 @@ _SEARCH = (f"SELECT ok, error, started_at FROM sync_runs WHERE {db.SEARCH_ENDED}
            "ORDER BY id DESC LIMIT 1")
 # The full passes of a collection that failed after a moment, the first one first; both this
 # and the next by the index of the starts (`sync_runs_by_start`).
-_FULL_FAILURES = ("SELECT started_at, error FROM sync_runs WHERE kind = 'full' "
+_FULL_FAILURES = ("SELECT id, started_at, error FROM sync_runs WHERE kind = 'full' "
                   "AND collection = ? AND NOT ok AND started_at > ? ORDER BY started_at")
-# The end of the first pass of the edits that passed after a moment, and the first hour with
-# such a pass that found no edits. The row of an hour with none begins with the hour
-# (`write.add_to_hour`), and ends when the last pass of it was recorded, which may be later
-# than that pass ended (`IdleEnds`): when the first of it passed, nothing says.
+# The end of the first pass of the edits that passed after a moment, and the first row of
+# those. The passes of an hour that found no edits have one row: it begins with the hour
+# (`write.add_to_hour`), is written with the first of them, and ends when the last was
+# recorded, which may be later than that pass ended, but is before a full pass begins
+# (`IdleEnds`). When those between the two passed, nothing says.
 _EDITS_READ = ("SELECT min(finished_at) AS since, "
-               "min(CASE kind WHEN 'incremental_idle' THEN started_at END) AS idle_from "
+               "min(id) AS first_id "
                "FROM sync_runs "
                "WHERE kind IN ('incremental', 'incremental_idle') AND collection = ?1 AND ok "
                "AND started_at >= substr(?2, 1, 13) AND finished_at > ?2")
@@ -302,8 +303,9 @@ class Loaded:
 
 class _Answers(NamedTuple):
     """The first pass of the edits that passed after a source refused a full pass ended at
-    `since`, or before it where not `sure`: with more refusals than one, whether one passed
-    between them is then not known."""
+    `since`, or before it where not `sure`: with more refusals than one, one passed between
+    them, or may have. That is not known where one that found no edits passed before the last
+    refusal, in its hour."""
 
     since: str
     sure: bool
@@ -679,14 +681,14 @@ class Answer:
             return None
         with self._catalog._lock, self._catalog._reading() as conn:
             failures = conn.execute(_FULL_FAILURES, (name, state["full_success_at"] or ""))
-            refused = [r["started_at"] for r in failures.fetchall()
-                       if _source_refused(r["error"])]
+            refused = [r for r in failures.fetchall() if _source_refused(r["error"])]
             if not refused:
                 return None
-            since, idle_from = conn.execute(_EDITS_READ, (name, refused[0])).fetchone()
+            since, first_id = conn.execute(
+                _EDITS_READ, (name, refused[0]["started_at"])).fetchone()
         if since is None:
             return None
-        return _Answers(since, sure=len(refused) == 1 or idle_from is None or idle_from > since)
+        return _Answers(since, sure=len(refused) == 1 or first_id > refused[-1]["id"])
 
     def _full_period(self, name: str) -> float:
         """How often a full pass of the collection is due, in seconds: the daily sweep
@@ -1462,13 +1464,20 @@ def _oldest(stamps: list[str | None]) -> str | None:
     return oldest[1] if oldest else None
 
 
+def _come(stamp: str | None, now: datetime | None) -> datetime | None:
+    """The moment of a pass stamped `stamp`. One after `now` was made while the clock was
+    ahead, and says nothing of when: None."""
+    moment = _moment(stamp)
+    return None if moment is None or now is not None and moment > now else moment
+
+
 def _read_at(row: dict[str, Any], now: datetime) -> str | None:
     """The start of the last pass of the collection that read it whole: the later of
     `success_at` (an incremental one) and `full_success_at` (a full one, the only
-    kind a fresh database has had until its first incremental pass). One after `now` was
-    made while the clock was ahead, and says nothing of when."""
+    kind a fresh database has had until its first incremental pass), one of a clock that was
+    ahead left out (`_come`)."""
     marks = [(m, stamp) for stamp in (row["success_at"], row["full_success_at"])
-             if (m := _moment(stamp)) is not None and m <= now]
+             if (m := _come(stamp, now)) is not None]
     return max(marks)[1] if marks else None
 
 
@@ -1509,7 +1518,7 @@ def _full_overdue(
     error = row["full_error"] if row["full_error"] != STOPPED else None
     last = _moment(row["full_success_at"])
     due_from = (_moment(answers.since) if answers else None) or last
-    latest = _moment(row["success_at"])
+    latest = _come(row["success_at"], now)
     if due_from is not None and (
             latest is None or (latest - due_from).total_seconds() <= 2 * period_s):
         return None

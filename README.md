@@ -681,9 +681,11 @@ stale_after_minutes`, and `warning` says why; a database confirmed gone is not c
 ([how](#four-things-it-refuses-to-fake)). `full_error` is why the last full pass failed:
 edits may come in all the same, so `stale` can be false beside it, but what was deleted
 is not noticed. Where Notion refused the database itself, as one in the trash, and has
-answered for its edits since, `full_error` is empty again before the next full pass. One
-that refused more than one full pass, and had no edits when it first answered again, keeps
-it until a full pass passes: its answers do not tell yet whether the refusal is over.
+answered for its edits since, `full_error` is empty again before the next full pass. Where it
+answered between two full passes it refused, the refusal may be of the full pass alone, and
+`full_error` stays until one passes. So it does where that is not known: `trove-sync` keeps
+one record an hour (UTC) of its passes that found no edits, and such a pass before the last
+refusal and another after it, in the same hour, are one record.
 A sync that works makes `stale` true too, and `warning` says so: after the properties of a
 database change (`schema changed at`), and for a database new to the sync (`no successful
 sync pass yet`), until a full pass has read all its pages. That pass is under way or the
