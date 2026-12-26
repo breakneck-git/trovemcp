@@ -405,7 +405,7 @@ _CLOSED = f"state NOT IN ('pending', '{UNKNOWN}')"
 # trim.
 _TRIMMABLE = (
     "SELECT id, created_at, after_json, op FROM writes WHERE created_at < ? "
-    "AND coalesce(finished_at, created_at) < ? "
+    "AND finished_at < ? "
     f"AND (created_at, id) > (?, ?) AND {_CLOSED} "
     "AND (idempotency_key IS NULL OR state = 'done') "
     "AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND CASE "

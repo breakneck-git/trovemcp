@@ -217,8 +217,9 @@ class Earlier:
             return True
         raise Refused("version_conflict", f"block {block['id']}, which write {row['id']} put on "
                       "the page, may show another file now: it is not known by its link, and "
-                      "the block was edited or moved since, or the file has another "
-                      f"name{_LOOK.format('block')}")
+                      "the block was edited or moved since, or a later delete_blocks on the page "
+                      "hides whether it was, or the file has another name"
+                      f"{_LOOK.format('block')}")
 
     def _left_as_made(self, row: sqlite3.Row, block: Mapping[str, Any], arrived: float) -> bool:
         """Whether the token's user edited `block` last, and no later write of Trove's may hide

@@ -1819,8 +1819,10 @@ knows it by its link, so a caption, a new name in a property or a move within th
 nothing. One that a person or a `revert` took off is put there anew, and so is one whose block was
 taken to another page. The call is refused `version_conflict`, with nothing written, where that
 cannot be told: someone put another file in the block, or the property holds one of that name that
-Trove does not know. Look there, and if the file is not there send it under another name. A
-`warning` says that a `revert` of the file, its outcome not known, may still take it off.
+Trove does not know. So it is where Notion changed the path of the link and a `delete_blocks` went
+to the page since, though it took other blocks. Look there, and if the file is not there send it
+under another name. A `warning` says that a `revert` of the file, its outcome not known, may still
+take it off.
 `not_as_asked` in an answer names the files the property does not hold as sent: a person may have
 changed it meanwhile.
 
@@ -1829,8 +1831,8 @@ Where it cannot tell, the answer is `outcome_unknown` again and says why. A bloc
 moved into another block is not looked for, and one that appeared more than two minutes after the
 answer was lost is not taken for the file: the answer stays `outcome_unknown`. So it does in a body
 after a later `delete_blocks` on the page, whose `revert` would hide that a person had changed the
-block. Look at the page; to send the file again, give it another name. Look at it whatever the
-second answer was, for the first request may still land:
+block. Look at the page; to send the file again, give it another name. Look at the page whatever
+the second answer was, for the first request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for
@@ -2065,9 +2067,9 @@ every row whole for ever, and the database grows by each write; a row of two
 1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days`
 limits it: once a tick that reads the collections whole, `trove-sync` takes
 `before` and `after` out of every row whose write began and ended more than that
-many days ago (a repeat may end one that began long before), and that row keeps its metadata (id, op, profile, caller, `peer_uid`, target,
-state, times, `reverts` and `reverted_by`) and the ids a repeat with its
-`idempotency_key` answers, with `after` saying `{"past_writes_keep_days":
+many days ago (a repeat may end one left without an outcome long before), and that row keeps its
+metadata (id, op, profile, caller, `peer_uid`, target, state, times, `reverts`
+and `reverted_by`) and the ids a repeat with its `idempotency_key` answers, with `after` saying `{"past_writes_keep_days":
 "<when>"}`. A `revert` of such a row is refused `invalid_value`: what it
 overwrote is no longer kept. So is the `revert` of a revert that went in several
 calls, once the first of them is such a row: that one held the body to bring

@@ -371,22 +371,50 @@ def test_a_later_write_of_ours_to_the_block_does_not_make_the_file_in_it_ours(
 
 
 @pytest.mark.parametrize("lost", [False, True], ids=["answered", "lost"])
+@pytest.mark.parametrize("other", ["an update", "a refused delete", "a delete before it",
+                                   "a delete on another page"])
 def test_a_write_that_brought_no_block_back_leaves_the_file_known(
-    daemon: Daemon, fake: FakeNotion, sender: Any, lost: bool  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any, other: str, lost: bool  # noqa: F811
 ) -> None:
     """An `update_block` takes no block with a file."""
-    beside = block("paragraph", "beside")
+    beside, elsewhere = block("paragraph", "beside"), block("paragraph", "elsewhere")
     _put(fake, P1, [beside, block("paragraph", "left")])
+    _put(fake, P2, [elsewhere, block("paragraph", "left there")])
+    if other == "a delete before it":
+        assert _on_the_page(daemon, "delete_blocks", beside["id"])["ok"] is True
     write_id = _lost(daemon, fake, sender)["id"] if lost else _sent(sender)["write_id"]
     *_, ours = fake.block_ids(P1)
     if not lost:
         _spelled_anew(fake, ours)
-    assert _on_the_page(daemon, "update_block", beside["id"])["ok"] is True
+    if other == "an update":
+        assert _on_the_page(daemon, "update_block", beside["id"])["ok"] is True
+    elif other == "a delete on another page":
+        assert _on_the_page(daemon, "delete_blocks", elsewhere["id"], P2)["ok"] is True
+    elif other == "a refused delete":
+        refused = _on_the_page(daemon, "delete_blocks", beside["id"], expected_body_version="")
+        assert (daemon.writes()[-1]["state"], daemon.writes()[-1]["target_id"]) == (
+            "refused", P1), refused
 
     answer, asked = _again(daemon, sender)
 
     assert (answer, asked) == ({"ok": True, "write_id": write_id, "created": False,
                                 "block_id": ours}, False)
+
+
+def test_a_delete_of_another_block_is_named_where_it_hides_whether_the_file_is_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The block of the file was not touched, and the words do not say that it was."""
+    beside = block("paragraph", "beside")
+    _put(fake, P1, [beside, block("paragraph", "left")])
+    first = _sent(sender)
+    _spelled_anew(fake, first["block_id"])
+    assert _on_the_page(daemon, "delete_blocks", beside["id"])["ok"] is True
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], asked) == ("version_conflict", False), answer
+    assert "or a later delete_blocks on the page hides whether it was" in answer["error"]
 
 
 ONE_OF_EACH = pytest.mark.parametrize("name", ["notes.txt", "q3.pdf"], ids=["file", "pdf"])
@@ -817,6 +845,20 @@ def test_an_upload_past_its_hour_and_not_said_to_have_expired_yet_is_begun_anew(
     answer, asked = _again(daemon, sender)
 
     assert answer["created"] is True and asked and _uploads(daemon) == ALL_SENT
+
+
+def test_the_hour_of_an_upload_is_told_by_this_machine_where_notion_gives_no_time(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _lost(daemon, fake, sender, landed=False)
+    fake.date = lambda: "no date"
+    now = db.now_utc
+    monkeypatch.setattr(db, "now_utc", lambda: now() + timedelta(hours=2))
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer.get("created"), asked) == (True, True), answer
+    assert [row["state"] for row in daemon.writes()] == ["failed", "done"]
 
 
 def test_the_hour_of_an_upload_is_told_by_the_clock_of_notion(

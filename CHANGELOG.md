@@ -170,9 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meanwhile, every pass was a full one, and the answers said `schema changed at` a time to come,
   until the clock came there; and the age of the data could be below zero. Until the first pass
   after the clock is set right, the answers say `no successful sync pass yet`.
-- With `[sync] writes_keep_days`, an `attach_file` that began longer ago than that and whose file
-  a repeat of the call found, or put on the page, can be reverted: its days are counted from the
-  end of the write too. Before, its `revert` was refused as past them.
+- With `[sync] writes_keep_days`, an `attach_file` left without an outcome, begun longer ago than
+  that, can be reverted once a repeat of the call found its file or put it on the page: its days
+  are counted from the end of the write too. Before, its `revert` was refused as past them.
 - `attach_file` no longer takes another file, put by a person in the block of an earlier one, for
   its own where a `delete_blocks` of Trove and its `revert` were the last to touch that block: the
   call is refused `version_conflict`. Before, it answered `created: false`, and the file was not
