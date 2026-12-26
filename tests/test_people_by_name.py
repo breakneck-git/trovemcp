@@ -618,6 +618,19 @@ def test_a_retry_that_makes_the_page_writes_the_person_the_first_call_found(
     assert sent_ids(daemon) == [[ADA]] and looked(daemon) == 0
 
 
+def test_a_dry_run_with_the_key_shows_the_person_the_first_call_found(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.put_users(user(ADA, "Ada Corran"))
+    _lost(daemon, fake, "k-dry")
+    _renamed_and_a_namesake(fake)
+
+    dry = make(daemon, ["Ada Corran"], idempotency_key="k-dry", dry_run=True)
+
+    assert dry["ok"] is True and dry["diff"]["Who"] == [None, [ADA]], dry
+    assert looked(daemon) == 0
+
+
 @pytest.mark.parametrize(("status", "code"), [
     (None, "invalid_value"), (403, "invalid_value"), (503, "notion_error"),
 ], ids=["two of the name", "no right to users", "no answer"])

@@ -2116,7 +2116,11 @@ it would send, without sending it (the first one for `append_body` and `replace_
 counts or names in its place for `delete_blocks`, for `attach_file` and its `revert`,
 and, as a rule, for the `revert` of a write of a body but `update_block`). The check is
 the daemon's, so a dry run needs `trove-sync` running too; without it the answer is
-`sync_down`. The socket path
+`sync_down`. With an `idempotency_key` an earlier write holds, the dry run says what the call
+would: `created: false` with what that write made, and no request; `idempotency_mismatch`,
+where it was another request; or the request, with a `warning` that what the earlier write
+may have made is looked for before it is sent. That look is not taken, and the key stays with
+its write. The socket path
 must fit a unix socket — at most 103 bytes — or the config is refused.
 
 Nothing deletes a page for good: `trash_page` moves it to Notion's trash,

@@ -77,6 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `attach_file` called again after a lost answer, whose request Notion refuses because the first
   one landed at that moment, answers with the file that is there and `created: false`. Before,
   it said `outcome_unknown`, and only a further call found the file.
+- The `dry_run` of `create_page` and `add_comment` with an `idempotency_key` an earlier write
+  holds says what the call would: `created: false` with what that write made, a refusal
+  `idempotency_mismatch`, or the request with a `warning` that what the earlier write may have
+  made is looked for first. Before, it showed the request as if the key were free.
 
 ## [0.4.0] - 2026-12-25
 

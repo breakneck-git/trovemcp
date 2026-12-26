@@ -293,6 +293,33 @@ def by_itself(earlier: sqlite3.Row, request_hash: str, *, made: str,
     return None
 
 
+def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, op: str,
+                  made: str, done: Callable[[], dict], other: Callable[[], object],
+                  shown: Callable[[], dict]) -> dict:
+    """A dry run with the key of `earlier`: what `retry_keyed` would do with the call, that
+    row and Notion left as they are. The same request, done, is answered `created` False with
+    what the key made (`done`) and no request, for none would go. Another request is refused
+    where the call would be, by `op` or by `other`, which raises then. Else the dry run
+    answers as one with no key does (`shown`, with no warning of its own), and warns that what
+    `earlier` may have made is looked for first, unless no request of that one went: whether
+    it made any is not asked of Notion, for the answer would be old by the call."""
+    if earlier["op"] != op:
+        raise key_mismatch(earlier, made)
+    answered = by_itself(earlier, request_hash, made=made, done=done)
+    if answered is not None:
+        return journal.dry_run(**{k: v for k, v in answered.items()
+                                  if k not in ("ok", "write_id")})
+    if earlier["request_hash"] != request_hash:
+        other()
+    answer = shown()
+    if _ended_unsent(earlier):
+        return answer
+    return {**answer, "warning": (
+        f"write {earlier['id']}, which holds this idempotency_key, was left without an outcome: "
+        f"the call looks for the {made} it may have made first, and sends this request only "
+        "when there is none.")}
+
+
 def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, made: str,
                 made_id: str | None, done: Callable[[], T], send: Callable[[], T],
                 look: Callable[[], T | None], other: Callable[[], T],
@@ -572,7 +599,7 @@ class Journal:
         again, no longer saying so, in one UPDATE, so the call sends its request at
         once, with no look and no wait. No lost answer of it has a time a later one
         keeps."""
-        if row["state"] != "failed" or not _sent_none(row):
+        if not _ended_unsent(row):
             return False
         with write.transaction(self._conn):
             again = self._conn.execute(
@@ -752,6 +779,11 @@ def _sent_none(row: sqlite3.Row) -> bool:
     """Whether a row says that no request of it went (`UNSENT`)."""
     after = after_of(row)
     return isinstance(after, dict) and bool(after.get(UNSENT))
+
+
+def _ended_unsent(row: sqlite3.Row) -> bool:
+    """Whether the row ended `failed` before any request of it went: it made nothing."""
+    return row["state"] == "failed" and _sent_none(row)
 
 
 def _left(fields: dict[str, Any]) -> bool:

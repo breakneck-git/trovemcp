@@ -52,6 +52,7 @@ from trove.sync.write_journal import (
     before_repeat,
     by_itself,
     by_type,
+    dry_run_keyed,
     failure,
     held_to_asked,
     key_checked,
@@ -127,6 +128,22 @@ def _body_plain(create: _Create) -> str | None:
     return body_blocks.plain_text_of(create.tree)
 
 
+def _people_found(earlier: sqlite3.Row, form: _Form) -> Mapping[str, str] | None:
+    """The ids the create of `earlier` found for the people it names, where `form` is the
+    same request: it names them still, whoever bears the names now."""
+    same = earlier["request_hash"] == form.request_hash()
+    return after_of(earlier).get("people") if same else None
+
+
+def _kept_request(earlier: sqlite3.Row) -> dict:
+    """What the create of `earlier` asked, for another request with its key to look for it
+    by. A row that keeps none is refused."""
+    asked = after_of(earlier).get("asked")
+    if not isinstance(asked, dict):
+        raise key_mismatch(earlier, "page")
+    return asked
+
+
 class PageCreates:
     """The pages `create_page` makes, and those a retry with its key finds made."""
 
@@ -151,27 +168,38 @@ class PageCreates:
         key = key_checked(request.get("idempotency_key"))
         form = self._form(journal, profile, request, parse=parse)
         journal.note(request_hash=form.request_hash())
+        earlier = None if key is None else self._conn.execute(
+            "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
         if request.get("dry_run"):
-            create = self._valued(profile, form)
-            self._places.of_collection(create.source, create.template)
-            notion_request = {"method": "POST", "path": "/v1/pages", "body": create.api}
-            return body_write.warned(
-                journal.dry_run(notion_request=notion_request,
-                                diff={p.name: [None, p.flat] for p in create.planned},
-                                **page_values.made_key(page_values.to_make(create.planned))),
-                create.changed)
-        if key is not None:
-            earlier = self._conn.execute(
-                "SELECT * FROM writes WHERE idempotency_key = ?", (key,)
-            ).fetchone()
-            if earlier is not None:
-                answer = self._create_again(journal, profile, earlier, form)
-                # The page of another request does not hold this one's body.
-                return answer if answer.get("input_differed") \
-                    else body_write.warned(answer, form.changed)
+            return body_write.warned(self._dry_run(journal, profile, form, earlier), form.changed)
+        if earlier is not None:
+            answer = self._create_again(journal, profile, earlier, form)
+            # The page of another request does not hold this one's body.
+            return answer if answer.get("input_differed") \
+                else body_write.warned(answer, form.changed)
         create = self._valued(profile, form)
         self._open_create(journal, create, key)
         return body_write.warned(self._post(journal, profile, create), create.changed)
+
+    def _dry_run(self, journal: Journal, profile: Profile, form: _Form,
+                 earlier: sqlite3.Row | None) -> dict:
+        """What `create` would do, `earlier` the row that holds its key (`dry_run_keyed`)."""
+        people = None if earlier is None else _people_found(earlier, form)
+
+        def shown() -> dict:
+            create = self._valued(profile, form, people)
+            self._places.of_collection(create.source, create.template)
+            return journal.dry_run(
+                notion_request={"method": "POST", "path": "/v1/pages", "body": create.api},
+                diff={p.name: [None, p.flat] for p in create.planned},
+                **page_values.made_key(page_values.to_make(create.planned)))
+
+        if earlier is None:
+            return shown()
+        return dry_run_keyed(
+            journal, earlier, form.request_hash(), op="create_page", made="page",
+            done=lambda: self._made_before(earlier, form),
+            other=lambda: _kept_request(earlier), shown=shown)
 
     def _open_create(self, journal: Journal, create: _Create, key: str | None) -> None:
         """The pending row of a create that makes a page; with a key it keeps what was
@@ -310,8 +338,7 @@ class PageCreates:
         answered = by_itself(earlier, request_hash, made="page", done=done)
         if answered is not None:
             return answered
-        same = earlier["request_hash"] == request_hash
-        people = after_of(earlier).get("people") if same else None
+        people = _people_found(earlier, form)
         create = self._valued(profile, form, people)
 
         def send() -> dict:
@@ -342,10 +369,7 @@ class PageCreates:
         text. The write was left without an outcome (`by_itself` answers for any other):
         it is looked for as it asked, once Notion lists a page that fresh: found, it
         answers that page; none, it did not land, and the key goes to the new request."""
-        kept = after_of(earlier)
-        asked = kept.get("asked")
-        if not isinstance(asked, dict):
-            raise key_mismatch(earlier, "page")
+        kept, asked = after_of(earlier), _kept_request(earlier)
         other_listed(journal, earlier, "page")
         try:
             before = self._valued(profile, self._form(None, profile, asked,

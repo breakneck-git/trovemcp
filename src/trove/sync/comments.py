@@ -70,6 +70,7 @@ from trove.sync.write_journal import (
     after_of,
     before_repeat,
     by_type,
+    dry_run_keyed,
     failure,
     held_to_asked,
     key_checked,
@@ -123,15 +124,15 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     }).encode()).hexdigest()
     journal.note(request_hash=request_hash)
     post = _Post(client, journal, page_id, payload, where, text, keyed=key is not None)
+    earlier = None if key is None else conn.execute(
+        "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
     if request.get("dry_run"):
-        journal.open("pending", after_json=canonical_json(post.asked()))
-        return journal.dry_run(
-            notion_request={"method": "POST", "path": "/v1/comments", "body": payload})
-    if key is not None:
-        earlier = conn.execute("SELECT * FROM writes WHERE idempotency_key = ?",
-                               (key,)).fetchone()
-        if earlier is not None:
-            return _again(conn, client, earlier, request_hash, on, bot, post)
+        return post.dry_run() if earlier is None else dry_run_keyed(
+            journal, earlier, request_hash, op="add_comment", made="comment",
+            done=partial(_done, earlier), other=partial(_kept_request, earlier, page_id),
+            shown=post.dry_run)
+    if earlier is not None:
+        return _again(conn, client, earlier, request_hash, on, bot, post)
     journal.open("pending", after_json=canonical_json(post.asked()), idempotency_key=key)
     return post.send()
 
@@ -146,6 +147,12 @@ class _Post(NamedTuple):
     where: dict
     text: str
     keyed: bool
+
+    def dry_run(self) -> dict:
+        """The request `send` would make, and nothing sent."""
+        self.journal.open("pending", after_json=canonical_json(self.asked()))
+        return self.journal.dry_run(notion_request={
+            "method": "POST", "path": "/v1/comments", "body": self.payload})
 
     def send(self) -> dict:
         """POST the comment into the open row, never twice on its own. The look at the
@@ -208,6 +215,25 @@ class _Post(NamedTuple):
                 **({"input_differed": True} if differed else {}), **noted}
 
 
+def _done(earlier: sqlite3.Row) -> dict:
+    """The answer to the key of a comment made, from the journal."""
+    after = after_of(earlier)
+    kept = ("comment_id", "discussion_id", "block_id", "not_as_asked")
+    return {"ok": True, "write_id": earlier["id"],
+            **{k: after[k] for k in kept if k in after}, "created": False}
+
+
+def _kept_request(earlier: sqlite3.Row, page_id: str) -> dict:
+    """What the write of `earlier` asked (`_Post.asked`), for another request with its key,
+    on `page_id`, to look for it by. A row that keeps no request, or one on another page,
+    whose rights this call did not weigh, is refused."""
+    asked = after_of(earlier)
+    if "discussion_id" not in asked or not isinstance(asked.get("text"), str) \
+            or earlier["target_id"] != page_id:
+        raise key_mismatch(earlier, "comment")
+    return asked
+
+
 def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
            request_hash: str, on: str, bot: Callable[[], str], post: _Post) -> dict:
     """A call with the key of an earlier write, by the one rule of a retry with a key
@@ -219,12 +245,6 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     if earlier["op"] != "add_comment":
         raise key_mismatch(earlier, "comment")
 
-    def done() -> dict:
-        after = after_of(earlier)
-        kept = ("comment_id", "discussion_id", "block_id", "not_as_asked")
-        return {"ok": True, "write_id": earlier["id"],
-                **{k: after[k] for k in kept if k in after}, "created": False}
-
     def look() -> dict | None:
         found = _look(conn, client, post.journal, on, post.payload.get("discussion_id"), bot,
                       post.text)
@@ -234,7 +254,7 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     # A row learns its comment's id only as it is done: none to read back.
     return retry_keyed(
         post.journal, earlier, request_hash, made="comment", made_id=None,
-        done=done, send=post.send, look=look,
+        done=partial(_done, earlier), send=post.send, look=look,
         other=lambda: _instead(conn, client, earlier, bot, post),
     )
 
@@ -245,13 +265,9 @@ def _instead(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Ro
     client that retries regenerates its text. The write was left without an outcome
     (`by_itself` answers for any other): it is looked for as it asked (`_Post.asked`),
     once Notion lists a comment that fresh: found, it answers that comment
-    (`input_differed`); none, it did not land, and the key goes to this request. A row
-    that keeps no request, or one on another page, whose rights this call did not
-    weigh, is refused."""
-    asked = after_of(earlier)
-    if "discussion_id" not in asked or not isinstance(asked.get("text"), str) \
-            or earlier["target_id"] != post.page_id:
-        raise key_mismatch(earlier, "comment")
+    (`input_differed`); none, it did not land, and the key goes to this request. A row it
+    cannot be looked for by is refused (`_kept_request`)."""
+    asked = _kept_request(earlier, post.page_id)
     journal = post.journal
     other_listed(journal, earlier, "comment")
     journal.take(earlier)
