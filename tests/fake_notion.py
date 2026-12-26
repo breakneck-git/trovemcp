@@ -1655,8 +1655,9 @@ class FakeNotion:
         if database is None:
             raise _Rejected(404, "object_not_found", "no such database")
         if body is None:
-            return {**database, **{key: _as_database_read(database[key])
-                                   for key in ("title", "description")}}
+            shown = self._database_shown(database)
+            return {**shown, **{key: _as_database_read(shown[key])
+                                for key in ("title", "description")}}
         if not isinstance(body, dict):
             raise _invalid("body should be an object")
         known = {"title", "description", "icon", "cover", "is_inline", "is_locked", "in_trash",
@@ -1675,7 +1676,15 @@ class FakeNotion:
         for key in ("icon", "cover", "is_inline", "is_locked", "in_trash", "parent"):
             if key in body:
                 database[key] = body[key]
-        return database
+        return self._database_shown(database)
+
+    @staticmethod
+    def _database_shown(database: dict) -> dict:
+        """The database as an answer has it: one with an empty title is called `New database`
+        there, in the answer to the PATCH that emptied it already, while the title of its data
+        source is empty (seen live). An empty description stays so."""
+        return {**database, "title": database["title"] or _title_text(
+            [{"type": "text", "text": {"content": "New database"}}], "title")}
 
     def _create_database(self, body: Any) -> dict:
         """POST a database: under a page, with its first data source of the

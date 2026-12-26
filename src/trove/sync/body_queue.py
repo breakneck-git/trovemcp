@@ -167,8 +167,8 @@ def sweep(conn: sqlite3.Connection, data_source_ids: Iterable[str], before: str,
           now: str) -> None:
     """Queue `sweep` every kept body of these data sources last read before
     `before`, not queued yet; inside the caller's transaction. It catches what
-    moves no `last_edited_time` (an edit of a block below the top level) and a
-    lost queuing; run again, it adds none."""
+    moves no `last_edited_time` (`bodies.SWEEP_S`) and a lost queuing; run again, it adds
+    none."""
     ids = list(data_source_ids)
     conn.execute(
         "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "

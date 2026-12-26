@@ -99,6 +99,7 @@ from trove.sync.write_journal import read as _read
 from trove.version import canonical_json, schema_hash
 from trove.write_base import (
     Refused,
+    as_compared,
     left_out,
     line_breaks,
     rich_text,
@@ -532,16 +533,14 @@ class AdminWrites:
         `parent_of` checks the parent page and the profile's area over it, before the
         POST, again once the client paused since, and before it is sent again after a
         429. No idempotency: a lost answer is not looked for."""
-        parent, title = request.get("parent"), request.get("title")
+        parent = request.get("parent")
         properties = request.get("properties")
         if not isinstance(parent, dict) or set(parent) != {"page_id"}:
             raise Refused(
                 "invalid_value",
                 'parent must be {"page_id": "<id>"}: a database is made under a page',
             )
-        if not isinstance(title, str) or not title.strip():
-            raise Refused("invalid_value",
-                          "title must be the database's name: its collection is named after it")
+        title = _title(request.get("title"))
         if not isinstance(properties, dict) or not all(
             isinstance(name, str) and isinstance(config, dict)
             for name, config in properties.items()
@@ -1076,8 +1075,21 @@ def _texts_cut(request: Mapping[str, Any]) -> list[str]:
             for said in left_out(key, line_breaks(request[key]))]
 
 
+def _title(title: Any) -> str:
+    """The title a request gives a database; Refused where that leaves it none. Notion takes an
+    empty one, and from the answer on calls the database `New database` (seen live): what was
+    sent is then not what is read, and a write whose answer was lost could not be told to have
+    landed."""
+    if not isinstance(title, str) or not as_compared(title):
+        raise Refused("invalid_value", "title must be the name of the database: a text, and not "
+                                       "an empty one")
+    return title
+
+
 def _database_body(request: dict) -> dict[str, Any]:
     """The PATCH of update_database from its request."""
+    if "title" in request:
+        _title(request["title"])
     body: dict[str, Any] = {}
     for key in ("title", "description"):
         if key in request:

@@ -1134,7 +1134,7 @@ def test_update_database_patches_the_database_of_the_collection(
     assert answer["database"]["id"] == DB_MAIN
     assert answer["database"]["title"] == "Examples"
     assert answer["diff"]["is_locked"] == [False, True]
-    assert answer["diff"]["title"] == ["", "Examples"]
+    assert answer["diff"]["title"] == ["New database", "Examples"]
     fields = {"title", "description", "icon", "cover", "is_inline", "is_locked"}
     assert fields <= set(answer["diff"])
     assert fields | {"id", "url", "in_trash"} <= set(answer["database"])
@@ -1236,6 +1236,33 @@ def test_trash_database_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="trash_database", profile="keeper", collection="example_db")
     assert answer["code"] == "forbidden", answer
     assert db_patches(fake) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("title", ["", "  ", "\u200b"], ids=ascii)
+def test_a_database_is_not_left_without_a_title(
+    daemon: Daemon, fake: FakeNotion, title: str, dry_run: bool
+) -> None:
+    """Notion takes an empty one and calls the database `New database`: with the answer lost
+    that is neither the title before nor the one sent."""
+    answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                         title=title, description="Made up", dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value" and "title" in answer["error"], answer
+    assert db_patches(fake) == []
+
+
+def test_a_description_is_emptied_and_put_back(daemon: Daemon, fake: FakeNotion) -> None:
+    for description in ("Made up", ""):
+        answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                             description=description)
+        assert answer["ok"] is True, answer
+    assert answer["diff"] == {"description": ["Made up", ""]}
+
+    undone = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert undone["diff"] == {"description": ["", "Made up"]}
 
 
 def test_revert_of_database_writes(daemon: Daemon, fake: FakeNotion) -> None:

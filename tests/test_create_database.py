@@ -144,6 +144,7 @@ def test_a_database_out_of_the_admin_area_is_not_made(
 @pytest.mark.parametrize(("request_", "word"), [
     ({"parent": {"collection": "example_db"}}, "page_id"),
     ({"title": ""}, "title"),
+    ({"title": "\u200b"}, "title"),
     ({"title": 5}, "title"),
     ({"properties": ["Title"]}, "properties"),
     ({"properties": {"Title": {"title": {}}, "R": {"relation": {"type": {}}}}}, "relation R"),

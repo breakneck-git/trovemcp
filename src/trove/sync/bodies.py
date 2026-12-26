@@ -124,8 +124,11 @@ RETRY_REST = 3
 # The longest one try of a request takes, the wait before it is sent again with it. The
 # clock may say more of it, the host asleep meanwhile: no more is counted (`Worker._took`).
 TRY_MAX_S = REQUEST_S + 1
-# A body is read again this long after it was last read (`sweep`): an edit of a
-# block below the top level may move no `last_edited_time` of the page.
+# A body is read again this long after it was last read (`sweep`): not every change of it
+# moves the `last_edited_time` of the page. Seen live: a block deleted, or brought back, through
+# the API moves none, a paragraph of the top level too; an edit of a block of the third level
+# does. Whether a block a person deletes in the app moves it was not asked. An edit of a synced
+# block moves that of the page of the original, not of the page that holds a copy.
 SWEEP_S = 7 * 24 * 3600
 # The bodies due for that are looked for no more often than this: each look reads the
 # whole of `bodies`, its text too, in a transaction that keeps every other write waiting.
