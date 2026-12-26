@@ -853,6 +853,27 @@ def test_past_the_most_calls_at_once_a_caller_is_told_so_and_a_call_that_ends_ma
         "2 calls at once are under way: no other is taken until one ends"]
 
 
+def test_a_call_no_thread_could_be_started_for_leaves_its_place_to_the_next(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(write_socket, "CALLS_MAX", 1)
+    started = threading.Thread.start
+
+    def start(self: threading.Thread) -> None:
+        if threading.current_thread().name == "trove-sync-write":
+            raise RuntimeError("can't start new thread")
+        started(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start)
+        with pytest.raises(Refused) as lost:
+            write_access.ask(daemon.socket_path, {"op": "read_body", "page_id": P1},
+                             reading=True, op="read_body")
+
+    assert lost.value.code == "sync_down"
+    assert daemon.read_ok(P1)["ok"] is True
+
+
 # How a sending fails once the other end stopped taking it: Linux breaks the pipe, and macOS
 # may say too that the connection is there no more.
 BREAKS = [errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN]

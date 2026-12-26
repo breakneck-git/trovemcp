@@ -12,11 +12,13 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from db_fixtures import NOW_DT, SyncDb, settings_for
+from db_fixtures import NOW, NOW_DT, SyncDb, ds_id, schema, settings_for
 
 from trove.catalog import Catalog
 from trove.profiles import ProfileStore
 from trove.server import Tools
+from trove.settings import Source
+from trove.sync import write
 from trove.write_access import Access
 
 Problems = Callable[..., list[str]]
@@ -36,12 +38,19 @@ def problems(sync_db: SyncDb, home: Path) -> Problems:
     launcher."""
     path = home.parent / "profiles.toml"
 
-    def told(text: str, profile: str | None = "editor") -> list[str]:
+    def told(text: str, profile: str | None = "editor",
+             meanwhile: Callable[[], None] = lambda: None) -> list[str]:
+        """`meanwhile` runs before the file is checked against the collections there are."""
         path.write_text(text)
         path.chmod(0o600)
         catalog = Catalog(settings_for(sync_db.path), now=lambda: NOW_DT)
+
+        def known() -> list[str]:
+            meanwhile()
+            return catalog.names
+
         try:
-            access = Access(profile, None, ProfileStore(path, lambda: catalog.names))
+            access = Access(profile, None, ProfileStore(path, known))
             return Tools(catalog, access).inspect_sync()["problems"]
         finally:
             catalog.close()
@@ -103,9 +112,11 @@ def test_the_home_folder_or_one_that_holds_it_is_named(
 ) -> None:
     spelled = folder.format(home=home)
 
-    assert problems(_profile(f'upload_from = ["~/reports", "{spelled}"]')) == [
+    assert problems(_profile(f'upload_from = ["~/reports", "{spelled}", "~/repots"]')) == [
         (f"[profiles.editor] upload_from names {spelled!r}, the home folder or one that holds "
-         "it: name a folder inside it; until then attach_file sends nothing by this profile")]
+         "it: name a folder inside it; until then attach_file sends nothing by this profile"),
+        ("[profiles.editor] upload_from names '~/repots': no folder is there now, and "
+         "attach_file sends nothing from it")]
 
 
 def test_a_field_to_make_options_in_that_the_collection_lacks_is_named(
@@ -127,6 +138,23 @@ def test_of_a_collection_that_cannot_be_read_no_field_is_told_of(
     told = problems(_profile('create_options = ["loans.Stauts"]'))
 
     assert [line.split()[0] for line in told if "loans" in line] == ["loans:"]
+
+
+def test_of_a_collection_found_while_the_answer_is_made_no_field_is_told_of(
+    problems: Problems, sync_db: SyncDb
+) -> None:
+    """The answer is of the collections there were when it began: it knows no field of this
+    one, and the next answer does."""
+    found = Source(name="shelves", data_source_id=ds_id(99))
+
+    def finds() -> None:
+        write.ensure_source(sync_db.conn, found, title="Shelves")
+        write.store_schema(sync_db.conn, found, schema("branches"), NOW)
+
+    text = _profile('create_options = ["shelves.Stauts"]').replace('"loans"', '"shelves"')
+
+    assert problems(text, meanwhile=finds) == []
+    assert [line for line in problems(text) if "'shelves.Stauts'" in line]
 
 
 def test_only_the_profiles_this_server_may_write_by_are_looked_at(problems: Problems) -> None:
