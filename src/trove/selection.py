@@ -249,9 +249,10 @@ def _bodies_behind(
     titles = {item["id"]: folded(item.get(title) or "") for item in behind}
 
     def kept(holding: dict[str, frozenset[str]]) -> int:
-        # Of all the items: what a field may be compared with is judged by the pages given.
-        # Those not behind are in both counts, or in neither.
-        return len(narrow(answer, collection, items, with_bodies(where, holding), calendar).items)
+        # What a field may be compared with is judged by all the pages, not by these alone:
+        # the caller has put the same condition to them, with other pages for the body.
+        return len(narrow(answer, collection, behind, with_bodies(where, holding), calendar,
+                          judged=True).items)
 
     # `contains` alone is asked of a body, so a page kept without the text is kept with it.
     return (kept(dict.fromkeys(matches.found, frozenset(titles)))

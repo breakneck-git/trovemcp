@@ -290,9 +290,10 @@ def narrow(
     items: list[dict[str, Any]],
     where: dict[str, Any],
     calendar: Calendar | None = None,
+    judged: bool = False,
 ) -> Narrowed:
     """The items satisfying `where`, as they are, with relations and paths read as
-    described above.
+    described above. `judged` as `run_query` takes it.
 
     The condition is run over copies that carry what the join found, so the items
     that come back are the pages themselves: a relation still holds its ids.
@@ -352,7 +353,8 @@ def narrow(
             and kinds.get(each) == "multi_select" and compared_whole(where, each)]
     if not paths and not names and not alone_here and not tags:
         return Narrowed(run_query(
-            items, where=where, collection=spec, calendar=calendar, kinds=kinds).items, index)
+            items, where=where, collection=spec, calendar=calendar, kinds=kinds,
+            judged=judged).items, index)
 
     # What a path reads depends on the ids of its first relation alone, and a field on its
     # own: items that hold the same ids share one reading, and nothing changes it.
@@ -387,7 +389,7 @@ def narrow(
         copies.append(copy)
     view = replace(spec, joined=(*spec.joined, *paths, *names, *alone_here))
     matched = run_query(
-        copies, where=where, collection=view, calendar=calendar, kinds=kinds).items
+        copies, where=where, collection=view, calendar=calendar, kinds=kinds, judged=judged).items
     kept = {c["id"] for c in matched}
     notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))
     return Narrowed([item for item in items if item["id"] in kept], index, notes)
@@ -403,12 +405,14 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
     Where the field has no names at all the ids order the items, as they are, and `degraded`
     says why. A field of any other value is left to `run_query`, and so is an item with any other
     in a rollup or a formula said to hold ids (`[sources.relations]`). In a relation or a field of
-    people another value is one of before the field held ids: no name is known of it."""
+    people another value is one of before the field held ids: no name is known of it, and
+    it stands so (`NoKey`) after the ids too, where they alone order the items."""
     if not (answer.by_id_alone(name, field_name) or _by_name(answer, name, field_name)):
         return Ordering()
     ids_only = answer.kind(name, field_name) == "relation" or answer.holds_people(name, field_name)
     held: dict[str, list[str]] = {}
     keys: dict[str, Any] = {}
+    before = False
     for item in narrowed.items:
         value = item.get(field_name)
         ids = ids_in(value)
@@ -418,8 +422,9 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
             if isinstance(value, list):
                 keys[item["id"]] = None
         elif ids_only:
-            held[item["id"]] = ids or [str(value)]
-    if not held:
+            keys[item["id"]] = NoKey(tuple(ids or [str(value)]))
+            before = True
+    if not held and not before:
         return Ordering(keys)
     why = _no_names(answer, name, field_name)
     if why is None:
@@ -428,18 +433,22 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
         except CollectionUnavailable as exc:  # trove.toml leads the relation into it
             why = f"{field_name} {_closed(exc)}"
     if why is not None:
-        remedy = _remedy(answer, name, field_name)
-        return Ordering(keys, Notes(degraded=[
-            f"sort: {why}, so the items are in the order of the ids it holds"
-            + (f"; {remedy}" if remedy else "")]))
+        if held:
+            remedy = _remedy(answer, name, field_name)
+            said = ("so the items are in the order of the ids it holds"
+                    + (f"; {remedy}" if remedy else ""))
+        else:
+            said = ("and no item holds an id: those with a value of before it held ids are in "
+                    "the order of its text")
+        return Ordering(keys, Notes(degraded=[f"sort: {why}, {said}"]))
     for page_id, ids in held.items():
         names = {known.get(each) or None for each in ids}
         there = sorted(each for each in names if each is not None)
         lost = [NoKey()] if None in names else []
         keys[page_id] = (*there, *lost) if there else NoKey(tuple(ids))
     target = answer.collection(name).relations.get(field_name)
-    said = [] if target is None else [f"{target}: {each}" for each in answer.degraded(target)]
-    return Ordering(keys, Notes(degraded=said))
+    lines = [] if target is None else [f"{target}: {each}" for each in answer.degraded(target)]
+    return Ordering(keys, Notes(degraded=lines))
 
 
 def _undetermined(

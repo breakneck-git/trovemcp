@@ -82,11 +82,14 @@ def run_query(
     calendar: Calendar | None = None,
     kinds: Mapping[str, str | None] | None = None,
     sort_keys: Mapping[str, Any] | None = None,
+    judged: bool = False,
 ) -> QueryResult:
     """`kinds` is the type in Notion of the fields of `where` that `refuse_mistyped` has been
     asked about, of a path the type of its end: the rows are not read for what it knows.
     `sort_keys` is, by the id of an item, what `sort` orders it by in place of the value it
-    holds: a value, a tuple of them compared one by one, or `NoKey`."""
+    holds: a value, a tuple of them compared one by one, or `NoKey`. `judged` says that
+    the same tests were put to all the rows before and none was refused for what a field
+    holds: `items` are some of those rows, and are not to judge it again by themselves."""
     if order not in ("asc", "desc"):
         raise Refused("invalid_value", f"order is asc or desc, not {order!r}")
     # Python would read either of these from the end of the list and answer
@@ -98,7 +101,8 @@ def run_query(
     # Every condition is looked at before any row: `all()` stops at the first one
     # that fails, so a bad one behind it — or no rows at all — would pass unseen.
     _validate(where or {}, collection, calendar)
-    _refuse_on_rows(items, where or {}, collection, kinds or {})
+    if not judged:
+        _refuse_on_rows(items, where or {}, collection, kinds or {})
     ready = prepared(where or {})
     matched = [item for item in items if _matches(item, ready, collection, calendar)]
     if sort:

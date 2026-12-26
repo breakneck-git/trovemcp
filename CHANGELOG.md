@@ -209,6 +209,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each found the other, and their groups were one.
 - `sort` by a field that `[sources.relations]` names and that holds numbers or texts, not ids of
   pages, goes by them. Before, the items came in no order.
+- `sort` by a relation or by people puts an item that holds a value left from before the field
+  held ids after those that hold ids, `asc` and `desc` alike, and where no item holds an id
+  `degraded` no longer says that they go by the ids. Before, such items came among the others.
 
 ## [0.4.0] - 2026-12-25
 

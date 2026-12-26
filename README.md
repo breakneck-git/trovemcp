@@ -1425,7 +1425,8 @@ alone, and a name there is refused.
 names in one item are taken in the order of the alphabet, whatever the `order`. An item of
 which no name is known comes after those with one, and an item with no value last, `asc`
 and `desc` alike. Where the field has no names at all the items are in the order of the ids,
-and `degraded` says why.
+and `degraded` says why. A value left from before the field held ids, on a page not read
+since, has no name: such an item stands after those with ids there too.
 
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a

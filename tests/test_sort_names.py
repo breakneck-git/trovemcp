@@ -506,3 +506,76 @@ def test_a_value_of_before_a_field_held_ids_stands_after_the_names(
 
     named = ["of Ada", "of Zoe"] if order == "asc" else ["of Zoe", "of Ada"]
     assert ordered(tools_for(sync), field, order) == [*named, "of before", "none"]
+
+
+def put_before(sync: SyncDb, field: str, held: dict[str, tuple[int, ...]],
+               before: dict[str, tuple[str, Any]]) -> None:
+    """Loans whose `field` holds ids, and after them those not read since it was of another
+    type: by the name of the loan, that type and the value."""
+    put(sync, held, field)
+    prop = {"Member": "p003", "Owner": "p201"}[field]
+    for n, (name, (kind, value)) in enumerate(before.items(), start=30):
+        sync.put("loans", n, Name=name, raw={
+            **crew(), **_counts(), prop: {"id": prop, "type": kind, kind: value}})
+
+
+def _text(text: str) -> tuple[str, Any]:
+    return "rich_text", [{"plain_text": text}]
+
+
+# None of them in the order it is put in.
+BEFORE = {"nothing": ("number", None), "blank": _text(""), "text": _text("written before"),
+          "8": ("number", 8), "7": ("number", 7)}
+IN_ORDER = ["7", "8", "text"]
+
+
+def nameless(sync: SyncDb, field: str) -> Tools:
+    """The tools of a sync that knows no name of what the field holds."""
+    settings = settings_for(sync.path)
+    return tools_of(_excluded(sync, undeclared(settings), "members") if field == "Member"
+                    else settings)
+
+
+@pytest.mark.parametrize("field", ["Member", "Owner"])
+@BOTH_WAYS
+def test_values_of_before_stand_by_their_text_and_the_empty_ones_last(
+    sync: SyncDb, order: str, field: str
+) -> None:
+    put_before(sync, field, {"of Zoe": (ZOE,)}, BEFORE)
+
+    got = ordered(tools_for(sync), field, order)
+
+    assert got[:4] == ["of Zoe", *IN_ORDER] and set(got[4:]) == {"nothing", "blank"}
+
+
+@pytest.mark.parametrize("field", ["Member", "Owner"])
+@pytest.mark.parametrize(("order", "by_id"), [
+    ("asc", ["first", "third"]), ("desc", ["third", "first"])])
+def test_values_of_before_stand_after_the_ids_where_no_name_is_known(
+    sync: SyncDb, order: str, by_id: list[str], field: str
+) -> None:
+    put_before(sync, field, {}, BEFORE)
+    for n, name, member in ((50, "third", ADA), (51, "first", ZOE)):
+        value: Any = [page_id(member) if field == "Member" else who(member, named=False)]
+        sync.put("loans", n, **{"Name": name, "raw": {**crew(), **_counts()}, field: value})
+    tools = nameless(sync, field)
+
+    got = ordered(tools, field, order)
+
+    assert got[:5] == [*by_id, *IN_ORDER] and set(got[5:]) == {"nothing", "blank"}
+    said = tools.query("loans", sort=field, order=order)["degraded"][-1]
+    assert "so the items are in the order of the ids it holds" in said
+
+
+@BOTH_WAYS
+def test_values_of_before_with_no_id_beside_them_are_not_said_to_go_by_ids(
+    sync: SyncDb, order: str
+) -> None:
+    put_before(sync, "Member", {}, BEFORE)
+
+    answer = nameless(sync, "Member").query("loans", sort="Member", order=order)
+
+    assert [item["Name"] for item in answer["items"]][:3] == IN_ORDER
+    assert answer["degraded"][-1] == (
+        "sort: Member points at a database Trove does not sync, and no item holds an id: those "
+        "with a value of before it held ids are in the order of its text")
