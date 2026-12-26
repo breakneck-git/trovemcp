@@ -102,8 +102,7 @@ def no_change(op: object, *, destructive: bool) -> Refused:
 def plan_changes(changes: list[dict], live: dict, *, destructive: bool) -> Plan:
     """The PATCH of `changes` on the data source as read now (`live`)."""
     props: dict[str, dict] = live.get("properties") or {}
-    # Those the schema holds, one that a change frees too (`_TAKEN`), and those given here.
-    names = set(props)
+    given: set[str] = set()  # the names the changes give
     touched: set[str] = set()
     plan = Plan()
     for change in changes:
@@ -136,7 +135,7 @@ def plan_changes(changes: list[dict], live: dict, *, destructive: bool) -> Plan:
             continue
         if op == "add_property":
             check_new_key(change, props)
-            _plan_add(plan, change, names)
+            _plan_add(plan, change, props, given)
             continue
         name, prop = _resolve(props, change.get("property"))
         if prop["id"] in touched:
@@ -147,7 +146,7 @@ def plan_changes(changes: list[dict], live: dict, *, destructive: bool) -> Plan:
         if takes_values and prop.get("type") == "files":
             plan.losing.append((name, prop))
         if op == "rename_property":
-            _plan_rename(plan, name, prop, change, names)
+            _plan_rename(plan, name, prop, change, props, given)
         elif op == "set_config":
             _plan_config(plan, name, prop, change.get("config"), destructive=destructive)
         elif op == "add_options":
@@ -251,7 +250,16 @@ _TAKEN = ("Notion tells whether a name is taken by the schema before the call: o
           "own first")
 
 
-def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
+def _give(name: str, given: set[str]) -> None:
+    """Notes that a change gives `name`, which no property of the schema holds: refused where
+    another change of the call gave it."""
+    if name in given:
+        raise Refused("invalid_value", f"{name!r} is given twice in this call: a property has a "
+                                       "name of its own")
+    given.add(name)
+
+
+def _plan_add(plan: Plan, change: dict, props: Mapping[str, dict], given: set[str]) -> None:
     name, kind, config = change.get("name"), change.get("type"), change.get("config")
     if not isinstance(name, str) or not name.strip():
         raise Refused("invalid_value", "add_property takes a name")
@@ -266,13 +274,13 @@ def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
         )
     if kind == "relation":
         check_relation(name, config or {})
-    if name in names:
+    if name in props:
         raise Refused(
             "invalid_value",
             f"{name!r} is already a property: changing its type is change_type in "
             f"update_schema_destructive. {_TAKEN}",
         )
-    names.add(name)
+    _give(name, given)
     plan.props()[name] = {kind: config or {}}
     plan.changes.append({"op": "add_property", "name": name})
     plan.checks.append(
@@ -280,13 +288,14 @@ def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
     )
 
 
-def _plan_rename(plan: Plan, name: str, prop: dict, change: dict, names: set[str]) -> None:
+def _plan_rename(plan: Plan, name: str, prop: dict, change: dict, props: Mapping[str, dict],
+                 given: set[str]) -> None:
     new = change.get("name")
     if not isinstance(new, str) or not new.strip():
         raise Refused("invalid_value", f"rename_property of {name} takes the new name")
-    if new in names and new != name:
+    if new in props and new != name:
         raise Refused("invalid_value", f"{new!r} is already a property. {_TAKEN}")
-    names.add(new)
+    _give(new, given)
     plan.props()[prop["id"]] = {"name": new}
     plan.checks.append(_named(prop["id"], new))
 

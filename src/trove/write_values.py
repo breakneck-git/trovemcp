@@ -68,6 +68,8 @@ FILES_MAX = 100
 # digit, # or *.
 ICON_MAX = 64
 _KEYCAP = re.compile("[0-9#*]\ufe0f?\u20e3")
+# The start of a date given by its week with no day, which Python reads as the Monday.
+_WEEK_ALONE = re.compile(r"\d{4}-?W(?!\d\d-?\d(?!\d))")
 _NO_PART_OF_AN_EMOJI = re.compile(r"\s|://|[0-9A-Za-z]")
 # The states a write may ask of `verification`; Notion alone makes it `expired`.
 VERIFICATION_STATES = ("verified", "unverified")
@@ -432,7 +434,7 @@ def _multi_select(prop: Mapping[str, Any], value: Any, making: _Making) -> tuple
 
 
 def _moment(text: Any) -> bool:
-    if not isinstance(text, str):
+    if not isinstance(text, str) or _WEEK_ALONE.match(text):
         return False
     try:
         datetime.fromisoformat(text)
@@ -452,7 +454,8 @@ def _bound(text: str | None) -> str | None:
 def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     if value is None:
         return None, None
-    form = "{start, end?, time_zone?} or null, start an ISO 8601 date"
+    form = ("{start, end?, time_zone?} or null, start and end each an ISO 8601 date, "
+            "not a week with no day")
     _expect(isinstance(value, dict) and set(value) <= set(DATE_KEYS), prop, form)
     _expect(_moment(value.get("start")), prop, form)
     _expect(value.get("end") is None or _moment(value.get("end")), prop, form)

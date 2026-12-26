@@ -79,13 +79,35 @@ def test_a_name_freed_by_a_call_of_its_own_is_given_by_the_next(
     assert (names(fake)[ids["Notes"]], names(fake)[ids["Amount"]]) == ("Amount", "Notes")
 
 
-def test_two_properties_are_not_given_one_name_and_one_keeps_its_own(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
-    answer = schema_call(daemon, [rename("Notes", "Same"), rename("Amount", "Same")])
-    assert answer["code"] == "invalid_value" and source_patches(fake) == [], answer
+NEW = {"op": "add_property", "name": "Same", "type": "number"}
 
-    assert schema_call(daemon, [rename("Notes", "Notes")])["ok"] is True
+
+@pytest.mark.parametrize("changes", [
+    [rename("Notes", "Same"), rename("Amount", "Same")], [NEW, NEW],
+    [rename("Notes", "Same"), NEW], [NEW, rename("Notes", "Same")],
+], ids=["two renames", "two new ones", "a rename and a new one", "a new one and a rename"])
+def test_one_name_given_twice_in_a_call_is_refused_as_that(
+    daemon: Daemon, fake: FakeNotion, changes: list[dict]
+) -> None:
+    answer = schema_call(daemon, changes)
+
+    assert answer["code"] == "invalid_value" and source_patches(fake) == [], answer
+    assert "'Same' is given twice in this call" in answer["error"], answer
+    assert "already a property" not in answer["error"], answer
+    assert "in a call of its own first" not in answer["error"], answer
+
+
+@pytest.mark.parametrize("new", ["Notes", "notes"])
+def test_a_rename_to_the_name_a_property_has_is_made_and_put_back(
+    daemon: Daemon, fake: FakeNotion, new: str
+) -> None:
+    before = names(fake)
+
+    first = schema_call(daemon, [rename("Notes", new)])
+    assert first["ok"] is True and names(fake)["enot"] == new, first
+
+    back = daemon.call(op="revert", profile="owner", write_id=first["write_id"])
+    assert back["ok"] is True and names(fake) == before, back
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

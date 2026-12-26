@@ -15,6 +15,7 @@ from test_write_create import create, daemon  # noqa: F401
 
 from trove.notion import NotionClient
 from trove.sync import passes
+from trove.write_base import Refused
 from trove.write_values import plan
 
 EMOJI = "\U0001f600"  # two UTF-16 units
@@ -58,6 +59,35 @@ def test_a_day_in_any_spelling_is_written_as_the_day(
     assert answer["ok"] is True and "not_as_asked" not in answer, answer
     assert held(fake, answer, "Due") == {"start": day, "end": day, "time_zone": None}
     assert (answer["page"]["Due"]["start"], answer["page"]["Due"]["end"]) == (day, day)
+
+
+@pytest.mark.parametrize("op", ["create_page", "update_page"])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("due", [
+    {"start": "2026-W03"}, {"start": "2026W03"}, {"start": "2026-W03T09:00"},
+    {"start": "2026-01-05", "end": "2026-W03"},
+], ids=lambda due: " to ".join(due.values()))
+def test_a_week_with_no_day_is_refused_not_written_as_its_monday(
+    daemon: Daemon, fake: FakeNotion, op: str, dry_run: bool, due: dict  # noqa: F811
+) -> None:
+    answer = write(daemon, op, {"Due": due}, dry_run=dry_run)
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert "Due" in answer["error"] and "an ISO 8601 date" in answer["error"], answer
+    assert "not a week" in answer["error"], answer
+    assert fake.patches() == [] and len(fake.posts()) == (op == "update_page")
+
+
+@pytest.mark.parametrize("said", ["2026-W03T09:00:00Z", "2026W03T090000Z"])
+def test_a_verification_from_a_week_with_no_day_is_refused(said: str) -> None:
+    prop = {"id": "echk", "name": "Check", "type": "verification", "verification": {}}
+
+    for date in ({"start": said}, {"start": "2026-01-05T09:00:00Z", "end": said}):
+        with pytest.raises(Refused, match="Check .*not a week") as refused:
+            plan(prop, {"state": "verified", "date": date})
+        assert refused.value.code == "invalid_value"
+    planned = plan(prop, {"state": "verified", "date": {"start": "2026-W03-4T09:00:00Z"}})
+    assert planned.api["date"] == {"start": "2026-W03-4T09:00:00Z"}
 
 
 @pytest.mark.parametrize("said", ["2026-01-15 09:00", "20260115T090000Z",
