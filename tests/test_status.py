@@ -84,13 +84,15 @@ def test_status_names_a_full_pass_overdue_while_the_edits_come_in(sync_db: SyncD
 
     assert report["problems"] == [
         f"loans: no full pass has passed since {NOW}, one is due every 15 minutes",
-        f"pages: no full pass has passed since {NOW}, one is due every 1440 minutes: {failed}",
+        (f"pages: no full pass has passed since {NOW}, one is due every 1440 minutes, "
+         f"the last failed: {failed}"),
     ]
     assert (f"loans: no full pass has passed since {NOW}, one is due every 15 minutes"
             in report["freshness"]["warning"])
     pages = tools.describe()["collections"][db.PAGES]["freshness"]
     assert pages["warning"].endswith(
-        f"no full pass has passed since {NOW}, one is due every 1440 minutes: {failed}")
+        f"no full pass has passed since {NOW}, one is due every 1440 minutes, "
+        f"the last failed: {failed}")
 
 
 REFUSED_SOURCE = ["it is in the trash in Notion", "Notion answered 404 (object_not_found)",
@@ -149,7 +151,7 @@ def test_a_refusal_of_the_source_that_is_over_makes_no_full_pass_late(
     _edits_read(sync_db, "10:31")
     assert _loans_problems(sync_db, "10:31") == []
     _edits_read(sync_db, "10:32")
-    assert _loans_problems(sync_db, "10:32") == [f"{OVERDUE}: {failed}"]
+    assert _loans_problems(sync_db, "10:32") == [f"{OVERDUE}, the last failed: {failed}"]
 
 
 @pytest.mark.parametrize(("wrote", "late_at"), [(True, "10:01"), (False, "10:17")],
@@ -169,7 +171,7 @@ def test_a_full_pass_refused_time_after_time_is_late_though_the_edits_are_read(
         _edits_read(sync_db, read, wrote=wrote)
         said[read] = _loans_problems(sync_db, read)
 
-    assert said == {clock: [f"{OVERDUE}: {failed}"] if clock >= late_at else []
+    assert said == {clock: [f"{OVERDUE}, the last failed: {failed}"] if clock >= late_at else []
                     for clock in said}
 
 
@@ -179,7 +181,7 @@ def test_a_refusal_no_pass_has_passed_since_is_the_cause_of_a_late_full_pass(
 ) -> None:
     _edits_read(sync_db, "09:59")
     _full_failed(sync_db, "10:00", failed)
-    assert _loans_problems(sync_db, "10:00") == [f"{OVERDUE}: {failed}"]
+    assert _loans_problems(sync_db, "10:00") == [f"{OVERDUE}, the last failed: {failed}"]
 
 
 def test_a_database_twice_in_the_trash_is_named_for_it_until_its_next_full_pass(
@@ -194,7 +196,7 @@ def test_a_database_twice_in_the_trash_is_named_for_it_until_its_next_full_pass(
             _full_failed(sync_db, clock, failed)
         _edits_read(sync_db, back)
         said[back] = _loans_problems(sync_db, back)
-    assert said == {"09:16": [], "09:50": [f"{OVERDUE}: {failed}"]}
+    assert said == {"09:16": [], "09:50": [f"{OVERDUE}, the last failed: {failed}"]}
 
     write.record_full(sync_db.conn, "loans", _at("10:00"), None)
     assert _loans_problems(sync_db, "10:00") == []
@@ -216,7 +218,8 @@ def test_a_source_that_refuses_now_is_named_without_the_journal(
     asked: list[str] = []
     catalog._connection().set_trace_callback(asked.append)
 
-    late = f"no full pass has passed since {NOW}, one is due every 15 minutes: {failed}"
+    late = (f"no full pass has passed since {NOW}, one is due every 15 minutes, "
+            f"the last failed: {failed}")
     assert late in (catalog.answer().freshness(["loans"]).warning or "")
     # One answered 404 is gone, which is told instead.
     told = late if status == 403 else f"the data source is gone: {failed}"
@@ -247,10 +250,10 @@ def test_a_full_pass_failing_now_by_the_network_now_by_a_refusal_is_late_in_the_
         _edits_read(sync_db, read)
         said[read] = _loans_problems(sync_db, read)
 
-    assert said == {"08:16": [], "08:36": [f"{OVERDUE}: {network}"],
-                    "08:46": [], "09:01": [f"{OVERDUE}: {network}"],
-                    "09:16": [], "09:31": [f"{OVERDUE}: {refused}"],
-                    "09:46": [f"{OVERDUE}: {network}"]}
+    assert said == {"08:16": [], "08:36": [f"{OVERDUE}, the last failed: {network}"],
+                    "08:46": [], "09:01": [f"{OVERDUE}, the last failed: {network}"],
+                    "09:16": [], "09:31": [f"{OVERDUE}, the last failed: {refused}"],
+                    "09:46": [f"{OVERDUE}, the last failed: {network}"]}
 
 
 @pytest.mark.parametrize("failed", OF_THE_PASS)
@@ -260,7 +263,7 @@ def test_any_other_failure_stays_the_cause_of_a_late_full_pass(
     """A pass of the edits that passes proves nothing of what a full pass meets."""
     _full_failed(sync_db, "10:00", failed)
     _edits_read(sync_db, "10:01")
-    assert _loans_problems(sync_db, "10:01") == [f"{OVERDUE}: {failed}"]
+    assert _loans_problems(sync_db, "10:01") == [f"{OVERDUE}, the last failed: {failed}"]
 
 
 def test_a_failed_pass_of_the_edits_is_no_answer_of_a_refused_source(sync_db: SyncDb) -> None:
@@ -297,7 +300,7 @@ def test_a_source_that_never_had_a_full_pass_is_named_once_it_is_late(
     _edits_read(sync_db, "08:01")
     _edits_read(sync_db, clock)
     assert _loans_problems(sync_db, clock) == (
-        [f"loans: no full pass has passed yet: {failed}"] if late else [])
+        [f"loans: no full pass has passed yet, the last failed: {failed}"] if late else [])
 
 
 def test_a_full_pass_a_new_process_has_not_got_to_is_named_once_it_is_late(

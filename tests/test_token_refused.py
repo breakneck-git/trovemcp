@@ -13,7 +13,7 @@ import sqlite3
 import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +25,10 @@ from test_sync_discover import T0, settings_for, tools_over
 from test_sync_runner import process_env, trove_sync, wait_for_runs
 
 from trove import db
+from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, NothingRegistered
 from trove.notion import token_refused
+from trove.server import Tools
 from trove.settings import BodySettings, Settings
 from trove.sync.runner import Runner
 
@@ -165,6 +167,132 @@ def test_the_line_of_a_body_not_read_says_what_to_do(
 
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("body of ")]
     assert lines and all(REFUSED in line for line in lines), lines
+    # What the sync keeps is the short form, as in every other column.
+    kept = {row[0] for row in conn.execute(
+        "SELECT last_error FROM body_queue WHERE last_error IS NOT NULL")}
+    assert kept == {"HTTP 401 unauthorized: API token is invalid."}
+
+
+# -- once Notion has accepted a token since ----------------------------------------
+
+
+SINCE = "Notion has accepted the integration token since"
+
+
+def told_of(settings: Settings, now: Callable[[], datetime] = lambda: T0) -> list[str]:
+    """The warnings of the pages outside databases and of a database, and the problems."""
+    catalog = Catalog(settings, now=now)
+    try:
+        tools = Tools(catalog)
+        warnings = [tools.query(name)["freshness"]["warning"] or ""
+                    for name in (db.PAGES, "example_db")]
+        return [*warnings, *tools.inspect_sync()["problems"]]
+    finally:
+        catalog.close()
+
+
+@pytest.mark.parametrize("synced_before", [False, True], ids=["from the start", "revoked later"])
+def test_with_a_new_token_no_answer_says_to_change_it_again(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings,
+    caplog: pytest.LogCaptureFixture, synced_before: bool
+) -> None:
+    """The process with the token refused ended without a word, and the next has a good
+    one. The pages outside databases quote the 401 until their next sweep, hours later."""
+    if synced_before:
+        Sync(conn, fake, settings, hours=9).full_pass()
+    revoke(fake)
+    Sync(conn, fake, settings, hours=6).full_pass()
+    fake.clear_failures()
+    caplog.clear()
+
+    sync = Sync(conn, fake, settings, hours=5.7)  # three minutes later
+    quoted = 0
+    for _ in range(60):
+        pages, database, *problems = told_of(settings, lambda: sync.clock.now)
+        for said in (pages, database, *problems):
+            assert ADVICE not in said, (sync.clock.now, said)
+        for said in (pages, database):
+            quoted += ANSWERED in said
+            assert said.count(SINCE) == (ANSWERED in said), said
+        for said in problems:  # told as past too
+            assert ANSWERED not in said or SINCE in said or "the last failed: " in said, said
+        sync.clock.advance(300)
+        sync.runner.tick()
+
+    assert quoted, "no answer quoted the old refusal: the test shows nothing"
+    assert ("no sweep has passed yet" in caplog.text) is not synced_before
+    assert ADVICE not in caplog.text
+
+
+@pytest.mark.parametrize("bodies", [False, True])
+def test_a_token_refused_still_is_told_of_after_a_restart(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings, bodies: bool
+) -> None:
+    """A round of the bodies leaves its row in the journal though Notion refused them."""
+    settings = replace(settings, bodies=BodySettings(enabled=bodies, rpm=600))
+    Sync(conn, fake, settings, hours=3).full_pass()
+    revoke(fake)
+    Sync(conn, fake, settings, hours=2).full_pass()
+
+    sync, last = Sync(conn, fake, settings), set()
+    for _ in range(6):
+        sync.clock.stop.clear()
+        sync.clock.stop_after = len(sync.clock.sleeps) + 1
+        sync.runner.run(sync.clock.stop)
+        last.add(conn.execute("SELECT kind FROM sync_runs ORDER BY id DESC").fetchone()[0])
+        for said in told_of(settings)[:2]:
+            assert said.count(ADVICE) == 1 and SINCE not in said, said
+    assert ("bodies" in last) is bodies
+
+
+def test_a_token_revoked_again_is_told_of_again(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings
+) -> None:
+    for hours in (8, 4):
+        fake.clear_failures()
+        Sync(conn, fake, settings, hours=hours).full_pass()
+        assert not any(ADVICE in said for said in told_of(settings))
+        revoke(fake)
+        Sync(conn, fake, settings, hours=hours - 2).full_pass()
+        assert ADVICE in told_of(settings)[1]
+
+
+def test_a_pass_with_no_edits_after_it_says_the_token_is_accepted(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings
+) -> None:
+    """Its row is that of the hour, begun before the refusal."""
+    settings = replace(settings, sync=replace(settings.sync, full_interval_s=600))
+    sync = Sync(conn, fake, settings)
+    kinds = [sync.runner.tick()]
+    sync.clock.advance(60)
+    kinds.append(sync.runner.tick())
+    sync.clock.advance(600)
+    revoke(fake)
+    kinds.append(sync.runner.tick())
+    fake.clear_failures()
+    before = conn.execute("SELECT max(id) FROM sync_runs").fetchone()[0]
+    assert any(ANSWERED in said and ADVICE in said for said in told_of(settings))
+    sync.clock.advance(60)
+    kinds.append(sync.runner.tick())
+
+    assert kinds == ["full", "incremental", "full", "incremental"]
+    assert conn.execute("SELECT max(id) FROM sync_runs").fetchone()[0] == before
+    said = [line for line in told_of(settings) if ANSWERED in line]
+    assert said and all(SINCE in line and ADVICE not in line for line in said), said
+
+
+def test_the_line_of_pages_that_wait_for_their_first_sweep_says_what_to_do(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    revoke(fake)
+    sync = Sync(conn, fake, settings)
+    sync.runner.tick()
+    sync.clock.advance(60)
+    sync.runner.tick()
+
+    (line,) = [r.getMessage() for r in caplog.records if "no sweep has passed" in r.getMessage()]
+    assert ANSWERED in line and line.endswith(f"; {ADVICE}")
 
 
 @pytest.mark.parametrize("status", [403, 500])

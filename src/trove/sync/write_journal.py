@@ -94,15 +94,17 @@ class Failed(Exception):
     incomplete — rather than none at all (network, 5xx, 429, a stop).
     `reached`: not answered, but the request got to Notion (`NotionUnavailable`).
     `cut_off`: it did not, the connection failed: neither a 429 nor a stop.
+    `kept`: `message` as the sync keeps it, without what to do about it (`advised`).
     `reason`: what its row says, the code."""
 
     def __init__(self, code: str, message: str, status: int | None = None,
                  *, answered: bool | None = None, reached: bool = False,
-                 cut_off: bool = False) -> None:
+                 cut_off: bool = False, kept: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.reason = code
         self.message = message
+        self.kept = message if kept is None else kept
         self.status = status
         self.answered = status is not None if answered is None else answered
         self.reached = reached
@@ -815,7 +817,7 @@ def failure(
     one mapping of the daemon's reads and writes. A write's lost answer
     (WriteUncertain) is its caller's to look into."""
     if isinstance(exc, NotionHTTPError):
-        return Failed("notion_error", notion_error(exc), exc.status)
+        return Failed("notion_error", notion_error(exc), exc.status, kept=_refusal(exc))
     if isinstance(exc, RateLimited):
         return Failed("notion_error", f"rate_limited: {exc}")
     if isinstance(exc, Stopped):
@@ -1025,15 +1027,20 @@ def by_type(exc: BaseException) -> str:
 
 
 def notion_error(exc: NotionHTTPError) -> str:
-    """`HTTP 400 code: Notion's words`, and what to do where there is advice (`advised`);
-    a part Notion did not send is left out, and words past `_WORDS_MAX` are cut: Notion
-    may list every value it would have taken, tens of kilobytes of them."""
+    """The refusal in words (`_refusal`), and what to do where there is advice (`advised`)."""
+    said = _refusal(exc)
+    # The advice goes on after Notion's words.
+    return advised(said.removesuffix(".") if exc.advice else said, exc)
+
+
+def _refusal(exc: NotionHTTPError) -> str:
+    """`HTTP 400 code: Notion's words`; a part Notion did not send is left out, and words
+    past `_WORDS_MAX` are cut: Notion may list every value it would have taken, tens of
+    kilobytes of them."""
     text = f"HTTP {exc.status}" + (f" {exc.code}" if exc.code else "")
     words = exc.message or ""
     words = cut(words, _WORDS_MAX)
-    if exc.advice:
-        words = words.removesuffix(".")  # the advice goes on after it
-    return advised(text + (f": {words}" if words else ""), exc)
+    return text + (f": {words}" if words else "")
 
 
 def forbidden(name: Any, profile: Profile, collection: str, level: str) -> str:

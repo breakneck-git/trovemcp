@@ -90,7 +90,7 @@ from trove.notion import (
     IN_TRASH,
     REFUSED,
     STOPPED,
-    UNAUTHORIZED,
+    TOKEN_REFUSED,
     token_refused,
 )
 from trove.query import condition_fields, range_on, refuse_mistyped
@@ -607,9 +607,15 @@ class Answer:
 
     def _advised(self, said: str) -> str:
         """`said`, which may quote errors the sync kept, with what to do, once, where one of
-        them is that Notion does not accept the token."""
-        if f"Notion answered {UNAUTHORIZED}" not in said:
+        them is that Notion does not accept the token; or that it has accepted one since:
+        an error is kept until the next pass of its kind, a day for the pages outside
+        databases."""
+        if TOKEN_REFUSED not in said:
             return said
+        with self._catalog._lock, self._catalog._reading() as conn:
+            accepted = db.gone_well_since(conn, TOKEN_REFUSED)
+        if accepted:
+            return f"{said}; Notion has accepted the integration token since"
         return f"{said}; {token_refused(self._catalog._settings.host.token_env)}"
 
     @property
@@ -1452,11 +1458,11 @@ def _full_overdue(
             latest is None or (latest - due_from).total_seconds() <= 2 * period_s):
         return None
     if last is None:
-        return f"no full pass has passed yet: {error}" if error else None
+        return f"no full pass has passed yet, the last failed: {error}" if error else None
     if _catching_up(row, period_s, now, _moment(started_at)):
         return None
     return (f"no full pass has passed since {row['full_success_at']}, one is due every "
-            f"{period_s / 60:g} minutes" + (f": {error}" if error else ""))
+            f"{period_s / 60:g} minutes" + (f", the last failed: {error}" if error else ""))
 
 
 def _source_refused(error: str | None) -> bool:

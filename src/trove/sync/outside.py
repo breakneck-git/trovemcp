@@ -69,6 +69,7 @@ from trove.errors import TroveError
 from trove.notion import (
     GONE,
     STOPPED,
+    TOKEN_REFUSED,
     NotionClient,
     NotionHTTPError,
     NotionIncomplete,
@@ -76,6 +77,7 @@ from trove.notion import (
     PageRefusals,
     RateLimited,
     ResultLimit,
+    token_refused,
 )
 from trove.settings import Settings, Source
 from trove.sync import passes, relations, write
@@ -133,7 +135,7 @@ def outside_pass(
             # No sweep has passed yet and the last failed: nothing to read from
             # until the next is due (`_sweep_due`). Its error stays in full_error, and is
             # this tick's failure too: the pages are not read.
-            raise NoSweepYet(conn, source) from None
+            raise NoSweepYet(conn, source, settings.host.token_env) from None
     write.ensure_source(conn, source, None)
     attempt = Attempt(conn, ends or IdleEnds(conn), source.name, now)
     if sweep:
@@ -244,15 +246,20 @@ def _written_since(conn: sqlite3.Connection, met: _Met, page_id: str) -> str | N
 class NoSweepYet(TroveError):
     """The pages outside databases have nothing to read from: no sweep has passed
     yet, and the last failed. Raised by a pass that waits for the next sweep, which
-    asks nothing of Notion and records nothing: the failure is the last sweep's."""
+    asks nothing of Notion and records nothing: the failure is the last sweep's. `advice`:
+    what to do where that is a token Notion still does not accept (`notion.advised`);
+    `token_env` as there."""
 
-    def __init__(self, conn: sqlite3.Connection, source: Source) -> None:
+    def __init__(self, conn: sqlite3.Connection, source: Source,
+                 token_env: str | None) -> None:
         row = conn.execute(
             "SELECT full_error FROM sync_state WHERE collection = ?", (source.name,)
         ).fetchone()
         why = f": {row[0]}" if row and row[0] else ""
         super().__init__(f"{source.name}: no sweep has passed yet, the next is not due"
                          f" yet; the last failed{why}")
+        refused = TOKEN_REFUSED in why and not db.gone_well_since(conn, TOKEN_REFUSED)
+        self.advice = token_refused(token_env) if refused else None
 
 
 def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now: str) -> bool:

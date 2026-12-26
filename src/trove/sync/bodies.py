@@ -625,7 +625,7 @@ class Worker:
                     # One that failed before asks for no tick: it says nothing of Notion.
                     self._cuts[page_id] = _Cut(queued_at, _answered(reading), attempts > 0)
                 return None if reading.cut else False
-            self._failed(reading, exc.message)
+            self._failed(reading, exc.kept, said=exc.message)
         except (sqlite3.Error, MemoryError):
             raise  # everyone's, not this body's: it ends the process
         except Exception as exc:  # noqa: BLE001 - recorded and logged by _unexpected
@@ -824,27 +824,31 @@ class Worker:
             with db.transaction(self._conn):
                 for page_id, unserved in waiting:
                     self._put_off(page_id, unserved.queued_at, 0, unserved.error,
-                                  UNSERVED_CAP_S, unserved.at)
+                                  UNSERVED_CAP_S, unserved.at, unserved.error)
         for page_id in page_ids:
             del self._down[page_id]
 
-    def _failed(self, reading: _Reading, error: str, cap_s: int = RETRY_CAP_S) -> None:
+    def _failed(self, reading: _Reading, error: str, cap_s: int = RETRY_CAP_S, *,
+                said: str | None = None) -> None:
+        """The read of a body failed with `error`; `said`: as the log says it, where that
+        is more."""
         page_id, queued_at, _edited_at, attempts = reading.item
         self._rest(reading)
         if attempts > 0:
             self._others_next = True
         with db.transaction(self._conn):
-            self._put_off(page_id, queued_at, attempts, error, cap_s, self._clock())
+            self._put_off(page_id, queued_at, attempts, error, cap_s, self._clock(),
+                          said or error)
 
     def _put_off(self, page_id: str, queued_at: str, attempts: int, error: str,
-                 cap_s: int, at: datetime) -> None:
-        """Write down that a read of the page failed `at` then, inside the caller's
-        transaction: it waits from there for its next try. Only the queuing that was
-        read takes the failure: a page queued anew since is tried again at once, its
-        body's error as it was."""
+                 cap_s: int, at: datetime, said: str) -> None:
+        """Write down that a read of the page failed `at` then with `error`, `said` in the
+        log, inside the caller's transaction: it waits from there for its next try. Only
+        the queuing that was read takes the failure: a page queued anew since is tried
+        again at once, its body's error as it was."""
         not_before = db.stamp(at + timedelta(seconds=min(cap_s, RETRY_BASE_S * 2 ** attempts)))
         log.warning("body of %s not read (try %d, next after %s): %s",
-                    page_id, attempts + 1, not_before, error)
+                    page_id, attempts + 1, not_before, said)
         if self._conn.execute(
             "UPDATE body_queue SET attempts = attempts + 1, last_error = ?, not_before = ? "
             "WHERE page_id = ? AND queued_at = ?", (error, not_before, page_id, queued_at),

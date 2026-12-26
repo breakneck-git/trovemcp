@@ -725,7 +725,9 @@ the copy go on, with `stale` true, and what is read or written in Notion is refu
 do: check the secret of the integration, put a valid one in the variable `[sync] token_env`
 names (`TROVE_NOTION_TOKEN` by default), where the service of `trove-sync` takes its
 environment from, and restart `trove-sync`. It reads the token only as it starts. The server
-needs no restart.
+needs no restart. Once Notion has accepted a token, an answer that still quotes the `401`, as
+those of `pages` may until the pages outside databases are searched again, says so in place
+of what to do.
 
 **How old the data of a healthy sync may get.** After a 429 the passes begin twice as
 far apart, 120 s at the least, and twice that after each round of them that meets

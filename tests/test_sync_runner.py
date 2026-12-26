@@ -2157,8 +2157,8 @@ def test_a_restart_after_downtime_names_no_full_pass_overdue_before_it_is_tried(
     fake.fail(DS_A + r"/query$", 503, times=50)
     assert again.tick() == "full"
     assert _problems(conn, clock) == [
-        f"loans: no full pass has passed since {db.stamp(T0)}, one is due every 15 minutes: "
-        + state(conn, "loans")["full_error"]
+        (f"loans: no full pass has passed since {db.stamp(T0)}, one is due every 15 minutes, "
+         f"the last failed: {state(conn, 'loans')['full_error']}")
     ]
 
 

@@ -91,6 +91,8 @@ RESULT_LIMIT = "query_result_limit_reached"
 
 # What Notion answers where it does not accept the integration token.
 UNAUTHORIZED = 401
+# How the sync keeps that answer in the database, whatever Notion's code after it.
+TOKEN_REFUSED = f"Notion answered {UNAUTHORIZED}"
 
 
 def token_refused(token_env: str | None) -> str:
@@ -121,8 +123,9 @@ class NotionHTTPError(TroveError):
 
 
 def advised(said: str, exc: BaseException) -> str:
-    """`said`, the words of the failure `exc`, with what to do about it after them."""
-    advice = exc.advice if isinstance(exc, NotionHTTPError) else None
+    """`said`, the words of the failure `exc`, with what to do about it after them: the
+    `advice` of one that has it."""
+    advice: str | None = getattr(exc, "advice", None)
     return f"{said}; {advice}" if advice else said
 
 

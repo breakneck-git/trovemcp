@@ -320,6 +320,27 @@ PUSHES_FULL = (f"({BEHIND_SCHEMA} AND NOT "
 # may go back.
 SEARCH_ENDED = "kind = 'discover' AND (ok OR instr(error, ?) = 0)"
 
+# The last run that failed with an error, and whether one has gone well since: the last
+# are the last written, as above. The row of an hour with no edits, though, is written with
+# its first pass and only its end moves with the next, so that one is told by its end
+# (found by the index of the starts: it begins with the hour). A row of the bodies says
+# nothing: it counts their requests, and is `ok` where Notion refused them too.
+_GONE_WELL_SINCE = """
+SELECT EXISTS (SELECT 1 FROM sync_runs r WHERE r.id > failed.id AND r.ok AND r.kind != 'bodies')
+  OR EXISTS (SELECT 1 FROM sync_runs r WHERE r.kind = 'incremental_idle'
+             AND r.started_at >= substr(failed.started_at, 1, 13)
+             AND r.finished_at > failed.finished_at)
+FROM (SELECT id, started_at, finished_at FROM sync_runs
+      WHERE NOT ok AND instr(error, ?) ORDER BY id DESC LIMIT 1) AS failed"""
+
+
+def gone_well_since(conn: sqlite3.Connection, error: str) -> bool:
+    """Whether a pass or a search for databases has gone well since the last that failed
+    with `error`. One no longer in the journal has: a full pass that went well drops the
+    old rows (`write.prune_runs`)."""
+    row = conn.execute(_GONE_WELL_SINCE, (error,)).fetchone()
+    return row is None or bool(row[0])
+
 
 def pushes_full(conn: sqlite3.Connection) -> set[str]:
     """The collections behind their schema that ask for a full pass (`PUSHES_FULL`)."""
