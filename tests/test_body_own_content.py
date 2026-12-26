@@ -1,6 +1,6 @@
 """The writes of a body other than `delete_blocks` that could move a sub-page
-(`child_page`) or a database (`child_database`) to the trash: `replace_body` and
-the `revert` of an `append_body`. Profile `editor` holds `write` on `example_db`,
+(`child_page`) or a database (`child_database`) to the trash: `replace_body`,
+`apply_template_destructive` and the `revert` of an `append_body`. Profile `editor` holds `write` on `example_db`,
 `wide` `delete` too, `full` every level.
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
@@ -8,7 +8,7 @@ Notion is the fake on 127.0.0.1; every id and text is invented.
 from __future__ import annotations
 
 import pytest
-from daemon import P1, Daemon
+from daemon import DS_MAIN, P1, Daemon, page_id
 from fake_notion import FakeNotion
 from test_body import block
 from test_delete_blocks_own_content import FULL, _own
@@ -27,6 +27,25 @@ def test_replace_body_over_a_sub_page_or_database_sends_nothing(
                          expected_body_version=version)
 
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert daemon.sent() == []
+
+
+@pytest.mark.parametrize("kind", ["child_page", "child_database"])
+def test_a_template_in_place_of_a_body_with_a_sub_page_or_database_sends_nothing(
+    daemon: Daemon, fake: FakeNotion, kind: str
+) -> None:
+    """Nor does it, or a replace, ask for a sweep of the pages: were either let through, the
+    pages under what it erased would be answered as live (`write_journal._CARRY_PAGES`)."""
+    _put(fake, P1, [block("paragraph", "p0"), _own(kind)])
+    fake.put_templates(DS_MAIN, [{"id": page_id(90), "name": "Example", "is_default": True}])
+    version = daemon.read_ok()["body_version"]
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="apply_template_destructive", page_id=P1, profile="wide",
+                         template="default", expected_body_version=version)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "a sub-page, a database" in answer["error"], answer
     assert daemon.sent() == []
 
 

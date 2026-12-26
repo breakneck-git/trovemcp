@@ -295,6 +295,29 @@ def test_a_page_under_a_row_goes_and_comes_back_with_the_database(
     assert UNDER_ROW in stand.live()
 
 
+def test_a_revert_of_the_trash_and_of_the_restore_of_a_database_asks_for_a_sweep_too(
+    stand: Stand
+) -> None:
+    trashed = stand.call("trash_database", collection="example_db")
+    for pid in (P1, UNDER_ROW):
+        stand.fake.trash(pid)
+    stand.next_sweep()
+
+    stand.call("revert", write_id=trashed["write_id"])
+    for pid in (P1, UNDER_ROW):
+        stand.fake.restore(pid)
+    stand.next_sweep()
+    assert UNDER_ROW in stand.live()
+
+    restored = stand.call("restore_database", collection="example_db")
+    stand.next_sweep()
+    stand.call("revert", write_id=restored["write_id"])
+    for pid in (P1, UNDER_ROW):
+        stand.fake.trash(pid)
+    stand.next_sweep()
+    assert UNDER_ROW not in stand.live()
+
+
 # -- the start of a daemon ---------------------------------------------------------
 
 

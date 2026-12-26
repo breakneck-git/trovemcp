@@ -94,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trash_database` or a `restore_database` took, go from the answers and come back with the
   next sweep, after a minute and `full_interval_s` from the last one, also where `trove-sync`
   was restarted in between. Before, they were answered as live, or were missing, for up to a
-  day.
+  day. Of more than `gone_check_max` pages that went at once, the rest still wait for the daily
+  sweeps.
 
 ## [0.4.0] - 2026-12-25
 
