@@ -1726,7 +1726,8 @@ What can be sent:
 - a file in one of those folders, or in a folder under one. Write a folder as an absolute path
   or from `~/`. `/`, your home folder and any folder that holds it are not taken: with one of
   them in the list the profile sends nothing. `problems` in `inspect_sync` names such a folder,
-  and one that is not there now: it may be made later, so neither stops the server;
+  and one that is not there now or cannot be looked at: that may change, so none stops the
+  server;
 - under a name whose extension is in [Notion's
   list](https://developers.notion.com/guides/data-apis/working-with-files-and-media), up to 900
   bytes long, or 100 characters in a property, an emoji counted as two;
@@ -1892,8 +1893,10 @@ the daemon stopped is on no page.
 ### How writes behave
 
 Writes through Trove wait for each other in two lines, one write of each at a time, and
-reads wait for neither. Nor does a write the account or the profile may not make: it is
-refused at once. The lines are:
+reads wait for neither. A write by an account that may not write, or by a profile the profile
+file does not give, is refused at once. One the profile has no right to make there waits for
+its turn like any other, and may be refused `busy` before it is refused `forbidden`. The lines
+are:
 
 - writes of a body: `append_body`, `replace_body`, `update_block`, `delete_blocks`, and
   `attach_file` into a body;

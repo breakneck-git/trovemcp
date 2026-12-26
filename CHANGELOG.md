@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the request it shows: `{"data_source_id": ...}` or `{"page_id": ...}`.
 - `problems` in `inspect_sync` names a folder of `upload_from` that is not there, that cannot be
   looked at, or that no file is sent from (`/`, the home folder or one that holds it). Before,
-  only a call of `attach_file` told of it. So it names a field of `create_options` that the collection does not have, as
-  Notion spells it: before, a name mistyped in the profile showed only as options refused.
+  only a call of `attach_file` told of it. So it names a field of `create_options` that the
+  collection does not have, as Notion spells it: before, a name mistyped in the profile showed
+  only as options refused.
 
 ### Changed
 
@@ -114,12 +115,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A call the daemon refuses before all of it was sent, as one too many at once or a file that
   comes too slowly, gets that refusal on macOS too. Before, such a write now and then said
   `outcome_unknown`, though nothing was written.
-- A write by an account or a profile that may not write is refused `forbidden` or
-  `config_invalid` at once. Before, the refusal came once the writes before it had ended, up to
-  a minute later.
 - `create_page` and `add_comment` called again with their `idempotency_key` after a lost answer
   find what the first call made where the clock of the host is up to two minutes ahead of
   Notion's. Before, with a clock more than a minute ahead, a second one could be made.
+- A write by an account that may not write is refused `forbidden` at once, and one by a profile
+  the profile file does not give, `config_invalid`. Before, the refusal came once the writes
+  before it had ended, up to a minute later, as that of a profile with no right to the
+  collection still does.
 
 ## [0.4.0] - 2026-12-25
 
