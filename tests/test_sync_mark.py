@@ -27,6 +27,7 @@ from test_second_sync import (
     STILL,
     _writing,
     lock_of,
+    meta,
     not_root,
     ran,
     refused,
@@ -47,6 +48,7 @@ from trove.sync.runner import Runner
 GONE = ("the sync is not running, and was not asked to stop: its log, or the service manager, "
         "may say why")
 BEFORE = "2026-10-18T07:59:00.000Z"
+LATER, LAST = (db.stamp(NOW_DT + timedelta(minutes=n)) for n in (1, 2))
 STAMP = r"\d{4}-\d\d-\d\dT[\d:.]+Z"
 
 
@@ -128,6 +130,7 @@ def test_a_reader_that_looks_as_the_sync_starts_holds_nothing_up(tmp_path: Path)
         done.start()
         keeper = sync_mark.Keeper(path, NOW)
         done.join()
+    keeper.recorded(NOW)
 
     found = sync_mark.seen(path)
     keeper.close()
@@ -187,9 +190,10 @@ def test_a_database_made_anew_is_told_by_every_process_since(
         assert told(env)["problems"] == [made_anew(anew)]
 
 
-def _began(path: Path, fake, now: datetime = NOW_DT, *, dies: bool = False) -> str | None:
+def _began(path: Path, fake, now: datetime = NOW_DT, *, dies: bool = False,
+           why: str | None = None) -> str | None:
     """A process of the sync began at `now`, and died before or after it wrote that in the
-    database: since when that is said to be new."""
+    database, or failed for `why`: since when the database is said to be new."""
     clock = FakeClock(now)
     keeper = sync_mark.Keeper(path, db.stamp(now))
     with closing(db.open_writer(path)) as conn:
@@ -197,6 +201,8 @@ def _began(path: Path, fake, now: datetime = NOW_DT, *, dies: bool = False) -> s
             Runner(conn, client_for(fake), runner_settings(), clock=clock, sleep=clock.sleep,
                    keeper=keeper).start()
         row = conn.execute("SELECT value FROM sync_meta WHERE key = 'made_anew_at'").fetchone()
+    if why is not None:
+        keeper.failed(db.stamp(now), why)
     keeper.close()
     return row and row[0]
 
@@ -325,6 +331,34 @@ def test_the_state_is_never_written_through_a_link(tmp_path: Path) -> None:
     keeper.close()
 
     assert other.read_text() == "kept" and other.stat().st_mode & 0o777 == 0o604
+
+
+@pytest.mark.parametrize("other_is", ["a file of another name", "a pipe"])
+def test_what_is_no_file_of_the_state_alone_is_left_as_it_is(
+    tmp_path: Path, other_is: str
+) -> None:
+    """A hard link put there leads to a file as a symbolic one does."""
+    path, other = tmp_path / "t.db", tmp_path / "other"
+    path.touch(0o600)
+    if other_is == "a pipe":
+        os.mkfifo(other)
+    else:
+        other.write_text("kept")
+    other.chmod(0o604)
+    if other_is == "a pipe":
+        other.rename(state_of(path))
+        other = state_of(path)
+    else:
+        state_of(path).hardlink_to(other)
+
+    keeper = sync_mark.Keeper(path, NOW)
+    keeper.recorded(NOW)
+    keeper.failed(NOW, FULL)
+    keeper.close()
+
+    assert other.stat().st_mode & 0o777 == 0o604
+    assert other_is == "a pipe" or other.read_text() == "kept"
+    assert sync_mark.seen(path) is None
 
 
 def test_the_state_has_one_size_from_the_first(tmp_path: Path) -> None:
@@ -576,6 +610,72 @@ def test_a_sync_started_again_is_said_to_have_failed_until_a_round_went_through(
 
     assert _said(sync_db) == (None, [])
     keeper.close()
+
+
+def test_a_failure_a_later_sync_came_after_is_not_told_again(tmp_path: Path, fake) -> None:
+    """The later one worked, but could not hold the file, so that the reason stayed there."""
+    path = tmp_path / "t.db"
+    _began(path, fake, why=FULL)
+    with looked_at(path):
+        _began(path, fake, NOW_DT + timedelta(minutes=1))
+    assert (found := sync_mark.seen(path)) is not None and found[0].failure() is not None
+
+    third = NOW_DT + timedelta(minutes=2)
+    keeper = sync_mark.Keeper(path, db.stamp(third))
+    with closing(db.open_reader(path)) as reader:
+        meta = dict(reader.execute("SELECT key, value FROM sync_meta").fetchall())
+    assert sync_mark.told(sync_mark.seen(path), meta) is None
+    keeper.close()
+    _began(path, fake, third)
+
+    found = sync_mark.seen(path)
+    assert found is not None and found[0].failure() is None and found[0].had_database
+
+
+def test_a_failure_before_the_start_was_recorded_is_told_though_an_earlier_is_not_known_over(
+    sync_db: SyncDb
+) -> None:
+    """The database may not be read then: what it says is of the sync before."""
+    _failed(sync_db, FULL).close()
+    db.set_meta(sync_db.conn, "process_started_at", LATER, LATER)
+    assert _said(sync_db) == (None, [])
+
+    keeper = sync_mark.Keeper(sync_db.path, LAST)
+    keeper.failed(LAST, LACKS)
+    keeper.close()
+
+    line = f"the sync has failed since {NOW}: {FULL}; the last time: {LACKS}; it is not running"
+    assert _said(sync_db) == (line, [line])
+
+
+def test_a_sync_that_failed_and_was_then_asked_to_stop_is_told_with_both(
+    tmp_path: Path, fake
+) -> None:
+    """Before it went through a round: whether the reason is over is not known."""
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    fails_in_the_pause(env, GROWS)
+    first = started(path)
+    with syncing(env, path) as sync:
+        started(path, after=first)
+        sync.terminate()
+        assert sync.wait(timeout=30) == 0
+
+    said = told(env)
+
+    stopped = {key: value for key, value, _ in meta(path)}["process_stopped_at"]
+    assert stopped and re.fullmatch(
+        rf"the sync has failed since {STAMP}: {FULL}; it was started again, and was stopped at "
+        f"{re.escape(stopped)}", said["warning"])
+    assert said["problems"] == [said["warning"]]
+
+
+def test_a_failure_after_a_stop_is_not_said_to_have_been_stopped(sync_db: SyncDb) -> None:
+    """The stop is of the sync before, which the one that failed did not come to replace."""
+    db.set_meta(sync_db.conn, "process_stopped_at", NOW, NOW)
+    _failed(sync_db, FULL).close()
+
+    assert _said(sync_db)[0] == f"the sync has failed since {NOW}: {FULL}; it is not running"
 
 
 @pytest.mark.parametrize(("pauses", "over"), [(1, False), (2, True)])

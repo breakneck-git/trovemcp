@@ -32,8 +32,9 @@ HOLD_WAIT_S = 1.0
 
 @dataclass(frozen=True)
 class Mark:
-    """What the file says. `process`: when the last process began. `recorded`: whether it
-    came to write that in the database (`process_started_at`). `had_database`: whether any
+    """What the file says. `process`: when the last process began that came to write that in
+    the database (`process_started_at`), or failed before. `recorded`: whether the last one
+    came to write it. `had_database`: whether any
     process did, this one or one before it. `failed_at`, `why`: of the
     first failure since a process last went through a whole round, and `last_why` of the last
     one: started again and again, it may fail of what the first one led to."""
@@ -94,17 +95,22 @@ def seen(database: Path) -> tuple[Mark, bool] | None:
 
 def told(found: tuple[Mark, bool] | None, meta: dict[str, str]) -> str | None:
     """That the sync failed, or is gone without being asked to stop, by what was `seen` and
-    then read of `sync_meta`: a stop is written there before the file is let go. None where
-    it works, or was asked to stop, or nothing is known: a process of an older version, which
-    keeps no such file, and one a reader kept from it, began after the one the file is of."""
+    then read of `sync_meta`: a stop is written there before the file is let go. One asked to
+    stop before it went through a round leaves the failure before it, told with the stop.
+    None where it works, or was asked to stop with no failure, or nothing is known: a process
+    of an older version, which keeps no such file, and one a reader kept from it, began after
+    the one the file is of."""
     if found is None or found[0].process < meta.get("process_started_at", ""):
         return None
     mark, running = found
+    # A process that did not record its start left the stop of the one before it there.
+    stopped_at = meta.get("process_stopped_at") if mark.recorded else None
     if failure := mark.failure():
         return (f"{failure}; " + (
             "it was started again and has not gone through a round yet" if running
+            else f"it was started again, and was stopped at {stopped_at}" if stopped_at
             else "it is not running"))
-    if running or not mark.recorded or meta.get("process_stopped_at"):
+    if running or not mark.recorded or stopped_at:
         return None
     return ("the sync is not running, and was not asked to stop: its log, or the service "
             "manager, may say why")
@@ -117,7 +123,10 @@ class Keeper:
 
     def __init__(self, database: Path, now: str) -> None:
         self._fd = self._held(mark_path(database))
-        self._mark = replace(self._left() or Mark(now), process=now, recorded=False)
+        self._began = now
+        # Of the process before until this one records its start: whether another came between
+        # the two, and what is said here is over, the database alone knows.
+        self._mark = replace(self._left() or Mark(now), recorded=False)
         self._write()
         self.shown_as(database)
 
@@ -126,6 +135,10 @@ class Keeper:
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         except OSError:
+            return None
+        there = os.fstat(fd)
+        if not stat.S_ISREG(there.st_mode) or there.st_nlink != 1:
+            os.close(fd)  # written over, a file of another name would be lost
             return None
         until = time.monotonic() + HOLD_WAIT_S
         while True:
@@ -163,13 +176,18 @@ class Keeper:
         began is not that one."""
         return self._mark.had_database
 
-    def recorded(self, process: str) -> None:
-        """The database says now that the process began at `process`."""
+    def recorded(self, process: str, before: str | None = None) -> None:
+        """The database says now that the process began at `process`, and said `before` of the
+        last one. Where that is later than the one that failed, it is not known to have failed."""
+        if before is not None and self._mark.process < before:
+            self._mark = replace(self._mark, failed_at=None, why=None, last_why=None)
         self._mark = replace(self._mark, process=process, recorded=True, had_database=True)
         self._write()
 
     def failed(self, now: str, why: str) -> None:
         """The process ends at `now` without being asked to, and `why`."""
+        if not self._mark.recorded:
+            self._mark = replace(self._mark, process=self._began)
         why = " ".join(why.split())[:WHY_MAX]
         if self._mark.why is None:
             self._mark = replace(self._mark, failed_at=now, why=why)

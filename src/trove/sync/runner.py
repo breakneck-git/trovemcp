@@ -333,12 +333,12 @@ class Runner:
             body_search.claim(self._conn, now)
             people.claim(self._conn, now)
             write.forget_outlived(self._conn)
-            if (self._keeper is not None and self._keeper.had_database
-                    and not write.has_begun(self._conn)):
+            before = write.last_start(self._conn)
+            if self._keeper is not None and self._keeper.had_database and before is None:
                 db.set_meta(self._conn, "made_anew_at", now, now)
             write.record_process_start(self._conn, now)
         if self._keeper is not None:
-            self._keeper.recorded(now)
+            self._keeper.recorded(now, before)
         discover.register(self._conn, self._settings)
         discover.discover(self._conn, self._client, self._settings, now)
         known = sources.known(self._conn, self._settings)

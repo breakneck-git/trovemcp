@@ -717,10 +717,11 @@ def stamp_taken(conn: sqlite3.Connection, collection: str, stamp: str) -> bool:
     return bool(row[0])
 
 
-def has_begun(conn: sqlite3.Connection) -> bool:
-    """Whether a process of the sync ever began on this database."""
-    return conn.execute(
-        "SELECT 1 FROM sync_meta WHERE key = 'process_started_at'").fetchone() is not None
+def last_start(conn: sqlite3.Connection) -> str | None:
+    """When the last process of the sync began on this database; None where none did."""
+    row = conn.execute(
+        "SELECT value FROM sync_meta WHERE key = 'process_started_at'").fetchone()
+    return row and row[0]
 
 
 def record_process_start(conn: sqlite3.Connection, at: str) -> None:
