@@ -629,7 +629,7 @@ class Journal:
         target, or, for one that makes a database or a view, whether it was made. An
         attach_file looks itself, and so does the revert of one (`way_on`). Nothing is read for it: it
         is said where the database fails too."""
-        late = f"; in a files property, {write_protocol.LATE_LIST}" if self.sends_list else ""
+        late = write_protocol.LATE_IN_FILES if self.sends_list else ""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
                     f"there only where Notion says it is not{late}")
@@ -638,7 +638,7 @@ class Journal:
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"
-        return f"read the {what} before writing it again{late}"
+        return write_protocol.look_first(what) + late
 
     def take(self, row: sqlite3.Row) -> None:
         """Go on with a row an earlier call left open, instead of a row of its own."""

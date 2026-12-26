@@ -64,7 +64,7 @@ from trove.write_protocol import (
     CHECK,
     CHECK_ANSWER_S,
     GO,
-    LATE_LIST,
+    LATE_IN_FILES,
     MAX_ANSWER,
     MAX_REQUEST,
     READ_KEYS,
@@ -73,6 +73,7 @@ from trove.write_protocol import (
     SECOND_PAGE,
     UPLOAD_MAX,
     json_line,
+    look_first,
     no_operation,
     request_line,
 )
@@ -419,11 +420,13 @@ class Access:
         """The daemon's answer to a write of the file at `path` of the user's disk, out of
         a folder the call's profile names: refused before the daemon hears of it where it
         may not be sent (`read_upload`). The daemon is told its name, its size and its
-        sha256, never where it lies, and given its bytes when it asks for them."""
+        sha256, of where it lies the folder alone, as the profile names it, and given its
+        bytes when it asks for them."""
         choice = self._chosen()
         file = read_upload(path, self._folders(choice), UPLOAD_MAX)
         return self._sent(choice, op, {**arguments, "name": file.name, "size": file.size,
-                                       "sha256": file.sha256}, file.data)
+                                       "sha256": file.sha256, "folder": file.folder},
+                          file.data)
 
     def check(self, collections: list[str], *, schema: bool = False) -> list[str]:
         """Which of the collections the daemon has read the edits of, now or a moment ago
@@ -523,7 +526,11 @@ _RETRY = {"create_page": SECOND_PAGE,
           "add_comment": SECOND_COMMENT,
           "attach_file": "call again with the same file: it is looked for on the page first, "
                          "and put there a second time only if the first call puts it there "
-                         f"after that look; in a files property, {LATE_LIST}"}
+                         f"after that look{LATE_IN_FILES}",
+          **dict.fromkeys(("update_page", "update_page_destructive"),
+                          look_first("page") + LATE_IN_FILES),
+          "revert": "revert the same write again: it looks first at what this one did"
+                    + LATE_IN_FILES}
 
 
 def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> Refused:

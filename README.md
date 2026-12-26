@@ -1786,7 +1786,8 @@ What can be sent:
   or from `~/`. `/`, your home folder and any folder that holds it are not taken: with one of
   them in the list the profile sends nothing. `problems` in `inspect_sync` names such a folder,
   and one that is not there now or cannot be looked at: that may change, so none stops the
-  server;
+  server. Give the path of a file through the folder, as it is written there or as it lies: a path
+  by a link elsewhere that leads into the folder is not taken;
 - under a name whose extension is in [Notion's
   list](https://developers.notion.com/guides/data-apis/working-with-files-and-media), up to 900
   bytes long, or 100 characters in a property, an emoji counted as two;
@@ -1805,9 +1806,9 @@ file.
 folder, or add a folder to a profile file it may write. A secret with an ordinary extension,
 such as `credentials.json`, is sent like any other file. Whoever can put a symbolic link in
 place of the folder chooses what is sent. So name a folder kept for sending, not one you work
-in. The folder is checked before the file goes: naming another one does not stop a file already
-on its way. Taking `upload_from` or `write` out of the profile does, while the file is being
-uploaded.
+in. The folder is looked for in the profile again once the file is uploaded, before it is put on
+the page: a file on its way is stopped by taking its folder or `write` out of the profile, or
+naming another folder in place of that one.
 
 **In Notion** whoever can see the page can open the file. Notion's API deletes no file from its
 storage: `revert` takes it off the page and no more.

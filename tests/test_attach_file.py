@@ -765,8 +765,14 @@ TAKEN = [
 ]
 
 
+def _named(folder: str) -> Callable[..., None]:
+    """The profile names `folder` in place of its own."""
+    return _written(lambda text: f'{text[:text.index("upload_from")]}upload_from = ["{folder}"]\n')
+
+
 @pytest.mark.parametrize("waits", ["for the upload", "for the turn of bodies"])
-@pytest.mark.parametrize(("take", "code", "why"), TAKEN)
+@pytest.mark.parametrize(("take", "code", "why"), [
+    *TAKEN, pytest.param(_named("/srv/reports"), "forbidden", "upload_from", id="the folder")])
 def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
     daemon: Daemon, fake: FakeNotion, folder: Path, held: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str, waits: str
@@ -798,6 +804,35 @@ def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
     # Every turn was given back: the next call goes, the right given again.
     daemon.profiles_path.write_text(PROFILES + _sender(folder))
     assert _payload(_attach(daemon, folder / "q3.pdf"))["ok"] is True
+
+
+def test_a_server_that_does_not_say_the_folder_sends_from_the_profile_that_names_another(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any, held: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One of 0.4.0, at work until its client is started again."""
+    release = held("/send$")
+    one = sender()
+    assert one.heard() == write_protocol.GO
+    one.send(PDF)
+    _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+    _named("/srv/reports")(daemon, folder, monkeypatch)
+    release.set()
+
+    answer = one.heard()
+
+    assert answer["ok"] is True and fake.block_ids(P1) == [answer["block_id"]], answer
+
+
+@pytest.mark.parametrize(("said", "code"), [
+    ("/srv/reports", "forbidden"), (7, "invalid_value"), ("", "invalid_value")])
+def test_a_folder_the_profile_does_not_name_is_refused_before_the_bytes(
+    daemon: Daemon, folder: Path, sender: Any, said: Any, code: str
+) -> None:
+    answer = sender(folder=said).heard()
+
+    assert (answer.get("ok"), answer.get("code")) == (False, code), answer
+    assert "folder" in answer["error"] and daemon.sent() == []
 
 
 def test_a_profile_file_changed_meanwhile_that_still_gives_the_right_stops_nothing(

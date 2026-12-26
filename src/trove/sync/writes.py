@@ -217,7 +217,8 @@ KEYS: Mapping[str, frozenset[str]] = {
     "delete_blocks": frozenset(COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
     "add_comment": frozenset(COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor",
                                              "idempotency_key"}),
-    "attach_file": frozenset(COMMON_KEYS | {"page_id", "name", "size", "sha256", "property"}),
+    "attach_file": frozenset(COMMON_KEYS | {"page_id", "name", "size", "sha256", "property",
+                                             "folder"}),
     "apply_template": frozenset(COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
         COMMON_KEYS | {"page_id", "template", "expected_body_version"}

@@ -2,9 +2,10 @@
 of it (`attach_field`).
 
 The daemon may read none of the user's files and asks for no path: the MCP server reads
-the file (`upload_files`) and describes it by its name, its size and its sha256. Here
-the description is held to its form, and the profile to a folder in `upload_from`: which
-folder it was, only the server knows. A call goes:
+the file (`upload_files`) and describes it by its name, its size and its sha256, and says
+which folder of `upload_from` it was in, as the profile names it. Here the description is held
+to its form, and the profile to naming that folder, once the file is uploaded too; a server
+of 0.4.0 does not say it, and then to naming any. A call goes:
 
     the turn of files → the place and the rights → what became of the same file sent there
     before (`attach_repeat`) → the limit of the plan → the bytes, held to their description
@@ -108,12 +109,14 @@ _NOT_BY_THIS_CALL = f"{_NOT_PUT} by this call"
 
 
 class Described(NamedTuple):
-    """The file as the server describes it, and the kind of block that shows it."""
+    """The file as the server describes it, and the kind of block that shows it; `folder`: the
+    one of `upload_from` it was read out of, None where the server does not say it."""
 
     name: str
     size: int
     sha256: str
     block: str
+    folder: str | None
 
     @classmethod
     def of(cls, request: Mapping[str, Any]) -> Described:
@@ -133,7 +136,11 @@ class Described(NamedTuple):
             raise Refused("invalid_value", f"size must be the bytes of the file, 1 to {UPLOAD_MAX}")
         if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
             raise Refused("invalid_value", "sha256 must be that of the file, in 64 hex digits")
-        return cls(name, size, sha256, block_of(name, (name,)))
+        folder = request.get("folder")
+        if folder is not None and (not isinstance(folder, str) or not folder):
+            raise Refused("invalid_value", "folder must be one the profile names in "
+                                           f"{UPLOAD_FROM}, as it is written there")
+        return cls(name, size, sha256, block_of(name, (name,)), folder)
 
     def taken(self, receive: Receive) -> bytes:
         """The bytes of the file, taken off the caller; Refused where they are others."""
@@ -230,8 +237,8 @@ class Attachments:
         the file is uploaded, for that takes a minute and more, and the right may be taken
         back meanwhile. `arrived`: when the caller's wait began (`time.monotonic`); `wait_s`:
         the longest wait for the turn of the place."""
-        _sends_files(profile)
         file = Described.of(request)
+        _sends_files(profile, file.folder)
         asked = Asked(page_id, file.name, file.sha256, file.block)
         kept: dict[str, Any] = {"name": file.name, "size": file.size}
         journal.note(after_json=canonical_json(kept))
@@ -284,7 +291,7 @@ class Attachments:
                 until_done.enter_context(
                     self._turn(to, arrived, wait_s, gets=1 if waiting is None else 2))
                 profile = allowed()
-                _sends_files(profile)
+                _sends_files(profile, file.folder)
                 live, _admit = until_done.enter_context(
                     self._places.held(profile, _LEVEL, source, page_id))
                 until_done.enter_context(to.held(live, partial(
@@ -489,11 +496,15 @@ def _upload_lost(exc: WriteUncertain) -> str:
     return f"the answer to the upload of the file was lost ({exc.reason})"
 
 
-def _sends_files(profile: Profile) -> None:
-    """Refused where the profile names no folder to send files from."""
+def _sends_files(profile: Profile, folder: str | None) -> None:
+    """Refused where the profile names no folder to send files from, or, now, not the `folder`
+    the file was read out of; None: the server did not say it."""
     if not profile.upload_from:
         raise Refused("forbidden", f"profile {profile.name!r} names no folder in "
                                    f"{UPLOAD_FROM}: it sends no file")
+    if folder is not None and folder not in profile.upload_from:
+        raise Refused("forbidden", f"profile {profile.name!r} does not name the folder of the "
+                                   f"file in {UPLOAD_FROM} now")
 
 
 def _created(answer: Mapping[str, Any]) -> tuple[str, str]:

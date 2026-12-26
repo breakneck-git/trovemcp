@@ -10,6 +10,10 @@ anything is opened, and as the system knows the open file, for a file system may
 find a file by a name that is not its own. A link that stands in the path when the
 call comes is resolved first, and what it leads to must lie in a folder named.
 
+Before that the path is compared as it is written (`_may_lie`), and the system is asked
+nothing of one that is under no folder named: a look alone may mount a share, or wait for
+a server that is gone. So a link that lies elsewhere and leads into a folder is not taken.
+
 A path outside is refused in the same words whatever is there. Knows neither the
 network nor MCP. A file is read as the user, in the MCP server: the daemon may read
 none of their files, and takes from here only what is told by a name: the block that
@@ -80,10 +84,12 @@ BLOCKS: Mapping[str, str] = MappingProxyType({
 @dataclass(frozen=True)
 class Upload:
     """A file as it was read: `name` without its folder, as the system knows the open file
-    but composed (NFC), the kind of block that shows it, the bytes and their sha256. On
-    ExFAT and FAT32 macOS may know it by the case it was asked for in, not the disk's."""
+    but composed (NFC), the kind of block that shows it, the bytes and their sha256;
+    `folder`: the one it was read out of, as the user wrote it. On ExFAT and FAT32 macOS may
+    know the file by the case it was asked for in, not the disk's."""
 
     name: str
+    folder: str
     block: str
     sha256: str
     data: bytes = field(repr=False)
@@ -106,23 +112,30 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
     if (length := len(path.encode())) > _PATH_MAX_BYTES:
         raise Refused("invalid_value", f"the path is {length} bytes; at most {_PATH_MAX_BYTES} "
                                        "are taken")
+    named = list(zip(folders, allowed, strict=True))
+    outside = Refused("forbidden", f"{path!r} is in none of the folders the profile's "
+                                   "upload_from names: write the path as it is written there")
+    if not any(_may_lie(path, spelled, folder) for spelled, folder in named):
+        raise outside
     asked = Directory.of(path)
-    depth, folder = max(
-        ((depth, folder) for folder in allowed if (depth := folder.holds(asked)) is not None),
-        key=lambda held: held[0], default=(0, None),
-    )
-    if folder is None:
-        raise Refused("forbidden", f"{path!r} is in none of the folders the profile's "
-                                   "upload_from names")
+    holding = [(depth, spelled, folder) for spelled, folder in named
+               if (depth := folder.holds(asked)) is not None]
+    if not holding:
+        raise outside
+    depth, spelled, folder = max(holding, key=lambda held: held[0])
     parts = asked.path.parts
     names = parts[depth:]
     block_of(path, names)
     try:
-        fd = _opened(path, folder, Path(*parts[:depth]), names)
+        fd, at = _opened(path, folder, Path(*parts[:depth]), names)
         try:
-            names = _known(path, fd, names)
+            st = os.fstat(fd)
+            if st.st_nlink == 0:
+                raise Refused("invalid_value", f"{path!r} was deleted or replaced as it was "
+                                               "read: call again")
+            names = _known(path, fd, names, at)
             block = block_of(path, names)
-            data = _bytes(path, fd, limit)
+            data = _bytes(path, fd, st, limit)
         finally:
             os.close(fd)
     except OSError as exc:
@@ -130,7 +143,22 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
             raise Refused("forbidden", f"{path!r}: a name on the way to it is a symbolic link "
                                        "or no folder") from None
         raise Refused("invalid_value", f"{path!r} cannot be read: {exc.strerror}") from None
-    return Upload(names[-1], block, hashlib.sha256(data).hexdigest(), data)
+    return Upload(names[-1], spelled, block, hashlib.sha256(data).hexdigest(), data)
+
+
+def _may_lie(path: str, spelled: str, folder: Directory) -> bool:
+    """Whether `path` as it is written may be under the folder, as that is `spelled` or as it
+    lies: by the loosest comparison a file system makes, and with nothing asked of it."""
+    return _loose(path).startswith((_loose(spelled), _loose(str(folder.path))))
+
+
+def _loose(path: str) -> str:
+    """The path in one case and one normalization, from the root, macOS' data volume left out,
+    ended by `/`."""
+    whole = os.path.normpath(os.path.expanduser(path))
+    whole = unicodedata.normalize("NFD", unicodedata.normalize("NFD", whole).casefold())
+    whole = f"/{whole.strip('/')}/".removeprefix(f"{_DATA_VOLUME.casefold()}/")
+    return f"/{whole.removeprefix('/')}"
 
 
 def _askable(spelled: str) -> bool:
@@ -224,15 +252,17 @@ def block_of(path: str, names: Sequence[str]) -> str:
     return block
 
 
-def _opened(path: str, folder: Directory, at: Path, names: Sequence[str]) -> int:
-    """A descriptor of the file `names` lead to from `folder`, which lies at `at`. The
-    caller closes it."""
+def _opened(path: str, folder: Directory, at: Path, names: Sequence[str]
+            ) -> tuple[int, Path | None]:
+    """A descriptor of the file `names` lead to from `folder`, which lies at `at`, and the path
+    the system knew that folder by (`_told`). The caller closes the descriptor."""
     fd = os.open(at, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         st = os.fstat(fd)
         if (st.st_dev, st.st_ino) != folder.key:
             raise Refused("forbidden", f"{path!r}: another folder was put in place of the one "
                                        "upload_from names")
+        told = _told(path, fd)
         for left, name in enumerate(names, 1 - len(names)):
             # A pipe is opened at once, not when someone writes to it.
             flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if left else os.O_NONBLOCK)
@@ -242,31 +272,43 @@ def _opened(path: str, folder: Directory, at: Path, names: Sequence[str]) -> int
     except BaseException:
         os.close(fd)
         raise
-    return fd
+    return fd, told
 
 
-def _known(path: str, fd: int, names: Sequence[str]) -> tuple[str, ...]:
-    """The names the system knows the open file by, composed (NFC): as many, from the
-    last, as the `names` it was opened by. Those themselves where the system has no way
-    to tell; Refused where it has one and does not tell."""
+def _told(path: str, fd: int) -> Path | None:
+    """The path the system knows the open file or folder by; None where it has no way to
+    tell, Refused where it has one and does not tell."""
     getpath = getattr(fcntl, "F_GETPATH", None)  # macOS alone has it
-    known = tuple(names)
     try:
         if getpath is not None:
-            real = os.fsdecode(fcntl.fcntl(fd, getpath, bytes(_GETPATH_BYTES)).split(b"\0")[0])
-            known = Path(real).parts[-len(names):]
-        else:
-            with suppress(FileNotFoundError):  # no /proc
-                known = Path(os.readlink(f"/proc/self/fd/{fd}")).parts[-len(names):]
+            return Path(os.fsdecode(
+                fcntl.fcntl(fd, getpath, bytes(_GETPATH_BYTES)).split(b"\0")[0]))
+        with suppress(FileNotFoundError):  # no /proc
+            return Path(os.readlink(f"/proc/self/fd/{fd}"))
     except OSError:
         raise Refused("invalid_value", f"{path!r}: the system does not tell the name of the "
                                        "file, as where its path is too long") from None
+    return None
+
+
+def _known(path: str, fd: int, names: Sequence[str], at: Path | None) -> tuple[str, ...]:
+    """The names the system knows the open file by, composed (NFC): as many, from the
+    last, as the `names` it was opened by from the folder the system knew as `at`. Those
+    themselves where the system has no way to tell; Refused where what is above them is that
+    folder no more: a folder on the way is judged by its name too."""
+    told = _told(path, fd)
+    if told is None or at is None:
+        known = tuple(names)
+    elif told.parts[:-len(names)] != at.parts:
+        raise Refused("forbidden", f"{path!r} was moved as it was read: call again")
+    else:
+        known = told.parts[-len(names):]
     return tuple(unicodedata.normalize("NFC", name) for name in known)
 
 
-def _bytes(path: str, fd: int, limit: int) -> bytes:
-    """All of the open file; Refused where it is no file to send, or changed meanwhile."""
-    st = os.fstat(fd)
+def _bytes(path: str, fd: int, st: os.stat_result, limit: int) -> bytes:
+    """All of the open file, `st` as it was just looked at; Refused where it is no file to
+    send, or changed meanwhile."""
     if not stat.S_ISREG(st.st_mode):
         raise Refused("invalid_value", f"{path!r} is no regular file")
     if st.st_nlink != 1:

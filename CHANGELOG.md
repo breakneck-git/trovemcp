@@ -195,6 +195,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asked to wait, and says to restore the page first. Before, it took the file off.
 - The `revert` of an `attach_file` in a body, and its `dry_run`, say in `warning` that the
   comments on the block of the file go to the trash with it.
+- Naming another folder in `upload_from` in place of the one a file is being sent from stops the
+  file, as taking `upload_from` out does: `forbidden`, with nothing put on the page. Before, it was
+  put there. **Update `trove-sync` and the server together and restart both**: until `trove-sync`
+  is restarted it refuses `attach_file` from a new server, `invalid_value`, with no byte of the file
+  sent. A server of 0.4.0 that is at work yet sends files as before.
+- `attach_file` asks the system nothing of a path outside the folders of `upload_from`. Before, a
+  look at one could mount a share or wait for a server that is gone. So a path by a link elsewhere
+  that leads into a folder is refused `forbidden`: give the path through the folder.
+- A file that is moved to another folder as `attach_file` opens it is refused `forbidden`, and one
+  that is deleted or replaced by then `invalid_value`, on macOS and Linux alike: call again. Before,
+  one moved under a hidden folder could be sent.
+- `outcome_unknown` of an `update_page`, `update_page_destructive` or `revert` whose answer
+  `trove-sync` did not give says what to do next. Before, it said only that a retry may do it twice.
 - An `attach_file` or a `revert` that an error in `trove-sync` ended says "nothing was written by
   this call": an earlier one, its answer lost, may have landed. Before, it said "nothing was
   written".

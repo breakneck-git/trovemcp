@@ -294,6 +294,44 @@ def test_a_path_outside_is_refused_alike_whatever_is_there(home: Path) -> None:
     assert len(said) == 1
 
 
+@pytest.mark.parametrize("path", ["/elsewhere/share/a.txt", "~/private/key.txt",
+                                  "//elsewhere/a.txt", "~/reports-2/a.txt"])
+def test_nothing_of_a_path_outside_is_asked_of_the_system(
+    home: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """To look at one would mount a share, or wait for a server that is gone."""
+    asked: list[str] = []
+
+    def watched(real: Callable[..., object]) -> Callable[..., object]:
+        def look(at: str | Path | int, *args: object, **named: object) -> object:
+            asked.append(str(at))
+            return real(at, *args, **named)
+        return look
+
+    for name in ("stat", "lstat", "readlink", "open", "scandir", "listdir"):
+        monkeypatch.setattr(os, name, watched(getattr(os, name)))
+    _refused("forbidden", path)
+    monkeypatch.undo()
+
+    assert asked, "the folders themselves are looked at"
+    outside = os.path.dirname(path).replace("~", os.path.realpath(home)).replace("//", "/")
+    assert [at for at in asked if at.replace("//", "/").startswith(outside)] == []
+
+
+def test_a_path_through_a_link_that_is_no_name_of_the_folder_is_not_taken(home: Path) -> None:
+    (home / "elsewhere").symlink_to("reports")
+    outside = _refused("forbidden", "~/private/a.txt").replace("private", "elsewhere")
+    assert _refused("forbidden", "~/elsewhere/a.txt") == outside
+
+
+def test_the_folder_a_file_came_from_is_told_as_it_is_written(home: Path) -> None:
+    (home / "linked").symlink_to("reports")
+    for folders, told in ((("~/private", "~/reports"), "~/reports"),
+                          (("~/linked",), "~/linked"),
+                          (("~/reports", "~/reports/sub"), "~/reports/sub")):
+        assert _read(home / "reports/sub/b.pdf", *folders).folder == told
+
+
 # --- links ---
 
 
@@ -435,6 +473,30 @@ def test_the_name_sent_is_the_one_the_system_knows_the_file_by(
     once_open("a.txt", lambda: (reports / "a.txt").rename(reports / "c.csv"))
     found = _read("~/reports/a.txt")
     assert (found.name, found.data) == ("c.csv", b"hello")
+
+
+@pytest.mark.parametrize("to", ["{reports}/.hidden/deep/a.txt", "{reports}/sub/a.txt",
+                                "{private}/a.txt"])
+def test_a_file_moved_to_another_folder_as_it_was_opened_is_refused(
+    home: Path, once_open: Callable[..., None], to: str
+) -> None:
+    """Judged by its last name alone, one moved under a hidden folder would go."""
+    reports = home / "reports"
+    (reports / ".hidden" / "deep").mkdir(parents=True)
+    moved = to.format(reports=reports, private=home / "private")
+    once_open("a.txt", lambda: (reports / "a.txt").rename(moved))
+    said = _refused("forbidden", reports / "a.txt")
+    assert "was moved as it was read: call again" in said and "hidden" not in said
+
+
+@pytest.mark.parametrize("since", ["replaced", "deleted"])
+def test_a_file_that_is_gone_once_it_is_open_is_refused(
+    home: Path, once_open: Callable[..., None], since: str
+) -> None:
+    path = home / "reports" / "a.txt"
+    once_open("a.txt", path.unlink if since == "deleted"
+              else lambda: os.replace(home / "private" / "key.txt", path))
+    assert "was deleted or replaced as it was read: call again" in _refused("invalid_value", path)
 
 
 @macos

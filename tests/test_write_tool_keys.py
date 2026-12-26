@@ -20,7 +20,7 @@ from trove.sync import writes
 # attach_file reads the file, for the daemon may not (`Access.send_file`).
 _SERVERS_OWN = {"read_body": {"offset", "max_chars"}, "attach_file": {"path"}}
 # The keys the server sends in their place: what it read says of itself.
-_SERVERS_WORD = {"attach_file": {"name", "size", "sha256"}}
+_SERVERS_WORD = {"attach_file": {"name", "size", "sha256", "folder"}}
 # The operations a tool is offered for: the server sends `check` of itself, before it
 # answers a question.
 _TABLE: dict[str, Any] = {op: keys for op, keys in
