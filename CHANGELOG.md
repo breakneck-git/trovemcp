@@ -1032,6 +1032,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `invalid_value`, not `internal_error`.
 - `set_config` with a relation's own target written without dashes or in capitals is no change of
   the target.
+- `add_property`, `change_type` and `create_database` refuse a relation whose config has a key it
+  does not take, such as `database_id`, and say to point it by `data_source_id`, as `set_config`
+  did. Before, the config was sent to Notion as given, and a two-way relation that named its other
+  side so was not checked against what the profile may do there.
 - A write of a date spelled `2026-01-15 09:00` or `20260115` whose answer was lost is found to have
   landed. It ended `outcome_unknown`.
 - A write whose answer was lost is sent again over a date with a time that Python cannot hold, such

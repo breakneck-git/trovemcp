@@ -43,7 +43,9 @@ from test_write_two_turns import _done, _reached, _until, held  # noqa: F401 - a
 from trove import write_access, write_protocol
 from trove.errors import ConfigInvalid
 from trove.profiles import parse
+from trove.settings import load_settings
 from trove.sync import write_socket, writes
+from trove.write_base import Refused
 
 PDF = b"%PDF-1.7 the third quarter\n"
 
@@ -238,6 +240,31 @@ def test_the_folders_are_those_of_the_profile_the_call_is_made_by(
     said = _refusal(_session(_config(daemon), body, cwd=here))
 
     assert said.startswith("forbidden: ") and "upload_from" in said
+    assert daemon.writes() == []
+
+
+def test_a_profile_file_spoiled_once_the_profile_is_chosen_is_said_to_be_so(
+    daemon: Daemon, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file is read for the profile and again for its folders: an edit that comes
+    between the two is refused as one that came before both."""
+    settings = load_settings(_config(daemon))
+    access = write_access.Access.from_env(
+        settings, {write_access.PROFILE_ENV: "sender"}, lambda: [s.name for s in settings.sources])
+    choice = access.choice
+
+    def spoiled_after() -> write_access.Choice:
+        chosen = choice()
+        daemon.profiles_path.write_text("[profiles.sender")
+        return chosen
+
+    monkeypatch.setattr(access, "choice", spoiled_after)
+
+    with pytest.raises(Refused) as refused:
+        access.send_file("attach_file", str(folder / "q3.pdf"), {"page_id": P1})
+
+    assert refused.value.code == "config_invalid"
+    assert str(daemon.profiles_path) in refused.value.message
     assert daemon.writes() == []
 
 

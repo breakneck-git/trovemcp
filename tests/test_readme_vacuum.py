@@ -112,7 +112,9 @@ REASONS = ("no such module: fts5", 'unrecognized option: "contentless_delete"')
 
 
 def told_in_readme(said: str) -> None:
-    reasons = [reason for reason in REASONS if said.strip().endswith(reason)]
+    # Some versions put the code of the error after it: " (1)".
+    words = re.sub(r" \(\d+\)$", "", said.strip())
+    reasons = [reason for reason in REASONS if words.endswith(reason)]
     assert reasons, said
     assert f"`{reasons[0]}`" in README.read_text(encoding="utf-8")
 
@@ -120,11 +122,13 @@ def told_in_readme(said: str) -> None:
 @pytest.mark.parametrize("reason", REASONS)
 @pytest.mark.parametrize("before", [
     "Error: in prepare, ", "Error: stepping, ", "Error in 2nd command line argument: "])
-def test_the_reason_of_readme_is_known_after_the_words_of_any_sqlite3(
-    before: str, reason: str
+@pytest.mark.parametrize("after", ["", " (1)"], ids=["no code", "a code"])
+def test_the_reason_of_readme_is_known_among_the_words_of_any_sqlite3(
+    before: str, reason: str, after: str
 ) -> None:
-    """What comes before the reason differs from one version of `sqlite3` to another."""
-    told_in_readme(f"{before}{reason}\n")
+    """What comes before the reason, and whether the code of the error comes after it,
+    differs from one version of `sqlite3` to another."""
+    told_in_readme(f"{before}{reason}{after}\n")
 
 
 def test_each_sqlite3_is_found_once_in_the_order_of_the_path(
