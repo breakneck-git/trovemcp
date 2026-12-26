@@ -2577,16 +2577,18 @@ blocks deleted held a page or a database, where someone has put one in that bloc
 did not stand at the end of its parent, or where one call has the time to bring back the others
 alone. It is left where it stands, and `warning` says that it may go to the trash yet, in the
 `dry_run` too. Where the others would then come back after it and not before, the revert is
-refused, and nothing is sent.
+refused, and nothing is sent. Once the others are back the delete is reverted: a block of it that
+goes to the trash after that, left where it stood or brought back before the lost request
+landed, is brought back from the page history in Notion.
 
 After a wait the revert of a `delete_blocks` reads the body again only before such a trash: a
 block taken out of the trash twice takes no edit away. A block of it that someone moved
 elsewhere is named with the place it stands in; the revert goes on once it is moved back.
 
-**A trash that Notion refuses.** Where it answers that of a revert with 400, 403 or 404, the
-revert again would be refused so too: the answer names the block. Trash it in Notion and call
-`revert` again, which goes on past it. After a 429, or while Notion is not available, call it
-again as it is.
+**A trash that Notion refuses.** Where it answers that of a revert with 400, 403 or 404, or
+with the 429 `public_api_request_blocked`, which no wait ends, the revert again would be refused
+so too: the answer names the block. Trash it in Notion and call `revert` again, which goes on
+past it. After any other 429, or while Notion is not available, call it again as it is.
 
 **What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
 file, `name` with `block_id`, or with `property` and `beside`, the files that stay. For blocks,

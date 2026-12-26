@@ -781,10 +781,14 @@ class Journal:
                 (*row.values(), self.id),
             )
             # A revert that leaves some of what it reverts for the next call
-            # (`left`, the revert of an append) has not reverted it yet.
+            # (`left`, the revert of an append) has not reverted it yet. A row still
+            # `unknown`, a delete_blocks one block of which may go to the trash yet, is
+            # closed: no revert of it looks for that block any more.
             if state == "done" and self.reverts is not None and not _left(fields):
                 self._conn.execute(
-                    "UPDATE writes SET reverted_by = ? WHERE id = ?", (self.id, self.reverts)
+                    "UPDATE writes SET reverted_by = ?, state = CASE state "
+                    f"WHEN '{UNKNOWN}' THEN 'failed' ELSE state END WHERE id = ?",
+                    (self.id, self.reverts)
                 )
 
     def end(self, state: str, **fields: Any) -> int:

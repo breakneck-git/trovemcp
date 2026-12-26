@@ -1911,7 +1911,10 @@ class Writer:
             try:
                 self._client.delete_block(block_id)
             except NotionHTTPError as exc:
-                if exc.status in (400, 403, 404) and not _OF_THE_TRASH.search(exc.message or ""):
+                # A 429 comes here only as a block of the integration, no load: waiting does
+                # not help (`NotionClient`).
+                if exc.status in (400, 403, 404, 429) \
+                        and not _OF_THE_TRASH.search(exc.message or ""):
                     self.refused = block_id
                 raise
 

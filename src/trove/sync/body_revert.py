@@ -154,6 +154,15 @@ def as_they_stood(block_ids: list[str], siblings: dict[str, list[str]]) -> list[
     return sorted(block_ids, key=lambda block_id: at.get(bare(block_id), 0))
 
 
+def goes_again(progress: Mapping[str, Any], trashed: list[str]) -> bool:
+    """Whether the revert of a delete_blocks whose row kept `progress` sends the block whose
+    trash may land yet (`may_go`) there again, with those `trashed`: only where it comes back
+    to its place, and holds no page or database, whose trash would take another level than the
+    restore."""
+    return progress.get("own") == [] and revertible(
+        [*trashed, progress["may_go"]], progress["siblings"])
+
+
 class Yet(NamedTuple):
     """The block of a delete_blocks whose trash has no outcome known, still in the body: it may
     go to the trash at any moment (`Reverts.known`). `landed` is given the version of the body
@@ -1068,7 +1077,15 @@ class Reverts:
         live = since.reads(self._conn, self._client, page_id).live
         trashed = [b for b in asked if found_block(live, b, None) is None]
         if progress.get("may_go") in [None, *trashed]:
-            looked, why, _ = _in_their_place(self._client, trashed, siblings, since)
+            looked, why, moved = _in_their_place(self._client, trashed, siblings, since)
+            if why is not None and moved:
+                there = trashed[len(looked)]
+                rest = [b for b in trashed if b != there]
+                # Back in its place, it is not to hold back those before it.
+                if revertible(rest, siblings) or (
+                        there == progress.get("may_go") and goes_again(progress, rest)):
+                    raise Refused("invalid_value", f"write {row['id']} is unknown: {why}; nothing "
+                                  f"was sent; {to_move_back(row['id'], more=bool(rest))}")
             if why is not None:
                 raise _delete_not_told(row, asked, why)
             if len(looked) < len(trashed):

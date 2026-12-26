@@ -286,16 +286,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   late too, and sends that block to the trash again before it writes the body before. Where it is
   the first of the old blocks, it alone comes back as a new one, and the others keep their ids.
 - The `revert` of a `delete_blocks` whose block may go to the trash yet sends it there again,
-  and then brings it back with the others: a request that lands late takes nothing away. Where
-  it cannot, or someone has put a page or a database in that block since, the block is left where
-  it stands and `warning` names it, in the `dry_run` too.
-- A `revert` whose trash Notion refuses with 400, 403 or 404 names the block, to be trashed in
-  Notion before the `revert` is called again. Before, it said only to call it again, which was
-  refused so too.
+  and then brings it back with the others: a request that lands before that takes nothing away.
+  One that lands after it, as before, puts the block in the trash once more, to be brought back
+  from the page history. Where the `revert` cannot send it there again, or someone has put a page
+  or a database in that block since, the block is left where it stands and `warning` names it, in
+  the `dry_run` too.
+- A `revert` whose trash Notion refuses with 400, 403 or 404, or with the 429
+  `public_api_request_blocked`, names the block, to be trashed in Notion before the `revert` is
+  called again. Before, it said only to call it again, which was refused so too.
 - The `revert` of a `delete_blocks` that finds a block of it moved elsewhere, or brings one back
   in another place and then fails, says to move it back before the `revert` is called again.
-  Before, it said to bring back from the page history what was missing, or only to call it
-  again.
+  Before, one that stood elsewhere was counted as brought back, and `warning` said only that the
+  body was not the one the write left; after such a failure it said only to call it again.
 - A `revert` called again after one whose outcome is not known reads the body once, not twice.
   Before, it was refused `body_too_large` each time for a body whose reads take most of a call.
 - The `revert` of a `delete_blocks` brings a page inside the body back. Before, Notion refused
