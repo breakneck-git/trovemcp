@@ -154,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A server with `TROVE_PROFILE` starts on a damaged database, or one a full disk keeps it from
   reading, and each call says what is wrong. Before, the client said only `Connection closed`.
   With a profile or without, the refusal over a damaged database says to keep the file, for the
-  journal of writes is nowhere else, and names the part of README to follow.
+  journal of writes is nowhere else, and names the part of README to follow. Once a whole
+  database is in its place, a server that was running answers again: it needs no restart.
 - `inspect_sync` says in `problems`, for seven days, that the database was made anew, and the
   journal of writes with it, where the one before was gone or empty. Before, only the log of
   `trove-sync` said so.

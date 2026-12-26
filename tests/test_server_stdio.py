@@ -15,7 +15,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta, timezone
 from importlib import metadata
 from pathlib import Path
@@ -648,6 +648,44 @@ def _no_database(sync_db: SyncDb) -> Iterator[None]:
 def _damaged(why: str) -> str:
     return (f"cannot be read: {why}; it is damaged: do not delete it, the journal of writes is "
             "nowhere else; what to do is in Trove's README, \"A damaged database\"")
+
+
+def _lost_version(sync_db: SyncDb) -> None:
+    db.set_meta(sync_db.conn, "db_schema", "spring", NOW)
+
+
+@pytest.mark.parametrize("profile", [{}, {"TROVE_PROFILE": "editor"}], ids=["none", "named"])
+@pytest.mark.parametrize("damage", ["pages", "version"])
+def test_a_server_answers_once_a_whole_database_is_in_the_place_of_a_damaged_one(
+    sync_db: SyncDb, short_dir: Path, damage: str, profile: dict[str, str]
+) -> None:
+    """The damaged file is moved aside, as README says, so an open connection still holds it."""
+    config, path = _writing_config(sync_db.path, short_dir), sync_db.path
+    whole = path.with_name("whole.db")
+    with closing(sqlite3.connect(whole)) as copy:
+        sync_db.conn.backup(copy)
+        copy.execute("PRAGMA journal_mode = WAL")
+    if damage == "version":
+        _lost_version(sync_db)
+        db.close_writer(sync_db.conn, path)
+
+    async def run() -> tuple[Any, Any, set[str]]:
+        params = StdioServerParameters(
+            command=sys.executable, args=list(_SERVER), env=_env(config, profile))
+        async with stdio_client(params) as (read, write_), ClientSession(read, write_) as session:
+            await session.initialize()
+            before = await session.call_tool("query", {"collection": "loans"})
+            path.rename(path.with_name("aside.db"))
+            whole.rename(path)
+            after = await session.call_tool("query", {"collection": "loans"})
+            return before, after, {t.name for t in (await session.list_tools()).tools}
+
+    with _damaged_pages(sync_db) if damage == "pages" else nullcontext():
+        before, after, offered = asyncio.run(run())
+
+    assert before.is_error and "it is damaged" in before.content[0].text
+    assert not after.is_error, after.content[0].text
+    assert ("update_page" in offered) is bool(profile)
 
 
 @pytest.mark.parametrize("profile", [{}, {"TROVE_PROFILE": "editor"}], ids=["none", "named"])

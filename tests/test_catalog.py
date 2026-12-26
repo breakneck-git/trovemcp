@@ -523,12 +523,13 @@ def test_failed_reread_closes_its_transaction(cat: Catalog, sync: SyncDb) -> Non
         return sqlite3.SQLITE_OK
 
     reader.set_authorizer(deny_pages)
+    asked: list[str] = []
+    reader.set_trace_callback(asked.append)
     # Reaches the client in words, not as a raw sqlite3 error.
     with pytest.raises(DatabaseUnreadable) as caught:
         cat.answer().load("loans")
     assert "prohibited" in str(caught.value)
-    reader.set_authorizer(None)
-    assert reader.in_transaction is False
+    assert asked[-1] == "ROLLBACK"
     sync.put("loans", 15, Name="After", Member=[page_id(1)])
     assert checkpoint(sync.conn)[0] == 0
     assert {page_id(14), page_id(15)} <= set(by_id(cat.answer().load("loans").items))

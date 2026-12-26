@@ -487,9 +487,10 @@ class Catalog:
         conn = self._connection()
         try:
             yield conn
-        except sqlite3.DatabaseError as exc:
-            refusal = self._refusal(exc)
-            if isinstance(refusal, DatabaseNotHeld):
+        except (sqlite3.DatabaseError, DatabaseUnreadable) as exc:
+            refusal = exc if isinstance(exc, DatabaseUnreadable) else self._refusal(exc)
+            # A damaged file is moved aside for a whole one, and the connection would hold it.
+            if isinstance(refusal, (DatabaseNotHeld, DatabaseUnreadable)):
                 self.close()
             raise refusal from None
 
