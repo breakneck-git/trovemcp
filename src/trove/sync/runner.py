@@ -115,6 +115,7 @@ from trove.sync.asks import Asks
 from trove.sync.idle_ends import IdleEnds
 from trove.sync.write_socket import Peer, Place, WriteServer, kernel_peer
 from trove.sync.writes import WriteService
+from trove.sync_mark import Keeper
 from trove.tool_names import INSPECT_SYNC
 
 log = logging.getLogger("trove.sync")
@@ -241,7 +242,8 @@ class Runner:
     `clock` is wall time (an aware datetime); `sleep(seconds)` waits between
     ticks, and by default is the stop event's wait, so a stop ends it at once.
     `asks` are the questions that wait for a check: with them it is theirs (`Asks.wait`),
-    and who sets the stop closes them too.
+    and who sets the stop closes them too. `keeper` is told once the database says when
+    this process began (`sync_mark.py`).
     """
 
     def __init__(
@@ -253,7 +255,9 @@ class Runner:
         clock: Callable[[], datetime] = db.now_utc,
         sleep: Callable[[float], None] | None = None,
         asks: Asks | None = None,
+        keeper: Keeper | None = None,
     ) -> None:
+        self._keeper = keeper
         self._conn = conn
         self._client = client
         self._settings = settings
@@ -328,6 +332,8 @@ class Runner:
             people.claim(self._conn, now)
             write.forget_outlived(self._conn)
             write.record_process_start(self._conn, now)
+        if self._keeper is not None:
+            self._keeper.recorded(now)
         discover.register(self._conn, self._settings)
         discover.discover(self._conn, self._client, self._settings, now)
         known = sources.known(self._conn, self._settings)
@@ -994,7 +1000,11 @@ def main() -> None:
     try:
         _check_place(settings.host.db_path)
         with db_lock.held(settings.host.db_path) as still_held:
-            _sync(settings, client, stop, writers, peer, asks, still_held)
+            keeper = Keeper(settings.host.db_path, db.utc_now())
+            try:
+                _sync(settings, client, stop, writers, peer, asks, still_held, keeper)
+            finally:
+                keeper.close()
     except (DatabaseTaken, DatabaseNotOpened, DatabaseLockGone, SocketNotTaken) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -1049,7 +1059,8 @@ def _open(path: Path) -> db.WriterConnection:
 
 def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
           writers: accounts.Accounts, peer: Peer | None, asks: Asks | None = None,
-          still_held: Callable[[], None] = lambda: None) -> None:
+          still_held: Callable[[], None] = lambda: None,
+          keeper: Keeper | None = None) -> None:
     """Open the database and run the sync on it, with the socket for writes where
     there is a [write], until `stop`; the database closed at the end, however it ends."""
     # The place of the socket before anything is written: an older daemon, which takes no
@@ -1059,6 +1070,8 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
     server: WriteServer | None = None
     try:
         conn = _open(settings.host.db_path)
+        if keeper is not None:
+            keeper.shown_as(settings.host.db_path)  # a new database is there only now
         # Rows an older daemon wrote, before anything else writes the journal.
         scrubbed = write_journal.scrub_signed_links(conn, stop)
         if scrubbed:
@@ -1070,7 +1083,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
         if stop.is_set():
             # Rows may be left: no start is recorded (`people.claim`), the next goes on.
             return
-        runner = Runner(conn, client, settings, asks=asks)
+        runner = Runner(conn, client, settings, asks=asks, keeper=keeper)
         runner.start()
         if settings.write is not None:
             profiles = ProfileStore(

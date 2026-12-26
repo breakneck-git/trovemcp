@@ -718,8 +718,11 @@ systemctl --user show trove-sync -p ActiveState,NRestarts,ExecMainStatus
 ```
 
 The first shows `state`, `runs` and `last exit code`. A `trove-sync` that ends at every
-start is seen here, and in its log with the reason, before it is seen in `freshness`:
-the data grows old only with time.
+start is seen here, and in its log with the reason.
+
+A `trove-sync` that was killed, or ended without being asked to, is told in `warning` of
+every answer from the copy and in `problems` of `inspect_sync` at once. `stale` stays false
+until the data is older than `stale_after_minutes`.
 
 One failure `freshness` does not tell, for the databases known already are read as before:
 the search for new ones, made at the start and at each full pass. While the last search
@@ -766,7 +769,11 @@ ends with the process that took it, a `kill -9` included: the file stays, holds 
 up, and is not to be deleted while a sync runs. A sync whose lock file was deleted ends
 with 2 before its next round, for another may have begun: started again, it takes the
 lock, or says who has it.
-Clients and the server never meet it. Two things it does not stop:
+Clients and the server never meet it. Beside it lies `trove.db-sync.state`, by which the
+answers tell whether the sync runs. It has the mode and the group of the database, but is
+never open to all, and is always 4,096 bytes, so that a full disk takes it.
+
+Two things the lock does not stop:
 
 - a `trove-sync` of 0.3.2 or older, which knows no lock: stop it before you start
   another;
@@ -778,9 +785,10 @@ file. A hard link is no copy, for the sync changes the file under both names: ma
 with `.backup` of `sqlite3`.
 
 With `[write]` it holds a lock on a file beside the socket too, `<socket>-sync.lock`:
-a sync whose socket is taken by another, or cannot be made, does not start. Both files
-are the account's that first ran the sync, and no other's to open: when the sync is to
-run as another account, stop it, then give that account both, or delete them.
+a sync whose socket is taken by another, or cannot be made, does not start. Both locks
+are the account's that first ran the sync, and no other's to open, and the state is no
+other's to write: when the sync is to run as another account, stop it, then give that
+account the three files, or delete them.
 
 `trove-sync` ends with one of these codes:
 

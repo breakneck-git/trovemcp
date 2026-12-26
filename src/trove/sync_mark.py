@@ -1,0 +1,149 @@
+"""Whether `trove-sync` runs, and why it last failed: a file beside the database.
+
+The database cannot say it: a sync that a full disk or a damaged file ends has nowhere in
+it to write, and one that is killed writes nothing. So the sync holds `<database>-sync.state`
+under an `flock` while it lives, which the system drops with the process, a `kill -9`
+included.
+
+The file has one size from the first, and is written over in place: a disk that is full
+takes that. It is no lock of anything. Who may work on the database is `sync/db_lock.py`'s
+to say; what is wrong here costs a word in an answer, and stops nobody. It is read by whoever
+reads the database, so it has its mode and its group.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import stat
+import time
+from contextlib import suppress
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any
+
+SIZE = 4096
+# How long the sync waits for the readers that look at that moment: each lets go at once.
+HOLD_WAIT_S = 1.0
+
+
+@dataclass(frozen=True)
+class Mark:
+    """What the file says. `process`: when the last process began. `recorded`: whether it
+    came to write that in the database (`process_started_at`). `failed_at`, `why`: of the
+    first failure since a process last went through a whole round, and `last_why` of the last
+    one."""
+
+    process: str
+    recorded: bool = False
+    failed_at: str | None = None
+    why: str | None = None
+    last_why: str | None = None
+
+
+def mark_path(database: Path) -> Path:
+    """The file of `database`: the same one by whatever link it is reached."""
+    return Path(os.path.realpath(database) + "-sync.state")
+
+
+def _parsed(text: bytes) -> Mark | None:
+    try:
+        said: Any = json.loads(text)
+        mark = Mark(**said)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    whole = (isinstance(mark.process, str) and isinstance(mark.recorded, bool)
+             and all(text is None or isinstance(text, str)
+                     for text in (mark.failed_at, mark.why, mark.last_why)))
+    return mark if whole else None
+
+
+def seen(database: Path) -> tuple[Mark, bool] | None:
+    """What the file says, and whether a sync holds it now; None where there is none to
+    read: no sync of a version that writes it has run here, or the file is not whole."""
+    try:
+        fd = os.open(mark_path(database), os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            running = False
+        except BlockingIOError:
+            running = True
+        mark = _parsed(os.pread(fd, SIZE, 0))
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return None if mark is None else (mark, running)
+
+
+def told(found: tuple[Mark, bool] | None, meta: dict[str, str]) -> str | None:
+    """That the sync is gone without being asked to stop, by what was `seen` and then read
+    of `sync_meta`: a stop is written there before the file is let go. None where it works,
+    or was asked to, or nothing is known: a process of an older version, which keeps no such
+    file, and one a reader kept from it, began after the one the file is of."""
+    if found is None or found[0].process < meta.get("process_started_at", ""):
+        return None
+    mark, running = found
+    if running or not mark.recorded or meta.get("process_stopped_at"):
+        return None
+    return ("the sync is not running, and was not asked to stop: its log, or the service "
+            "manager, may say why")
+
+
+class Keeper:
+    """The file as the one sync of the database keeps it, `sync/db_lock.py` held. Nothing
+    here raises for the file: a sync works without it, and one that could not hold it writes
+    nothing there, for a file nobody holds says that its process is gone."""
+
+    def __init__(self, database: Path, now: str) -> None:
+        self._mark = Mark(now)
+        self._fd = self._held(mark_path(database))
+        self._write()
+        self.shown_as(database)
+
+    @staticmethod
+    def _held(path: Path) -> int | None:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return None
+        until = time.monotonic() + HOLD_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except OSError as exc:
+                if not isinstance(exc, BlockingIOError) or time.monotonic() > until:
+                    os.close(fd)
+                    return None
+            time.sleep(0.01)
+
+    def shown_as(self, database: Path) -> None:
+        """Give the file the group and the mode of the database, where there is one."""
+        if self._fd is None:
+            return
+        with suppress(OSError):
+            of = os.stat(database)
+            if os.fstat(self._fd).st_gid != of.st_gid:
+                os.fchown(self._fd, -1, of.st_gid)
+            os.fchmod(self._fd, stat.S_IMODE(of.st_mode) & 0o640 | 0o600)
+
+    def recorded(self, process: str) -> None:
+        """The database says now that the process began at `process`."""
+        self._mark = replace(self._mark, process=process, recorded=True)
+        self._write()
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+
+    def _write(self) -> None:
+        if self._fd is None:
+            return
+        with suppress(OSError):
+            os.pwrite(self._fd, json.dumps(asdict(self._mark)).encode().ljust(SIZE), 0)

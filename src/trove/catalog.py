@@ -48,7 +48,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
-from trove import body, body_held, body_search, db
+from trove import body, body_held, body_search, db, sync_mark
 from trove.config import Collection
 from trove.domain import DATE_FORMS, Calendar, instant_of, resolve_bound
 from trove.errors import (
@@ -597,13 +597,20 @@ class Answer:
                         "\"pages\" out of [sync] exclude"))))
             raise ValueError("freshness of no collection")
         threshold = self._catalog._settings.sync.stale_after_minutes
-        meta = self.meta()
+        meta, down = self._of_the_sync()
         stopped_at = meta.get("process_stopped_at") or None
         periods = {name: self._full_period(name) for name in names}
         told = _freshness(rows, self._catalog._now(), threshold, stopped_at, periods,
                           _catching_up_since(meta),
-                          {name: self._answers_since(name) for name in periods})
+                          {name: self._answers_since(name) for name in periods}, down)
         return replace(told, warning=self._advised(told.warning)) if told.warning else told
+
+    def _of_the_sync(self) -> tuple[dict[str, str], str | None]:
+        """`meta`, and that the sync is gone, where it is (`sync_mark.told`). The file is
+        looked at first: one let go of by then has its stop in `meta`."""
+        found = sync_mark.seen(self._catalog._path)
+        meta = self.meta()
+        return meta, sync_mark.told(found, meta)
 
     def _advised(self, said: str) -> str:
         """`said`, which may quote errors the sync kept, with what to do, once, where one of
@@ -1012,13 +1019,16 @@ class Answer:
             raise refusal(field_name, _missing(schema, field_name), lacks=name)
 
     def problems(self) -> list[str]:
-        """Every collection's degradation or refusal as `<collection>: <line>`, a
-        full pass that has not passed for twice the time it is due in (`_full_overdue`),
-        and the last search for databases while it is a failed one: `freshness` does not
-        tell it, for the collections known are read as before."""
+        """That the sync is gone, every collection's degradation or refusal as
+        `<collection>: <line>`, a full pass that has not passed for twice the time it is
+        due in (`_full_overdue`), and the last search for databases while it is a failed
+        one: `freshness` does not tell it, for the collections known are read as before."""
         out: list[str] = []
         now = self._catalog._now()
-        started_at = _catching_up_since(self.meta())
+        meta, down = self._of_the_sync()
+        if down:
+            out.append(down)
+        started_at = _catching_up_since(meta)
         for name in self.names:
             try:
                 out.extend(f"{name}: {line}" for line in self.degraded(name))
@@ -1510,6 +1520,7 @@ def _freshness(
     rows: list[dict[str, Any]], now: datetime, threshold: float, stopped_at: str | None = None,
     periods: dict[str, float] | None = None, started_at: str | None = None,
     answers_since: dict[str, str | None] | None = None,
+    down: str | None = None,
 ) -> Freshness:
     """How fresh the collections of `rows` are. An attempt cut short by a stop
     (`STOPPED`) is no failure. With no failure, the warning says why the data is
@@ -1517,7 +1528,8 @@ def _freshness(
     within the threshold either, it is not running or not answering. A collection
     whose full pass is overdue by `periods` (its period, in seconds) is named in the
     warning too, though its data is not stale for it (`_full_overdue`), unless the
-    process that started at `started_at` has not got to it yet."""
+    process that started at `started_at` has not got to it yet. `down`, that the sync is
+    gone, comes first, in place of the reasons seen from the marks alone."""
     success_at = _oldest([_read_at(row) for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
     refused = {row["collection"]: _refused(row, len(rows) > 1) for row in rows
@@ -1539,9 +1551,9 @@ def _freshness(
         warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"
     else:
         why = None
-        if stopped_at:
+        if stopped_at and not down:
             why = f"the sync was stopped at {stopped_at}"
-        elif too_old:
+        elif too_old and not down:
             attempts = [(m, row["attempt_at"]) for row in rows
                         if (m := _moment(row["attempt_at"])) is not None]
             last = max(attempts) if attempts else None
@@ -1562,7 +1574,7 @@ def _freshness(
         and (line := _full_overdue(row, periods[row["collection"]], now, started_at,
                                    (answers_since or {}).get(row["collection"]))))
     warning = "; ".join(
-        part for part in (*refused.values(), warning, lag, overdue) if part) or None
+        part for part in (down, *refused.values(), warning, lag, overdue) if part) or None
     return Freshness(
         success_at=success_at,
         age_minutes=age,
