@@ -530,7 +530,10 @@ class WriteService:
                 **({"next": cursor} if cursor is not None else {})}
 
     def _call(self, call: Call, receive: Receive) -> dict:
-        """One write, in its turns: the profile is read once they are taken."""
+        """One write, in its turns. What the account that connected and the profile file say
+        of it is asked before its body is parsed and before it waits for them: a refusal is
+        the answer. It is asked again once they are taken (`_journaled`), for the file may
+        have changed."""
         # The client waits from here: what goes before the write's first request
         # comes off what the call has for them (`write_protocol.over_budget`).
         arrived = time.monotonic()
@@ -540,6 +543,12 @@ class WriteService:
         )
         sent = self._client.writes_sent()
         try:
+            loaded = self._profiles.load()
+            journal.note(profiles_sha=loaded.sha)
+            try:
+                self._allowed(call, loaded)
+            except Refused as exc:
+                return self._refused(call, journal, exc)
             # Before the turns: a large body takes seconds to parse, no other write waits.
             parse = body_write.parsed_ahead(call.op, call.args)
             with self._in_turn(call) as kept_by, journal.by_this_call(self._client):
@@ -692,10 +701,10 @@ class WriteService:
                     dry_run=request["dry_run"],
                 )
         except (Refused, _Failed) as exc:
+            if isinstance(exc, Refused):
+                return self._refused(call, journal, exc)
             if op in READ_OPS:
                 return refusal(exc.code, exc.message)
-            if isinstance(exc, Refused):
-                return refusal(exc.code, exc.message, journal.end("refused", reason=exc.code))
             # Raised to here only where no answer of this call was lost (`look_failed`): that
             # of an earlier one, which it was to take up, may have been.
             said = "; nothing was written by this call" if isinstance(exc, _LookBroke) else ""
@@ -730,6 +739,11 @@ class WriteService:
         except BaseException as exc:
             _unended(journal, exc, sent=went())
             raise
+
+    def _refused(self, call: Call, journal: _Journal, exc: Refused) -> dict:
+        """The answer to a call refused, its row ended so; a read has none."""
+        return refusal(exc.code, exc.message, None if call.op in READ_OPS
+                       else journal.end("refused", reason=exc.code))
 
     def _allowed(self, call: Call, loaded: Loaded) -> Profile:
         """The profile the call names, off the file `loaded`; Refused where the account

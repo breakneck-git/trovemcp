@@ -15,11 +15,12 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import P1, P2, PROFILES, Daemon, writes_waiting
+from daemon import P1, P2, PROFILES, Daemon, sha, writes_waiting
 from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
@@ -80,6 +81,19 @@ def _until(true: Callable[[], object], what: str, within: float = 10) -> None:
     while not true():
         assert time.monotonic() < deadline, f"never: {what}"
         time.sleep(0.005)
+
+
+@contextmanager
+def _held_by_another(daemon: Daemon) -> Iterator[None]:
+    """Both turns held by another write: a call that waits for one waits past the test."""
+    turns = daemon.client.body_turn, daemon.client.write_turn
+    for turn in turns:
+        assert turn.acquire(0, holder="update_page")
+    try:
+        yield
+    finally:
+        for turn in turns:
+            turn.release()
 
 
 class Calls:
@@ -401,40 +415,59 @@ def test_a_list_of_views_refused_busy_says_that_nothing_was_read(daemon: Daemon)
 
 @pytest.mark.parametrize("asked", [
     {"page_id": P1, "properties": {}},
+    {"op": "append_body", "page_id": P1, "markdown": "text"},
     {"op": "list_views", "collection": "example_db"},
-], ids=["write", "list_views"])
-def test_an_account_that_may_not_write_is_forbidden_while_the_line_is_held_too(
-    daemon: Daemon, asked: dict[str, Any]
+], ids=["write", "body", "list_views"])
+def test_an_account_that_may_not_write_is_forbidden_while_the_line_is_held(
+    daemon: Daemon, calls: Calls, monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any]
 ) -> None:
-    """It is not told to call again: the next call would be refused all the same."""
+    """It waits for no turn, nor is its body parsed: the answer would be the same."""
+    parsed: list[str] = []
+    ahead = body_write.parsed_ahead
+    monkeypatch.setattr(body_write, "parsed_ahead",
+                        lambda op, args: (parsed.append(op), ahead(op, args))[1])
     _with_peer(daemon, lambda _sock: 4242)
-    daemon.service._write_wait_s = 0.05
-    turn = _turn(daemon, OTHERS)
-    assert turn.acquire(0, holder="update_page")
-    try:
-        answer = daemon.call(profile="editor", **asked)
-    finally:
-        turn.release()
+    with _held_by_another(daemon):
+        calls.start("asked", profile="editor", **asked)
+        answer = calls.done("asked")
 
     assert answer["code"] == "forbidden", answer
     assert [(r["state"], r["reason"], r["peer_uid"]) for r in daemon.writes()] == (
-        [] if "op" in asked else [("refused", "forbidden", 4242)])
-    assert daemon.since_mark() == []
+        [] if asked.get("op") == "list_views" else [("refused", "forbidden", 4242)])
+    assert daemon.since_mark() == [] and parsed == []
 
 
-def test_a_broken_profile_file_is_config_invalid_while_the_line_is_held_too(
-    daemon: Daemon,
+def test_a_broken_profile_file_is_config_invalid_while_the_line_is_held(
+    daemon: Daemon, calls: Calls
 ) -> None:
     daemon.profiles_path.write_text("[profiles.editor\n")
-    daemon.service._write_wait_s = 0.05
-    turn = _turn(daemon, OTHERS)
-    assert turn.acquire(0, holder="update_page")
-    try:
-        answer = daemon.call(profile="editor", page_id=P1, properties={})
-    finally:
-        turn.release()
+    with _held_by_another(daemon):
+        calls.start("asked", profile="editor", page_id=P1, properties={})
+        answer = calls.done("asked")
 
     assert answer["code"] == "config_invalid", answer
+    (row,) = daemon.writes()
+    assert (row["state"], row["reason"]) == ("refused", "config_invalid")
+    assert row["profiles_sha"] == sha(daemon.profiles_path)
+
+
+def test_a_profile_taken_away_while_the_write_waited_is_refused(
+    daemon: Daemon, calls: Calls
+) -> None:
+    turn = _turn(daemon, OTHERS)
+    asked = _done(daemon, P1)
+    daemon.mark = len(daemon.fake.requests)
+    with _held_by_another(daemon):
+        calls.start("asked", **{**asked, "profile": "editor"})
+        _until(lambda: writes_waiting(turn) == 1, "the call waits")
+        daemon.profiles_path.write_text('[profiles.wide]\nwrite = ["*"]\n')
+    answer = calls.done("asked")
+
+    assert answer["code"] == "config_invalid" and "'editor'" in answer["error"], answer
+    assert daemon.since_mark() == []
+    (row,) = daemon.writes()
+    assert (row["state"], row["reason"]) == ("refused", "config_invalid")
+    assert row["profiles_sha"] == sha(daemon.profiles_path)
 
 
 def test_a_write_kept_waiting_by_two_in_a_row_does_not_lay_the_whole_wait_on_the_last(
@@ -460,7 +493,8 @@ def test_a_write_kept_waiting_by_two_in_a_row_does_not_lay_the_whole_wait_on_the
 def test_a_write_refused_at_its_second_turn_gives_back_the_first_and_names_who_held_it(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first is free before the refusal is written, not once the call is over."""
+    """The first is free before the refusal is written, not once the call is over: as the
+    profile file is read the second time, the first being before the turns."""
     free: list[bool] = []
     load = daemon.service._profiles.load
 
@@ -478,7 +512,7 @@ def test_a_write_refused_at_its_second_turn_gives_back_the_first_and_names_who_h
         _turn(daemon, OTHERS).release()
 
     assert answer["code"] == "busy" and "the last of them a test;" in answer["error"], answer
-    assert free == [True]
+    assert free == [True, True]
 
 
 def test_a_write_that_takes_both_turns_waits_for_them_together_no_longer_than_for_one(
