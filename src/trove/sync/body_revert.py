@@ -311,7 +311,7 @@ def _unreplace_open(
 ) -> dict:
     waited = time.monotonic() - arrived
     expected = expected_version(request)
-    dry_run = bool(request.get("dry_run"))
+    dry_run: bool = request["dry_run"]
     try:
         with or_else(FROM_HISTORY):
             live, pace = read_paced(conn, client, journal, page_id, expected, arrived=arrived)

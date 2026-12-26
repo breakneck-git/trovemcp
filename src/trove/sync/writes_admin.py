@@ -263,12 +263,12 @@ class AdminWrites:
             body = _database_body(request)
             look = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, look, body, None,
-                                        dry_run=bool(request.get("dry_run")),
+                                        dry_run=request["dry_run"],
                                         says_revertible=True)
         if op in ("trash_database", "restore_database"):
             look = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, look, {"in_trash": op == "trash_database"}, None,
-                                        dry_run=bool(request.get("dry_run")))
+                                        dry_run=request["dry_run"])
         if op == "list_views":
             return self._list_views(journal, profile, request)
         if op == "create_view":
@@ -277,9 +277,9 @@ class AdminWrites:
             look = self._view(journal, profile, op, request.get("view_id"))
             if op == "delete_view":
                 return self._delete_view(journal, look, None,
-                                         dry_run=bool(request.get("dry_run")))
+                                         dry_run=request["dry_run"])
             return self._write_view(journal, look, _view_body(request), None,
-                                    dry_run=bool(request.get("dry_run")))
+                                    dry_run=request["dry_run"])
         raise Refused("invalid_value", f"no admin operation {op!r}")
 
     # -- the schema ---------------------------------------------------------
@@ -323,7 +323,7 @@ class AdminWrites:
             return plan
 
         return self._write_schema(journal, source, expected, planner,
-                                  dry_run=bool(request.get("dry_run")),
+                                  dry_run=request["dry_run"],
                                   destructive=destructive)
 
     def _lost_files(self, source: Source, losing: list[tuple[str, dict]]
@@ -563,7 +563,7 @@ class AdminWrites:
         }
         check_size("the database asked for", body)
         journal.open("pending", before_json=canonical_json({}))
-        if request.get("dry_run"):
+        if request["dry_run"]:
             return journal.dry_run(
                 notion_request={"method": "POST", "path": "/v1/databases", "body": body})
         made = _send(self._client, lambda: self._client.create_database(body),
@@ -880,7 +880,7 @@ class AdminWrites:
             body["position"] = position if not isinstance(follows, str) else {
                 **position, "view_id": hyphenated(follows)}
         check_size("the view asked for", body)
-        if request.get("dry_run"):
+        if request["dry_run"]:
             return journal.dry_run(
                 notion_request={"method": "POST", "path": "/v1/views", "body": body})
         made = _send(self._client, lambda: self._client.create_view(body),

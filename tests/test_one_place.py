@@ -163,10 +163,8 @@ def test_the_schema_held_of_a_collection_is_read_in_one_place() -> None:
 
 
 def test_whether_a_write_is_a_dry_run_is_read_off_its_request_in_one_place() -> None:
-    """`WriteService._journaled` puts the flag in every request. The server reads its own; a
-    revert and the writes of schemas and views are yet to rely on it."""
-    assert {*_spelled(r'get\("dry_run"')} == {
-        "sync/body_revert.py", "sync/page_revert.py", "sync/writes_admin.py", "write_access.py"}
+    """`WriteService._journaled` puts the flag in every request. The server reads its own."""
+    assert _spelled(r'get\("dry_run"') == ["write_access.py"]
 
 
 def test_the_live_pages_of_a_collection_are_listed_in_one_place() -> None:

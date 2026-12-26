@@ -242,7 +242,7 @@ class PageReverts:
             )
         if row["target_kind"] != "page":
             return self._admin.revert(journal, profile, row, done,
-                                      dry_run=bool(request.get("dry_run")))
+                                      dry_run=request["dry_run"])
         if done == TAKE_OFF:
             raise Refused("invalid_value", f"write {write_id} took a file off the page; to put "
                           "it there again, attach_file the same file")
@@ -266,13 +266,13 @@ class PageReverts:
             return self._moves.move(journal, profile, page_id,
                                     self._parent_asked(before, write_id),
                                     missing=None, expected=after,
-                                    dry_run=bool(request.get("dry_run")))
+                                    dry_run=request["dry_run"])
         source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
         with self._places.held(profile, REVERSE_LEVEL[reverse], source,
                                page_id) as (live, admit):
             journal.reverts = write_id
-            dry_run = bool(request.get("dry_run"))
+            dry_run: bool = request["dry_run"]
             if reverse == TAKE_OFF:
                 return attach_revert.take_off(self._conn, self._client, self._files, journal,
                                               Row(self._page_writes, page_id, source, stored),
