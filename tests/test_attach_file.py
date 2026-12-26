@@ -1169,9 +1169,14 @@ def test_a_daemon_of_an_older_version_gets_no_byte_and_is_told_of(
     older = daemon.service.handle({"op": "attach_file"}, None)
     assert older["error"].startswith("invalid_value: no operation 'attach_file'")
 
+    spelled = f"{folder}/"
+    _named(spelled)(daemon, folder, monkeypatch)
+
     said, (line, after) = _attach_to(daemon, folder, write_protocol.json_line(older))
 
-    assert after == b"" and str(folder) not in line.decode()
+    # Of where the file lies the daemon hears the folder alone, as the profile spells it.
+    assert after == b"" and str(folder / "q3.pdf") not in line.decode()
+    assert json.loads(line)["folder"] == spelled
     assert "older" in said and "update" in said and "nothing was sent" not in said
 
 
