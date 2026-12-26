@@ -1827,7 +1827,7 @@ the files put in another order, with the files Notion hosts left there.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again, with fewer blocks where the refusal says so. Or `trove-sync` had 64 calls under way: nothing was read or written |
+| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again, with fewer blocks where the refusal says so. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |

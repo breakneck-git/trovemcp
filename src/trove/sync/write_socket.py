@@ -227,9 +227,6 @@ class _Handler(socketserver.StreamRequestHandler):
 class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     # Connections that come at once wait here until their thread takes them.
     request_queue_size = 64
-    # `close` waits for the calls under way: a write ends before the writer closes.
-    daemon_threads = False
-    block_on_close = True
 
     def __init__(self, path: str, handle: Callable[[dict, int | None, Receive], dict],
                  peer: Peer) -> None:
@@ -238,6 +235,8 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.stopping = False
         # The connections a line or a file is waited for by.
         self.receiving: set[socket.socket] = set()
+        # The threads of the calls, those that ended left out as another starts.
+        self._started: list[threading.Thread] = []
         self._calls = 0  # those under way, under `_counted`
         self._full = False  # whether the last connection was one too many
         self._counted = threading.Lock()
@@ -252,8 +251,8 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 conn.shutdown(socket.SHUT_RD)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        """A thread for the call, or a refusal where `CALLS_MAX` are under way: told by the
-        thread that takes connections, so without a wait, and before its line is read."""
+        """A thread for the call, or a refusal where `CALLS_MAX` are under way or the system
+        gives no thread."""
         with self._counted:
             told, self._full = self._full, self._calls >= CALLS_MAX
             if not self._full:
@@ -262,25 +261,42 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             if not told:
                 log.warning("%d calls at once are under way: no other is taken until one ends",
                             CALLS_MAX)
-            with suppress(OSError):  # the caller left
-                request.setblocking(False)
-                request.sendall(json_line(refusal(
-                    "busy", f"trove-sync carries out {CALLS_MAX} calls at once and as many are "
-                            "under way; nothing was read or written: call again")))
-            self.shutdown_request(request)
+            self._turn_away(request, f"trove-sync carries out {CALLS_MAX} calls at once and as "
+                                     "many are under way")
             return
+        # No daemon, as the thread that starts it is: the process ends after it.
+        thread = threading.Thread(target=self.process_request_thread, name=CALL_THREAD,
+                                  args=(request, client_address), daemon=False)
         try:
-            super().process_request(request, client_address)
-        except BaseException:  # no thread was started to count the call off
-            self._ended()
-            raise
+            thread.start()
+        except RuntimeError as exc:
+            self._ended()  # no thread will count the call off
+            log.error("a call is refused: no thread could be started for it: %s", exc)
+            self._turn_away(request, "the system gives trove-sync no thread for the call")
+            return
+        self._started = [t for t in self._started if t.is_alive()] + [thread]
+
+    def _turn_away(self, request: Any, why: str) -> None:
+        """Refuse the call `busy`: told by the thread that takes connections, so without a
+        wait, and before its line is read."""
+        with suppress(OSError):  # the caller left
+            request.setblocking(False)
+            request.sendall(json_line(refusal(
+                "busy", f"{why}; nothing was read or written: call again")))
+        self.shutdown_request(request)
+
+    def server_close(self) -> None:
+        """Take no more connections, and wait for the calls under way: a write ends before
+        the writer closes."""
+        super().server_close()
+        for thread in self._started:
+            thread.join()
 
     def _ended(self) -> None:
         with self._counted:
             self._calls -= 1
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
-        threading.current_thread().name = CALL_THREAD
         try:
             super().process_request_thread(request, client_address)
         finally:

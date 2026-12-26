@@ -59,7 +59,7 @@ from test_write_two_turns import _until
 
 from trove import db, sources, write_access
 from trove.notion import Stopped
-from trove.sync import discover, passes, relations, write_socket
+from trove.sync import db_lock, discover, passes, relations, write_socket
 from trove.sync.write_socket import CALL_THREAD, WriteServer, no_file
 from trove.write_access import Access
 from trove.write_base import (
@@ -853,10 +853,10 @@ def test_past_the_most_calls_at_once_a_caller_is_told_so_and_a_call_that_ends_ma
         "2 calls at once are under way: no other is taken until one ends"]
 
 
-def test_a_call_no_thread_could_be_started_for_leaves_its_place_to_the_next(
-    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(write_socket, "CALLS_MAX", 1)
+@pytest.fixture
+def refused_a_thread(daemon: Daemon, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """The answer to a write that came while the system gave the daemon no more threads. It
+    gives them again since."""
     started = threading.Thread.start
 
     def start(self: threading.Thread) -> None:
@@ -864,14 +864,61 @@ def test_a_call_no_thread_could_be_started_for_leaves_its_place_to_the_next(
             raise RuntimeError("can't start new thread")
         started(self)
 
+    asked = {"op": "update_page", "profile": "editor", "page_id": P1,
+             "expected_version": daemon.version(P1), "properties": {"Done": True}}
     with monkeypatch.context() as patch:
+        patch.setattr(write_socket, "CALLS_MAX", 1)
         patch.setattr(threading.Thread, "start", start)
-        with pytest.raises(Refused) as lost:
-            write_access.ask(daemon.socket_path, {"op": "read_body", "page_id": P1},
-                             reading=True, op="read_body")
+        return write_access.ask(daemon.socket_path, asked, reading=False, op="update_page")
 
-    assert lost.value.code == "sync_down"
+
+def test_a_call_no_thread_could_be_started_for_is_refused_and_leaves_its_place_to_the_next(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, refused_a_thread: dict
+) -> None:
+    answer = refused_a_thread
+    assert answer["ok"] is False and answer["code"] == "busy", answer
+    assert "no thread" in answer["error"] and "nothing was read or written" in answer["error"]
+    assert daemon.writes() == [] and daemon.sent() == []
+
+    monkeypatch.setattr(write_socket, "CALLS_MAX", 1)
     assert daemon.read_ok(P1)["ok"] is True
+
+
+def test_a_daemon_that_stops_waits_for_the_write_under_way(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its database is closed next: the write has ended in it by then."""
+    sent, go_on = threading.Event(), threading.Event()
+
+    def held() -> None:
+        sent.set()
+        go_on.wait(10)
+
+    fake.slow("PATCH", held)
+    answers: dict[str, dict] = {}
+    call = _update_in_thread(daemon, P1, answers)
+    assert sent.wait(10)
+    closing = threading.Thread(target=daemon.server.close, daemon=True)
+    closing.start()
+    closing.join(1)
+    waited = closing.is_alive()
+    go_on.set()
+    closing.join(10)
+    ended = [row["state"] for row in daemon.writes()]
+    call.join(10)
+
+    assert waited and ended == ["done"]
+    assert answers[P1]["ok"] is True and not daemon.socket_path.exists()
+
+
+def test_a_daemon_whose_last_call_got_no_thread_stops_as_ever(
+    daemon: Daemon, refused_a_thread: dict
+) -> None:
+    daemon.server.close()
+
+    assert not daemon.socket_path.exists()
+    with db_lock.held(daemon.socket_path):  # another daemon may take the place
+        pass
 
 
 # How a sending fails once the other end stopped taking it: Linux breaks the pipe, and macOS

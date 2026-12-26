@@ -122,6 +122,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the profile file does not give, `config_invalid`. Before, the refusal came once the writes
   before it had ended, up to a minute later, as that of a profile with no right to the
   collection still does.
+- A call the system gives `trove-sync` no thread for is refused `busy`, with nothing read or
+  written. Before, the connection was closed with no answer, and a write said
+  `outcome_unknown`. Where it was the last call before `trove-sync` was stopped, `trove-sync`
+  ended with an error (`cannot join thread before it is started`, exit code 1) and left the
+  file of its socket behind. The stop was on record all the same, and the next start put the
+  socket right.
 
 ## [0.4.0] - 2026-12-25
 
