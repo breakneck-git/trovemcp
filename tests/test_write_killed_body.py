@@ -297,6 +297,94 @@ def test_a_delete_killed_then_its_blocks_moved_is_not_reverted(
     assert _row(d, write_id)["state"] == "unknown"
 
 
+def _nested(fake: FakeNotion) -> dict[str, str]:
+    """The ids of a body with children under a block of it, by their texts."""
+    inner = [block("paragraph", text) for text in ("x", "y")]
+    blocks = [block("paragraph", "a"), {**block("toggle", "t"), "has_children": True,
+                                        "children": inner},
+              block("paragraph", "c"), block("paragraph", "d")]
+    _put(fake, P1, blocks)
+    return dict(zip("atcdxy", [b["id"] for b in blocks + inner], strict=True))
+
+
+# The blocks trashed, to the last of their parents, all of them landed.
+ENDS = {"of the page": "d", "of a block": "y", "all of a block": "yx", "of two parents": "dy",
+        "all of the page": "dcta"}
+
+
+def _all_trashed(started: list[Daemon], short_dir: Path, fake: FakeNotion,  # noqa: F811
+                 block_ids: list[str]) -> tuple[Daemon, int]:
+    return _killed(started, short_dir, fake, "DELETE", r"^/v1/blocks/", len(block_ids), True,
+                   op="delete_blocks", block_ids=block_ids)
+
+
+@pytest.mark.parametrize("names", ENDS.values(), ids=ENDS)
+def test_a_delete_killed_with_all_of_it_landed_is_reverted(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, names: str  # noqa: F811
+) -> None:
+    ids = _nested(fake)
+    before = started[-1].read_ok()["markdown"]
+    d, write_id = _all_trashed(started, short_dir, fake, [ids[n] for n in names])
+
+    _undone(d, write_id)
+
+    assert d.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize(("names", "parent", "edit"), [
+    ("d", "page", "added"), ("d", "page", "deleted"), ("d", "page", "moved"),
+    ("y", "t", "added"), ("y", "t", "replaced"),
+    ("yx", "t", "added"), ("dcta", "page", "added"),
+    ("dy", "page", "added"), ("dy", "t", "added"),
+])
+def test_a_delete_killed_with_all_of_it_landed_then_the_end_edited_is_not_reverted(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, names: str,  # noqa: F811
+    parent: str, edit: str
+) -> None:
+    """The blocks would come back after what a person put there, not where they stood."""
+    ids = _nested(fake)
+    d, write_id = _all_trashed(started, short_dir, fake, [ids[n] for n in names])
+    under = P1 if parent == "page" else ids[parent]
+    stand = d.client.block_children(under)["results"]
+    if edit == "added":
+        stand.append(block("paragraph", "a person's words"))
+    elif edit == "replaced":
+        stand[-1] = block("paragraph", "a person's words")
+    elif edit == "deleted":
+        stand.pop()
+    else:
+        stand.insert(0, stand.pop())
+    fake.put_children(under, stand)
+    if parent == "t":  # as Notion says of a block that has children
+        fake.put_children(P1, [{**b, "has_children": True} if b["id"] == ids["t"] else b
+                               for b in d.client.block_children(P1)["results"]])
+    left = d.read_ok()["markdown"]
+    d.mark = len(fake.requests)
+
+    answer = d.revert(write_id, profile="wide")
+
+    assert answer["code"] == "invalid_value" and "is unknown" in answer["error"], answer
+    assert all(ids[n] in answer["error"] for n in names) and _sent(d) == [], answer
+    assert _row(d, write_id)["state"] == "unknown"
+    assert d.read_ok()["markdown"] == left
+
+
+def test_a_delete_journaled_without_what_stood_before_its_blocks_is_refused(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    d, write_id = _all_trashed(started, short_dir, fake, [_nested(fake)["d"]])
+    with d.conn:
+        d.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.stood_after') "
+                       "WHERE id = ?", (write_id,))
+    d.mark = len(fake.requests)
+
+    answer = d.revert(write_id, profile="wide")
+
+    assert answer["code"] == "invalid_value", answer
+    assert "is unknown: it may or may not have landed" in answer["error"], answer
+    assert _sent(d) == []
+
+
 def test_a_delete_of_an_older_version_whose_outcome_is_unknown_is_refused_as_before(
     started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
 ) -> None:

@@ -774,9 +774,11 @@ class Reverts:
         """Of `known`: whether all the blocks are in the trash, and what the row is to say;
         None where none is. The blocks not in the body are read one by one; the rest must
         stand as the delete found them, at the end of their parents, where Notion brings those
-        back. An edit elsewhere in the body does not matter."""
+        back; where a parent has none of the rest, it must end with the block that stood
+        before them. An edit elsewhere in the body does not matter."""
         siblings, left = progress.get("siblings"), progress.get("left")
-        if siblings is None or left is None:  # of an older version
+        stood_after = progress.get("stood_after")
+        if siblings is None or left is None or stood_after is None:  # of an older version
             raise _not_told(row, {})
         asked = [*(progress.get("trashed_ids") or []), *left]
         live = body_read.tree(self._conn, self._client, page_id)
@@ -791,8 +793,10 @@ class Reverts:
         gone = set(map(bare, trashed))
         for parent_id, stood in siblings.items():
             rest = [b for b in stood if bare(b) not in gone]
+            if not rest and stood_after[parent_id] is not None:
+                rest = [stood_after[parent_id]]
             if bare(parent_id) != bare(page_id) and found_block(live, parent_id, None) is None \
-                    or rest and not at_the_end(live, page_id, {parent_id: rest}):
+                    or not at_the_end(live, page_id, {parent_id: rest}):
                 raise _delete_not_told(row, asked, "the blocks beside them do not stand as the "
                                        "write found them")
         return len(trashed) == len(asked), {

@@ -105,8 +105,10 @@ A block takes to the trash the pages and databases in it: wherever blocks go the
 needs the level
 that trashes them (`profiles.trash_level`), asked of its caller (`admit`) before any
 request but the reads. `delete_blocks` keeps their types (`"own"`) in its row, with
-where the blocks stood (`"siblings"`), before the first DELETE: its revert needs the
-level of those (`PageReverts.revert`).
+where the blocks stood (`"siblings"`) and the block each parent held right before them
+(`"stood_after"`, null for none), before the first DELETE: its revert needs the
+level of those (`PageReverts.revert`), and tells by that block whether the end of the
+parent is as the delete left it (`body_revert.Reverts.known`).
 """
 
 from __future__ import annotations
@@ -297,10 +299,13 @@ def _delete_open(
     # of them to trash on: Notion brings a block out of the trash to the end of
     # its parent, so a revert holds only for blocks that stood there.
     writer.siblings = {}
+    writer.stood_after = {}
     for parent in parents:
         ids = [c["id"] for c in (live if parent is None else parent["children"])]
         first = next(n for n, c in enumerate(ids) if bare(c) in gone)
-        writer.siblings[page_id if parent is None else parent["id"]] = ids[first:]
+        parent_id = page_id if parent is None else parent["id"]
+        writer.siblings[parent_id] = ids[first:]
+        writer.stood_after[parent_id] = ids[first - 1] if first else None
     back = revertible(writer.old, writer.siblings)
     # The reads of the children its revert brings back with each block.
     writer.reads = {t["id"]: body_read.reads(t.get("children") or [])[0] - 1
@@ -393,12 +398,13 @@ def by_parent(back: list[str], siblings: dict[str, list[str]]) -> dict[str, list
 def at_the_end(live: list[dict[str, Any]], page_id: str, back: dict[str, list[str]]) -> bool:
     """Whether the blocks `back` (`by_parent`) stand in the body `live` where Notion
     brings a block out of the trash, in that order: the last of their parent. Anywhere
-    else someone moved them."""
+    else someone moved them. A parent with none of them given is to hold no block."""
     for parent_id, ours in back.items():
         held = found_block(live, parent_id, None)
         under = live if bare(parent_id) == bare(page_id) else (
             held[0].get("children") or [] if held is not None else [])
-        if [bare(c["id"]) for c in under[-len(ours):]] != [bare(b) for b in ours]:
+        if [bare(c["id"]) for c in (under[-len(ours):] if ours else under)] \
+                != [bare(b) for b in ours]:
             return False
     return True
 
@@ -1603,9 +1609,11 @@ class Writer:
         self.updated: str | None = None
         # delete_blocks: the requests reading the children of each block takes,
         # and the children of the parent of each from the first to trash on, by
-        # parent (the page's id at the top level), as they stood.
+        # parent (the page's id at the top level), as they stood, and the child
+        # right before those, None for none.
         self.reads: dict[str, int] = {}
         self.siblings: dict[str, list[str]] = {}
+        self.stood_after: dict[str, str | None] = {}
         # delete_blocks: the types of the pages and databases in its blocks.
         self.own: list[str] | None = None
         # The moment (`time.monotonic`) by which the call's last request ends:
@@ -1658,7 +1666,8 @@ class Writer:
         """Of `after_json`, what a delete_blocks knows of its blocks before the
         first is sent to the trash."""
         return {**({"reads": self.reads} if self.reads else {}),
-                **({"siblings": self.siblings} if self.siblings else {}),
+                **({"siblings": self.siblings, "stood_after": self.stood_after}
+                   if self.siblings else {}),
                 **({"own": self.own} if self.own is not None else {})}
 
     def left(self) -> list[str]:
