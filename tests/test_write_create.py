@@ -271,10 +271,8 @@ def test_the_answer_says_where_the_page_was_made_as_its_dry_run_does(
     daemon: Daemon, parent: dict, properties: dict, place: dict
 ) -> None:
     daemon.profiles_path.write_text(PROFILES_3 + '\n[profiles.pager]\nwrite = ["*"]\n')
-    asked = {"profile": "pager", "parent": parent, "properties": properties}
-
-    dry = create(daemon, dry_run=True, **asked)
-    made = create(daemon, **asked)
+    dry = create(daemon, "pager", parent=parent, properties=properties, dry_run=True)
+    made = create(daemon, "pager", parent=parent, properties=properties)
 
     assert made["ok"] is True, made
     assert made["parent"] == dry["notion_request"]["body"]["parent"] == place
