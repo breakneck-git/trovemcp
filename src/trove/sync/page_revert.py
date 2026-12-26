@@ -10,6 +10,7 @@ import logging
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -17,6 +18,7 @@ from trove import body
 from trove.flatten import flatten_value, hosted, strip_file
 from trove.notion import NotionClient
 from trove.profiles import OP_LEVEL, TRASH_LEVEL, Profile, trash_level
+from trove.settings import Source
 from trove.sync import (
     attach_revert,
     body_revert,
@@ -88,6 +90,25 @@ REVERSE_LEVEL: Mapping[str, str] = {
     op: OP_LEVEL["attach_file" if op == TAKE_OFF else op] for op in REVERSE.values()}
 # The largest id a row can have: SQLite takes no larger number.
 _ROW_ID_MAX = 2**63 - 1
+
+
+@dataclass(frozen=True)
+class _Undo:
+    """What the revert of a write of a page works with, whichever kind of write it was."""
+
+    journal: Journal
+    profile: Profile
+    row: sqlite3.Row
+    done: str  # what the row did: its op, or for a revert what that one carried out
+    reverse: str
+    page_id: str
+    source: Source
+    stored: sqlite3.Row
+    live: dict
+    admit: Callable[[str], None]
+    progress: dict  # `after_json` of the row
+    dry_run: bool
+    since: body_write.Came
 
 
 class PageReverts:
@@ -174,209 +195,31 @@ class PageReverts:
                 "retry after the next sync pass",
             )
         if reverse == "move_page":
-            journal.reverts = write_id
-            before = (before_of(row) or {}).get("parent") or {}
-            after = after_of(row).get("parent") or {}
-            return self._moves.move(journal, profile, page_id,
-                                    self._parent_asked(before, write_id),
-                                    missing=None, expected=after,
-                                    dry_run=request["dry_run"])
+            return self._undo_move(journal, profile, row, dry_run=request["dry_run"])
         source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
         with self._places.held(profile, REVERSE_LEVEL[reverse], source,
                                page_id) as (live, admit):
             journal.reverts = write_id
-            dry_run: bool = request["dry_run"]
+            u = _Undo(journal, profile, row, done, reverse, page_id, source, stored, live, admit,
+                      after_of(row), request["dry_run"], since)
             if reverse == TAKE_OFF:
-                return attach_revert.take_off(self._conn, self._client, self._files, journal,
-                                              Row(self._page_writes, page_id, source, stored),
-                                              row, live, arrived=since.at, dry_run=dry_run,
-                                              again=partial(self._places.at_place, profile,
-                                                            REVERSE_LEVEL[reverse], page_id,
-                                                            source))
-            progress = after_of(row)
-            made: list[str] | None = progress.get("made")
+                return self._undo_attach(u)
             # A revert of a part of its revert wrote the body anew: the blocks it
             # made are others now, and it goes back by the body before it, below.
             # The blocks it made are kept by an append, and by the revert that put
             # back the row a revert of one took out (`body_revert.unreplace`).
-            if made is not None and not self._reverts.begun_anew(write_id):
-                if not progress.get("made_whole", row["state"] == "done"):
-                    # A row that failed before `made_whole` was kept may list blocks
-                    # after the new ones: the answer to a put not at the end names them.
-                    raise Refused(
-                        "invalid_value",
-                        f"write {write_id} failed part way, and its journal cannot tell the "
-                        "blocks it made from those beside them: its blocks are not sent to "
-                        "the trash, which could take away blocks it did not write; read_body "
-                        "and remove what it wrote by hand",
-                    )
-                # Only the blocks the append made and no revert of it trashed yet, at
-                # the version the last write to take some of them left.
-                left, version, gone = self._reverts.left_by_reverts(
-                    write_id, page_id, made, row["version_after"],
-                    partial(body_revert.left_by_hand, "append"), since=since, in_body=True)
-                return body_revert.unappend(self._conn, self._client, journal, page_id, left,
-                                           version, admit=admit, dry_run=dry_run,
-                                           since=since, gone=gone)
+            if u.progress.get("made") is not None and not self._reverts.begun_anew(write_id):
+                return self._undo_append(u)
             if done == "delete_blocks":
-                if row["op"] == "revert":
-                    raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
-                                  "that a delete_blocks trashed; to trash them again, "
-                                  "delete_blocks them")
-                # What no level reverts is said before the level is asked for: the
-                # refusal of a level sends the caller to a profile that holds it.
-                siblings = progress.get("siblings")
-                # Notion brings a block out of the trash to the end of its parent:
-                # only blocks that stood there come back where they were.
-                if siblings is None:
-                    raise Refused(
-                        "invalid_value",
-                        f"write {write_id} was journaled before where its blocks stood was "
-                        "kept: Notion brings a block out of the trash to the end of its "
-                        "parent, and whether that is where they stood is not known; they stay "
-                        f"in the trash: {_DELETE_FROM_HISTORY}")
-                trashed = progress.get("trashed_ids") or []
-                if not body_write.revertible(trashed, siblings):
-                    raise Refused(
-                        "invalid_value",
-                        f"write {write_id} trashed blocks that did not stand at the end of "
-                        f"their parent ({', '.join(trashed)}): Notion brings a block out of "
-                        "the trash to the end of its parent, not where it stood; they stay in "
-                        f"the trash: {_DELETE_FROM_HISTORY}")
-                _admit_restore(write_id, progress.get("own"), admit)
-                # A row that does not say what its blocks held (None) may hold a page.
-                journal.carries_pages = progress.get("own") != []
-                # The blocks it trashed and no revert of it restored yet, at the
-                # version the last write to restore some of them left.
-                left, version, _gone = self._reverts.left_by_reverts(
-                    write_id, page_id, trashed, row["version_after"],
-                    lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
-                    since=since, in_body=False, siblings=siblings)
-                left = body_revert.as_they_stood(left, siblings)
-                return body_revert.undelete(self._conn, self._client, journal, page_id, left,
-                                           siblings, version, progress.get("reads"),
-                                           dry_run=dry_run, since=since)
+                return self._undo_delete_blocks(u)
             if reverse == "update_block":
-                # The block's markdown before, at the version the update left.
-                return body_write.update_block(
-                    self._conn, self._client, journal, page_id,
-                    write_place.asked_block_id(progress.get("block_id")),
-                    {"markdown": before_of(row),
-                     "expected_body_version": row["version_after"], "dry_run": dry_run},
-                    since=since, parse=body.parsed, back_of=write_id)
+                return self._undo_update_block(u)
             if reverse == "replace_body":
-                whose = done.removesuffix("_body")
-                # The body to bring back is the one before the write: where the row
-                # is the last of the reverts of a write made in several calls, the
-                # one the first of them found, not what the last still had to trash.
-                began = self._reverts.began(row)
-                lost_start = self._reverts.lost_start(row, began)
-                # What an earlier revert of it left to trash, at the version that
-                # one left: this one goes on with it, as that of an append does.
-                rest, version, gone = self._reverts.left_by_reverts(
-                    write_id, page_id, None, row["version_after"],
-                    partial(body_revert.left_by_hand, whose), since=since, in_body=True,
-                    whose=whose, began=began["id"], lost_start=lost_start)
-                if rest is not None:
-                    return body_revert.unappend(self._conn, self._client, journal, page_id, rest,
-                                               version, admit=admit, dry_run=dry_run,
-                                               since=since, gone=gone, whose=whose,
-                                               written=0)
-                # The last revert of it, broken off with a part of the body before
-                # written: that part stands at the end, at the version it left. All of
-                # it, where only the read of it back was not made.
-                last = self._reverts.last_revert(write_id, False)
-                part_by = (last[0]["id"], last[1]["written"] == last[1].get("of")) \
-                    if last is not None and last[1].get("copied") is False \
-                    and last[1].get("written") else None
-                if lost_start is not None:
-                    # The body is still to write, and no row holds it.
-                    raise Refused(
-                        "invalid_value",
-                        f"write {write_id} is one of the reverts that took write "
-                        f"{row['reverts']} out in parts, and the journal row of the first is "
-                        f"past writes_keep_days: the body write {row['reverts']} left is no "
-                        "longer kept; "
-                        + ("nothing was written: bring it back from the page history in Notion"
-                           if part_by is None else
-                           body_revert.left_at_the_end(write_id, *part_by)))
-                # The markdown before, at the version the write left (an append
-                # journaled before its blocks were kept by id too), or the one a
-                # revert broken off while it wrote that body back left.
-                back = {"markdown": before_of(began),
-                        "expected_body_version": version, "dry_run": dry_run}
-                # None of the blocks before it went to the trash: where they still
-                # stand, only what it wrote goes there, and they keep their ids. A
-                # revert that wrote the body before back found all it left to trash.
-                # One that moved no block found the body it left, all of it: its
-                # `of_old`, where it keeps one, counts what it was to trash.
-                stood = None if progress.get("trashed") else (
-                    len(progress.get("left") or []) if "copied" in progress
-                    else None if row["op"] == "revert" and not moved_blocks(progress)
-                    else progress.get("of_old", 0), began["version_before"])
-                try:
-                    return body_revert.unreplace(
-                        self._conn, self._client, journal, page_id, back, stood, admit=admit,
-                        since=since, began=began["id"], whose=whose, part_by=part_by,
-                        row_out=began["version_before"] if self._reverts.took_a_row(row, progress)
-                        else None)
-                except Refused as exc:
-                    if done != "append_body" or made is not None or exc.code != "invalid_value":
-                        raise
-                    raise Refused(exc.code, f"{exc.message}; write {write_id} was journaled "
-                                  "before the ids of its blocks were kept: its revert is by the "
-                                  "body before it") from None
-                except Failed as exc:
-                    unsure = self._reverts.put_back_unknown(write_id) \
-                        if exc.code == "version_conflict" else None
-                    if unsure is None:
-                        raise
-                    raise Failed(exc.code, (
-                        f"{exc.message}; the body may have been changed by write {unsure}, "
-                        f"a revert of write {write_id} whose outcome is not known (it was to "
-                        f"put back the blocks write {write_id} took out): read_body and look "
-                        f"at the page; where those blocks stand, write {write_id} is undone "
-                        "already"), exc.status, answered=exc.answered) from None
-            journal.open("pending")
-            if reverse != "update_page":
-                # A page goes to the trash only as the write left it, fields and body;
-                # one comes back from it as the write left its fields.
-                trash = reverse == "trash_page"
-                return self._page_writes.flip(
-                    journal, page_id, source, stored, live, profile=profile,
-                    level=REVERSE_LEVEL[reverse], trash=trash,
-                    expected=row["version_after"], dry_run=dry_run,
-                    body_since=(write_id, progress.get("body_version")) if trash else None,
-                    reverts=(write_id, progress.get("properties") or {}),
-                    then=(f"to trash it all the same, trash_page page_id={page_id} with "
-                          "expected_version from query") if trash
-                    else "to bring it back all the same, restore_page it")
-            if stored["gone_at"] is not None:
-                raise in_trash(page_id)
-            record = page_values.read_record(row)
-            if record is None:
-                raise Refused(
-                    "invalid_value",
-                    f"write {write_id} keeps its values before in a form a revert does not "
-                    "read (raw objects by property id): put them back by hand from "
-                    f"`{LIST_WRITES}` with id={write_id}, which gives them whole, where the "
-                    f"list of `{LIST_WRITES}` leaves out one of more than {WRITE_VALUE_CHARS_MAX} characters (null)",
-                )
-            before, icon = record
-            if hosted(icon):
-                raise Refused(
-                    "invalid_value",
-                    f"write {write_id} replaced an icon Notion hosts: Notion cannot bring it "
-                    "back through its API; set it again by hand",
-                )
-            return self._page_writes.carry_out(
-                journal, page_id, source, stored, live, row["version_after"],
-                lambda schema, live, icon_now: _planned_before(before, schema, live),
-                profile=profile, level=REVERSE_LEVEL[reverse], icon=icon, dry_run=dry_run,
-                refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
-                back_of=write_id,
-            )
+                return self._undo_replace_body(u)
+            if reverse == "update_page":
+                return self._undo_update_page(u)
+            return self._undo_flip(u)
 
     def _refuse_by_state(self, profile: Profile, row: sqlite3.Row, done: str) -> None:
         """Refused where the state of the row leaves nothing to revert, or nothing to check a
@@ -449,7 +292,8 @@ class PageReverts:
                 "saw, or was undone since; nothing to revert",
             )
         if row["reverted_by"] is not None:
-            # The reverts of these two have no revert of their own (`revert`).
+            # The reverts of these two have no revert of their own (`revert`,
+            # `_undo_delete_blocks`).
             again = {"delete_blocks": "to trash the blocks again, delete_blocks them",
                      "attach_file": "to put the file there again, attach_file it",
                      }.get(row["op"], "revert that one to do it again")
@@ -457,6 +301,228 @@ class PageReverts:
                 "invalid_value",
                 f"write {write_id} is already reverted by write {row['reverted_by']}; {again}",
             )
+
+    def _undo_move(self, journal: Journal, profile: Profile, row: sqlite3.Row, *,
+                   dry_run: bool) -> dict:
+        """The page back under the parent it left."""
+        write_id, page_id = row["id"], row["target_id"]
+        journal.reverts = write_id
+        before = (before_of(row) or {}).get("parent") or {}
+        after = after_of(row).get("parent") or {}
+        return self._moves.move(journal, profile, page_id,
+                                self._parent_asked(before, write_id),
+                                missing=None, expected=after,
+                                dry_run=dry_run)
+
+    def _undo_attach(self, u: _Undo) -> dict:
+        """The file off the page."""
+        return attach_revert.take_off(self._conn, self._client, self._files, u.journal,
+                                      Row(self._page_writes, u.page_id, u.source, u.stored),
+                                      u.row, u.live, arrived=u.since.at, dry_run=u.dry_run,
+                                      again=partial(self._places.at_place, u.profile,
+                                                    REVERSE_LEVEL[u.reverse], u.page_id,
+                                                    u.source))
+
+    def _undo_append(self, u: _Undo) -> dict:
+        """The blocks it made to the trash."""
+        write_id = u.row["id"]
+        made: list[str] = u.progress["made"]
+        if not u.progress.get("made_whole", u.row["state"] == "done"):
+            # A row that failed before `made_whole` was kept may list blocks
+            # after the new ones: the answer to a put not at the end names them.
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} failed part way, and its journal cannot tell the "
+                "blocks it made from those beside them: its blocks are not sent to "
+                "the trash, which could take away blocks it did not write; read_body "
+                "and remove what it wrote by hand",
+            )
+        # Only the blocks the append made and no revert of it trashed yet, at
+        # the version the last write to take some of them left.
+        left, version, gone = self._reverts.left_by_reverts(
+            write_id, u.page_id, made, u.row["version_after"],
+            partial(body_revert.left_by_hand, "append"), since=u.since, in_body=True)
+        return body_revert.unappend(self._conn, self._client, u.journal, u.page_id, left,
+                                   version, admit=u.admit, dry_run=u.dry_run,
+                                   since=u.since, gone=gone)
+
+    def _undo_delete_blocks(self, u: _Undo) -> dict:
+        """The blocks it trashed out of the trash."""
+        write_id = u.row["id"]
+        if u.row["op"] == "revert":
+            raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
+                          "that a delete_blocks trashed; to trash them again, "
+                          "delete_blocks them")
+        # What no level reverts is said before the level is asked for: the
+        # refusal of a level sends the caller to a profile that holds it.
+        siblings = u.progress.get("siblings")
+        # Notion brings a block out of the trash to the end of its parent:
+        # only blocks that stood there come back where they were.
+        if siblings is None:
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} was journaled before where its blocks stood was "
+                "kept: Notion brings a block out of the trash to the end of its "
+                "parent, and whether that is where they stood is not known; they stay "
+                f"in the trash: {_DELETE_FROM_HISTORY}")
+        trashed = u.progress.get("trashed_ids") or []
+        if not body_write.revertible(trashed, siblings):
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} trashed blocks that did not stand at the end of "
+                f"their parent ({', '.join(trashed)}): Notion brings a block out of "
+                "the trash to the end of its parent, not where it stood; they stay in "
+                f"the trash: {_DELETE_FROM_HISTORY}")
+        _admit_restore(write_id, u.progress.get("own"), u.admit)
+        # A row that does not say what its blocks held (None) may hold a page.
+        u.journal.carries_pages = u.progress.get("own") != []
+        # The blocks it trashed and no revert of it restored yet, at the
+        # version the last write to restore some of them left.
+        left, version, _gone = self._reverts.left_by_reverts(
+            write_id, u.page_id, trashed, u.row["version_after"],
+            lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
+            since=u.since, in_body=False, siblings=siblings)
+        left = body_revert.as_they_stood(left, siblings)
+        return body_revert.undelete(self._conn, self._client, u.journal, u.page_id, left,
+                                   siblings, version, u.progress.get("reads"),
+                                   dry_run=u.dry_run, since=u.since)
+
+    def _undo_update_block(self, u: _Undo) -> dict:
+        """The markdown of the block before."""
+        write_id = u.row["id"]
+        # The block's markdown before, at the version the update left.
+        return body_write.update_block(
+            self._conn, self._client, u.journal, u.page_id,
+            write_place.asked_block_id(u.progress.get("block_id")),
+            {"markdown": before_of(u.row),
+             "expected_body_version": u.row["version_after"], "dry_run": u.dry_run},
+            since=u.since, parse=body.parsed, back_of=write_id)
+
+    def _undo_replace_body(self, u: _Undo) -> dict:
+        """The body before the write: of a replace, and of an append whose blocks are not
+        known, or are others now."""
+        write_id = u.row["id"]
+        whose = u.done.removesuffix("_body")
+        # The body to bring back is the one before the write: where the row
+        # is the last of the reverts of a write made in several calls, the
+        # one the first of them found, not what the last still had to trash.
+        began = self._reverts.began(u.row)
+        lost_start = self._reverts.lost_start(u.row, began)
+        # What an earlier revert of it left to trash, at the version that
+        # one left: this one goes on with it, as that of an append does.
+        rest, version, gone = self._reverts.left_by_reverts(
+            write_id, u.page_id, None, u.row["version_after"],
+            partial(body_revert.left_by_hand, whose), since=u.since, in_body=True,
+            whose=whose, began=began["id"], lost_start=lost_start)
+        if rest is not None:
+            return body_revert.unappend(self._conn, self._client, u.journal, u.page_id, rest,
+                                       version, admit=u.admit, dry_run=u.dry_run,
+                                       since=u.since, gone=gone, whose=whose,
+                                       written=0)
+        # The last revert of it, broken off with a part of the body before
+        # written: that part stands at the end, at the version it left. All of
+        # it, where only the read of it back was not made.
+        last = self._reverts.last_revert(write_id, False)
+        part_by = (last[0]["id"], last[1]["written"] == last[1].get("of")) \
+            if last is not None and last[1].get("copied") is False \
+            and last[1].get("written") else None
+        if lost_start is not None:
+            # The body is still to write, and no row holds it.
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} is one of the reverts that took write "
+                f"{u.row['reverts']} out in parts, and the journal row of the first is "
+                f"past writes_keep_days: the body write {u.row['reverts']} left is no "
+                "longer kept; "
+                + ("nothing was written: bring it back from the page history in Notion"
+                   if part_by is None else
+                   body_revert.left_at_the_end(write_id, *part_by)))
+        # The markdown before, at the version the write left (an append
+        # journaled before its blocks were kept by id too), or the one a
+        # revert broken off while it wrote that body back left.
+        back = {"markdown": before_of(began),
+                "expected_body_version": version, "dry_run": u.dry_run}
+        # None of the blocks before it went to the trash: where they still
+        # stand, only what it wrote goes there, and they keep their ids. A
+        # revert that wrote the body before back found all it left to trash.
+        # One that moved no block found the body it left, all of it: its
+        # `of_old`, where it keeps one, counts what it was to trash.
+        stood = None if u.progress.get("trashed") else (
+            len(u.progress.get("left") or []) if "copied" in u.progress
+            else None if u.row["op"] == "revert" and not moved_blocks(u.progress)
+            else u.progress.get("of_old", 0), began["version_before"])
+        try:
+            return body_revert.unreplace(
+                self._conn, self._client, u.journal, u.page_id, back, stood, admit=u.admit,
+                since=u.since, began=began["id"], whose=whose, part_by=part_by,
+                row_out=began["version_before"] if self._reverts.took_a_row(u.row, u.progress)
+                else None)
+        except Refused as exc:
+            if u.done != "append_body" or u.progress.get("made") is not None \
+                    or exc.code != "invalid_value":
+                raise
+            raise Refused(exc.code, f"{exc.message}; write {write_id} was journaled "
+                          "before the ids of its blocks were kept: its revert is by the "
+                          "body before it") from None
+        except Failed as exc:
+            unsure = self._reverts.put_back_unknown(write_id) \
+                if exc.code == "version_conflict" else None
+            if unsure is None:
+                raise
+            raise Failed(exc.code, (
+                f"{exc.message}; the body may have been changed by write {unsure}, "
+                f"a revert of write {write_id} whose outcome is not known (it was to "
+                f"put back the blocks write {write_id} took out): read_body and look "
+                f"at the page; where those blocks stand, write {write_id} is undone "
+                "already"), exc.status, answered=exc.answered) from None
+
+    def _undo_update_page(self, u: _Undo) -> dict:
+        """The values and the icon before."""
+        write_id = u.row["id"]
+        u.journal.open("pending")
+        if u.stored["gone_at"] is not None:
+            raise in_trash(u.page_id)
+        record = page_values.read_record(u.row)
+        if record is None:
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} keeps its values before in a form a revert does not "
+                "read (raw objects by property id): put them back by hand from "
+                f"`{LIST_WRITES}` with id={write_id}, which gives them whole, where the "
+                f"list of `{LIST_WRITES}` leaves out one of more than {WRITE_VALUE_CHARS_MAX} "
+                "characters (null)",
+            )
+        before, icon = record
+        if hosted(icon):
+            raise Refused(
+                "invalid_value",
+                f"write {write_id} replaced an icon Notion hosts: Notion cannot bring it "
+                "back through its API; set it again by hand",
+            )
+        return self._page_writes.carry_out(
+            u.journal, u.page_id, u.source, u.stored, u.live, u.row["version_after"],
+            lambda schema, live, icon_now: _planned_before(before, schema, live),
+            profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
+            refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
+            back_of=write_id,
+        )
+
+    def _undo_flip(self, u: _Undo) -> dict:
+        """The page into the trash, or out of it."""
+        write_id = u.row["id"]
+        u.journal.open("pending")
+        # A page goes to the trash only as the write left it, fields and body;
+        # one comes back from it as the write left its fields.
+        trash = u.reverse == "trash_page"
+        return self._page_writes.flip(
+            u.journal, u.page_id, u.source, u.stored, u.live, profile=u.profile,
+            level=REVERSE_LEVEL[u.reverse], trash=trash,
+            expected=u.row["version_after"], dry_run=u.dry_run,
+            body_since=(write_id, u.progress.get("body_version")) if trash else None,
+            reverts=(write_id, u.progress.get("properties") or {}),
+            then=(f"to trash it all the same, trash_page page_id={u.page_id} with "
+                  "expected_version from query") if trash
+            else "to bring it back all the same, restore_page it")
 
     def _file_unknown(self, row: sqlite3.Row) -> None:
         """Refused where the row, its outcome not known, is of an attach_file or of the revert
