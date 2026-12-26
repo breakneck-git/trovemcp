@@ -373,13 +373,15 @@ def test_a_later_write_of_ours_to_the_block_does_not_make_the_file_in_it_ours(
 
 @pytest.mark.parametrize("lost", [False, True], ids=["answered", "lost"])
 @pytest.mark.parametrize("other", ["an update", "a refused delete", "a delete at an old version",
-                                   "a delete before it", "a delete on another page"])
+                                   "a delete before it", "a delete on another page",
+                                   "a delete of a body changed in a pause"])
 def test_a_write_that_brought_no_block_back_leaves_the_file_known(
     daemon: Daemon, fake: FakeNotion, sender: Any, other: str, lost: bool  # noqa: F811
 ) -> None:
     """An `update_block` takes no block with a file."""
     beside, elsewhere = block("paragraph", "beside"), block("paragraph", "elsewhere")
-    _put(fake, P1, [beside, block("paragraph", "left")])
+    holds = block("paragraph", "left", children=[block("paragraph", "below")])
+    _put(fake, P1, [beside, holds])
     _put(fake, P2, [elsewhere, block("paragraph", "left there")])
     if other == "a delete before it":
         assert _on_the_page(daemon, "delete_blocks", beside["id"])["ok"] is True
@@ -400,6 +402,15 @@ def test_a_write_that_brought_no_block_back_leaves_the_file_known(
         _put(fake, P1, [*fake._children[P1], block("paragraph", "added since")])
         old = _on_the_page(daemon, "delete_blocks", beside["id"], expected_body_version=version)
         assert (old["code"], daemon.writes()[-1]["state"]) == ("version_conflict", "failed"), old
+    elif other == "a delete of a body changed in a pause":
+        # The first level is read where the pause begins (`after`: past the read of the version):
+        # the body is looked at anew before the first request, and is another one.
+        fake.fail(f"/blocks/{holds['id']}/children", 429, 1, retry_after="1", method="GET", after=1,
+                  then=lambda: _put(fake, P1, [*fake._children[P1], block("paragraph", "since")]))
+        old = _on_the_page(daemon, "delete_blocks", beside["id"])
+        assert (old["code"], daemon.writes()[-1]["state"]) == ("version_conflict", "failed"), old
+        assert "since" not in daemon.writes()[-1]["before_json"], daemon.writes()[-1]
+        assert not [asked for asked in daemon.sent() if asked[0] == "DELETE"], daemon.sent()
 
     answer, asked = _again(daemon, sender)
 
@@ -1048,6 +1059,26 @@ def test_a_file_that_waited_for_the_write_of_a_body_was_put_nowhere_and_begins_a
     answer = _payload(_attach(after, folder / "q3.pdf"))
 
     assert answer["created"] is True and _uploads(after) == ALL_SENT
+    assert fake.block_ids(P1) == [answer["block_id"]]
+
+
+def test_a_file_left_with_no_time_to_be_put_there_was_put_nowhere_and_begins_anew(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The file is uploaded, and the read of the page after it takes the rest of the call."""
+    with monkeypatch.context() as patch:
+        fake.slow("POST", lambda: fake.slow(
+            "GET", lambda: patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", 0)))
+        assert _sent(sender)["code"] == "busy"
+        fake._slow.clear()
+    assert _uploads(daemon) == ALL_SENT[:-1], daemon.sent()
+    [row] = daemon.writes()
+    assert row["state"] == "failed" and _kept(row).get("unsent") is True, row
+    assert "upload_id" not in _kept(row)
+
+    answer, asked = _again(daemon, sender)
+
+    assert answer["created"] is True and asked and answer["write_id"] != row["id"]
     assert fake.block_ids(P1) == [answer["block_id"]]
 
 

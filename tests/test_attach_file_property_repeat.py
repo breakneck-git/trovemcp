@@ -593,7 +593,8 @@ def test_a_namesake_of_a_list_that_notion_asked_to_wait_with_is_not_taken_for_th
 ) -> None:
     """A person put another file of its name in place of the one held as the call began, while
     that call waited; the list it sent then lost its answer, and where `lost` twice, so did
-    that of a second call. The last list lands, the person takes the first file back and removes the other two."""
+    that of a second call. The last list lands, the person takes the first file back and
+    removes the other two."""
     held, since = _by_hand("q3.pdf", 5), _by_hand("q3.pdf", 6)
     _files(fake).append(held)
 

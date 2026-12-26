@@ -128,6 +128,7 @@ from trove.settings import bare
 from trove.sync import body_queue, body_read, write, write_area
 from trove.sync.write_journal import (
     UNKNOWN,
+    UNSENT,
     VERSION_UNKNOWN,
     Failed,
     Journal,
@@ -258,6 +259,7 @@ def delete_blocks(
     expected = expected_version(request)
     journal.open_unsent()
     writer = Writer(client, 0)
+    writer.unsent = journal
     writer.mode = "delete"
     writer.until = arrived + write_protocol.CALL_SECONDS_MAX
     return guarded(conn, journal, page_id, writer, partial(
@@ -308,7 +310,6 @@ def _delete_open(
                      "delete_blocks", waited, above=above)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
-    # From here on the row does not say that no request went (`Journal.open_unsent`).
     journal.update(after_json=canonical_json(writer.kept()))
     try:
         with body_kept(conn, client, page_id, expected, writer, live):
@@ -1386,8 +1387,8 @@ class Writer:
         self.written = 0
         self.trashed = 0
         self.sent = False
-        # The row of a revert opened saying no request went (`Journal.open_unsent`):
-        # told before the first goes.
+        # The row of a delete_blocks or a revert opened saying no request went
+        # (`Journal.open_unsent`): told before the first goes.
         self.unsent: Journal | None = None
         # What ended a request that landed all the same (`_twice`): the next is
         # not sent.
@@ -1456,10 +1457,11 @@ class Writer:
 
     def kept(self) -> dict[str, Any]:
         """Of `after_json`, what a delete_blocks knows of its blocks before the
-        first is sent to the trash."""
+        first is sent to the trash, and that none was sent yet (`UNSENT`)."""
         return {**({"reads": self.reads} if self.reads else {}),
                 **({"siblings": self.siblings} if self.siblings else {}),
-                **({"own": self.own} if self.own is not None else {})}
+                **({"own": self.own} if self.own is not None else {}),
+                **({UNSENT: True} if self.unsent is not None and not self.sent else {})}
 
     def left(self) -> list[str]:
         """The revert of an append: its blocks not trashed yet, in order."""
