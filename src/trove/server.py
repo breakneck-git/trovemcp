@@ -678,6 +678,28 @@ Order = Annotated[str, Field(description="asc or desc.")]
 QueryLimit = Annotated[int, Field(description=(
     f"The most items to list, 0 to {answers.LIMIT_MAX}. 0 gives 'count' alone."))]
 Offset = Annotated[int, Field(description="How many of the matched items to skip.")]
+GroupBy = Annotated[str | list[str], Field(description=(
+    "The field to group by, or a list of two: [\"Imprint\", \"Stage\"] gives keys such as "
+    "{\"Imprint\": \"Greywether\", \"Stage\": \"Editing\"}, and an item with either one empty "
+    "is in no group. A path of relations joined by dots groups by a field of the related "
+    "pages: \"Manuscript.Author\" on reviews."))]
+Metric = Annotated[str, Field(description=(
+    "count, sum, avg, median, min or max. All but count need 'value_field' and read only the "
+    "items that hold a number there; a group with none gives null, and 0 for sum."))]
+ValueField = Annotated[str | None, Field(description=(
+    "The field of numbers to measure, not a path. Leave it out for count."))]
+GroupedWhere = Annotated[dict[str, Any] | None, Field(description=(
+    "Which items to group, by the same conditions as 'where' of query. Without it, every "
+    "item."))]
+IncludeEmpty = Annotated[bool, Field(description=(
+    "true adds the items that are in no group as a group with the key null, those of "
+    "'without_value' and of 'unresolved' together; in a pair null stands for the empty field "
+    "alone."))]
+Bucket = Annotated[str | None, Field(description=(
+    "For a date field, or a path that ends in one, groups by a part of the calendar: day "
+    "(\"2026-10-21\"), week (its Monday, \"2026-10-19\"), month (\"2026-10\"), quarter "
+    "(\"2026-Q4\"), weekday (1 to 7, Monday is 1) or hour (0 to 23), in the sync timezone. A "
+    "date with no time has no hour. Without it, each date or time is a group of its own."))]
 
 
 def _with_call_roots(fn: Callable[..., str], access: Access) -> Callable[..., str]:
@@ -887,16 +909,23 @@ def build_server(tools: Tools) -> MCPServer:
     @tool(
         name="describe",
         description=(
-            "The shape of the database: which collections exist, how many items "
-            "each holds, what fields they carry, whether a collection covers "
-            "the whole corpus or a time window, and which collections cannot be "
-            "read. Each collection also gives its Notion data_source_id and, per "
-            "stored property, `properties`: the Notion type, `options` of a select, "
-            "multi_select or status, and the `target` of a relation (a collection "
-            "name, else the data source id) and of a rollup that shows one, where its "
-            "collection is known. `api_limits` lists what the Notion "
-            "API cannot do at any level (a write that asks for it is refused "
-            "api_unsupported). Call this before querying an unfamiliar workspace."
+            "List the collections of the database and, of each, its fields and how many items "
+            "it holds. Call it before the first question about a workspace you do not know: "
+            "query and aggregate take the names of collections, fields and options as they "
+            "stand here. One call serves the whole conversation, unless the schema changes. "
+            "It gives no items: use query for them, and aggregate to count them by a field.\n"
+            "\n"
+            "Of each collection 'count' is the number of items and 'fields' what an item can "
+            "hold, with the JSON type of the values (null where no item has one). "
+            "'properties' has the Notion type of each property, the 'options' of a select, "
+            "multi_select or status, and the 'target' of a relation, or of a rollup that "
+            "shows one: the collection it leads to, else a data source id. 'coverage' is "
+            "full, or window where only the items since 'window_start' are sure to be here. "
+            "'broken' is null, or says why the collection cannot be read, and then nothing "
+            "else is given of it. 'data_source_id' is its id in Notion.\n"
+            "\n"
+            "'api_limits' lists what the Notion API cannot do at any level: a write that asks "
+            "for it is refused api_unsupported."
         ),
         annotations=READ_ONLY,
     )
@@ -945,23 +974,26 @@ def build_server(tools: Tools) -> MCPServer:
             "markdown (give the words as they are seen, not with the backslashes or "
             "marks of read_body): the same as "
             "{\"body\": {\"contains\": text}} in query's where, "
-            "with no other condition; deleted pages are not found. Each item is "
-            "the page's 'id', its 'collection', its 'title', 'version', and a "
+            "with no other condition; deleted pages are not found.\n"
+            "\n"
+            "Each item is the page's 'id', its 'collection', its 'title', 'version', and a "
             "'fragment' of the body, as it is read too, up to 80 characters on each side "
             "of the first place it holds the text ('…' where the body goes on; null when "
             "only the title holds it, or when 'degraded' says the body index is being "
             "rebuilt and the text was found by its markdown). A copy of a synced block is found by what it held "
             "when the body was last read, which may be behind its original until the "
             "weekly sweep, as in read_body. 'count' is how many pages matched, 'returned' how "
-            f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}). A page whose body "
-            "the sync has not "
-            "read yet matches nothing: 'body_unread' counts them by collection. "
+            f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}).\n"
+            "\n"
+            "A page whose body the sync has not read yet matches nothing: 'body_unread' "
+            "counts them by collection. "
             "Of a collection kept only from a date on, older pages may be missing from the "
             "search: 'window_start' gives that date by collection (absent when all "
             "searched are kept whole). "
             "A collection that cannot be read now is not searched: 'broken' gives the "
             "reason by collection (absent when all were read), and with none left to "
-            "search the call is refused. "
+            "search the call is refused.\n"
+            "\n"
             "Where bodies are not kept, or a collection named keeps none, or their "
             "index is not built yet, search is refused; so is an empty "
             "'collections'. To narrow by properties "
@@ -975,55 +1007,34 @@ def build_server(tools: Tools) -> MCPServer:
     @tool(
         name="aggregate",
         description=(
-            "Group a whole collection and measure each group: metric is count, "
-            "sum, min, max, avg or median, and anything but count, which takes none, needs a "
-            "value_field of numbers: each of them reads only the items of a group "
-            "that hold a number there, and a group with none gives null, sum 0. "
-            "'group_by' is a "
-            "field or a list of two, e.g. [\"Imprint\", \"Stage\"]: with a list "
-            "each group is {\"key\": {\"Imprint\": ..., \"Stage\": ...}, \"value\": n}, "
-            "a field holding several values (a relation, a multi-select) puts the "
-            "item in each pair it makes, and an item empty in either field is "
-            "counted in 'without_value'. "
-            "Grouping by a relation field keys the groups by the name of what "
-            "the relation points at rather than by its id (by the id where Trove does "
-            "not sync that database): pages of one name are one group, and a where by "
-            "their ids tells them apart; the group \"\" is of pages with no title. "
-            "An item belonging to "
-            "several groups is counted once in each, so group totals can exceed "
-            "item_count. An item whose reference leads to a page the database lacks is "
-            "counted in 'unresolved'; one that also has a reference that leads somewhere "
-            "stays in its groups and is counted in 'partly_unresolved' (present when "
-            "not 0). Grouping by people, or by who created or last edited a page, keys the "
-            "groups by id, and 'people' gives the {name, type} of each, as query does. "
-            "Rows a 'where' negation kept for such a reference, or for a person with no "
-            "name, are named in 'undetermined', as by query. 'group_by' may also be a path through relations, field "
-            "names joined by dots: on reviews \"Manuscript.Author\" groups by the "
-            "author of the reviewed manuscript and \"Manuscript.Author.Imprint\" by "
-            "that author's imprint (a review of a manuscript with two authors is counted "
-            "in both, and the answer says how many reviews in "
-            "'counted_in_several_groups'); a path ending "
-            "in a date can take a 'bucket'. This is the tool for questions about the shape of the "
-            "whole corpus. For a date field, 'bucket' groups by when instead of "
-            "by the stored text: day (\"2026-10-21\"), week (the Monday it starts "
-            "on, \"2026-10-19\"), month (\"2026-10\"), quarter (\"2026-Q4\"), "
-            "weekday (1..7, Monday is 1) or hour (0..23), read in the sync "
-            "timezone as 'where' dates are, and listed in calendar order. A "
-            "date with no time has no hour. An item with no date is counted in "
-            "'without_value'. 'bucket' on a field that is not a date is refused. "
-            "'where' selects the items as in query, a person by the name or the id, a page by "
-            "its body too, and is refused alike."
+            "Group the items of one collection by a field and measure each group: how many "
+            "items, or the sum, average, median, least or greatest of a number. Use it for "
+            "how a whole collection divides. For the items themselves, or for one count under "
+            "a condition, use query. Take the names of collections and fields from describe.\n"
+            "\n"
+            "The answer: 'groups' has every group, the largest value first; with 'bucket', in "
+            "calendar order. 'item_count' is how many items were looked at. An item that "
+            "holds several values is counted in the group of each, so the groups can add up "
+            "to more than that. An item in no group is counted apart: in 'without_value' "
+            "where the field is empty, in 'unresolved' where it leads to a page the database "
+            "lacks.\n"
+            "\n"
+            "A relation gives the titles of its pages as keys, so pages of one title are one "
+            "group, and \"\" is the pages with no title; where Trove does not sync their "
+            "database the keys are ids. A person is an id that 'people' names. 'coverage', "
+            "'truncated', 'degraded' and 'undetermined' say what the answer may lack, as in "
+            "query."
         ),
         annotations=READ_ONLY,
     )
     def aggregate(
-        collection: str,
-        group_by: str | list[str],
-        metric: str = "count",
-        value_field: str | None = None,
-        where: dict[str, Any] | None = None,
-        include_empty: bool = False,
-        bucket: str | None = None,
+        collection: CollectionName,
+        group_by: GroupBy,
+        metric: Metric = "count",
+        value_field: ValueField = None,
+        where: GroupedWhere = None,
+        include_empty: IncludeEmpty = False,
+        bucket: Bucket = None,
     ) -> str:
         return answers.as_json(tools.aggregate(
             collection, group_by, metric, value_field, where, include_empty, bucket

@@ -1499,6 +1499,33 @@ everywhere else.
 - Where a collection has a property named `icon` or `parent` the property is given, and
   `degraded` says so.
 
+### How aggregate counts
+
+`item_count` is how many items the condition kept. What the groups leave out or count twice is
+said beside it:
+
+- `without_value`: items with nothing in the field, or in one of the two fields of a pair.
+- `unresolved`: items whose links all lead to pages the database lacks. In a pair one such field
+  is enough, and the item is not counted in `without_value` too.
+- `partly_unresolved`, there only when it is not 0: items that have such a link beside one that
+  leads somewhere. They stay in their groups.
+- `counted_in_several_groups`, there only when it is not 0: items that a path put in more than one
+  group, such as a review of a manuscript with two authors. A relation or a multi-select of the
+  collection itself puts an item in several groups too, and has no such key.
+- `undetermined`: as in `query`, items that a negation in `where` kept though a link of theirs
+  leads to a missing page, or a person in them has no name.
+
+`include_empty` adds the items of `without_value` and `unresolved` as one group with the key
+`null`; the two counts tell them apart. With two fields there may be several such groups: in the
+key of each `null` stands only for the field that is empty or leads to a missing page.
+
+`group_by` takes a path of any length: on reviews `Manuscript.Author.Imprint` groups by the imprint
+of the author of the reviewed manuscript. A path that ends in a date takes a `bucket`.
+
+Pages of one title are one group. To tell them apart, ask for each by its id in `where`.
+Every group is in the answer: a field with a value of its own on each page gives as many groups
+as there are pages.
+
 ### What points at a page
 
 Everything that points at one page, the requests and the log of a place for example, is

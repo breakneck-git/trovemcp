@@ -341,6 +341,31 @@ def test_empty_pairs_are_listed_when_asked_for() -> None:
     assert {"key": {"Stage": "Open", "team": None}, "value": 1} in result.groups
 
 
+EMPTY_AND_LOST: list[dict[str, Any]] = [
+    {"id": "a", "Stage": "Done", "Branch": [["d1"]]},
+    {"id": "b", "Stage": "Done", "Branch": []},
+    {"id": "c", "Stage": "Open", "Branch": [["gone"]]},
+    {"id": "d", "Stage": None, "Branch": [["d1"]]},
+]
+
+
+def test_an_empty_link_and_a_lost_one_are_one_group_when_asked_for() -> None:
+    result = aggregate(EMPTY_AND_LOST, group_by="Branch", resolve=_resolve, include_empty=True)
+
+    assert result.groups == [{"key": None, "value": 2}, {"key": "Alpha", "value": 2}]
+    assert (result.without_value, result.unresolved) == (1, 1)
+
+
+def test_in_a_pair_null_stands_for_the_empty_field_alone() -> None:
+    result = aggregate(EMPTY_AND_LOST, group_by=["Stage", "Branch"],
+                       resolve={"Branch": _resolve}, include_empty=True)
+
+    keys = [(group["key"]["Stage"], group["key"]["Branch"]) for group in result.groups]
+    assert set(keys) == {("Done", "Alpha"), ("Done", None), (None, "Alpha"), ("Open", None)}
+    assert [group["value"] for group in result.groups] == [1, 1, 1, 1]
+    assert (result.without_value, result.unresolved) == (2, 1)
+
+
 def test_the_bucket_cuts_the_date_field_of_the_pair_and_lists_in_calendar_order() -> None:
     items = [
         {"id": "a", "Stage": "Done", "made": "2026-10-22"},

@@ -1,5 +1,5 @@
-"""What `tools/list` tells of `query` and `inspect_sync`: short enough to be read, of each
-argument too, and with examples that are answered.
+"""What `tools/list` tells of the tools that read the database: short enough to be read, of
+each argument too, and with examples that are answered.
 
 The examples run on the demo, whose every row is invented.
 """
@@ -7,6 +7,7 @@ The examples run on the demo, whose every row is invented.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,10 @@ from mcp.types import Tool
 from surface import listed_tools
 from test_demo_db import demo  # noqa: F401 - the fixture
 
+from trove.aggregate import METRICS
 from trove.catalog import Answer
-from trove.selection import queried
+from trove.domain import BUCKETS
+from trove.selection import aggregated, queried
 
 
 @pytest.fixture(scope="module")
@@ -32,7 +35,9 @@ def _arguments(tool: Tool) -> dict[str, str]:
             for name, about in tool.input_schema["properties"].items()}
 
 
-@pytest.mark.parametrize(("name", "most"), [("query", 3_000), ("inspect_sync", 1_200)])
+@pytest.mark.parametrize(("name", "most"), [
+    ("query", 3_000), ("inspect_sync", 1_200), ("describe", 1_200), ("aggregate", 2_300),
+])
 def test_what_a_client_is_told_of_a_tool_is_short(
     tools: dict[str, Tool], name: str, most: int
 ) -> None:
@@ -42,7 +47,7 @@ def test_what_a_client_is_told_of_a_tool_is_short(
     assert told[0] and sum(map(len, told)) <= most
 
 
-@pytest.mark.parametrize("name", ["query"])
+@pytest.mark.parametrize("name", ["query", "aggregate"])
 def test_each_argument_is_told_of(tools: dict[str, Tool], name: str) -> None:
     told = _arguments(tools[name])
 
@@ -81,3 +86,34 @@ def test_each_example_of_a_condition_is_answered(
         found = queried(demo, "reviews" if reviews else "manuscripts", example,
                         fields=[], sort=None, limit=0, calendar=demo.calendar())
         assert found.result.count >= 0
+
+
+def test_the_pair_told_of_groups_the_demo_and_gives_the_key_told_of(
+    tools: dict[str, Tool], demo: Answer  # noqa: F811
+) -> None:
+    told = _arguments(tools["aggregate"])["group_by"]
+    (pair,) = (json.loads(found) for found in re.findall(r"\[.*?\]", told))
+    (key,) = _examples(told)
+
+    grouped = aggregated(demo, "manuscripts", {}, pair, calendar=demo.calendar()).result
+
+    assert list(key) == pair
+    assert [group["value"] for group in grouped.groups if group["key"] == key] == [6]
+
+
+def test_the_path_told_of_groups_the_demo(
+    tools: dict[str, Tool], demo: Answer  # noqa: F811
+) -> None:
+    (path,) = re.findall(r'"(\w+\.\w+)" on reviews', _arguments(tools["aggregate"])["group_by"])
+
+    assert aggregated(demo, "reviews", {}, path, calendar=demo.calendar()).result.groups
+
+
+def test_every_metric_and_every_bucket_is_told_of_and_no_other(tools: dict[str, Tool]) -> None:
+    told = _arguments(tools["aggregate"])
+    metrics = told["metric"].partition(".")[0]
+    # Each bucket stands before what it gives, in brackets.
+    buckets = re.findall(r"(\w+) \(", told["bucket"])
+
+    assert sorted(re.split(r", | or ", metrics)) == sorted(METRICS)
+    assert sorted(buckets) == sorted(BUCKETS)

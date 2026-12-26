@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own. The rules it no longer gives are in README, *What a condition takes*, and in the
   refusals, as before.
 - The description of `inspect_sync` says when to call it.
+- The descriptions of `describe` and `aggregate` say when to call them and when to use another
+  tool, and each argument of `aggregate` has its own, `include_empty` too, which had none. How
+  `aggregate` counts is in README, *How aggregate counts*.
 
 ### Fixed
 
