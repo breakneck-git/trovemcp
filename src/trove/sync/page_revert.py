@@ -460,10 +460,9 @@ class PageReverts:
                                        since=u.since, gone=gone, whose=whose,
                                        written=0)
         # The last revert of it, broken off with a part of the body before
-        # written: that part stands at the end, at the version it left. All of
-        # it, where only the read of it back was not made.
+        # written: where that part stands, at the version it left.
         last = self._reverts.last_revert(write_id, False)
-        part_by = (last[0]["id"], body_revert.written_whole(last[1])) \
+        part_by = body_revert.Part.of(last[0]["id"], last[1]) \
             if last is not None and last[1].get("copied") is False \
             and last[1].get("written") else None
         if lost_start is not None:
@@ -476,7 +475,7 @@ class PageReverts:
                 "longer kept; "
                 + ("nothing was written: bring it back from the page history in Notion"
                    if part_by is None else
-                   body_revert.left_at_the_end(write_id, *part_by)))
+                   body_revert.left_on_the_page(write_id, part_by)))
         # The markdown before, at the version the write left (an append
         # journaled before its blocks were kept by id too), or the one a
         # revert broken off while it wrote that body back left.
@@ -491,10 +490,15 @@ class PageReverts:
             len(u.progress.get("left") or []) if "copied" in u.progress
             else None if u.row["op"] == "revert" and not moved_blocks(u.progress)
             else u.progress.get("of_old", 0), began["version_before"])
+        # The first of them alone went there, or may yet, by a request whose answer was lost:
+        # it comes back as a copy, and the others, if they stand, keep their ids.
+        stay = (u.progress["of_old"] - 1, began["version_before"]) \
+            if u.settle is not None or u.progress.get("first_lost") else None
         try:
             return body_revert.unreplace(
                 self._conn, self._client, u.journal, u.page_id, back, stood, admit=u.admit,
                 since=u.since, began=began["id"], whose=whose, part_by=part_by, settle=u.settle,
+                stay=stay,
                 row_out=began["version_before"] if self._reverts.took_a_row(u.row, u.progress)
                 else None)
         except Refused as exc:

@@ -326,8 +326,9 @@ def register(tool: Register, tools: Tools) -> None:
             "revert brings back the body before, if it has not "
             "changed since, in parts where one call does not hold it: its answer's "
             "'left' lists the blocks still to trash, and revert again goes on (see "
-            "revert). The blocks then are new ones, but where the replace stopped "
-            "before it asked for the trash of an old one. A refusal starts with its code."
+            "revert). The blocks then are new ones; where the replace stopped with "
+            "none of the old ones known to be in the trash, they keep their ids, but for one "
+            "whose trash got no answer. A refusal starts with its code."
         ),
         annotations=WRITES,
     )

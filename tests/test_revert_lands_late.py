@@ -23,6 +23,7 @@ from test_delete_blocks import _delete
 from test_delete_blocks_own_content import _own
 from test_delete_blocks_repeat import _edit
 from test_read_body import _put
+from test_revert_replace_broken_off import _left_open
 from test_write_body_budget import _each_read_a_second, _least, _wide
 from test_write_body_lost_then_next import WRITES, _held
 from test_write_moved_then_trashed import ANOTHER_PAGE, _moved, _slow_looks, _twenty
@@ -599,11 +600,15 @@ def test_a_replace_whose_lost_request_may_land_late_is_reverted(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, end: str, at: int,
     late: bool
 ) -> None:
-    write_id, _going, before = _replace_lost(daemon, fake, monkeypatch, end, at, late)
-    stood, sent = fake.block_ids(P1), len(daemon.sent())
+    """The first of them lost, the others stay as they are; with one gone before it, the body
+    before is written whole."""
+    write_id, going, before = _replace_lost(daemon, fake, monkeypatch, end, at, late)
+    kept, sent = [] if at else going[1:], len(daemon.sent())
+    stood = [b for b in fake.block_ids(P1) if b not in kept]
 
     dry = daemon.revert(write_id, dry_run=True)
     assert (dry["ok"], dry.get("trash"), dry.get("left")) == (True, len(stood), 0), dry
+    assert dry["blocks"] == 3 - len(kept), dry
     assert len(daemon.sent()) == sent
 
     answer = daemon.revert(write_id)
@@ -612,9 +617,247 @@ def test_a_replace_whose_lost_request_may_land_late_is_reverted(
     assert answer["trashed"] == len(stood), answer
     assert daemon.read_ok()["markdown"] == before
     assert not set(stood) & set(fake.block_ids(P1))
+    assert fake.block_ids(P1)[3 - len(kept):] == kept
     row = _row(daemon, write_id)
     assert row["state"] == ("done" if at == 2 else "failed")
-    assert json.loads(row["after_json"]) == {"written": 1, "of": 1, "trashed": at + 1, "of_old": 3}
+    assert json.loads(row["after_json"]) == {
+        "written": 1, "of": 1, "trashed": at + 1, "of_old": 3,
+        **({} if at else {"first_lost": True})}
+
+
+def _item(text: str, *children: dict) -> dict:
+    return block("bulleted_list_item", text, children=list(children))
+
+
+FIRST = {"nested": lambda: _item("a", _item("b", _item("c", _item("d")))),
+          "numbered": lambda: block("numbered_list_item", "one"),
+          "like the next": lambda: block("paragraph", "p1")}
+
+
+def _first_lost(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, late: bool,
+                first: dict | None = None, new: str = "n1\n\nn2\n\nn3",
+                ) -> tuple[int, list[str], str]:
+    """A replace_body of three blocks, the first of them `first`, that lost both answers to the
+    trash of it: the write, the three and the body before."""
+    _put(fake, P1, [first or block("paragraph", "p0"),
+                    *(block("numbered_list_item" if first and "numbered_list_item" in first
+                            else "paragraph", f"p{n}") for n in (1, 2))])
+    going, read = fake.block_ids(P1), daemon.read_ok()
+    lost = _loses(fake, monkeypatch, going[0], "lost twice")
+    write_id = daemon.call(op="replace_body", profile="editor", page_id=P1, markdown=new,
+                           expected_body_version=read["body_version"])["write_id"]
+    assert _row(daemon, write_id)["state"] == "unknown"
+    _ended(fake, lost, going[0], late)
+    return write_id, going, read["markdown"]
+
+
+@LATE
+@pytest.mark.parametrize("kind", FIRST)
+def test_a_copy_of_the_first_block_goes_in_its_place_before_a_new_one_is_trashed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, kind: str, late: bool
+) -> None:
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, late, FIRST[kind]())
+    news = fake.block_ids(P1)[-3:]
+    mark = len(daemon.sent())
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert daemon.read_ok()["markdown"] == before
+    assert fake.block_ids(P1)[1:] == going[1:]
+    sent = daemon.sent()[mark:]
+    trashes = [path.rsplit("/", 1)[1] for method, path in sent if method == "DELETE"]
+    assert trashes == [*([] if late else going[:1]), *news]
+    assert [m for m, _p in sent[len(trashes) - 3:-3]] == ["PATCH"] * (len(sent) - len(trashes))
+
+
+@LATE
+def test_the_new_blocks_one_call_does_not_trash_are_left_to_the_next(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, late)
+    news = fake.block_ids(P1)[-3:]
+    priced(monkeypatch, _least(daemon, monkeypatch, write_id) + 1)
+
+    first = daemon.revert(write_id)
+
+    assert first["ok"] is True and first["left"] and set(first["left"]) < set(news), first
+    assert fake.block_ids(P1)[1:3] == going[1:]
+    while (again := daemon.revert(write_id))["left"]:
+        assert again["ok"] is True, again
+    assert daemon.read_ok()["markdown"] == before and fake.block_ids(P1)[1:] == going[1:]
+
+
+@LATE
+@pytest.mark.parametrize("why", ["refused", "someone edits"])
+def test_the_blocks_that_stay_do_so_after_a_revert_that_wrote_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, late: bool, why: str
+) -> None:
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, late)
+    theirs = block("paragraph", "someone's")
+    if why == "refused":
+        fake.fail(rf"^/v1/blocks/{P1}/children$", 400, 1, method="PATCH", code="validation_error")
+    else:
+        fake.fail(rf"^/v1/blocks/{P1}/children$", 429, 1, retry_after="0", method="PATCH",
+                  then=lambda: fake._children[P1].append(theirs))
+    first = daemon.revert(write_id)
+    assert first["ok"] is False and going[0] in fake._trashed_blocks, first
+    if why == "someone edits":
+        assert first["code"] == "version_conflict", first
+        fake._children[P1].pop()
+
+    again = daemon.revert(write_id)
+
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == before and fake.block_ids(P1)[1:] == going[1:]
+
+
+def test_a_copy_whose_answer_was_lost_leaves_every_block_that_stood(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _going, _before = _first_lost(daemon, fake, monkeypatch, False)
+    stood = fake.block_ids(P1)[1:]
+    fake.fail(rf"^/v1/blocks/{P1}/children$", 502, 1, method="PATCH", applied=True)
+
+    first = daemon.revert(write_id)
+
+    assert first["code"] == "outcome_unknown" and fake.block_ids(P1)[1:] == stood, first
+    again = daemon.revert(write_id)
+    assert again["code"] == "invalid_value" and fake.block_ids(P1)[1:] == stood, again
+    for said in (first["error"], again["error"]):
+        assert f"'before' of write {write_id}" in said and "append_body" in said, said
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_part_of_the_copy_left_at_the_start_is_not_said_to_be_at_the_end(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """The first append landed, the one of what is deeper refused."""
+    write_id, _going, before = _first_lost(daemon, fake, monkeypatch, True, FIRST["nested"]())
+    fake.fail(r"^/v1/blocks/[^/]+/children$", 400, 1, method="PATCH", after=1,
+              code="validation_error")
+    first = daemon.revert(write_id)
+    assert first["code"] == "partial_write", first
+    assert "goes to the trash with the blocks after it" in first["error"], first
+    if edited:
+        fake._children[P1].append(block("paragraph", "someone's"))
+
+    again = daemon.revert(write_id)
+
+    if edited:
+        assert again["code"] == "version_conflict", again
+        assert "at the end of the page" not in again["error"], again
+        assert ("a part of the body before at the start of the page, to trash with the blocks "
+                "that stood after it") in again["error"], again
+    else:
+        assert again["ok"] is True and again["left"] == [], again
+        assert daemon.read_ok()["markdown"] == before
+
+
+def test_a_copy_written_whole_and_not_read_back_is_not_said_to_be_the_body_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All before the copy trashed by hand, as for a body written at the end, would lose the
+    blocks that stay."""
+    write_id, _going, _before = _first_lost(daemon, fake, monkeypatch, True)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 400, 1, method="GET", after=1)
+    first = daemon.revert(write_id)
+    assert first["ok"] is False, first
+    fake._children[P1].append(block("paragraph", "someone's"))
+
+    again = daemon.revert(write_id)
+
+    assert again["code"] == "version_conflict", again
+    assert "a part of the body before at the start of the page" in again["error"], again
+
+
+@LATE
+@pytest.mark.parametrize("lost", ["the first block", "a new one", "the last new one"])
+def test_that_revert_that_loses_the_answer_to_a_trash_too_is_made_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, lost: str, late: bool
+) -> None:
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, False)
+    news = fake.block_ids(P1)[-3:]
+    block_id = {"the first block": going[0], "a new one": news[1],
+                "the last new one": news[2]}[lost]
+    ended = _loses(fake, monkeypatch, block_id, "lost twice")
+    first = daemon.revert(write_id)
+    assert first.get("code") == "outcome_unknown", first
+    assert f"revert write {write_id} again" in first["error"], first
+    _ended(fake, ended, block_id, late)
+
+    again = daemon.revert(write_id)
+
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == before and fake.block_ids(P1)[1:] == going[1:]
+
+
+@LATE
+@pytest.mark.parametrize("where", [0, 1, 3, 6], ids=["first", "one that stays", "new", "last"])
+def test_an_edit_before_that_revert_is_seen_wherever_it_is(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, where: int, late: bool
+) -> None:
+    write_id, _going, _before = _first_lost(daemon, fake, monkeypatch, late)
+    fake._children[P1].insert(where, block("paragraph", "someone's"))
+    stood, sent = fake.block_ids(P1), len(daemon.sent())
+
+    for _ in range(2):
+        answer = daemon.revert(write_id)
+        assert answer.get("code") == "version_conflict", answer
+    assert len(daemon.sent()) == sent and fake.block_ids(P1) == stood
+
+
+def test_that_revert_stopped_among_its_trashes_names_the_blocks_of_the_replace(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, going, _before = _first_lost(daemon, fake, monkeypatch, False)
+    priced(monkeypatch, _least(daemon, monkeypatch, write_id))
+    first = daemon.revert(write_id)
+    left = first["left"]
+    assert len(left) > 1, first
+    _left_open(daemon, first["write_id"], "pending")
+    fake._trash_block(left[0])
+
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "sent to the trash the blocks of the replace: " in answer["error"], answer
+    assert answer["error"].endswith(f"not yet trashed: {', '.join(left[1:])}"), answer
+    assert fake.block_ids(P1)[1:3] == going[1:]
+
+
+@LATE
+def test_the_revert_of_that_revert_brings_the_new_text_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    write_id, _going, before = _first_lost(daemon, fake, monkeypatch, late)
+    undone = daemon.revert(write_id)
+    assert undone["ok"] is True, undone
+
+    again = daemon.revert(undone["write_id"])
+
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == "p1\n\np2\n\nn1\n\nn2\n\nn3\n"
+    assert daemon.revert(again["write_id"])["ok"] is True
+    assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["stopped at the copy", "with blocks left"])
+def test_that_revert_goes_on_after_its_daemon_stopped(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, left: bool
+) -> None:
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, False)
+    if left:
+        priced(monkeypatch, _least(daemon, monkeypatch, write_id) + 1)
+        assert daemon.revert(write_id)["left"]
+    stopped_revert(daemon, write_id)
+
+    again = daemon.revert(write_id)
+    while again["ok"] and again["left"]:
+        again = daemon.revert(write_id)
+
+    assert again["ok"] is True, again
+    assert daemon.read_ok()["markdown"] == before and fake.block_ids(P1)[1:] == going[1:]
 
 
 def test_a_replace_that_lost_the_answer_to_its_text_has_no_revert(

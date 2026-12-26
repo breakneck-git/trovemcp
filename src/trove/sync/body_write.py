@@ -1632,6 +1632,8 @@ class Writer:
         # The revert that writes the body before back first (`body_revert.unreplace`):
         # whether that body stands written whole and read back; None for any other.
         self.copied: bool | None = None
+        # Whether what it writes is the copy of the first block of that body, at the start.
+        self.at_start = False
         # That revert: the row that holds the body before (`body_revert.unreplace`).
         self.began: int | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
@@ -1725,6 +1727,8 @@ class Writer:
             out["made_whole"] = self.made_whole
         if self.copied is not None:
             out["copied"] = self.copied
+            if self.at_start:
+                out["at_start"] = True
         if self.rest is not None:
             out["left"] = self.left()
         return {**out, "trashed": self.trashed, "of_old": len(self.old)} if self.old else out
@@ -1793,7 +1797,7 @@ class Writer:
             if known:
                 again = (f"revert write {journal.reverts} again to write the body before back "
                          "anew: what of it stands written goes to the trash with the blocks "
-                         "before it")
+                         f"{'after' if self.at_start else 'before'} it")
                 if taken is None:
                     assert self.began is not None
                     again += f"; if Notion refuses it so again, {by_hand(self.began)}"

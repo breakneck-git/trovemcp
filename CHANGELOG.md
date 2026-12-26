@@ -283,8 +283,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `outcome_unknown` where the answer to a request was lost and the block had not gone when last
   read, whatever ended the call; before, it was done with that block in `left`, `partial_write` or
   `notion_error`. The `revert` of a `replace_body` that ends so goes on where the request landed
-  late too, and sends that block to the trash again before it writes the body before: all the
-  blocks of that body are new ones, though none of the old ones had gone.
+  late too, and sends that block to the trash again before it writes the body before. Where it is
+  the first of the old blocks, it alone comes back as a new one, and the others keep their ids.
 - The `revert` of a `delete_blocks` whose block may go to the trash yet sends it there again,
   and then brings it back with the others: a request that lands late takes nothing away. Where
   it cannot, the block is left where it stands and `warning` names it.

@@ -2391,8 +2391,8 @@ The `revert` of an `append_body` or a `replace_body` goes in parts where one cal
 not hold it. That of an append sends its blocks to the trash; the `revert` of that
 revert puts back only those blocks, where they stood, by one append, the blocks around
 them left as they are, and its own `revert` sends to the trash the blocks it made. That of a
-replace brings back the body before it: where the replace stopped before it asked Notion to
-trash an old block, only its own blocks go to the trash and the old ones keep their ids;
+replace brings back the body before it: where the replace stopped with none
+of the old blocks in the trash, only its own blocks go there and the old ones keep their ids;
 otherwise the body before is written anew at the end, as new blocks, and read back, and only
 then the blocks that stood before it go to the trash. A call trashes as many blocks as it has
 time for and names the rest in `left`: call `revert` on the same `write_id` again until `left`
@@ -2564,7 +2564,9 @@ another page, not sent to the trash.
 A `replace_body` that ended so has a `revert` too, from the body with that old block and from the
 one without. Where the block still stands, the revert first sends it to the trash again, and
 writes the body before once it is there: a request that lands late then takes nothing of that
-body away. So all its blocks are new ones, though the replace may have trashed none. While Notion
+body away. Where that block is the first of the old ones, a copy of it goes in its place, at the
+start, and the others are left as they stand, with their ids and comments; where others went to
+the trash before it, the body before is written whole, as new blocks. While Notion
 does not take that request, the revert writes nothing, and is to be called again.
 
 The revert of a `delete_blocks` that ended so does the same: a block that still stands is sent
