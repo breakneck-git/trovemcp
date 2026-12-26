@@ -102,6 +102,7 @@ def no_change(op: object, *, destructive: bool) -> Refused:
 def plan_changes(changes: list[dict], live: dict, *, destructive: bool) -> Plan:
     """The PATCH of `changes` on the data source as read now (`live`)."""
     props: dict[str, dict] = live.get("properties") or {}
+    # Those the schema holds, one that a change frees too (`_TAKEN`), and those given here.
     names = set(props)
     touched: set[str] = set()
     plan = Plan()
@@ -243,6 +244,13 @@ def check_relation(name: str, config: Any) -> None:
             raise Refused("invalid_value", f"{key} in the config of relation {name} must be text")
 
 
+# Seen live: such a name is given with a number after it, "Amount 1", in any order of the
+# changes, and a new property under the name of one renamed in the same request is refused.
+_TAKEN = ("Notion tells whether a name is taken by the schema before the call: one that another "
+          "change of this call frees is free from the next call on, so free it in a call of its "
+          "own first")
+
+
 def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
     name, kind, config = change.get("name"), change.get("type"), change.get("config")
     if not isinstance(name, str) or not name.strip():
@@ -262,7 +270,7 @@ def _plan_add(plan: Plan, change: dict, names: set[str]) -> None:
         raise Refused(
             "invalid_value",
             f"{name!r} is already a property: changing its type is change_type in "
-            "update_schema_destructive",
+            f"update_schema_destructive. {_TAKEN}",
         )
     names.add(name)
     plan.props()[name] = {kind: config or {}}
@@ -277,8 +285,7 @@ def _plan_rename(plan: Plan, name: str, prop: dict, change: dict, names: set[str
     if not isinstance(new, str) or not new.strip():
         raise Refused("invalid_value", f"rename_property of {name} takes the new name")
     if new in names and new != name:
-        raise Refused("invalid_value", f"{new!r} is already a property")
-    names.discard(name)
+        raise Refused("invalid_value", f"{new!r} is already a property. {_TAKEN}")
     names.add(new)
     plan.props()[prop["id"]] = {"name": new}
     plan.checks.append(_named(prop["id"], new))
@@ -584,6 +591,15 @@ def plan_back(after: dict, before: dict, live: dict) -> Plan:
         plan.before["properties"][pid] = now
         plan.changes.append({"op": op, "property": pid})
         if op == "rename_property":
+            taken = (live.get("properties") or {}).get(old["name"])
+            if taken is not None and taken.get("id") != pid:
+                raise Refused(
+                    "invalid_value",
+                    f"{now['name']!r} was {old['name']!r} before that write, and another "
+                    f"property, id {taken.get('id')}, is named {old['name']!r} now: nothing is "
+                    f"put back. Give that one another name, then {now['name']!r} its old one, "
+                    "by rename_property of update_schema, each in a call of its own",
+                )
             plan.props()[pid] = {"name": old["name"]}
             plan.checks.append(_named(pid, old["name"]))
         elif op == "update_options":

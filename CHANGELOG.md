@@ -245,6 +245,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the words of the refusal are not known, it says both to revert again and the way by hand.
 - An `update_block` that Notion refused has no `version_after` in the journal. Before, it held the
   version from before the edit.
+- A day given to a date as `20260115` or `2026-W03-4` is written as that day. Before, Notion kept
+  it as the midnight of the day, a time.
+- An `email`, a `phone_number` and the name of a link in a files property of more than 100
+  characters are refused `invalid_value` before anything is sent. Before, Notion refused the
+  whole write.
+- `update_schema` refuses to give a property a name that another one holds where a change of the
+  same call frees it. Before, it was sent, and Notion gave the name with a number after it,
+  `Amount 1`, with an `ok`. So did a `revert` of a rename where another property had taken the
+  name before the write was read back: it is refused now, and names that property.
 
 ## [0.4.0] - 2026-12-25
 

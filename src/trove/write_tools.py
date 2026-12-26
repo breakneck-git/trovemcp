@@ -685,7 +685,8 @@ def register(tool: Register, tools: Tools) -> None:
     _schema_changes = (
         "'changes' is a list, each {\"op\": ...}: add_property {name, type, config?} — "
         "config in the API's schema form, e.g. {\"format\": \"percent\"} for a number; "
-        "rename_property {property, name}; set_config {property, config} — a formula's "
+        "rename_property {property, name} — not a name another property holds, one this call "
+        "frees too: free it in a call of its own first; set_config {property, config} — a formula's "
         "expression, a rollup's function, a number's format (not the options of a select: "
         "add_options; not what a relation points to: update_schema_destructive); add_options {property, options: "
         "[{name, color?, description?, group?}]} for select, multi_select and status "

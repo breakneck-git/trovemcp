@@ -1088,8 +1088,17 @@ class FakeNotion:
         if unknown:
             raise _invalid(f"body has no {sorted(unknown)}")
         props: dict = dict(source.get("properties") or {})
+        # Seen live: whether a name is taken is told by the schema before the request, in any
+        # order of its keys, and one that another property holds is given as "<name> 1".
+        held = {n: p["id"] for n, p in props.items()}
+        given: set[str] = set()
         for key, spec in (body.get("properties") or {}).items():
-            name = next((n for n, p in props.items() if p["id"] == key or n == key), None)
+            pid = next((i for n, i in held.items() if key in (i, n)), None)
+            if pid in given:
+                raise _invalid(f"Cannot set property with id {pid} multiple times")
+            if pid is not None:
+                given.add(pid)
+            name = next((n for n, p in props.items() if p["id"] == pid), None)
             if spec is None:
                 if name is None:
                     raise _invalid(f"no property {key!r}")
@@ -1131,11 +1140,14 @@ class FakeNotion:
                         page_props[name] = _empty(prop)
                 prop[kind] = self._config(kind, old, spec[kind], prop.get(kind))
             if "name" in spec:
+                new_name = spec["name"]
+                if held.get(new_name, pid) != pid:
+                    new_name = f"{new_name} 1"
                 del props[name]
-                prop["name"] = spec["name"]
+                prop["name"] = new_name
                 for page_props in self._props_of_pages(ds_id):
-                    page_props[spec["name"]] = page_props.pop(name)
-                name = spec["name"]
+                    page_props[new_name] = page_props.pop(name)
+                name = new_name
             props[name] = prop
         source["properties"] = props
         if "title" in body:
@@ -2270,6 +2282,14 @@ def _as_database_read(rich: list[dict]) -> list[dict]:
             if (part.get("mention") or {}).get("user") else part for part in rich]
 
 
+def _bound_kept(bound: str | None) -> str | None:
+    """A day in a form other than `YYYY-MM-DD` is kept as its midnight: seen live of
+    `20260115`, of a day by its week not asked."""
+    if bound is None or re.fullmatch(r"\d{4}-\d\d-\d\d|.*[T ].*", bound):
+        return bound
+    return f"{datetime.fromisoformat(bound).date()}T00:00:00.000+00:00"
+
+
 def _name_kept(name: str) -> str:
     """The name of an upload as Notion keeps it, in the answer that makes it already:
     without U+200B, at each place of it."""
@@ -2331,6 +2351,10 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
     if kind in ("url", "email", "phone_number"):
         if value is not None and not isinstance(value, str):
             raise _invalid(f"{name} is expected to be {kind}")
+        # Seen live of an email of Latin letters, and of a phone number of emoji too, each two.
+        if kind != "url" and value and (length := len(value.encode("utf-16-le")) // 2) > 100:
+            raise _invalid(f"body failed validation: body.properties.{name}.{kind}.length "
+                           f"should be \u2264 `100`, instead was `{length}`.")
         # Seen live of U+0007, U+200B and U+2029; of the others, not asked.
         return value and kept_text(value)
     if kind in ("select", "status"):
@@ -2346,8 +2370,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
             return None
         if not isinstance(value, dict) or not isinstance(value.get("start"), str):
             raise _invalid(f"{name}: date.start should be defined")
-        date = {"start": value["start"], "end": value.get("end"),
-                "time_zone": value.get("time_zone")}
+        date: dict[str, Any] = {
+            "start": _bound_kept(value["start"]), "end": _bound_kept(value.get("end")),
+            "time_zone": value.get("time_zone")}
         if date["time_zone"] and any(date[k] and "T" in date[k] for k in ("start", "end")):
             # A time written with `time_zone` reads back as the local time there
             # with its offset, and no time_zone (measured live).

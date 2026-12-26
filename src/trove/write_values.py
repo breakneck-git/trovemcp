@@ -25,6 +25,7 @@ from trove.body import same_text
 from trove.flatten import READ_ONLY_TYPES, file_url, flatten_value, hosted
 from trove.schema_map import with_name
 from trove.settings import bare, canonical_id, named_zone
+from trove.upload_files import FIELD_NAME_MAX
 from trove.version import verification_state
 from trove.write_base import (
     LINK_MAX,
@@ -42,8 +43,9 @@ from trove.write_base import (
 # The kinds whose options a page write makes (page-property-values: "A new option
 # name adds an option to the schema"); a status option it never makes.
 MADE_BY_A_WRITE = ("select", "multi_select")
-# The kinds whose value is one string, which Notion keeps without some characters.
-LINES = ("url", "email", "phone_number")
+# The kinds whose value is one string, which Notion keeps without some characters, each with
+# the longest it takes, in UTF-16 units.
+LINES = {"url": LINK_MAX, "email": 100, "phone_number": 100}
 # The options one property holds at most.
 OPTIONS_MAX = 100
 # The keys not taken that one refusal names at most.
@@ -53,7 +55,8 @@ EXTRA_KEYS_SHOWN = 10
 DATE_KEYS = ("start", "end", "time_zone")
 # A relation write takes at most 100 pages.
 RELATION_MAX = 100
-# A files write: at most 100 links, each https and at most LINK_MAX long.
+# A files write: at most 100 links, each https and at most LINK_MAX long, under a name of
+# at most FIELD_NAME_MAX.
 # Notion-Version 2026-12-01 refuses more than one file in a write to a files
 # property limited to one file (changelog of 2026-11-30); one not limited keeps
 # FILES_MAX. Look again when settings.py sends that version.
@@ -361,18 +364,14 @@ def _checkbox(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     return value, value
 
 
-def _string_or_null(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
-    _expect(value is None or isinstance(value, str), prop, "a string or null")
+def _line(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+    """The value of one of `LINES`, no longer than Notion takes. That an emoji counts as two
+    was seen live of a link and of a phone number; an email was seen in Latin letters alone,
+    100 of them taken and 101 refused."""
+    longest = LINES[prop["type"]]
+    _expect(value is None or isinstance(value, str) and units(value) <= longest, prop,
+            f"a string of at most {longest} characters, an emoji counted as two, or null")
     return value, value
-
-
-def _url(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
-    """The value of a `url`. The limit is seen live on this kind alone, not on an email or
-    a phone number."""
-    held = _string_or_null(prop, value)
-    _expect(value is None or units(value) <= LINK_MAX, prop,
-            f"a link of at most {LINK_MAX} characters, or null")
-    return held
 
 
 # Whether a write may make options, and the names it made so far.
@@ -442,6 +441,14 @@ def _moment(text: Any) -> bool:
     return True
 
 
+def _bound(text: str | None) -> str | None:
+    """The start or the end of a date as it is sent: a day as `YYYY-MM-DD`, however it is
+    spelled, for Notion keeps `20260115` as the midnight of that day (seen live); one with
+    a time as given."""
+    day = None if text is None else _day(text)
+    return text if day is None else day.isoformat()
+
+
 def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     if value is None:
         return None, None
@@ -451,8 +458,8 @@ def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     _expect(value.get("end") is None or _moment(value.get("end")), prop, form)
     zone = value.get("time_zone")
     _expect(zone is None or named_zone(zone) is not None, prop, form)
-    flat = {"start": value["start"], "end": value.get("end"), "time_zone": value.get("time_zone")}
-    return dict(value), flat
+    api = {key: said if key == "time_zone" else _bound(said) for key, said in value.items()}
+    return api, {key: api.get(key) for key in DATE_KEYS}
 
 
 def _verification(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
@@ -538,6 +545,9 @@ def _files(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
         _expect(isinstance(name, str) and name != "", prop, f"{form}, and a name to each")
         _expect(isinstance(url, str) and url.startswith("https://"), prop, form)
         _expect(units(url) <= LINK_MAX, prop, f"{form} of at most {LINK_MAX} characters")
+        _expect(units(name) <= FIELD_NAME_MAX, prop,
+                f"{form}, and a name of at most {FIELD_NAME_MAX} characters, an emoji "
+                "counted as two, to each link")
         api.append({"name": name, "type": "external", "external": {"url": url}})
         flat.append({"name": name, "url": url})
     return api, flat
@@ -548,9 +558,7 @@ _CONVERT = {
     "rich_text": _text,
     "number": _number,
     "checkbox": _checkbox,
-    "url": _url,
-    "email": _string_or_null,
-    "phone_number": _string_or_null,
+    **dict.fromkeys(LINES, _line),
     "date": _date,
     "verification": _verification,
     "place": _place_value,

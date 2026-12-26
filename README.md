@@ -2337,7 +2337,9 @@ So is an `update_block` of that size. A block a person made may hold more than o
 carries, those 500 KB or 100 texts of their own marks or link, of 2000 signs each: such a
 body reads as `lossless: false`, and `replace_body` and `update_block` do not write over the
 block, for their `revert` could not put it back. A comment, the fields of a page, a schema, a
-database or a view of more than 500 KB is refused `invalid_value` before it is sent.
+database or a view of more than 500 KB is refused `invalid_value` before it is sent. So is a
+`url` of more than 2000 characters, and an `email`, a `phone_number` or the name of a link in a
+files property of more than 100, an emoji counted as two.
 `create_page` sends the page and its body in one request, and refuses more: create the page
 without the body, then `append_body` it.
 
@@ -2450,6 +2452,12 @@ takes one read of the body, and works on a body of up to about 125 requests to r
 After a 429, one in that read too, the body is read anew before the edit is sent. Where, by
 how slowly the first read went, that would end after the answer is no longer waited for, the
 edit is not sent, and the call is refused `busy`.
+
+A name that another property holds is refused in `rename_property` and `add_property`, also
+where another change of the same call frees it: Notion would give it with a number after it,
+`Amount 1`. Free the name in a call of its own first; a swap of two names takes three calls. A
+`revert` that would ask for such a name is refused `invalid_value`, and names the property
+that holds it.
 
 After an `update_schema` or an `update_schema_destructive` the schema is read once more.
 Where it is not, in every property, the one Notion answered the change with — someone
