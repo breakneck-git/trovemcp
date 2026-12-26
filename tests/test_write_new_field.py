@@ -11,6 +11,7 @@ import pytest
 from daemon import DS_MAIN, P1, Daemon
 from fake_notion import FakeNotion
 from test_check_on_read import add_field, edit
+from test_write_create import age
 
 SCHEMA = ("GET", f"/v1/data_sources/{DS_MAIN}")
 
@@ -23,6 +24,17 @@ def update(d: Daemon, properties: dict, **more: Any) -> dict:
 def create(d: Daemon, properties: dict, **more: Any) -> dict:
     return d.call(op="create_page", profile="editor", parent={"collection": "example_db"},
                   properties=properties, **more)
+
+
+def forget_field(d: Daemon, name: str) -> None:
+    """The schema Trove holds as before the field was read."""
+    (raw,) = d.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
+                            (DS_MAIN,)).fetchone()
+    schema = json.loads(raw)
+    del schema["properties"][name]
+    with d.conn:
+        d.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                       (json.dumps(schema), DS_MAIN))
 
 
 BOTH = pytest.mark.parametrize("write", [update, create])
@@ -65,6 +77,33 @@ def test_a_character_notion_leaves_out_of_a_text_added_in_notion_is_said(
     assert answer["ok"] is True, answer
     assert answer["warning"] == ("Term: U+200B: not kept, for Notion leaves such a character "
                                  "out of a text")
+
+
+@pytest.mark.parametrize("first", ["the same", "another"])
+def test_a_character_left_out_of_a_text_added_in_notion_is_said_by_a_retry(
+    daemon: Daemon, fake: FakeNotion, first: str
+) -> None:
+    """A create that did not land, made by the retry with its key, once the property is in
+    Notion: the same request, refused before by the schema of then, or another."""
+    asked = {"Name": "Other", "Term": "a\u200bb"}
+    if first == "the same":
+        add_field(fake, "Term", kind="rich_text")
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    lost = create(daemon, asked if first == "the same" else {"Name": "Today"},
+                  idempotency_key="k-term")
+    assert lost["code"] == "outcome_unknown", lost
+    age(daemon, lost["write_id"], 3600)
+    if first == "the same":
+        forget_field(daemon, "Term")
+    else:
+        add_field(fake, "Term", kind="rich_text")
+
+    again = create(daemon, asked, idempotency_key="k-term")
+
+    assert again["ok"] is True and again["page"]["Term"] == "ab", again
+    assert "input_differed" not in again
+    assert again.get("warning") == ("Term: U+200B: not kept, for Notion leaves such a "
+                                    "character out of a text")
 
 
 @BOTH

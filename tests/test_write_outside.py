@@ -115,6 +115,21 @@ def stored_title(d: Daemon, pid: str) -> str:
 # -- update_page --------------------------------------------------------------
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("op", ["create_page", "update_page"])
+def test_a_character_left_out_of_a_title_whose_name_is_its_id_is_said_once(
+    daemon: Daemon, op: str, dry_run: bool
+) -> None:
+    where = ({"profile": "root", "parent": {"page_id": ROOT}} if op == "create_page" else
+             {"profile": "loose", "page_id": STRAY, "expected_version": daemon.version(STRAY)})
+
+    answer = daemon.call(op=op, properties={"title": "a\u200bb"}, dry_run=dry_run, **where)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == ("title: U+200B: not kept, for Notion leaves such a character "
+                                 "out of a text")
+
+
 @pytest.mark.parametrize("profile", ["loose", "star"])
 def test_pages_or_star_retitle_a_page_outside_databases(daemon: Daemon, profile: str) -> None:
     answer = retitle(daemon, STRAY, profile)

@@ -179,19 +179,20 @@ class PageCreates:
         earlier = None if key is None else self._conn.execute(
             "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
         if request["dry_run"]:
-            return self._dry_run(journal, profile, form, earlier)
-        if earlier is not None:
-            answer = self._create_again(journal, profile, earlier, form)
-            # The page of another request does not hold this one's body.
-            return answer if answer.get("input_differed") \
-                else body_write.warned(answer, form.changed)
-        create = self._valued(profile, form)
-        self._open_create(journal, create, key)
-        return body_write.warned(self._post(journal, profile, create), create.changed)
+            answer, told = self._dry_run(journal, profile, form, earlier)
+        elif earlier is not None:
+            answer, told = self._create_again(journal, profile, earlier, form)
+        else:
+            told = create = self._valued(profile, form)
+            self._open_create(journal, create, key)
+            answer = self._post(journal, profile, create)
+        # The page of another request does not hold what this one asks.
+        return answer if answer.get("input_differed") else body_write.warned(answer, told.changed)
 
     def _dry_run(self, journal: Journal, profile: Profile, form: _Form,
-                 earlier: sqlite3.Row | None) -> dict:
-        """What `create` would do, `earlier` the row that holds its key (`dry_run_keyed`)."""
+                 earlier: sqlite3.Row | None) -> tuple[dict, _Form]:
+        """What `create` would do, `earlier` the row that holds its key (`dry_run_keyed`),
+        and the request as `_create_again` gives it."""
         people = None if earlier is None else _people_found(earlier, form)
         told = form
 
@@ -208,7 +209,7 @@ class PageCreates:
             journal, earlier, form.request_hash(), op="create_page", made="page",
             done=lambda: self._made_before(earlier, form),
             other=lambda: _kept_request(earlier), shown=shown)
-        return body_write.warned(answer, told.changed)
+        return answer, told
 
     def _open_create(self, journal: Journal, create: _Create, key: str | None) -> None:
         """The pending row of a create that makes a page; with a key it keeps what was
@@ -326,7 +327,7 @@ class PageCreates:
 
     def _create_again(
         self, journal: Journal, profile: Profile, earlier: sqlite3.Row, form: _Form,
-    ) -> dict:
+    ) -> tuple[dict, _Form]:
         """A key seen before, by the one rule of a retry with a key (`retry_keyed`):
         done, it answers that page; with the page's id known, it takes that page;
         otherwise it looks for the page in the collection and makes it only when there
@@ -335,7 +336,11 @@ class PageCreates:
         A row that answers by itself (`by_itself`) does so whatever became of the
         schema since. For any other the values are read before the row is taken: a
         refusal after it would close the row of a page that may have been made. The same
-        request names the people its row found, whoever bears the names now."""
+        request names the people its row found, whoever bears the names now.
+
+        With the answer, the request as far as it was checked: with its values read, by the
+        schema they were read by, which may be newer than that of `form` (`_valued`). What
+        the page holds otherwise than asked is told by it (`_Form.changed`)."""
         request_hash = form.request_hash()
 
         def done() -> dict:
@@ -343,7 +348,7 @@ class PageCreates:
 
         answered = by_itself(earlier, request_hash, made="page", done=done)
         if answered is not None:
-            return answered
+            return answered, form
         people = _people_found(earlier, form)
         create = self._valued(profile, form, people)
 
@@ -366,7 +371,7 @@ class PageCreates:
             journal, earlier, request_hash, made="page", made_id=earlier["target_id"] or None,
             done=done, send=send, look=look,
             other=lambda: self._create_instead(journal, profile, earlier, create), known=known,
-        )
+        ), create
 
     def _create_instead(
         self, journal: Journal, profile: Profile, earlier: sqlite3.Row, create: _Create

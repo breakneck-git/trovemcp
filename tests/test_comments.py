@@ -20,10 +20,12 @@ from test_body_after_write import CUT
 from test_server_write import Stub, _config, _session, _text
 from test_write_create import age
 
+from trove import body
 from trove.body import render
 from trove.notion import LOOKS_MAX
 from trove.server import fragment
 from trove.sync import body_read
+from trove.write_base import rich_text
 from trove.write_protocol import no_operation
 
 
@@ -536,6 +538,109 @@ def test_another_comment_with_the_key_of_one_that_landed_answers_that_comment(
     (row,) = _rows(daemon)
     assert (row["state"], row["reason"]) == ("done", "input_differed")
     assert json.loads(row["after_json"])["text"] == "the first text"
+
+
+# Texts a version before sent and this one refuses: what Notion keeps nothing of, and a link
+# with no text.
+REFUSED_NOW = ["\u200b", "\u2028", "\x00", "`\u200b`", "a[](https://example.com)"]
+
+
+def _sent_before(daemon: Daemon, text: str, key: str) -> dict:
+    """A comment of `text` by a version before, which sent it as it stood."""
+    with pytest.MonkeyPatch.context() as before:
+        before.setattr(body, "inline", lambda said: (rich_text("the comment", said), ()))
+        before.setattr(body, "nothing_kept", lambda rich: False)
+        return _comment(daemon, text, idempotency_key=key)
+
+
+@pytest.mark.parametrize("said", REFUSED_NOW, ids=ascii)
+def test_a_lost_comment_of_a_text_refused_now_is_found_by_another_request(
+    daemon: Daemon, fake: FakeNotion, said: str
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    lost = _sent_before(daemon, said, "note-before")
+    assert lost["code"] == "outcome_unknown", lost
+    (made,) = fake.comments()
+    age(daemon, lost["write_id"], 61)
+
+    again = _comment(daemon, "the second text", idempotency_key="note-before")
+
+    assert again["ok"] is True and again["comment_id"] == made["id"], again
+    assert again["created"] is False and again["input_differed"] is True, again
+    assert again["write_id"] == lost["write_id"], again
+    (row,) = _rows(daemon)
+    assert (row["state"], row["idempotency_key"]) == ("done", "note-before")
+    assert _comment_posts(fake) == 1
+
+
+@pytest.mark.parametrize("said", REFUSED_NOW, ids=ascii)
+@pytest.mark.parametrize("landed", ["done", "lost"])
+def test_the_same_request_of_a_text_refused_now_answers_the_comment_it_made(
+    daemon: Daemon, fake: FakeNotion, said: str, landed: str
+) -> None:
+    if landed == "lost":
+        fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    first = _sent_before(daemon, said, "note-before")
+    (made,) = fake.comments()
+    if landed == "done":
+        shown = _comment(daemon, said, idempotency_key="note-before", dry_run=True)
+        assert shown["ok"] is True and shown["comment_id"] == made["id"], shown
+
+    again = _comment(daemon, said, idempotency_key="note-before")
+
+    assert again["ok"] is True and again["comment_id"] == made["id"], again
+    assert again["created"] is False and again["write_id"] == first["write_id"], again
+    (row,) = [r for r in _rows(daemon) if r["state"] != "dry_run"]
+    assert (row["state"], row["idempotency_key"]) == ("done", "note-before")
+    assert _comment_posts(fake) == 1
+
+
+def test_an_empty_text_found_as_it_was_asked_is_not_told_as_differing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    _sent_before(daemon, "\u200b", "note-before")
+
+    again = _comment(daemon, "\u200b", idempotency_key="note-before")
+
+    assert again["ok"] is True and "not_as_asked" not in again, again
+
+
+@pytest.mark.parametrize("said", REFUSED_NOW, ids=ascii)
+@pytest.mark.parametrize("first", ["the same", "another"])
+def test_a_text_refused_now_that_did_not_land_is_refused_and_frees_the_key(
+    daemon: Daemon, fake: FakeNotion, said: str, first: str
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    lost = (_sent_before(daemon, said, "note-before") if first == "the same"
+            else _comment(daemon, "the first text", idempotency_key="note-before"))
+    age(daemon, lost["write_id"], 61)
+    shown = _comment(daemon, said, idempotency_key="note-before", dry_run=True)
+    assert shown["code"] == "invalid_value" and "text" in shown["error"], shown
+
+    again = _comment(daemon, said, idempotency_key="note-before")
+
+    assert again["code"] == "invalid_value" and "text" in again["error"], again
+    assert fake.comments() == [] and _comment_posts(fake) == 1
+    after = _comment(daemon, "the second text", idempotency_key="note-before")
+    assert after["ok"] is True and "input_differed" not in after, after
+    assert len(fake.comments()) == 1
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("said", ["", " \n", *REFUSED_NOW], ids=ascii)
+def test_a_new_comment_of_a_text_refused_is_refused_before_any_request(
+    daemon: Daemon, fake: FakeNotion, said: str, dry_run: bool
+) -> None:
+    before = len(fake.requests)
+
+    answer = _comment(daemon, said, idempotency_key="note-empty", anchor="no such text",
+                      dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value" and "text" in answer["error"], answer
+    assert "anchor" not in answer["error"], answer
+    assert not [path for _method, path, _body, _ in fake.requests[before:]
+                if "comments" in path or "blocks" in path]
 
 
 def test_another_comment_soon_after_a_lost_post_waits_for_the_listing(
