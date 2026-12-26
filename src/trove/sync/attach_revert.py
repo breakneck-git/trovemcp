@@ -48,7 +48,7 @@ from trove.sync.attach_field import (
     named,
     names,
 )
-from trove.sync.attach_repeat import Earlier, shows, time_for
+from trove.sync.attach_repeat import Earlier, time_for
 from trove.sync.body_write import Writer, then_queued
 from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
@@ -134,7 +134,7 @@ class _Block:
                  none_landed: str) -> None:
         made = after_of(row)
         self._id, self._name, self._write_id = made["block_id"], made["name"], row["id"]
-        self._known = made.get("path_hash")
+        self._made = made
         self._conn, self._client, self._files = conn, client, files
         self._journal, self._page_id, self._arrived = journal, page_id, arrived
         self._none_landed = none_landed
@@ -162,7 +162,7 @@ class _Block:
             raise Refused("invalid_value", gone if self.lost is not None else
                           f"the file of write {self._write_id} is no longer on the page: its "
                           f"{gone}; nothing to revert")
-        _as_it_was(self._files, self._page_id, block, self._name, self._known, self._arrived,
+        _as_it_was(self._files, self._page_id, block, self._made, self._arrived,
                    none_landed=self._none_landed if self.lost is None else None)
         time_for(self._arrived, write_protocol.call_seconds(gets=0, deletes=1),
                  "take the file off the page")
@@ -288,18 +288,19 @@ class _Element:
                 "warning": "; ".join([*([said["warning"]] if lost else []), _STORED])}
 
 
-def _as_it_was(files: Earlier, page_id: str, block: dict, name: str, known: str | None,
+def _as_it_was(files: Earlier, page_id: str, block: dict, made: dict[str, Any],
                arrived: float, *, none_landed: str | None) -> None:
-    """`version_conflict` unless the block is as the attach_file of the file `name` left it,
-    in the body of the page, and last edited by the token's user: a person who moved it
-    within the page is its last editor too. `known`: the `path_hash` its row keeps of the
-    file, None where Notion gave no link. `none_landed`: the words that no
-    request landed, None where one may have; the way on is then the call's."""
+    """`version_conflict` unless the block is as the attach_file left it, in the body of the
+    page, and last edited by the token's user: a person who moved it within the page is its
+    last editor too. `made`: what its row keeps of the file, no `path_hash` where Notion gave
+    no link. `none_landed`: the words that no request landed, None where one may have; the
+    way on is then the call's."""
+    name, known = made["name"], made.get("path_hash")
     kind, now = block_of(name, (name,)), block.get("type")
     on_page: bool | None = None  # not known yet
     if now != kind:
         why = f"is of type {now} now, not {kind}"
-    elif not shows(block, kind, name):
+    elif not files.shows(block, kind, made, arrived):
         why = f"shows another file now, not {name!r}"
     elif known is None or path_hash(block[kind]) != known:
         why = f"shows a file that is not known by its link to be {name!r}"

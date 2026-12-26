@@ -874,7 +874,8 @@ class NotionClient:
         return self._call("GET", "/users/me")
 
     def get_file_upload(self, upload_id: str) -> dict:
-        """A file upload: its `status`, and its `expiry_time`, null once it is attached."""
+        """A file upload: its `status`, its `filename`, which Notion makes of the one sent, and
+        its `expiry_time`, null once it is attached, and once it is `expired`."""
         return self._call("GET", f"/file_uploads/{quote(upload_id, safe='')}")
 
     def list_users(self, start_cursor: str | None = None) -> dict:

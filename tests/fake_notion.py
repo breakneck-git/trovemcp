@@ -1217,13 +1217,13 @@ class FakeNotion:
                 "upload_url": f"{self.base_url}/file_uploads/{upload_id}/send"}
 
     def _upload_answer(self, upload_id: str) -> dict:
-        """GET /v1/file_uploads/{id}. One not attached within its hour is `expired`
-        (documented, not seen live)."""
+        """GET /v1/file_uploads/{id}. One not attached within its hour is `expired`, and has
+        no `expiry_time` then, as an attached one has none; its name stays (seen live)."""
         kept = self._uploads.get(upload_id)
         if kept is None:
             raise _Rejected(404, "object_not_found", "no such file upload")
         if kept["expiry_time"] is not None and _when(kept["expiry_time"]) <= self._now():
-            kept["status"] = "expired"
+            kept.update(status="expired", expiry_time=None)
         return {k: v for k, v in kept.items() if k not in ("data", "part", "path")}
 
     def _send_upload(self, upload_id: str, body: Any) -> dict:
@@ -1315,7 +1315,7 @@ class FakeNotion:
                 out.append(one)
         return out
 
-    def _file_block(self, kind: str, payload: dict) -> dict:
+    def _file_block(self, n: int, kind: str, payload: dict) -> dict:
         """What a block of a file reads back as: a file block by its name too, the others
         without it. Who made it and when, as a block of a body carries it live."""
         if payload.get("type") != "file_upload":
@@ -1323,10 +1323,16 @@ class FakeNotion:
         upload_id = self._attachable(payload, f"body.children.{kind}")
         content = {"caption": _rich_text(payload.get("caption") or [], "caption"),
                    **self._attached(upload_id)}
-        said = payload.get("name")
-        if said is not None and (kind != "file" or len(said.encode("utf-16-le")) // 2 > 100):
-            raise _invalid(f"body.children.{kind}: a name of another kind of block, or of more "
-                           "than 100 signs, was not seen live")
+        said, where = payload.get("name"), f"body.children[{n}].{kind}"
+        length = len((said or "").encode("utf-16-le")) // 2
+        if kind == "file" and length > 100:
+            raise _invalid(f"body failed validation: {where}.name.length should be \u2264 `100`, "
+                           f"instead was `{length}`.")
+        if said is not None and (kind != "file" or not said):
+            should = "populated or `undefined`" if kind == "file" else "not present"
+            raise _invalid(f"body failed validation. Fix one:\n{where}.external should be "
+                           f"defined, instead was `undefined`.\n{where}.name should be {should}, "
+                           f'instead was `"{said}"`.')
         if kind == "file":  # Seen live: the name sent, as a text, else that of the upload.
             content["name"] = kept_text(said or "") or self._uploads[upload_id]["filename"]
         made, by = _whole_minute(_stamp(self._now())), {"object": "user", "id": BOT_ID}
@@ -1362,13 +1368,13 @@ class FakeNotion:
         if depth > 2 and blocks:  # the top is 0: two levels of nesting under it
             raise _invalid("body.children: at most two levels of nesting in one request")
         out = []
-        for block in blocks:
+        for n, block in enumerate(blocks):
             kind = block.get("type") if isinstance(block, dict) else None
             if kind not in _WRITABLE_BLOCKS | _FILE_BLOCKS:
                 raise _invalid(f"block type {kind!r} is not understood here")
             payload = dict(block.get(kind) or {})
             children = payload.pop("children", [])
-            of_file = self._file_block(kind, payload) if kind in _FILE_BLOCKS else {}
+            of_file = self._file_block(n, kind, payload) if kind in _FILE_BLOCKS else {}
             if kind != "divider" and not of_file:
                 payload["rich_text"] = _rich_text(payload.get("rich_text"), kind, joined=True)
                 payload.setdefault("color", "default")

@@ -180,9 +180,9 @@ class InBody:
         kind = self._asked.block
         shown: dict[str, Any] = {"type": "file_upload", "file_upload": {"id": self._upload_id}}
         # Without a name of its own a `file` block has that of the upload, which Notion
-        # changes: a blank to `_`, an emoji gone. The name sent it keeps as a text. Whether
-        # it takes one of more than `FIELD_NAME_MAX`, or in a block of another kind, was not
-        # asked: there the name is left to the upload.
+        # changes: a blank to `_`, an emoji gone. The name sent it keeps as a text. One of more
+        # than `FIELD_NAME_MAX`, and any in a block of another kind, it refuses with a 400 (seen
+        # live): there the name is left to the upload.
         if kind == "file" and units(self._asked.name) <= FIELD_NAME_MAX:
             shown["name"] = self._asked.name
         answer = self._client.append_block_children(

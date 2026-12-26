@@ -91,11 +91,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one landed at that moment, answers with the file that is there and `created: false`. Before,
   it said `outcome_unknown`, and only a further call found the file.
 - A file `attach_file` puts in the body of a page keeps its name there: `a #1.txt` was `a_1.txt`,
-  an emoji went. With such a name, a blank in it too, the `revert` was refused
-  `version_conflict` ("shows another file now"), and a call made again after a lost answer said
-  `outcome_unknown`. For a file an earlier version put there it is still so: take it off with
-  `delete_blocks`. A name of more than 100 characters, and that of an image, a PDF, a sound or
-  a video, Notion still changes.
+  an emoji went. A name of more than 100 characters, an emoji counted as two, and that of an
+  image, a PDF, a sound or a video, Notion still changes.
+- The `revert` of a file whose name Notion changed in the body of a page, a blank in it too, takes
+  the file off, and a call made again after a lost answer finds it, one an earlier version put
+  there too. Before, the `revert` was refused `version_conflict` ("shows another file now"), and
+  the call said `outcome_unknown`.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

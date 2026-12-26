@@ -1798,11 +1798,9 @@ What can be sent:
   property holds at most 100 files.
 
 A property keeps the name as it is, and so does the body of a page. Two names in a body Notion
-changes, a blank to `_`, with `#`, `%` and emoji left out: one of more than 100 characters, and
-that of an image, a PDF, a sound or a video. `a #1.png` is `a_1.png` there. The file is the
-same, and Trove knows it when you send it again. A name of more than 100 characters that Notion
-changed is not known: after a lost answer the file is not found by it, and its `revert` is
-refused; `delete_blocks` takes such a block off the page.
+changes, a blank to `_`, with `#`, `%` and emoji left out: one of more than 100 characters, an
+emoji counted as two, and that of an image, a PDF, a sound or a video. `a #1.png` is `a_1.png`
+there. The file is the same, and Trove knows it when you send it again or `revert` its write.
 
 Refused even there: a file whose name, or that of a folder between it and the one you named,
 begins with a dot; a symbolic link that leads out of the folders; one of several hard links to a
