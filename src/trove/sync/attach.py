@@ -81,7 +81,6 @@ from trove.sync.write_journal import (
     Journal,
     LookBroke,
     Unknown,
-    after_of,
     as_failures,
     before_repeat,
     failure,
@@ -89,6 +88,7 @@ from trove.sync.write_journal import (
     once_sent,
     outcome_unknown,
     read,
+    taken_up,
 )
 from trove.sync.write_place import Places
 from trove.sync.write_socket import Receive
@@ -203,6 +203,10 @@ class InBody:
         return self.there(made)
 
 
+# Where a call puts its file.
+Place = InBody | InField
+
+
 class Attachments:
     """The files put on pages, one at a time: `turn` is that of the call under way."""
 
@@ -236,7 +240,7 @@ class Attachments:
         source, stored = self._places.stored(page_id)
         journal.note(collection=source.name)
         live = self._places.allow_held(profile, _LEVEL, source, page_id)
-        to: InBody | InField = InBody(self._conn, self._client, journal, asked)
+        to: Place = InBody(self._conn, self._client, journal, asked)
         if key is not None:
             if self._places.outside_rows(source, page_id):
                 raise Refused("invalid_value", f"page {page_id} is outside databases and has no "
@@ -267,7 +271,7 @@ class Attachments:
             return would(**to.would(None))
         in_time = partial(_in_time, arrived, gets=to.gets + (waiting is not None))
         if waiting is not None:
-            kept = after_of(waiting)
+            kept = taken_up(waiting)
         else:
             data = file.taken(receive)
             if isinstance(before, Lapsed):
@@ -308,7 +312,7 @@ class Attachments:
             raise _Settled(now)
         _in_time(arrived)
 
-    def _settled(self, journal: Journal, to: InBody | InField,
+    def _settled(self, journal: Journal, to: Place,
                  now: There | Lapsed | Unclear) -> dict:
         """The end of a call that found what became of an earlier upload, as it began or
         right before it was to put it on the page again (`_waits_still`), no request of its
@@ -364,7 +368,7 @@ class Attachments:
             raise Failed("notion_error", f"{lost}, and Notion does not have the whole file")
 
     @contextmanager
-    def _turn(self, to: InBody | InField, arrived: float, wait_s: float, *,
+    def _turn(self, to: Place, arrived: float, wait_s: float, *,
               gets: int) -> Iterator[None]:
         """The turn of the place held, waited for no longer than leaves the time for the
         `gets` that come after it, of the page and of an earlier upload, and to put the file
@@ -381,7 +385,7 @@ class Attachments:
         finally:
             turn.release()
 
-    def _put(self, journal: Journal, to: InBody | InField, asked: Asked, kept: dict[str, Any],
+    def _put(self, journal: Journal, to: Place, asked: Asked, kept: dict[str, Any],
              in_time: Callable[[], None], arrived: float, *, waiting: sqlite3.Row | None) -> dict:
         """The uploaded file put `to` its place, by one request, and the row `done` with what
         it `kept` and what was made there. That request goes again after a 429 alone, what the
@@ -427,7 +431,7 @@ class Attachments:
         raise Unknown("the answer to putting the file on the page was lost before, and it could "
                       f"not be put there now ({stop.message}); {_NOT_BY_THIS_CALL}")
 
-    def _lost(self, journal: Journal, to: InBody | InField, asked: Asked, kept: dict[str, Any],
+    def _lost(self, journal: Journal, to: Place, asked: Asked, kept: dict[str, Any],
               reason: str, arrived: float) -> dict:
         """The answer of a call whose request to the page lost its own, or was given one
         that does not say what was made (`reason`): the block where it is found there, else
@@ -450,7 +454,7 @@ class Attachments:
         row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (journal.id,)).fetchone()
         return self._earlier.settled(row, asked, arrived)
 
-    def _there(self, journal: Journal, to: InBody | InField, found: There) -> dict:
+    def _there(self, journal: Journal, to: Place, found: There) -> dict:
         """The answer of a call whose file the page has: the write that put it there and what
         that made; that write is `done` now, where nobody knew its outcome."""
         if found.row["state"] == "done":
@@ -458,9 +462,9 @@ class Attachments:
                     **to.there(found.made), **found.warned()}
         journal.take(found.row)
         made = to.found(found.made, found.page, created=False)
-        return self._done(journal, to, after_of(found.row), made, created=False, found=found)
+        return self._done(journal, to, taken_up(found.row), made, created=False, found=found)
 
-    def _done(self, journal: Journal, to: InBody | InField, kept: dict[str, Any],
+    def _done(self, journal: Journal, to: Place, kept: dict[str, Any],
               made: Mapping[str, Any], *, created: bool, found: There | None = None) -> dict:
         """The row `done` with what it `kept` and what was `made`, and the answer; `found`:
         the look that told it, where no answer did."""

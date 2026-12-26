@@ -24,7 +24,7 @@ from trove.catalog import Catalog
 from trove.settings import Settings, Source, SyncSettings
 from trove.sync import write_journal
 from trove.sync.runner import Runner
-from trove.sync.write_journal import PAST_KEEP
+from trove.sync.write_journal import PAST_KEEP, Journal
 from trove.version import canonical_json
 
 DS = "00000000-0000-4000-8000-0000000000d1"
@@ -116,6 +116,20 @@ def test_closed_rows_past_the_keep_lose_their_bodies_and_keep_the_rest(
         assert same == {k: v for k, v in was.items() if k not in ("before_json", "after_json")}
     assert after[reverted]["reverted_by"] == revert and after[revert]["reverts"] == reverted
     assert after[young] == held[young]
+
+
+def test_the_days_of_a_row_go_on_from_the_end_of_its_write(
+    loans, conn, tmp_path: Path
+) -> None:
+    """A write begun long ago that a later call ended (`Journal.take`)."""
+    late, old = (journal_row(conn, OLD, finished_at=ended) for ended in (YOUNG, OLD))
+    held = {r["id"]: r for r in rows(conn)}
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    after = {r["id"]: r for r in rows(conn)}
+    assert after[late] == held[late]
+    assert after[old]["before_json"] is None
 
 
 def test_rows_left_open_are_not_touched_at_any_age(loans, conn, tmp_path: Path) -> None:
@@ -256,8 +270,8 @@ def test_a_revert_of_a_row_past_the_keep_is_refused(daemon: Daemon, fake: FakeNo
     done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                        properties={"Done": True})
     assert done["ok"] is True, done
-    daemon.conn.execute("UPDATE writes SET created_at = ? WHERE id = ?",
-                        (OLD, done["write_id"]))
+    daemon.conn.execute("UPDATE writes SET created_at = ?, finished_at = ? WHERE id = ?",
+                        (OLD, OLD, done["write_id"]))
     settings = replace(daemon.settings, sync=SyncSettings(writes_keep_days=30))
     full_tick(daemon.conn, daemon.client, settings, NOW)
     requests = len(fake.requests)
@@ -323,3 +337,28 @@ def test_a_row_whose_after_is_no_object_is_trimmed_as_the_others(
     assert json.loads(held[broken]["after_json"]) == {PAST_KEEP: NOW}
     assert held[broken]["before_json"] is None
     assert json.loads(held[whole]["after_json"]) == {"name": "q3.pdf", PAST_KEEP: NOW}
+
+
+def test_what_a_request_learnt_is_put_in_no_row_whose_after_is_no_object(conn) -> None:
+    journal = Journal(conn, op="attach_file", target_kind="page", target_id=TARGET)
+    journal.open("pending", after_json='["a"]')
+
+    journal.sending(upload_id="u1")
+
+    assert [json.loads(r["after_json"]) for r in rows(conn)] == [["a"]]
+
+
+@pytest.mark.parametrize("ends_with", [None, "new.pdf"])
+def test_the_files_beside_ours_go_from_a_row_that_failed(conn, ends_with: str | None) -> None:
+    """Whether what the row keeps is as it was opened, or is written with its end."""
+    def held(name: str) -> str:
+        return canonical_json({"name": name, "namesakes": ["n"]})
+
+    journal = Journal(conn, op="attach_file", target_kind="page", target_id=TARGET)
+    journal.sends_list = True
+    journal.open("pending", after_json=held("q3.pdf"))
+
+    journal.close("failed", reason="x",
+                  **({"after_json": held(ends_with)} if ends_with else {}))
+
+    assert [json.loads(r["after_json"]) for r in rows(conn)] == [{"name": ends_with or "q3.pdf"}]

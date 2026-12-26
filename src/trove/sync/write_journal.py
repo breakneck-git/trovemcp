@@ -397,13 +397,15 @@ _KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash
 TRIM_BATCH = 500
 # A closed row: what became of its call is known.
 _CLOSED = f"state NOT IN ('pending', '{UNKNOWN}')"
-# Closed rows created before the cut that still hold a body, after the row
-# (`created_at`, `id`) the last batch ended on. A row with a key that is not done
+# Closed rows created and ended before the cut that still hold a body, after the row
+# (`created_at`, `id`) the last batch ended on: a write begun long ago may have been ended
+# by a later call (`Journal.take`). A row with a key that is not done
 # is left whole: a call with its key takes it up again (`retry_keyed`).
 # `after_json` is read only where it is JSON: a row that is not never stops the
 # trim.
 _TRIMMABLE = (
     "SELECT id, created_at, after_json, op FROM writes WHERE created_at < ? "
+    "AND coalesce(finished_at, created_at) < ? "
     f"AND (created_at, id) > (?, ?) AND {_CLOSED} "
     "AND (idempotency_key IS NULL OR state = 'done') "
     "AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND CASE "
@@ -417,7 +419,7 @@ _TRIM = ("UPDATE writes SET before_json = NULL, after_json = ? WHERE id = ? "
 
 
 def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
-    """Take the bodies out of the closed rows created before `older_than`:
+    """Take the bodies out of the closed rows created and ended before `older_than`:
     `before_json` goes, `after_json` keeps the ids of `_kept` and says when
     (`PAST_KEEP`); the rest of the row stands. A row left `pending` or `unknown`
     is never touched, nor one with a key that a call may take up again. The rows are found outside the writer's lock, and written
@@ -425,7 +427,7 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
     rows, and the next call goes on where it stopped. How many rows changed."""
     total, at = 0, ("", 0)
     while True:
-        found = conn.execute(_TRIMMABLE, (older_than, *at, TRIM_BATCH)).fetchall()
+        found = conn.execute(_TRIMMABLE, (older_than, older_than, *at, TRIM_BATCH)).fetchall()
         if found:
             with write.transaction(conn):
                 for rid, _created, after, op in found:
@@ -444,6 +446,12 @@ def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
 def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     """`after_json` of a row of the journal parsed, {} where it says nothing."""
     return json.loads(row["after_json"] or "null") or {}
+
+
+def taken_up(row: sqlite3.Row) -> dict[str, Any]:
+    """What the `after_json` of a row that a later call ends keeps on: all but the mark that
+    its bodies went (`PAST_KEEP`), for that call gives it what a revert needs."""
+    return {key: held for key, held in after_of(row).items() if key != PAST_KEEP}
 
 
 def _kept(op: str, after: str | None, now: str) -> dict[str, Any]:
@@ -728,7 +736,7 @@ class Journal:
         with write.transaction(self._conn):
             self._conn.execute(
                 "UPDATE writes SET after_json = json_patch(json_remove(after_json, ?), ?) "
-                "WHERE id = ? AND after_json IS NOT NULL",
+                "WHERE id = ? AND json_type(after_json) = 'object'",
                 (f"$.{UNSENT}", canonical_json(learnt), self.id))
 
     def sent_none(self) -> str | None:
@@ -774,10 +782,13 @@ class Journal:
             row["finished_at"] = db.utc_now()
         # What tells a file from those of its name while the outcome is not known, no longer.
         known = self.sends_list and state == "failed" and not broke_once_sent(row)
+        if known and row.get("after_json") is not None:
+            row["after_json"] = canonical_json(
+                {key: held for key, held in after_of(row).items() if key != "namesakes"})
         with write.transaction(self._conn):
             self._conn.execute(
                 f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)}"
-                f"{_NO_NAMESAKES if known else ''} WHERE id = ?",
+                f"{_NO_NAMESAKES if known and 'after_json' not in row else ''} WHERE id = ?",
                 (*row.values(), self.id),
             )
             # A revert that leaves some of what it reverts for the next call

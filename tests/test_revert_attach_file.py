@@ -665,7 +665,8 @@ def _there_for_now(answer: dict[str, Any], made: dict[str, Any], lost: int) -> b
     said = answer.get("warning", "")
     return ((answer["ok"], answer["created"]) == (True, False)
             and f"the outcome of write {lost}" in said and "may still land" in said
-            and "attach_file again later" in said and f"revert write {made['write_id']}" in said)
+            and "attach_file again later" in said and f"revert write {made['write_id']}" in said
+            and "where that is refused, take the file off by hand" in said)
 
 
 def _left(daemon: Daemon, write_id: int, state: str) -> None:

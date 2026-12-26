@@ -330,6 +330,31 @@ def test_a_block_a_person_changed_with_our_file_in_it_still_has_it(
     assert daemon.sent() == []
 
 
+@pytest.mark.parametrize("later", ["the block", "a dry run"])
+def test_a_later_write_of_ours_to_the_block_does_not_make_the_file_in_it_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any, later: str  # noqa: F811
+) -> None:
+    """A person put another file in the block, and Trove took the block off and brought it
+    back: the token's user is its last editor, and the file is still that of the person."""
+    first = _sent(sender)
+    if later == "the block":
+        _replaced(fake, first["block_id"])
+    else:
+        _spelled_anew(fake, first["block_id"])
+    gone = daemon.call(op="delete_blocks", profile="sender", page_id=P1,
+                       block_ids=[first["block_id"]], dry_run=later == "a dry run",
+                       expected_body_version=daemon.read_ok()["body_version"])
+    assert gone["ok"] is True, gone
+    if later == "a dry run":
+        assert _again(daemon, sender) == ({**first, "created": False}, False)
+        return
+    back = daemon.revert(gone["write_id"], profile="sender")
+    assert back["ok"] is True, back
+    _block(fake, first["block_id"])["last_edited_by"] = {"object": "user", "id": BOT_ID}
+
+    _cannot_be_told(daemon, sender, first, "q3.pdf")
+
+
 ONE_OF_EACH = pytest.mark.parametrize("name", ["notes.txt", "q3.pdf"], ids=["file", "pdf"])
 
 
@@ -515,6 +540,27 @@ def test_a_file_put_there_and_not_kept_is_found_past_the_keep_of_the_journal(
 
     assert (answer["created"], answer["write_id"], asked) == (False, row["id"], False), answer
     assert fake.block_ids(P1) == [answer["block_id"]]
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_file_taken_up_past_the_keep_of_the_journal_can_be_reverted(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    landed: bool
+) -> None:
+    """The call that ends the write is a new one: the days of the journal go on from it."""
+    if not landed:
+        fake.fail("/children$", applied=False, **LOST)
+    row = _put_and_not_kept(daemon, sender, monkeypatch)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET created_at = '2020-01-01T00:00:00.000Z'")
+    answer, _ = _again(daemon, sender)
+    assert (answer["created"], answer["write_id"]) == (not landed, row["id"]), answer
+    trim_past_keep(daemon.conn, "2021-01-01T00:00:00.000Z", db.utc_now())
+
+    undone = daemon.revert(row["id"], profile="sender")
+
+    assert undone["ok"] is True, undone
+    assert fake.block_ids(P1) == []
 
 
 def test_the_name_of_another_file_is_known_past_the_keep_of_the_journal(
@@ -737,6 +783,34 @@ def test_an_upload_past_its_hour_and_not_said_to_have_expired_yet_is_begun_anew(
     answer, asked = _again(daemon, sender)
 
     assert answer["created"] is True and asked and _uploads(daemon) == ALL_SENT
+
+
+def test_the_hour_of_an_upload_is_told_by_the_clock_of_notion(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The clock of this machine two hours ahead ends no upload: its request may still land,
+    and a second one would put the file there twice."""
+    row = _lost(daemon, fake, sender, landed=False)
+    now = db.now_utc
+    monkeypatch.setattr(db, "now_utc", lambda: now() + timedelta(hours=2))
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["ok"], answer["write_id"], asked) == (True, row["id"], False), answer
+    assert _uploads(daemon) == [PUT]
+
+
+def test_a_block_of_another_kind_is_not_taken_for_the_file_of_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Whatever Notion leaves under the old key of a block that changed its kind."""
+    row = _lost(daemon, fake, sender)
+    _block(fake, fake.block_ids(P1)[0])["type"] = "bookmark"
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer.get("code"), asked) == ("outcome_unknown", False), answer
+    assert daemon.writes() == [{**row, "finished_at": daemon.writes()[0]["finished_at"]}]
 
 
 SINCE = {"created_time": "2020-01-01T00:00:00.000Z"}

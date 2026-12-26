@@ -10,9 +10,9 @@ nothing; nor does it hide the row before it.
 
 The file is known by the path of its link (`flatten.path_hash`), which the row keeps. A
 block whose link has another path may show another file a person put in it, or ours, Notion
-having spelled the paths anew: it has ours where the token's user edited it last and its
-name, where Notion gives one, is ours; otherwise that cannot be told, and the call is
-refused (`Earlier._in_place`).
+having spelled the paths anew: it has ours where the token's user edited it last, by no later
+write of Trove's, and its name, where Notion gives one, is ours; otherwise that cannot be
+told, and the call is refused (`Earlier._in_place`).
 
 In a files property the file is known after a lost answer by not being one of those of its
 name that were there before (`namesakes`). That is no proof, not even in the call that lost
@@ -98,7 +98,7 @@ class There(NamedTuple):
                 f"the file is there now, but the outcome of write {self.leaving['id']}, the "
                 "revert of it, is not known: its request may still land and take the file off. "
                 "If the file is needed, call attach_file again later; if not, revert write "
-                f"{write_id} again")}
+                f"{write_id} again, or, where that is refused, take the file off by hand")}
         if BY_NAME not in self.made:
             return {}
         return {"warning": (
@@ -202,8 +202,8 @@ class Earlier:
         """Whether the block of the write of `row` is in the body of the page, at any depth,
         with its file, whatever a person did to the block: not where it is of another kind
         now, or shows a link. `version_conflict` where the file has another path than the row
-        keeps, or the row keeps none, unless the token's user edited the block last and the
-        name, where Notion gives it, is ours."""
+        keeps, or the row keeps none, unless the token's user edited the block last, by no
+        later write of Trove's, and the name, where Notion gives it, is ours."""
         made = after_of(row)
         block = self.block(made["block_id"], arrived)
         # The kind is looked at by itself: nobody saw what Notion leaves under the old key.
@@ -213,12 +213,23 @@ class Earlier:
         known = path_hash(block[asked.block])
         if known is not None and known == made.get("path_hash"):
             return True
-        if shows(block, asked.block, asked.name) and self.edited_by_me(block, arrived):
+        if (shows(block, asked.block, asked.name) and not self._written_since(row)
+                and self.edited_by_me(block, arrived)):
             return True
         raise Refused("version_conflict", f"block {block['id']}, which write {row['id']} put on "
                       "the page, may show another file now: it is not known by its link, and "
-                      "someone else edited or moved the block since, or the file has another "
+                      "the block was edited or moved since, or the file has another "
                       f"name{_LOOK.format('block')}")
+
+    def _written_since(self, row: sqlite3.Row) -> bool:
+        """Whether a later write of Trove's to blocks of the page may have made the token's
+        user the last editor of the block of `row`, whatever a person had put in it. Which
+        blocks it was of is not looked at: past the keep of the journal its row holds none."""
+        return self._conn.execute(
+            "SELECT 1 FROM writes WHERE target_id = ? AND id > ? "
+            "AND op IN ('delete_blocks', 'update_block') "
+            "AND state NOT IN ('refused', 'dry_run') LIMIT 1",
+            (row["target_id"], row["id"])).fetchone() is not None
 
     def block(self, block_id: str, arrived: float) -> dict | None:
         """The block as Notion has it now; None for one in its trash, or that the
@@ -261,7 +272,10 @@ class Earlier:
             return Lapsed(row)
         until, since = _moment(expires), _moment(upload.get("created_time"))
         if status == "uploaded" and until is not None:
-            return Waiting(row) if until > db.now_utc() else Lapsed(row)
+            # By Notion's own clock, that of this machine only where the answer told no time.
+            answer = self._client.last_answer()
+            now = (answer.moment() if answer is not None else None) or db.now_utc()
+            return Waiting(row) if until > now else Lapsed(row)
         if status != "uploaded" or expires is not None or since is None:
             return Unclear(row, f"what Notion says of the upload of write {row['id']} does not "
                                 "tell whether it is on the page")
@@ -406,10 +420,12 @@ def made_of(block: Mapping[str, Any], kind: str) -> dict[str, Any]:
 
 
 def shows(block: Mapping[str, Any], kind: str, name: str) -> bool:
-    """Whether the block could show the file `name`, uploaded: of its `kind`, the key of what
-    a block holds, and by its name where Notion gives that, which it does of a `file` alone."""
+    """Whether the block could show the file `name`, uploaded: of its `kind`, which is the key
+    of what it holds too, and by its name where Notion gives that, which it does of a `file`
+    alone."""
     shown = block.get(kind)
-    return (isinstance(shown, dict) and shown.get("type") == "file"
+    return (block.get("type") == kind
+            and isinstance(shown, dict) and shown.get("type") == "file"
             and (kind != "file"
                  or as_compared(shown.get("name") or "") == as_compared(name)))
 

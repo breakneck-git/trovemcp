@@ -1824,8 +1824,11 @@ Trove does not know. Look there, and if the file is not there send it under anot
 changed it meanwhile.
 
 **After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
-Where it cannot tell, the answer is `outcome_unknown` again and says why. Look at the page after
-that, whatever the second answer was, for the first request may still land:
+Where it cannot tell, the answer is `outcome_unknown` again and says why. A block that someone
+moved into another block is not looked for, and one that appeared more than two minutes after the
+answer was lost is not taken for the file: the answer stays `outcome_unknown`. Look at the page; to
+send the file again, give it another name. Look at it whatever the second answer was, for the first
+request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for
@@ -2059,8 +2062,8 @@ the markdown of a whole body for a body write. By default the journal keeps
 every row whole for ever, and the database grows by each write; a row of two
 1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days`
 limits it: once a tick that reads the collections whole, `trove-sync` takes
-`before` and `after` out of every row created more than that many days ago, and
-that row keeps its metadata (id, op, profile, caller, `peer_uid`, target,
+`before` and `after` out of every row whose write began and ended more than that
+many days ago (a repeat may end one that began long before), and that row keeps its metadata (id, op, profile, caller, `peer_uid`, target,
 state, times, `reverts` and `reverted_by`) and the ids a repeat with its
 `idempotency_key` answers, with `after` saying `{"past_writes_keep_days":
 "<when>"}`. A `revert` of such a row is refused `invalid_value`: what it
