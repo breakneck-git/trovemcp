@@ -249,7 +249,7 @@ class Reader:
         self.got = 0
         self.over = threading.Event()
         port = self._listener.getsockname()[1]
-        self.url = f"https://localhost:{port}/v1" if tls else f"http://127.0.0.1:{port}/v1"
+        self.url = f"{'https' if tls else 'http'}://127.0.0.1:{port}/v1"
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:

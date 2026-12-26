@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from email.message import Message
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any
 
@@ -442,8 +443,9 @@ def test_a_write_whose_connection_broke_after_it_began_may_have_landed() -> None
 
 
 def trusted_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ssl.SSLContext:
-    """What a server on `localhost` speaks TLS with: a certificate made for this test,
-    which the client trusts."""
+    """What a server on 127.0.0.1 speaks TLS with: a certificate made for this test, which
+    the client trusts. It is of the address, not of `localhost`: a client tries that name
+    at ::1 first, where the port may be another process's."""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "synthetic")])
     now = datetime.now(UTC)
@@ -452,7 +454,8 @@ def trusted_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ssl.SSLConte
         .public_key(key.public_key()).serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
         .add_extension(x509.SubjectAlternativeName(
-            [x509.DNSName("localhost"), x509.DNSName("api.example")]), critical=False)
+            [x509.IPAddress(IPv4Address("127.0.0.1")), x509.DNSName("api.example")]),
+            critical=False)
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
@@ -470,7 +473,7 @@ def trusted_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ssl.SSLConte
 def secure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
     """A server over TLS."""
     server = Server(trusted_tls(tmp_path, monkeypatch))
-    server.url = f"https://localhost:{server.port}/v1"
+    server.url = f"https://127.0.0.1:{server.port}/v1"
     yield server
     server.close()
 
