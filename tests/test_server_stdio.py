@@ -44,7 +44,7 @@ from trove.write_access import WRITE_TOOLS
 
 EXAMPLE_TOML = Path(__file__).resolve().parents[1] / "trove.example.toml"
 LATER = "2026-10-18T08:05:00.000Z"
-TOOLS = {"describe", "query", "search", "aggregate", "inspect_sync"}
+TOOLS = {"describe", "query", "aggregate", "inspect_sync"}
 
 
 def _env(config: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -190,7 +190,7 @@ def test_without_a_write_table_the_journal_is_no_tool_though_it_has_rows(
     names, (journal, unknown) = _calls(
         server_config, [("list_writes", {}), ("no_such_tool", {})])
 
-    assert len(names) == 5 and set(names) == TOOLS
+    assert len(names) == 4 and set(names) == TOOLS
     assert journal.is_error and unknown.is_error
     assert journal.content[0].text == unknown.content[0].text.replace(
         "no_such_tool", "list_writes")
@@ -205,6 +205,33 @@ def test_without_a_write_table_no_text_names_a_tool_that_needs_one(server_config
     named = {(where, name) for where, text in {"instructions": instructions, **descriptions}.items()
              for name in needs_write if re.search(rf"\b{name}\b", text)}
     assert named == set()
+
+
+def test_bodies_turned_on_while_the_server_runs_are_refused_by_what_it_read_at_its_start(
+    server_config: Path,
+) -> None:
+    """trove.toml is read once: "is false" would be of a file that says true."""
+    async def run() -> list[Any]:
+        params = StdioServerParameters(
+            command=sys.executable, args=list(_SERVER), env=_env(server_config))
+        async with stdio_client(params) as (read, write_), ClientSession(read, write_) as session:
+            await session.initialize()
+            with server_config.open("a", encoding="utf-8") as file:
+                file.write("[bodies]\nenabled = true\n")
+            return [{tool.name for tool in (await session.list_tools()).tools},
+                    await session.call_tool("query", {
+                        "collection": "loans", "where": {"body": {"contains": "hinge"}}})]
+
+    names, refused = asyncio.run(run())
+
+    assert names == TOOLS
+    assert refused.is_error
+    assert refused.content[0].text.endswith(
+        "page bodies are not kept on this host ([bodies] enabled was false in trove.toml when "
+        "this server started)")
+    # The next server reads the file anew.
+    names_then, _ = _call(server_config, "describe")
+    assert set(names_then) == TOOLS | {"search", "read_body"}
 
 
 def test_the_server_over_a_config_with_one_host_starts_without_its_name(
@@ -757,7 +784,7 @@ def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(
     conn = db.open_writer(tmp_path / "t.db")
     config = tmp_path / "trove.toml"
     text = settings_toml(tmp_path / "t.db", []) + write_toml(
-        short_dir / "absent.sock", short_dir / "absent.toml")
+        short_dir / "absent.sock", short_dir / "absent.toml") + "[bodies]\nenabled = true\n"
     example = Source(name="example_db", data_source_id="00000000-0000-4000-8000-0000000000d1")
     calls: list[tuple[str, dict[str, Any]]] = [
         ("describe", {}), ("inspect_sync", {}), ("list_writes", {}),
@@ -767,7 +794,7 @@ def test_with_no_collection_at_all_the_server_starts_and_says_what_to_do(
     def refused(exclude: list[str]) -> None:
         config.write_text(text + f"[sync]\nexclude = {json.dumps(exclude)}\n")
         names, results = _calls(config, calls)
-        assert TOOLS | {"list_writes"} <= set(names)
+        assert TOOLS | {"list_writes", "search"} <= set(names)
         for (tool, _args), result in zip(calls, results, strict=True):
             assert result.is_error, tool
             assert result.content[0].text.endswith(

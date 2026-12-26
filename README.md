@@ -1269,7 +1269,7 @@ tools; the rest appear only when you allow them.
 |---|---|---|
 | `describe` | what collections exist, their fields and types, what is truncated, what could not be read; per collection the Notion `data_source_id`, `schema_hash` and `properties` (type, the `options` of a select, multi-select or status, the `target` of a relation and of a rollup that shows one) for writing; `api_limits`, what the Notion API cannot do at any level (a write that asks for it is refused `api_unsupported`) | always |
 | `query` | items from one collection, filtered, sorted, sliced; the page's own `icon` and `parent` when `fields` names them; the names of the people in them, in `people` | always |
-| `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing; refused where bodies are not kept (`[bodies]`) | always |
+| `search` | pages found by a text in their title or body across collections at once, each with a fragment of the text as it is read, without the signs of markdown; `window_start` names the collections kept only from a date on (`window_days`), whose older pages may be missing | with `[bodies]` |
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
 | `inspect_sync` | how far behind the database is and what the last sync passes did | always |
 | `list_writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`), a file `attach_file` may not or cannot send (outside the folders, hidden, a link, not there, empty, over 20 MiB, of an extension Notion does not list). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | with `[write]` |
@@ -2460,14 +2460,16 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
 
 - **No page bodies in the database, unless you turn them on.** By default it
   holds page properties, not block content. With a `[write]` table, `read_body`
-  reads a body live from Notion through the sync daemon. With neither that nor
-  `[bodies]` there is no `read_body`: results include each page's `id` and
-  `url`, so a Notion client can fetch the body when you actually need it.
+  reads a body live from Notion through the sync daemon. Without `[bodies]` there
+  is no `search`, and with neither that nor `[write]` no `read_body`: results
+  include each page's `id` and `url`, so a Notion client can fetch the body when
+  you actually need it.
   `[bodies] enabled = true` makes the sync keep every
   page's body too, read between its passes within `[bodies] rpm` requests a
   minute, even when a pass takes longer than the interval (see
-  `trove.example.toml`). A body is read again when its page is
-  edited or its body written through the daemon (or may have been, by a write the daemon
+  `trove.example.toml`). Restart `trove-sync` and the clients after turning it on
+  or off: a server already running goes on as it started. A body is read again
+  when its page is edited or its body written through the daemon (or may have been, by a write the daemon
   was stopped in), once more after the minute
   of an edit (Notion stamps edits to the minute), and in any case a week after
   its last read, or up to an hour later (those due are looked for once an hour):

@@ -116,6 +116,11 @@ class Tools:
         sync's copy of bodies to answer from."""
         return self.access.reads_live or self._catalog.keeps_bodies
 
+    @property
+    def offers_search(self) -> bool:
+        """Whether search is here: it looks in the sync's index of bodies alone."""
+        return self._catalog.keeps_bodies
+
     def describe(self) -> dict[str, Any]:
         answer = self._catalog.answer()
         payload = describe_database(answer)
@@ -859,6 +864,14 @@ class _Server(MCPServer):
             )
 
 
+def _text_in_pages(tools: Tools) -> str:
+    """What `query` says of a text inside pages: who finds it, or that nothing here does."""
+    if tools.offers_search:
+        return "To find a text without knowing the collection, use search."
+    return ("The text inside pages cannot be searched here: this server keeps no page "
+            "bodies, only titles and properties.")
+
+
 def build_server(tools: Tools) -> MCPServer:
     server = _Server(
         tools.access,
@@ -943,8 +956,8 @@ def build_server(tools: Tools) -> MCPServer:
         description=(
             "List the items of one collection that meet a condition, with their fields. Use "
             "it to see which items match, what they hold, or how many there are. To count or "
-            "sum by group, use aggregate; to find a text without knowing the collection, use "
-            "search. Take the names of collections, fields and options from describe.\n"
+            f"sum by group, use aggregate. {_text_in_pages(tools)} "
+            "Take the names of collections, fields and options from describe.\n"
             "\n"
             "A condition that cannot work is refused, and the refusal says what to write "
             "instead. A misspelt value is not: it matches nothing.\n"
@@ -969,46 +982,46 @@ def build_server(tools: Tools) -> MCPServer:
     ) -> str:
         return answers.as_json(tools.query(collection, where, fields, sort, order, limit, offset))
 
-    @tool(
-        name="search",
-        description=(
-            "Find pages by the text of their title or body across collections at "
-            "once: every collection whose page bodies the sync keeps ([bodies] in "
-            "trove.toml), pages outside databases among them, or only those named in "
-            "'collections'. The text is found as a part, ignoring case, 3 to "
-            f"{BODY_TEXT_MAX} characters, in the body as it is read, without the signs of "
-            "markdown (give the words as they are seen, not with the backslashes or "
-            "marks of read_body): the same as "
-            "{\"body\": {\"contains\": text}} in query's where, "
-            "with no other condition; deleted pages are not found.\n"
-            "\n"
-            "Each item is the page's 'id', its 'collection', its 'title', 'version', and a "
-            "'fragment' of the body, as it is read too, up to 80 characters on each side "
-            "of the first place it holds the text ('…' where the body goes on; null when "
-            "only the title holds it, or when 'degraded' says the body index is being "
-            "rebuilt and the text was found by its markdown). A copy of a synced block is found by what it held "
-            "when the body was last read, which may be behind its original until the "
-            "weekly sweep, as in read_body. 'count' is how many pages matched, 'returned' how "
-            f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}).\n"
-            "\n"
-            "A page whose body the sync has not read yet matches nothing: 'body_unread' "
-            "counts them by collection. "
-            "Of a collection kept only from a date on, older pages may be missing from the "
-            "search: 'window_start' gives that date by collection (absent when all "
-            "searched are kept whole). "
-            "A collection that cannot be read now is not searched: 'broken' gives the "
-            "reason by collection (absent when all were read), and with none left to "
-            "search the call is refused.\n"
-            "\n"
-            "Where bodies are not kept, or a collection named keeps none, or their "
-            "index is not built yet, search is refused; so is an empty "
-            "'collections'. To narrow by properties "
-            "too, use query with a condition on body."
-        ),
-        annotations=READ_ONLY,
-    )
-    def search(text: str, collections: list[str] | None = None, limit: int = 20) -> str:
-        return answers.as_json(tools.search(text, collections, limit))
+    if tools.offers_search:
+        @tool(
+            name="search",
+            description=(
+                "Find pages by the text of their title or body across collections at "
+                "once: every collection whose page bodies the sync keeps ([bodies] in "
+                "trove.toml), pages outside databases among them, or only those named in "
+                "'collections'. The text is found as a part, ignoring case, 3 to "
+                f"{BODY_TEXT_MAX} characters, in the body as it is read, without the signs of "
+                "markdown (give the words as they are seen, not with the backslashes or "
+                "marks of read_body): the same as "
+                "{\"body\": {\"contains\": text}} in query's where, "
+                "with no other condition; deleted pages are not found.\n"
+                "\n"
+                "Each item is the page's 'id', its 'collection', its 'title', 'version', and a "
+                "'fragment' of the body, as it is read too, up to 80 characters on each side "
+                "of the first place it holds the text ('…' where the body goes on; null when "
+                "only the title holds it, or when 'degraded' says the body index is being "
+                "rebuilt and the text was found by its markdown). A copy of a synced block is found by what it held "
+                "when the body was last read, which may be behind its original until the "
+                "weekly sweep, as in read_body. 'count' is how many pages matched, 'returned' how "
+                f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}).\n"
+                "\n"
+                "A page whose body the sync has not read yet matches nothing: 'body_unread' "
+                "counts them by collection. "
+                "Of a collection kept only from a date on, older pages may be missing from the "
+                "search: 'window_start' gives that date by collection (absent when all "
+                "searched are kept whole). "
+                "A collection that cannot be read now is not searched: 'broken' gives the "
+                "reason by collection (absent when all were read), and with none left to "
+                "search the call is refused.\n"
+                "\n"
+                "Where a collection named keeps no bodies, or their index is not built yet, "
+                "search is refused; so is an empty 'collections'. To narrow by properties "
+                "too, use query with a condition on body."
+            ),
+            annotations=READ_ONLY,
+        )
+        def search(text: str, collections: list[str] | None = None, limit: int = 20) -> str:
+            return answers.as_json(tools.search(text, collections, limit))
 
     @tool(
         name="aggregate",

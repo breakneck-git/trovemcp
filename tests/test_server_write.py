@@ -53,7 +53,7 @@ from trove.write_protocol import READ_OPS, json_line
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
 READ_TOOLS = {"describe", "query", "aggregate", "inspect_sync",
-              "list_writes", "read_body", "list_comments", "list_templates", "search"}
+              "list_writes", "read_body", "list_comments", "list_templates"}
 WRITE_TOOLS = {"update_page", "create_page", "append_body", "replace_body", "update_block",
                "delete_blocks", "add_comment",
                "apply_template", "apply_template_destructive", "update_page_destructive",

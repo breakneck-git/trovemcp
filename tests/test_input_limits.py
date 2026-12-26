@@ -29,13 +29,21 @@ HUGE = 200_000
 SHORT = 2_000
 
 
+@pytest.fixture
+def keeping(server_config: Path) -> Path:
+    """The config with bodies on, where search is; no sync has built their index."""
+    with server_config.open("a", encoding="utf-8") as file:
+        file.write("[bodies]\nenabled = true\n")
+    return server_config
+
+
 def _refusal(result: Any) -> str:
     assert result.is_error
     return result.content[0].text
 
 
-def test_search_refuses_a_text_past_its_bound_before_it_reads(server_config: Path) -> None:
-    _, result = _call(server_config, "search", {"text": "a" * HUGE})
+def test_search_refuses_a_text_past_its_bound_before_it_reads(keeping: Path) -> None:
+    _, result = _call(keeping, "search", {"text": "a" * HUGE})
 
     text = _refusal(result)
     assert text.startswith("invalid_value")
@@ -52,13 +60,13 @@ def test_query_refuses_a_body_text_past_the_same_bound(server_config: Path) -> N
     assert str(BODY_TEXT_MAX) in text
 
 
-def test_a_text_at_the_bound_is_searched(server_config: Path) -> None:
-    # The fixture keeps no bodies: a text the bound lets through meets that refusal.
-    _, result = _call(server_config, "search", {"text": "a" * BODY_TEXT_MAX})
+def test_a_text_at_the_bound_is_searched(keeping: Path) -> None:
+    # The index of bodies is not built: a text the bound lets through meets that refusal.
+    _, result = _call(keeping, "search", {"text": "a" * BODY_TEXT_MAX})
 
     text = _refusal(result)
     assert not text.startswith("invalid_value")
-    assert "not kept" in text
+    assert "the index of page bodies is not built" in text
 
 
 def test_a_refusal_repeats_only_the_head_of_a_long_collection_name(server_config: Path) -> None:
@@ -111,22 +119,22 @@ def test_query_refuses_a_null_limit(server_config: Path) -> None:
     assert _refusal(result).startswith("invalid_value")
 
 
-def test_search_refuses_a_limit_past_its_bound(server_config: Path) -> None:
-    _, result = _call(server_config, "search", {"text": "abc", "limit": 10**9})
+def test_search_refuses_a_limit_past_its_bound(keeping: Path) -> None:
+    _, result = _call(keeping, "search", {"text": "abc", "limit": 10**9})
 
     text = _refusal(result)
     assert text.startswith("invalid_value")
     assert str(LIMIT_MAX) in text
 
 
-def test_the_bounds_are_named_where_a_reader_finds_them(server_config: Path) -> None:
+def test_the_bounds_are_named_where_a_reader_finds_them(keeping: Path) -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8")
     assert f"3 to {BODY_TEXT_MAX} characters" in readme
     assert f"`query` is 0 to {LIMIT_MAX}" in readme
     assert f"`search` 1 to {LIMIT_MAX}" in readme
     assert f"first {ECHO_MAX} characters" in readme
 
-    listed = _listed(server_config)
+    listed = _listed(keeping)
     of_query = listed["query"].input_schema["properties"]
     assert f"3 to {BODY_TEXT_MAX} characters" in of_query["where"]["description"]
     assert f"0 to {LIMIT_MAX}" in of_query["limit"]["description"]
@@ -157,8 +165,8 @@ def test_a_refusal_repeats_only_the_head_of_a_long_tool_name(server_config: Path
     assert len(text) < SHORT
 
 
-def test_a_body_text_too_short_is_refused_as_one_too_long_is(server_config: Path) -> None:
-    _, result = _call(server_config, "search", {"text": "ab"})
+def test_a_body_text_too_short_is_refused_as_one_too_long_is(keeping: Path) -> None:
+    _, result = _call(keeping, "search", {"text": "ab"})
 
     text = _refusal(result)
     assert text.startswith("invalid_value")

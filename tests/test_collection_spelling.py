@@ -26,7 +26,7 @@ from test_body_search import Bodies, kept_settings, tools_for
 
 from trove.catalog import Catalog
 from trove.server import Tools, _names_spelled, build_server
-from trove.settings import Settings
+from trove.settings import BodySettings, Settings
 from trove.version import schema_hash
 from trove.write_access import Access
 
@@ -100,7 +100,7 @@ def test_search_takes_either_spelling_in_a_list_sent_as_the_text_of_its_json(
 def test_a_text_that_is_the_json_of_no_list_is_refused_as_what_was_sent(
     sync_db: SyncDb, sent: str
 ) -> None:
-    tools = tools_for(sync_db, renamed(sync_db, settings_for(sync_db.path)))
+    tools = tools_for(sync_db, renamed(sync_db, kept_settings(sync_db)))
     with pytest.raises(ToolError, match="invalid_value: .*collections") as refused:
         called(tools, "search", text="drill", collections=sent)
     assert NAME not in str(refused.value)
@@ -126,8 +126,9 @@ def test_every_argument_that_names_a_collection_is_one_the_server_spells(
     daemon: Daemon,
 ) -> None:
     """A tool that takes such a name under another key would pass it on as typed."""
-    catalog = Catalog(daemon.settings, now=lambda: NOW_DT)
-    access = Access.from_env(daemon.settings, {"TROVE_PROFILE": "owner"}, lambda: catalog.names)
+    settings = replace(daemon.settings, bodies=BodySettings(enabled=True))
+    catalog = Catalog(settings, now=lambda: NOW_DT)
+    access = Access.from_env(settings, {"TROVE_PROFILE": "owner"}, lambda: catalog.names)
     server = build_server(Tools(catalog, access))
     tools = asyncio.run(MCPServer.list_tools(server))
     keys = {tool.name: {key for key in tool.input_schema["properties"]

@@ -212,7 +212,8 @@ _KEPT = (
 
 
 # Why no body is kept, said alike to a condition on `body` and to `kept_body`.
-_NO_BODIES = "page bodies are not kept on this host ([bodies] enabled is false in trove.toml)"
+_NO_BODIES = ("page bodies are not kept on this host ([bodies] enabled was false in trove.toml "
+              "when this server started)")
 
 
 def _no_bodies_of(collection: str) -> str:

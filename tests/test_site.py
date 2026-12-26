@@ -197,20 +197,21 @@ _NUMBERS = {word: at for at, word in enumerate(
 
 
 def test_the_tools_and_their_numbers_are_those_the_server_lists(tmp_path: Path) -> None:
-    """In three groups: with nothing added, what [write] alone adds, what a profile adds."""
-    def listed(name: str) -> set[str]:
-        (folder := tmp_path / name).mkdir()
-        return {tool.name for tool in listed_tools(
-            folder, everything=name == "everything", writing=name == "writing")}
+    """In three groups: with nothing added, what [write] and [bodies] add, what a profile
+    adds."""
+    def listed(*added: str) -> set[str]:
+        (folder := tmp_path / "-".join(("with", *added))).mkdir()
+        return {tool.name for tool in listed_tools(folder, **dict.fromkeys(added, True))}
 
-    bare, writing, everything = map(listed, ("bare", "writing", "everything"))
+    bare, writing, bodies = listed(), listed("writing"), listed("bodies")
+    both, everything = listed("writing", "bodies"), listed("everything")
     (section,) = re.findall(r'<section class="tools".*?</section>', PAGE, re.DOTALL)
     groups = re.findall(
         r'<div class="set (\w+)">\s*<p class="edge">(.*?)</p>(.*?)</ul>', section, re.DOTALL)
     shown = {name: re.findall(r"<li><span>(\w+)</span></li>", tools) for name, _, tools in groups}
 
     assert {name: sorted(tools) for name, tools in shown.items()} == {
-        "on": sorted(bare), "mid": sorted(writing - bare), "off": sorted(everything - writing)}
+        "on": sorted(bare), "mid": sorted(both - bare), "off": sorted(everything - both)}
     counts = {name: [int(n) for n in re.findall(r"\d+", edge)] for name, edge, _ in groups}
     assert counts == {name: [len(tools)] for name, tools in shown.items()}
 
@@ -219,7 +220,9 @@ def test_the_tools_and_their_numbers_are_those_the_server_lists(tmp_path: Path) 
     (more,) = re.findall(r"setting up writing adds (\w+) more read tools", told)
     (rest,) = re.findall(r"the other (\d+) need a write profile", told)
     assert (_NUMBERS[start], int(whole), _NUMBERS[more], int(rest)) == (
-        len(bare), len(everything), len(writing - bare), len(everything - writing))
-    # Each tool of the first group is explained below the groups.
+        len(bare), len(everything), len(writing - bare), len(everything - both))
+    assert "page texts add search, and read_body without writing" in told
+    assert (both - writing, bodies - bare) == ({"search"}, {"search", "read_body"})
+    # Each tool of the first group is explained below the groups, and what page texts add.
     explained = re.findall(r"<div><dt>(\w+)</dt>", section.split('<div class="writing">')[0])
-    assert sorted(explained) == sorted(bare)
+    assert sorted(explained) == sorted(bare | {"search"})

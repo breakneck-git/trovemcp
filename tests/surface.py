@@ -68,10 +68,12 @@ def own_environment(**given: str) -> dict[str, str]:
             if not name.startswith("TROVE_")} | given
 
 
-def listed_tools(folder: Path, *, everything: bool, writing: bool = False) -> list[Tool]:
-    """What `tools/list` gives a client: of a config with nothing added, with [write] alone
-    and no profile (`writing`), or with [write], [bodies] and a profile that holds every
-    level and may send files."""
+def listed_tools(
+    folder: Path, *, everything: bool = False, writing: bool = False, bodies: bool = False
+) -> list[Tool]:
+    """What `tools/list` gives a client: of a config with nothing added, with [write] and no
+    profile (`writing`), with [bodies], with both, or with both and a profile that holds
+    every level and may send files (`everything`)."""
     build(folder / "t.db")
     text = settings_toml(folder / "t.db")
     environ: dict[str, str] = {}
@@ -81,8 +83,9 @@ def listed_tools(folder: Path, *, everything: bool, writing: bool = False) -> li
                                 'upload_from = ["~/reports"]\n')
         # A listing opens no socket; the path only has to fit one.
         text += write_toml("/nonexistent/w.sock", profile_file)
-    if everything:
+    if everything or bodies:
         text += "[bodies]\nenabled = true\n"
+    if everything:
         environ["TROVE_PROFILE"] = "example-admin"
     config = folder / "trove.toml"
     config.write_text(text)

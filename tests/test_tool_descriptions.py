@@ -84,6 +84,31 @@ def _examples(text: str) -> Iterator[dict[str, Any]]:
         at = text.find("{", end)
 
 
+# What a config adds to nothing: [write] with no profile, [bodies], both.
+ADDED: list[dict[str, bool]] = [
+    {}, {"writing": True}, {"bodies": True}, {"writing": True, "bodies": True}]
+
+
+@pytest.mark.parametrize("added", ADDED, ids=lambda added: " and ".join(added) or "nothing")
+def test_search_is_listed_where_bodies_are_kept_and_query_sends_there_only_then(
+    tmp_path: Path, added: dict[str, bool]
+) -> None:
+    listed = {tool.name: tool for tool in listed_tools(tmp_path, **added)}
+    told = [listed["query"].description or "", *_arguments(listed["query"]).values()]
+
+    kept = "bodies" in added
+    assert ("search" in listed) is kept
+    assert ("To find a text without knowing the collection, use search." in told[0]) is kept
+    assert ("The text inside pages cannot be searched here: this server keeps no page bodies, "
+            "only titles and properties." in told[0]) is not kept
+    assert sum(map(len, told)) <= 3_000
+    # An agent told of a tool it does not have calls it, or tells the person of it.
+    sent = {name for name, tool in listed.items()
+            for text in (tool.description or "", *_arguments(tool).values())
+            if re.search(r"\bsearch\b", text)}
+    assert bool(sent) is kept, sent
+
+
 def test_each_example_of_a_condition_is_answered(
     tools: dict[str, Tool], demo: Answer  # noqa: F811
 ) -> None:
