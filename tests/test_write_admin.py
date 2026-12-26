@@ -169,6 +169,7 @@ def test_a_request_longer_than_notion_takes_is_refused_unsent(
         {"op": "delete_property", "property": "Points"}]},
     {"op": "update_database", "is_locked": True},
     {"op": "trash_database"},
+    {"op": "restore_database"},
     {"op": "create_view", "name": "Open", "type": "table"},
 ], ids=lambda asked: asked["op"])
 def test_a_404_of_the_collection_says_what_to_look_at(
