@@ -21,7 +21,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trove.db import PAGES
-from trove.errors import ConfigInvalid, UnknownCollection
+from trove.errors import ConfigInvalid
 from trove.naming import is_name, lettered, spelled
 from trove.profiles import ALL, parsed_toml, strings
 
@@ -90,22 +90,9 @@ class Source:
     # (`Settings.keeps_bodies`).
     bodies: bool = True
 
-    def __post_init__(self) -> None:
-        if (self.window_field is None) != (self.window_days is None):
-            raise ValueError(f"{self.name}: window_field and window_days go together")
-
     @property
     def coverage(self) -> Literal["full", "window"]:
         return "full" if self.window_field is None else "window"
-
-    def __hash__(self) -> int:
-        # The generated one would hash the mappings, which are not hashable; the
-        # frozensets keep it equal for equal mappings whatever their key order.
-        return hash((
-            self.name, self.data_source_id, self.window_field, self.window_days,
-            frozenset(self.date_fields.items()), frozenset(self.relations.items()),
-            self.bodies,
-        ))
 
 
 @dataclass(frozen=True)
@@ -194,13 +181,6 @@ class Settings:
     def keeps_bodies(self, source: Source) -> bool:
         """Whether the sync keeps the bodies of the collection's pages."""
         return self.bodies.enabled and source.bodies
-
-    def source(self, name: str) -> Source:
-        """The [[sources]] entry of that name."""
-        for source in self.sources:
-            if source.name == name:
-                return source
-        raise UnknownCollection(name, [s.name for s in self.sources])
 
 
 def load_settings(path: Path) -> Settings:

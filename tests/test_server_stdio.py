@@ -35,6 +35,7 @@ from db_fixtures import (
 )
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from support import source_of
 
 from trove import db
 from trove.settings import Source, load_settings
@@ -443,7 +444,7 @@ def test_stale_is_warning_not_refusal(server_config: Path, sync_db: SyncDb) -> N
 def test_r3_archive_checkbox(tmp_path: Path) -> None:
     """Five synthetic places, two with a checkbox of their own ticked, read by the shipped
     trove.example.toml."""
-    source = load_settings(EXAMPLE_TOML).source("example_places")
+    source = source_of(load_settings(EXAMPLE_TOML), "example_places")
     archive = "exGone"
     path = tmp_path / "trove.db"
     conn = db.open_writer(path)

@@ -239,9 +239,6 @@ _V11 = """
 ALTER TABLE writes ADD COLUMN peer_uid INTEGER;
 """
 
-# How many rows of the journal `_canonical_targets` writes in one statement.
-_V12_BATCH = 1000
-
 
 def _canonical_targets(conn: sqlite3.Connection) -> int:
     """V12: the `target_id` of each row of the journal as the API spells an id
@@ -253,8 +250,7 @@ def _canonical_targets(conn: sqlite3.Connection) -> int:
     rows = conn.execute("SELECT id, target_id FROM writes WHERE target_id IS NOT NULL")
     changes = [(spelled, row_id) for row_id, target in rows.fetchall()
                if (spelled := settings.canonical_or_same(target)) != target]
-    for batch in _chunks(changes, _V12_BATCH):
-        conn.executemany("UPDATE writes SET target_id = ? WHERE id = ?", batch)
+    conn.executemany("UPDATE writes SET target_id = ? WHERE id = ?", changes)
     return len(changes)
 
 
@@ -266,12 +262,6 @@ _V13 = """
 ALTER TABLE pages ADD COLUMN icon_json TEXT;
 ALTER TABLE pages ADD COLUMN parent_json TEXT;
 """
-
-
-def _chunks(items: list, size: int) -> Iterator[list]:
-    it = iter(items)
-    while batch := list(islice(it, size)):
-        yield batch
 
 
 # MIGRATIONS[n] takes a database at version n-1 to version n: statements, or a step

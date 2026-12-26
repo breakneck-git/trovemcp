@@ -1238,12 +1238,10 @@ def _targets(path: Path) -> tuple[str, list[tuple]]:
     return version, rows
 
 
-@pytest.mark.parametrize("batch", [1000, 2])
 def test_a_v11_file_has_the_targets_of_its_journal_spelled_as_the_api_spells_them(
-    db_path: Path, monkeypatch: pytest.MonkeyPatch, batch: int
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _v11_with_targets(db_path, monkeypatch)
-    monkeypatch.setattr(db, "_V12_BATCH", batch)
 
     conn = db.open_writer(db_path)
 
@@ -1287,15 +1285,14 @@ def test_a_v12_migration_broken_halfway_leaves_the_file_at_11_and_the_next_start
     real = settings.canonical_id
     calls: list[str] = []
 
-    def breaks_at_the_second_batch(value: str) -> str | None:
+    def breaks_at_the_second_target(value: str) -> str | None:
         calls.append(value)
         if len(calls) == 2:
             raise OSError("the disk went away")
         return real(value)
 
     with monkeypatch.context() as m:
-        m.setattr(db, "_V12_BATCH", 1)
-        m.setattr(settings, "canonical_id", breaks_at_the_second_batch)
+        m.setattr(settings, "canonical_id", breaks_at_the_second_target)
         with pytest.raises(OSError, match="disk went away"):
             db.open_writer(db_path)
     assert len(calls) == 2

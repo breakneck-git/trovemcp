@@ -55,7 +55,6 @@ class NothingRegistered(TroveError):
             "the sync has not registered any of the collections the config names yet "
             f"({', '.join(names)}): {why}, then ask again"
         )
-        self.names = names
 
 
 class UnknownType(TroveError):
@@ -107,7 +106,6 @@ class ConfigNotFound(TroveError):
             "no trove config found; set TROVE_CONFIG or put trove.toml in: "
             + ", ".join(looked_in)
         )
-        self.looked_in = looked_in
 
 
 class ConfigInvalid(TroveError):
@@ -115,7 +113,6 @@ class ConfigInvalid(TroveError):
 
     def __init__(self, path: str, reason: str) -> None:
         super().__init__(f"config {path} is not usable: {reason}")
-        self.path = path
         self.reason = reason
 
 
@@ -124,7 +121,6 @@ class DatabaseNotFound(TroveError):
         super().__init__(
             f"sync database {path} does not exist; run trove-sync first, it creates it"
         )
-        self.path = str(path)
 
 
 class DatabaseNotHeld(DatabaseNotFound):
@@ -137,8 +133,6 @@ class DatabaseNotHeld(DatabaseNotFound):
             f"sync database {path} is there, but the sync does not hold it open "
             f"({code}); start the sync, then ask again",
         )
-        self.path = str(path)
-        self.code = code
 
 
 class DatabaseNotReadable(TroveError):
@@ -149,7 +143,6 @@ class DatabaseNotReadable(TroveError):
             f"sync database {path} cannot be opened: this account has no right to read it, "
             "or to search a directory above it; put the rights right, then ask again"
         )
-        self.path = str(path)
 
 
 # What to do about a damaged database, in the words of the sync and of the server alike.
@@ -192,7 +185,6 @@ class DatabaseNotOpened(TroveError):
 
     def __init__(self, path: Path | str, why: str) -> None:
         super().__init__(f"the database {path} cannot be opened: {why}")
-        self.path = str(path)
         self.pathless = f"the database cannot be opened: {why}"
 
 
@@ -202,8 +194,6 @@ class DatabaseTaken(TroveError):
     def __init__(self, path: Path | str, pid: int | None) -> None:
         who = "another trove-sync" if pid is None else f"another trove-sync (pid {pid})"
         super().__init__(f"{who} is at work on {path}; stop it first")
-        self.path = str(path)
-        self.pid = pid
 
 
 class DatabaseLockGone(TroveError):
@@ -212,7 +202,6 @@ class DatabaseLockGone(TroveError):
     def __init__(self, path: Path | str, lock: Path) -> None:
         super().__init__(f"its lock file {lock} is gone, and another trove-sync may be at work "
                          f"on {path}: start this one again, and it takes the lock or says so")
-        self.path = str(path)
 
 
 class SocketNotTaken(TroveError):
@@ -222,7 +211,6 @@ class SocketNotTaken(TroveError):
     def __init__(self, path: Path | str, why: str, *, lock: Path | None = None) -> None:
         of_lock = "" if lock is None else f"its lock file {lock}: "
         super().__init__(f"the write socket {path} cannot be taken: {of_lock}{why}")
-        self.path = str(path)
         self.pathless = ("the write socket cannot be taken: "
                          f"{'' if lock is None else 'its lock file: '}{why}")
 
@@ -240,10 +228,6 @@ class DatabaseSchema(TroveError):
             f"sync database {path} has schema {found}, this server reads schemas "
             f"{lowest} to {highest}; {remedy}"
         )
-        self.path = str(path)
-        self.found = found
-        self.lowest = lowest
-        self.highest = highest
 
 
 class DatabaseBusy(TroveError):
@@ -251,8 +235,6 @@ class DatabaseBusy(TroveError):
 
     def __init__(self, path: Path | str, code: str) -> None:
         super().__init__(f"sync database {path} is busy ({code}); ask again in a moment")
-        self.path = str(path)
-        self.code = code
 
 
 class DatabaseUnreadable(TroveError):
@@ -265,5 +247,3 @@ class DatabaseUnreadable(TroveError):
         super().__init__(f"sync database {path} cannot be read: {detail}"
                          + (f"; it is damaged: {KEEP_DAMAGED}" if damaged else "")
                          + (f"; {sync}" if sync else ""))
-        self.path = str(path)
-        self.detail = detail
