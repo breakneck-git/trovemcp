@@ -152,6 +152,12 @@ def test_no_text_sends_the_reader_to_a_tool_by_the_name_it_had() -> None:
     assert _said(rf"\(tool {had}\)|\b(in|row of) {had}\b|[`']{had}[`']") == []
 
 
+def test_what_another_write_made_is_told_in_one_place() -> None:
+    """The look for what a lost request made leaves out what another row names, of a page, a
+    comment or a file alike."""
+    assert _said(r"SELECT 1 FROM writes WHERE.* id != \?") == ["sync/write_journal.py"]
+
+
 def _private_reaches() -> list[str]:
     """Every use in the package of another module's private name, imported by name
     or read off the imported module."""

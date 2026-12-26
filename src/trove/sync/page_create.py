@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
@@ -57,6 +57,7 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
+    made_since,
     one_made,
     open_before,
     other_listed,
@@ -505,22 +506,17 @@ class PageCreates:
         assert journal.created_at is not None
         since = datetime.fromisoformat(journal.created_at) - LOOK_BACK
         flt = {"timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)}}
-        try:
-            bot = self.bot()
-            candidates = []
-            # When the answer that listed each came: the listing may go on after it.
-            listed_at: dict[str, str] = {}
+        # When the answer that listed each page came: the listing may go on after it.
+        listed_at: dict[str, str] = {}
+
+        def listed() -> Iterator[dict]:
             for _seq, at, page in self._client.iter_query_at(create.source.data_source_id, flt):
-                if (page.get("created_by") or {}).get("id") != bot:
-                    continue
-                if self._conn.execute(
-                    "SELECT 1 FROM writes WHERE target_id = ? AND id != ? "
-                    "AND op = 'create_page'",
-                    (page["id"], journal.id),
-                ).fetchone():
-                    continue
-                candidates.append(page)
                 listed_at[page["id"]] = at
+                yield page
+
+        try:
+            candidates = made_since(self._conn, journal.id, listed(), self.bot(), since,
+                                    op="create_page", named="target_id")
         except (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete,
                 Stopped) as exc:
             raise Unknown(

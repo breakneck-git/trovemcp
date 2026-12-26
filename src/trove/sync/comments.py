@@ -306,7 +306,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     candidates = made_since(
         conn, journal.id,
         (c for c in listed if discussion is None or c.get("discussion_id") == discussion),
-        me, since, op="add_comment", key="comment_id")
+        me, since, op="add_comment", named="json_extract(after_json, '$.comment_id')")
 
     def open_other(found: dict) -> int | None:
         return open_before(conn.execute(

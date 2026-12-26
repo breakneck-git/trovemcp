@@ -284,7 +284,7 @@ class Earlier:
                   if shows(b, asked.block, asked.name)
                   and not lost_long_before(lost_at, datetime.fromisoformat(b["created_time"])))
         found = made_since(self._conn, row["id"], listed, me, since,
-                           op="attach_file", key="block_id")
+                           op="attach_file", named="json_extract(after_json, '$.block_id')")
         try:
             block = one_made(found, partial(self._open_other, row, asked), "block")
         except Ambiguous as exc:

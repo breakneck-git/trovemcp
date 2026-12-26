@@ -211,17 +211,18 @@ def one_made(candidates: list[dict], open_other: Callable[[dict], int | None],
 
 
 def made_since(conn: sqlite3.Connection, row_id: int | None, listed: Iterable[dict], me: str,
-               since: datetime, *, op: str, key: str) -> list[dict]:
-    """Of the comments or blocks `listed`, those the lost request of the row `row_id` may
-    have made: by the token's user `me`, no sooner than `since`, and named by no other row
-    of `op` as the one it made (`key` of its `after_json`)."""
+               since: datetime, *, op: str, named: str) -> list[dict]:
+    """Of the pages, comments or blocks `listed`, those the lost request of the row `row_id`
+    may have made: by the token's user `me`, no sooner than `since`, and named by no other
+    row of `op` as the one it made. `named`: what a row names it by, an SQL expression
+    written in the code."""
     return [
         one for one in listed
         if (one.get("created_by") or {}).get("id") == me
         and datetime.fromisoformat(one["created_time"]) >= since
         and not conn.execute(
-            "SELECT 1 FROM writes WHERE op = ? AND id != ? AND json_extract(after_json, ?) = ?",
-            (op, row_id, f"$.{key}", one["id"])).fetchone()
+            f"SELECT 1 FROM writes WHERE op = ? AND id != ? AND {named} = ?",
+            (op, row_id, one["id"])).fetchone()
     ]
 
 
