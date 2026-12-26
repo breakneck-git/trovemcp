@@ -269,6 +269,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `delete_blocks` is refused `version_conflict`, its `dry_run` too, where a block
   of it was brought back since, moved to another page or under another block, and deleted there.
   Before, that block came out of the trash there, on a page the profile may have no `write` on.
+  Each block is read first, those one call has the time to bring back: the rest are in `left`, as
+  they are where the requests take the time. With no time for one, it is `busy`. One moved after
+  it was read is named in `warning`, with the place it came back in.
 
 ## [0.4.0] - 2026-12-25
 

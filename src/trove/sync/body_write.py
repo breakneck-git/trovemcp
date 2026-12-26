@@ -386,6 +386,18 @@ def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
     return placed == gone
 
 
+def under_of(siblings: dict[str, list[str]]) -> dict[str, str]:
+    """The parent each block a delete keeps the place of stood in, by its bare id."""
+    return {bare(c): parent_id for parent_id, stood in siblings.items() for c in stood}
+
+
+def parent_of(block: Mapping[str, Any]) -> tuple[str, str]:
+    """The type and the id of the parent Notion names for a block; "" where it names none."""
+    parent = block.get("parent") or {}
+    kind = str(parent.get("type") or "")
+    return kind, str(parent.get(kind) or "")
+
+
 def by_parent(back: list[str], siblings: dict[str, list[str]]) -> dict[str, list[str]]:
     """The blocks `back` out of the trash under the parent each stood in (`siblings`),
     in their order; no parent with none."""
@@ -1614,6 +1626,10 @@ class Writer:
         self.reads: dict[str, int] = {}
         self.siblings: dict[str, list[str]] = {}
         self.stood_after: dict[str, str | None] = {}
+        # The revert of a delete_blocks: the parent each block stood in, by its bare id
+        # (`under_of`), and what is said of those that came back in another (`_came_back`).
+        self.under: dict[str, str] = {}
+        self.astray: list[str] = []
         # delete_blocks: the types of the pages and databases in its blocks.
         self.own: list[str] | None = None
         # The moment (`time.monotonic`) by which the call's last request ends:
@@ -1680,7 +1696,8 @@ class Writer:
             done = "trashed" if self.mode == "delete" else "taken out of the trash"
             left = self.old[self.trashed:]
             return (f"{least}{self.trashed} of the {len(self.old)} blocks were {done}, "
-                    f"{len(left)} left ({', '.join(left)})")
+                    f"{len(left)} left ({', '.join(left)})"
+                    + "".join(f"; {said}" for said in self.astray))
         if self.rest is not None:  # a revert of an append trashes and writes nothing
             left = self.left()
             wrote = f"{self.written} of {self.of} blocks were written, " if self.copied else ""
@@ -1758,15 +1775,16 @@ class Writer:
             raise EditOutOfTime()
 
     def trash_old(self) -> None:
-        self._each_old(self.trash, write_protocol.DELETE_COST_S)
+        self._each_old(self.trash, write_protocol.DELETE_COST_S, self.old)
 
-    def restore_old(self) -> None:
-        self._each_old(self.restore, write_protocol.PATCH_COST_S)
+    def restore_old(self, count: int) -> None:
+        """The first `count` of the `old` out of the trash; the rest is left."""
+        self._each_old(self.restore, write_protocol.PATCH_COST_S, self.old[:count])
 
-    def _each_old(self, send: Callable[[str], None], cost: float) -> None:
-        """`send` each of the `old`, of price `cost`, while the call has time for it."""
+    def _each_old(self, send: Callable[[str], None], cost: float, old: list[str]) -> None:
+        """`send` each of `old`, of price `cost`, while the call has time for it."""
         try:
-            for block_id in self.old:
+            for block_id in old:
                 if not self.in_time(cost):
                     break
                 send(block_id)
@@ -1843,18 +1861,36 @@ class Writer:
     def restore(self, block_id: str) -> None:
         """PATCH a block out of the trash, the same PATCH sent again
         (`_twice`); Unknown when both answers were lost."""
-        lost = self._twice(partial(self._client.update_block, block_id, {"in_trash": False}),
-                           lambda lost: not self._in_trash(
-                               block_id, lost, f"taking block {block_id} out of the trash"))
+        def landed(lost: str) -> bool:
+            now = self._read_lost(block_id, lost, f"taking block {block_id} out of the trash")
+            return not now.get("in_trash") and self._came_back(now)
+
+        lost = self._twice(lambda: self._came_back(
+            self._client.update_block(block_id, {"in_trash": False})), landed)
         if lost is not None:
             raise Unknown(f"the answer to taking block {block_id} out of the trash was lost "
                           f"({lost}), twice, and the block is still in the trash")
 
+    def _came_back(self, block: dict[str, Any]) -> bool:
+        """True, a `block` out of the trash; where Notion names for it another parent than it
+        stood in, moved there after it was read, that is kept to be said (`astray`)."""
+        kind, parent_id = parent_of(block)
+        if parent_id and bare(parent_id) != bare(self.under[bare(block["id"])]):
+            place = {"page_id": "on page", "block_id": "under block"}.get(kind, f"in {kind}")
+            self.astray.append(f"block {block['id']} came back {place} {parent_id}, where "
+                               "someone moved it, not where it stood")
+        return True
+
     def _in_trash(self, block_id: str, lost: str, sent: str) -> bool:
         """Whether the block is in the trash, read after the answer to `sent`,
         the request that moved it, was lost."""
+        return bool(self._read_lost(block_id, lost, sent).get("in_trash"))
+
+    def _read_lost(self, block_id: str, lost: str, sent: str) -> dict[str, Any]:
+        """The block, read after the answer to `sent`, a request to move it, was lost."""
         try:
-            return bool(read(self._client.get_block, block_id).get("in_trash"))
+            now: dict[str, Any] = read(self._client.get_block, block_id)
+            return now
         except Failed as exc:
             raise Unknown(f"the answer to {sent} was lost ({lost}) and the block could "
                           f"not be read ({exc.message})") from None

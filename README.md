@@ -1890,7 +1890,7 @@ the files put in another order, with the files Notion hosts left there.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, the reads of where the page is and of the pages above it and the parse of the markdown among them, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on what goes before its read of the body (its turn, the parse of the markdown, the reads of where the page is and of what a `revert` before it left), on reads that took longer than reckoned, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
+| `busy` | the call's time went on what goes before its read of the body (its turn, the parse of the markdown, the reads of where the page is and of what a `revert` before it left), on reads that took longer than reckoned, on a wait Notion asked for before the first block of a `delete_blocks` was brought back, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -2559,8 +2559,9 @@ does not read the body again: a block taken out of the trash twice takes no edit
 
 **What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
 file, `name` with `block_id`, or with `property` and `beside`, the files that stay. For blocks,
-counts: `restore`, or `trash` and `left`, with `blocks` where a body before is written back; one
-that is written back may give `notion_request` instead of `trash` and `left`.
+counts: `restore`, with `left` where one call does not bring all back, or `trash` and `left`,
+with `blocks` where a body before is written back; one that is written back may give
+`notion_request` instead of `trash` and `left`.
 
 ## Four things it refuses to fake
 
