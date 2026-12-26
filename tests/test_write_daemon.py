@@ -853,15 +853,18 @@ def test_past_the_most_calls_at_once_a_caller_is_told_so_and_a_call_that_ends_ma
         "2 calls at once are under way: no other is taken until one ends"]
 
 
-@pytest.fixture
-def refused_a_thread(daemon: Daemon, monkeypatch: pytest.MonkeyPatch) -> dict:
+@pytest.fixture(params=[RuntimeError("can't start new thread"), MemoryError()],
+                ids=["no thread", "no memory"])
+def refused_a_thread(
+    request: pytest.FixtureRequest, daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> dict:
     """The answer to a write that came while the system gave the daemon no more threads. It
     gives them again since."""
     started = threading.Thread.start
 
     def start(self: threading.Thread) -> None:
         if threading.current_thread().name == "trove-sync-write":
-            raise RuntimeError("can't start new thread")
+            raise request.param
         started(self)
 
     asked = {"op": "update_page", "profile": "editor", "page_id": P1,
@@ -884,8 +887,9 @@ def test_a_call_no_thread_could_be_started_for_is_refused_and_leaves_its_place_t
     assert daemon.read_ok(P1)["ok"] is True
 
 
+@pytest.mark.parametrize("later", [False, True], ids=["the last call", "a call since"])
 def test_a_daemon_that_stops_waits_for_the_write_under_way(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, later: bool
 ) -> None:
     """Its database is closed next: the write has ended in it by then."""
     sent, go_on = threading.Event(), threading.Event()
@@ -898,6 +902,8 @@ def test_a_daemon_that_stops_waits_for_the_write_under_way(
     answers: dict[str, dict] = {}
     call = _update_in_thread(daemon, P1, answers)
     assert sent.wait(10)
+    if later:
+        assert ask(daemon.socket_path, {"op": "no such"})["code"] == "invalid_value"
     closing = threading.Thread(target=daemon.server.close, daemon=True)
     closing.start()
     closing.join(1)
@@ -909,6 +915,18 @@ def test_a_daemon_that_stops_waits_for_the_write_under_way(
 
     assert waited and ended == ["done"]
     assert answers[P1]["ok"] is True and not daemon.socket_path.exists()
+
+
+def test_the_threads_of_calls_that_ended_are_not_kept(daemon: Daemon) -> None:
+    """The daemon runs for months."""
+    def under_way() -> list[threading.Thread]:
+        return [t for t in threading.enumerate() if t.name == CALL_THREAD]
+
+    for _ in range(5):
+        ask(daemon.socket_path, {"op": "no such"})
+        _until(lambda: not under_way(), "the end of the call")
+
+    assert len(daemon.server._server._started) == 1
 
 
 def test_a_daemon_whose_last_call_got_no_thread_stops_as_ever(

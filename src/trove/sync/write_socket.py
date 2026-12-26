@@ -269,9 +269,9 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                                   args=(request, client_address), daemon=False)
         try:
             thread.start()
-        except RuntimeError as exc:
+        except (RuntimeError, MemoryError) as exc:
             self._ended()  # no thread will count the call off
-            log.error("a call is refused: no thread could be started for it: %s", exc)
+            log.error("a call is refused: no thread could be started for it: %r", exc)
             self._turn_away(request, "the system gives trove-sync no thread for the call")
             return
         self._started = [t for t in self._started if t.is_alive()] + [thread]
