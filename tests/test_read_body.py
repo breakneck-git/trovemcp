@@ -487,6 +487,29 @@ def test_the_copy_answers_for_a_page_in_the_trash(
     assert f"restore {P1} from the trash" in answer["warning"], answer
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_403_for_a_page_above_one_in_the_trash_withholds_the_copy_and_a_404_does_not(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    """A 404 there says nothing of the page itself; a 403 may be of the whole workspace."""
+    tools = behind(daemon, fake)
+    _put(fake, P1, [])
+    fake.trash(P1)
+    fake.set_parent(P1, {"type": "page_id", "page_id": TOP})
+    fake.fail(rf"^/v1/pages/{TOP}$", status, 99, method="GET")
+
+    if status == 404:
+        answer = tools.read_body(P1)
+        assert (answer["source"], answer["markdown"], answer["body_stale"]) == (
+            "db", "kept\n\nbelow\n", True), answer
+        assert f"restore {P1} from the trash" in answer["warning"], answer
+        return
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1)
+    assert (refused.value.code, refused.value.withheld) == ("notion_error", True)
+    assert "HTTP 403" in refused.value.message
+
+
 # -- reads at once: the daemon takes each call while it lives -------------------
 
 

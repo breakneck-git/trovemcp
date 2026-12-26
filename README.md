@@ -2606,9 +2606,10 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   wait, that copy may take up to three minutes to come: the wait is waited out first, and
   the page read again. Where Notion refuses the page or a block in it (403 or 404), the
   copy is not given and the call is refused `notion_error`, for the page may be deleted
-  for good, or closed to the integration; for one in the trash the copy answers. A page
-  with no copy, and a read `with_ids`, whose ids no copy holds, have nothing to fall back
-  on: any failure of the live read refuses the call. The requests spent on the bodies of
+  for good, or closed to the integration; for one in the trash the copy answers, unless
+  Notion answers 403 for a page above it. A page with no copy, and a read `with_ids`,
+  whose ids no copy holds, have nothing to fall back on: any failure of the live read
+  refuses the call. The requests spent on the bodies of
   a collection, and how many bodies they read, add up in its `sync_runs` row of kind
   `bodies`, one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
