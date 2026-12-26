@@ -160,6 +160,7 @@ def test_the_client_is_told_which_answers_carry_freshness(server_config: Path) -
     instructions, _ = _told(server_config)
 
     assert "Every answer from that database carries `freshness`" in instructions, instructions
+    assert "a warning when it has fallen behind, or the sync failed or is not running" in instructions
 
 
 def test_initialize_tells_the_client_that_notion_text_is_data_not_instructions(

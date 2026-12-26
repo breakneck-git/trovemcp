@@ -443,7 +443,7 @@ says otherwise.
 | `backoff_cap_s` | `480` | ... and to this many at most, or to `incremental_interval_s` where that is more; not below `backoff_floor_s` |
 | `backoff_recover_s` | `600` | seconds after the last 429 when the interval is `incremental_interval_s` again |
 | `timezone` | `"+00:00"` | the zone days are counted in: an offset `±HH:MM` or a name such as `Europe/Athens` (above) |
-| `stale_after_minutes` | `20` | the age of the data past which the server's answers carry a warning |
+| `stale_after_minutes` | `20` | the age of the data past which the server's answers say `stale` and warn of it; what else they warn of is in *Watching the sync* |
 | `runs_keep_days` | `7` | days the passes stay in `sync_runs`, the last full pass of each collection that passed, and the last search for databases, for as long as it is the last; a whole number, at least 1 |
 | `writes_keep_days` | not set | days the journal of writes keeps what each write overwrote and wrote; not set, it keeps it for ever (below, "How long the journal keeps what was written"); a whole number, at least 1 |
 | `gone_check_max` | `25` | pages missing from a listing that one full pass (or the daily sweep of `pages`) reads by id to learn whether they were deleted, the rest waiting for the next, answered as live meanwhile and counted in `degraded` of the collection, as is a page Notion refuses to give; a whole number, 0 reads none |
@@ -723,9 +723,11 @@ start is seen here, and in its log with the reason.
 
 A `trove-sync` that failed or was killed is told in `warning` of every answer from the copy
 and in `problems` of `inspect_sync` at once, with the reason where it could leave one: the
-first since it last worked, and the last if that is another. The line goes once the sync,
-started again, has gone through a whole round, the page bodies read in it included. `stale`
-stays false until the data is older than `stale_after_minutes`.
+first since it last worked, and the last if that is another. The reason names no path and
+quotes nothing the database holds: `internal error` with a kind of error means that the rest
+is in the log alone. The line goes once the sync, started again, has gone through a whole
+round, the page bodies read in it included; if it was asked to stop before that, the line
+says that too. `stale` stays false until the data is older than `stale_after_minutes`.
 
 One failure `freshness` does not tell, for the databases known already are read as before:
 the search for new ones, made at the start and at each full pass. While the last search
@@ -1375,7 +1377,8 @@ still only reads, and the socket need not be there either. `read_body`, `list_co
 `trove-sync` listens at the socket.
 
 Answers from the copy carry an envelope: when the sync last succeeded, how old that
-makes the data, and a warning once it has fallen behind. The block of each collection
+makes the data, and a warning once it has fallen behind, or the sync failed or is not
+running. The block of each collection
 has `degraded`, a list of what in it cannot be relied on: what a change of its schema took,
 and how many pages missing from Notion the sync could not confirm as deleted.
 
