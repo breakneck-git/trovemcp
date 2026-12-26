@@ -399,7 +399,7 @@ def cut_signs(properties: Mapping[str, Any], schema: Mapping[str, Any]) -> list[
     a create done before is answered whatever became of the schema since."""
     return [said for name, prop in (schema.get("properties") or {}).items()
             for key in {name, prop.get("id")} if key in properties
-            for said in left_out(name, "".join(_texts_given(prop, properties[key])))]
+            for said in left_out(name, *_texts_given(prop, properties[key]))]
 
 
 def _texts_given(prop: Mapping[str, Any], value: Any) -> list[str]:

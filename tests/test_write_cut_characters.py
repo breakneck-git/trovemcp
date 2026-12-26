@@ -16,7 +16,13 @@ from test_write_create import create, daemon  # noqa: F401
 
 from trove import body
 from trove.notion import NotionClient
-from trove.write_base import kept_text, left_out
+from trove.write_base import (
+    TEXT_MAX,
+    kept_text,
+    left_out,
+    rich_text,
+    units,
+)
 
 LEAVES_OUT = "not kept, for Notion leaves such a character out of a text"
 PLACES = ["wo{}rd", "word {}", "{} word", "{}word"]
@@ -65,45 +71,109 @@ def test_a_tag_character_is_left_out_only_outside_a_flag(
 AT_THE_CUT = {"a flag": "x" * 1995 + FLAG + "y" * 10, "two flags": "x" * 1990 + FLAG * 2}
 
 
-def _as_read(block: dict, *, whole: bool) -> dict:
-    """The block as Notion would give it back, its text in the pieces it was sent in or in
-    one: which of the two live Notion does was not asked."""
-    rich = block[block["type"]]["rich_text"]
-    if whole:
-        said = "".join(one["text"]["content"] for one in rich)
-        rich = [{**rich[0], "text": {**rich[0]["text"], "content": said}}]
-    return {**block, "id": "b-1", block["type"]: {**block[block["type"]], "rich_text": rich}}
-
-
-@pytest.mark.parametrize("whole", [True, False], ids=["in one piece", "in the same pieces"])
-@pytest.mark.parametrize("form", ["{}", "**{}**", "[{}](https://example.org/a)", "- {}\n  - under"])
 @pytest.mark.parametrize("said", AT_THE_CUT.values(), ids=AT_THE_CUT)
-def test_a_flag_two_text_objects_divide_is_read_back_as_sent(
-    said: str, form: str, whole: bool
+def test_a_flag_at_the_end_of_a_text_object_is_kept(
+    daemon: Daemon, said: str  # noqa: F811
 ) -> None:
-    (sent,) = body.parse(form.format(said))
-    kind = sent["type"]
-    assert len(sent[kind]["rich_text"]) == 2
+    made = create(daemon, "keeper", properties={"Name": "Mine", "Notes": said}, body="First")
+    version = daemon.read_ok(made["id"])["body_version"]
 
-    read = _as_read(sent, whole=whole)
+    answer = daemon.call(op="append_body", profile="keeper", page_id=made["id"],
+                         expected_body_version=version, markdown=f"**{said}**")
 
-    assert body.alike([sent], [read]) and body.holds(read, sent)
-    # The text alone is the same in any pieces; its marks, its link and a sign of it are not.
-    for other in ({"annotations": {"code": True}},
-                  {"text": {"content": "y", "link": {"url": "https://example.org/b"}}},
-                  {"text": {"content": "z"}}):
-        last = {**read[kind]["rich_text"][-1], **other}
-        edited = {**read, kind: {**read[kind],
-                                 "rich_text": [*read[kind]["rich_text"][:-1], last]}}
-        assert not body.alike([sent], [edited])
+    assert made["page"]["Notes"] == said
+    assert answer["ok"] is True and "warning" not in answer, answer
+    read = daemon.read_ok(made["id"])
+    assert read["markdown"] == f"First\n\n**{said}**\n"
+    assert read["body_version"] == answer["body_version"]
 
 
-def test_a_flag_at_a_change_of_marks_keeps_them() -> None:
-    (sent,) = body.parse(f"a{FLAG[:3]}**{FLAG[3:]}b**")
-    plain = _as_read(sent, whole=True)
+@pytest.mark.parametrize(("said", "lengths"), [
+    ("x" * 1986 + FLAG + "y", [2000, 1]),
+    ("x" * 1987 + FLAG + "y", [1987, 15]),
+    ("x" * 1999 + "\U0001f3f4y", [1999, 3]),
+    ("x" * 1999 + FLAG[:-1], [1999, 12]),
+    # One of 2000 signs fits; one of 2002 does not, and is cut as any text.
+    ("x" + FLAG[0] + FLAG[1] * 998 + FLAG[-1], [1, 2000]),
+    ("x" + FLAG[0] + FLAG[1] * 999 + FLAG[-1], [1999, 4]),
+], ids=["it fits", "one sign over", "a black flag", "no end", "as long as an object", "longer"])
+def test_a_text_is_cut_before_a_flag_that_does_not_fit(said: str, lengths: list[int]) -> None:
+    pieces = [one["text"]["content"] for one in rich_text("Notes", said)]
 
-    assert body.alike([sent], [_as_read(sent, whole=False)])
-    assert not body.alike([sent], [plain])
+    assert "".join(pieces) == said
+    assert [units(piece) for piece in pieces] == lengths
+
+
+def test_the_refusal_of_a_text_a_flag_makes_one_object_too_long_says_so(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """200000 signs, which fit but for the flag: cut before it, they take 101 objects."""
+    page = create(daemon, properties={"Name": "Mine"})["id"]
+    said = "x" * 1994 + FLAG + "x" * (TEXT_MAX - 1994 - units(FLAG))
+
+    answer = daemon.call(op="update_page", profile="editor", page_id=page,
+                         expected_version=daemon.version(page), properties={"Notes": said})
+
+    assert answer["code"] == "invalid_value", answer
+    assert "in 101 text objects" in answer["error"]
+    assert "fewer where an emoji or a flag written with tags (that of England, say) would be cut" \
+        in answer["error"]
+    assert fake.patches() == []
+
+
+def _text(content: str, **marks: bool) -> dict:
+    return {"type": "text", "text": {"content": content}, "annotations": marks}
+
+
+@pytest.mark.parametrize("signs", [1, 3, 6])
+@pytest.mark.parametrize("before", ["x" * 1980, "ab"], ids=["long", "short"])
+@pytest.mark.parametrize("bold", [False, True], ids=["same marks", "bold"])
+def test_a_flag_two_text_objects_divide_is_known_as_notion_reads_it_back(
+    before: str, signs: int, bold: bool
+) -> None:
+    """As live Notion answered: each object loses its tags, those before the cut too, and two
+    of the same marks come back as one."""
+    marks = {"bold": True} if bold else {}
+    sent = [_text(before + FLAG[:signs]), _text(FLAG[signs:] + "z", **marks)]
+    read = [_text(before + FLAG[0]), _text("z", bold=True)] if bold \
+        else [_text(before + FLAG[0] + "z")]
+    whole = [_text(before + FLAG), _text("z", **marks)]
+
+    def block(rich: list[dict]) -> dict:
+        return {"type": "paragraph", "paragraph": {"rich_text": rich}}
+
+    assert body.alike([block(sent)], [{**block(read), "id": "b-1"}])
+    assert body.same_text(sent, read)
+    assert body.plain_of(sent) == body.plain_of(read) == before + FLAG[0] + "z"
+    assert not body.alike([block(whole)], [block(read)])
+
+
+# A flag a person divided by marks or a link goes in the objects they made.
+DIVIDED = {"bold": f"a{FLAG[:3]}**{FLAG[3:]}b**",
+           "a link": f"a{FLAG[:3]}[{FLAG[3:]}b](https://example.org/a)"}
+
+
+@pytest.mark.parametrize("op", ["append_body", "update_block", "add_comment"])
+@pytest.mark.parametrize("said", [*DIVIDED.values(), f"a{FLAG}**b**"], ids=[*DIVIDED, "whole"])
+def test_the_tags_of_a_flag_divided_by_marks_are_said_to_be_left_out(
+    daemon: Daemon, fake: FakeNotion, op: str, said: str  # noqa: F811
+) -> None:
+    made = create(daemon, "keeper", properties={"Name": "Mine"}, body="First")
+    version = daemon.read_ok(made["id"])["body_version"]
+    asked = {"append_body": {"markdown": said, "expected_body_version": version},
+             "update_block": {"markdown": said, "expected_body_version": version,
+                              "block_id": fake.block_ids(made["id"])[0]},
+             "add_comment": {"text": said}}[op]
+
+    answer = daemon.call(op=op, profile="keeper", page_id=made["id"], **asked)
+
+    assert answer["ok"] is True, answer
+    if said not in DIVIDED.values():
+        assert "warning" not in answer, answer
+        return
+    assert f"U+E0062, U+E0065, U+E0067, U+E006E, U+E007F: {LEAVES_OUT}" in answer["warning"]
+    if op != "add_comment":
+        assert answer["body_version"] == daemon.read_ok(made["id"])["body_version"], answer
 
 
 @pytest.mark.parametrize("op", ["create_page", "update_page"])

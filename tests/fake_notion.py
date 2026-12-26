@@ -2299,12 +2299,13 @@ def _name_kept(name: str) -> str:
 def _rich_text(value: Any, name: str) -> list[dict]:
     """A rich text array as sent in a write, as a page object carries it back:
     text objects with their annotations, each "\r\n" as "\n" and without the characters
-    live Notion leaves out (`kept_text`), and mentions as they are."""
+    live Notion leaves out (`kept_text`), those of the same marks side by side as one, and
+    mentions as they are."""
     if not isinstance(value, list):
         raise _invalid(f"{name} should be an array")
     if len(value) > 100:
         raise _invalid(f"{name}.length should be <= 100")
-    out = []
+    out: list[dict[str, Any]] = []
     for n, item in enumerate(value):
         if not isinstance(item, dict):
             raise _invalid(f"{name}: a rich text item should be an object")
@@ -2326,13 +2327,21 @@ def _rich_text(value: Any, name: str) -> list[dict]:
         content = kept_text(text["content"].replace("\r\n", "\n"))
         if not content:  # Seen live on 2026-12-25: an object nothing is left of is not kept.
             continue
-        out.append({
+        now: dict[str, Any] = {
             "type": "text",
             "text": {"content": content, "link": text.get("link")},
             "annotations": annotations,
             "plain_text": content,
             "href": (text.get("link") or {}).get("url"),
-        })
+        }
+        # Each object is cleaned by itself, and then those side by side of the same marks are
+        # one, longer than 2000 signs too: seen live on 2026-12-26 of a paragraph.
+        last: dict[str, Any] = out[-1] if out else {"type": None}
+        if last["type"] == "text" and (last["annotations"], last["text"]["link"]) == (
+                annotations, now["text"]["link"]):
+            last["text"]["content"] = last["plain_text"] = last["plain_text"] + content
+        else:
+            out.append(now)
     return out
 
 

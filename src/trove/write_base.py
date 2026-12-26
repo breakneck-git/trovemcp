@@ -8,7 +8,6 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import accumulate
 from types import MappingProxyType
 from typing import Any
 
@@ -97,19 +96,10 @@ _LEFT_OUT = re.compile(
 
 def kept_text(text: str) -> str:
     """The text without the characters Notion leaves out of one: what was sent and what is
-    read back are compared so. It is sent as asked."""
+    read back are compared so. It is sent as asked. Notion was seen to take each text object
+    by itself, and only then to make one of those of the same marks side by side: a flag two
+    of them divide loses its tags, those before the cut too."""
     return _LEFT_OUT.sub(lambda found: found[1] or "", text)
-
-
-def kept_pieces(pieces: Sequence[str]) -> list[str]:
-    """What is kept (`kept_text`) of each piece of one text, taken as a whole: a flag may
-    begin in one piece and end in the next."""
-    gone = {one.start() for one in _LEFT_OUT.finditer("".join(pieces)) if not one[1]}
-    if not gone:
-        return list(pieces)
-    starts = accumulate(map(len, pieces), initial=0)
-    return ["".join(sign for n, sign in enumerate(piece, start) if n not in gone)
-            for start, piece in zip(starts, pieces, strict=False)]
 
 
 def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
@@ -119,9 +109,11 @@ def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
     return [f"{where}: {codes}: not kept, for {why}"] if codes else []
 
 
-def left_out(where: str, text: str) -> list[str]:
-    """`told_codes` of the characters Notion leaves out of the text (`kept_text`)."""
-    return told_codes(where, (one[0] for one in _LEFT_OUT.finditer(text) if not one[1]),
+def left_out(where: str, *texts: str) -> list[str]:
+    """`told_codes` of the characters Notion leaves out of the texts (`kept_text`), each sent
+    in text objects of its own (`_chunks`)."""
+    return told_codes(where, (one[0] for text in texts for chunk in _chunks(text)
+                              for one in _LEFT_OUT.finditer(chunk) if not one[1]),
                       "Notion leaves such a character out of a text")
 
 
@@ -160,9 +152,9 @@ def line_breaks(value: str) -> str:
 
 def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
     """Plain text, or spans, as the rich text of one property or one block: text
-    objects of at most `TEXT_CHUNK` UTF-16 units, a code point never split, at
-    most `TEXT_OBJECTS_MAX` of them in all, each line break as "\n"
-    (`line_breaks`); Refused past that."""
+    objects of at most `TEXT_CHUNK` UTF-16 units, a code point and a flag never
+    split (`_chunks`), at most `TEXT_OBJECTS_MAX` of them in all, each line break as
+    "\n" (`line_breaks`); Refused past that."""
     spans = [Span(value)] if isinstance(value, str) else value
     out: list[dict[str, Any]] = []
     for span in spans:
@@ -180,7 +172,8 @@ def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
             "invalid_value",
             f"{name}: {length} characters in {len(out)} text objects; one write carries "
             f"at most {TEXT_MAX} ({TEXT_OBJECTS_MAX} text objects of {TEXT_CHUNK}, an "
-            "emoji counted as two)",
+            "emoji counted as two), and fewer where an emoji or a flag written with tags "
+            "(that of England, say) would be cut",
         )
     return out
 
@@ -192,11 +185,16 @@ def units(value: str) -> int:
 
 
 def _chunks(value: str) -> list[str]:
+    """The text in pieces of at most `TEXT_CHUNK` units, cut before a flag (`_LEFT_OUT`)
+    that does not fit: Notion leaves the tags out of the halves of one (`kept_text`). A
+    longer one than a piece is cut as any text."""
+    flags = {one.start(): width for one in _LEFT_OUT.finditer(value)
+             if one[1] and (width := units(one[1])) <= TEXT_CHUNK}
     chunks: list[str] = []
     start = held = 0
     for i, char in enumerate(value):
         width = units(char)
-        if held + width > TEXT_CHUNK:
+        if held + flags.get(i, width) > TEXT_CHUNK:
             chunks.append(value[start:i])
             start, held = i, 0
         held += width

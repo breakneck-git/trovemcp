@@ -223,6 +223,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   U+E007F. A write of a body with one not known
   before, U+2029 say, answered `body_version` null with "someone edited it meanwhile", and its
   `revert` was refused `version_conflict`.
+- A text of more than 2,000 characters goes in pieces, and none ends inside a flag written with tags,
+  such as England's, unless the flag is longer than a piece. Before, such a flag could go in two
+  halves, and Notion left a black flag of it. Where that makes more pieces than the 100 Notion
+  takes, the refusal says so. Where marks or a link divide such a flag, the `warning` says that its
+  tags are not kept.
 - An `update_page` of a `url`, an `email` or a `phone_number` with such a character, whose answer
   was lost, knows its own write, and so does a `create_page`. Before, the update was
   `outcome_unknown`, and the page made was said to be `not_as_asked`.
