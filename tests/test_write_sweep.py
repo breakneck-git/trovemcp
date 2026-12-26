@@ -181,6 +181,27 @@ def test_the_pages_under_a_page_whose_trash_lost_its_answer_go_with_the_next_swe
     assert stand.live() == {BESIDE, UNDER_ROW, *SPARE}
 
 
+@pytest.mark.parametrize("restarted", [False, True], ids=["one process", "a restart after it"])
+def test_the_pages_under_a_page_whose_restore_lost_its_answer_come_with_the_next_sweep(
+    stand: Stand, restarted: bool
+) -> None:
+    """Notion leaves the edit time of the page as it was: no incremental pass meets it."""
+    stand.fake.edited_as = EDITED
+    stand.call("trash_page", page_id=TOP)
+    stand.next_sweep()
+    assert not {TOP, CHILD, DEEP} & stand.live()
+    lose_the_answer(stand.fake, f"/v1/pages/{TOP}$")
+    answer = stand.daemon.call(op="restore_page", profile="all", page_id=TOP)
+    assert answer["code"] == "outcome_unknown", answer
+    stand.fake.clear_failures()
+    if restarted:
+        stand.restart()
+
+    stand.next_sweep()
+
+    assert {TOP, CHILD, DEEP} <= stand.live()
+
+
 def test_three_trashes_in_a_row_have_the_list_read_once(stand: Stand) -> None:
     for pid in SPARE:
         stand.call("trash_page", page_id=pid)

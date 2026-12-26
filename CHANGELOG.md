@@ -93,8 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pages under a page outside databases that Trove trashed or restored, those in the blocks
   a `delete_blocks` or its `revert` took, and those under the rows of a database a
   `trash_database` or a `restore_database` took, go from the answers and come back with the
-  next sweep, after a minute and `full_interval_s` from the last one, also where `trove-sync`
-  was restarted in between. Before, they were answered as live, or were missing, for up to a
+  next sweep, after a minute and `full_interval_s` from the last one, also where the answer of
+  Notion was lost, or `trove-sync` was restarted in between. Before, they were answered as live, or were missing, for up to a
   day. Of more than `gone_check_max` pages that went at once, the rest still wait for the daily
   sweeps.
 

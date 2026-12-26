@@ -445,9 +445,10 @@ class PageWrites:
             self._still_at(profile, level, page_id, source, expected, seen,
                            lambda now: conflict(now, True, False))
 
-        # A row marked gone, and a page written live again, ask for the sweep themselves
-        # (`write.mark_gone`, `write.Upsert.revived`).
-        with sweep_after(self._conn) if trash and sources.is_pages(source) else nullcontext():
+        # A row marked gone asks for the sweep itself (`write.mark_gone`). So does a page
+        # written live again (`write.Upsert.revived`), but not one whose answer was lost: its
+        # edit time may be as it was, and no pass but a sweep meets it.
+        with sweep_after(self._conn) if sources.is_pages(source) else nullcontext():
             patched, fetched_at = self._send(page_id, body, holds, expected, still=still,
                                              conflict=lambda now: conflict(now, True, False))
         with journal.failed_once_sent():
