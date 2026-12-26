@@ -308,19 +308,33 @@ class Places:
         call may ask of Notion were that read to hang (`write_protocol.past_answer`)."""
         if not self._settings.bodies.enabled or parent.get("type") != "block_id":
             return {}
-
-        def block(oid: str) -> dict | None:
-            if write_protocol.past_answer(time.monotonic() - arrived,
-                                          REQUEST_S + write_protocol.CALL_SECONDS_MAX, 1.0):
-                return None
-            try:
-                with self._client.raising_429(repeat_s=0):
-                    return self._client.get_block(oid)
-            except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
-                return None
-
-        page_id = write_area.page_of(parent["block_id"], block, write_area.MAX_DEPTH)
+        page_id = write_area.page_of(
+            parent["block_id"],
+            lambda oid: self._asked_once(self._client.get_block, oid, arrived),
+            write_area.MAX_DEPTH)
         return {} if page_id is None else {"page_id": page_id}
+
+    def page_above_source(self, data_source: Mapping[str, Any], arrived: float) -> dict:
+        """The page whose body names the database that holds `data_source`, one read from
+        Notion, as `page_above` names it: the database is read for where it is, by the same
+        rule as a block."""
+        parent = data_source.get("parent") or {}
+        if not self._settings.bodies.enabled or parent.get("type") != "database_id":
+            return {}
+        database = self._asked_once(self._client.get_database, parent["database_id"], arrived)
+        above = (database or {}).get("parent") or {}
+        return above if above.get("page_id") else self.page_above(above, arrived)
+
+    def _asked_once(self, get: Callable[[str], dict], oid: str, arrived: float) -> dict | None:
+        """What `get` gives of `oid`, asked for as `page_above` says; None where it is not."""
+        if write_protocol.past_answer(time.monotonic() - arrived,
+                                      REQUEST_S + write_protocol.CALL_SECONDS_MAX, 1.0):
+            return None
+        try:
+            with self._client.raising_429(repeat_s=0):
+                return get(oid)
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
+            return None
 
     def _parent_held(self, page_id: str) -> str | None:
         """The parent Trove holds the page under (`pages.parent_json`)."""

@@ -1078,7 +1078,9 @@ class FakeNotion:
     def _patch_data_source(self, ds_id: str, body: Any) -> dict:
         """PATCH a data source: title, icon, in_trash and the
         properties by name or id — null removes one, `name` renames it, a type's
-        settings add it or change its type; the pages follow."""
+        settings add it or change its type; the pages follow. The title goes to the
+        database too where this is its one data source (seen live; one of several was not
+        asked, and is left out)."""
         source = self._sources.get(ds_id)
         if source is None:
             raise _Rejected(404, "object_not_found", "no such data source")
@@ -1152,6 +1154,9 @@ class FakeNotion:
         source["properties"] = props
         if "title" in body:
             source["title"] = _title_text(body["title"], "title")
+            database = self._databases.get(source["parent"].get("database_id", ""))
+            if database is not None and len(database["data_sources"]) == 1:
+                database["title"] = source["title"]
         if "icon" in body:
             source["icon"] = body["icon"]
         if "in_trash" in body:

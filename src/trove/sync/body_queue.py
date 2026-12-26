@@ -67,14 +67,19 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
     changed by what the daemon wrote of a page under it, not before `not_before` when
     one is given: inside the caller's transaction, and only when the sync keeps its body
     (a row of `bodies` or of the queue), so a collection that keeps none gets no row.
-    Like `edited`, a queuing already there is made anew."""
+    Like `edited`, a queuing already there is made anew, but one that waits for Notion to
+    fill a template waits on, to the later of the two times: Notion does not mark the page
+    edited once it has filled it, and a body read before would be kept as it was then. The
+    wait after a read that failed (`attempts`) goes."""
     conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, not_before) "
         "SELECT ?, 'refresh', ?, ? WHERE EXISTS (SELECT 1 FROM bodies WHERE page_id = ?) "
         "OR EXISTS (SELECT 1 FROM body_queue WHERE page_id = ?) "
         "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
-        "queued_at = excluded.queued_at, not_before = excluded.not_before, attempts = 0, "
-        "last_error = NULL",
+        "queued_at = excluded.queued_at, not_before = CASE "
+        "WHEN body_queue.reason = 'refresh' AND body_queue.attempts = 0 THEN "
+        "nullif(max(ifnull(excluded.not_before, ''), ifnull(body_queue.not_before, '')), '') "
+        "ELSE excluded.not_before END, attempts = 0, last_error = NULL",
         (page_id, now, not_before, page_id, page_id),
     )
 

@@ -1,6 +1,7 @@
 """The kept body of a page after a write of the page under it: `trash_page`,
 `restore_page`, `move_page` and `create_page`, their reverts, one whose outcome is not
-known, and one its daemon was stopped in; and where the page stands in a block of that body.
+known, and one its daemon was stopped in; where the page stands in a block of that body; and
+where Notion still fills that body from a template.
 
 The body of a page names each page under it. Notion marks the page above edited when a page
 is made under it, and not when one goes to the trash, comes back or is moved (seen live):
@@ -13,12 +14,16 @@ by the sync's own worker; Notion is the fake on 127.0.0.1. Every id and text is 
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable, Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from daemon import NOW, P1, P2, PROFILES, Daemon, page_id, text
 from fake_notion import FakeNotion
+from support import aged
 from test_body import block, other
 from test_conflict_body_copy import _drain, _keep, _queue
 from test_server_write import CALLER, Session, _config, _payload, _session
@@ -26,7 +31,8 @@ from test_write_stopped import _row, _stopped
 
 from trove import db, sources, write_protocol
 from trove.flatten import page_parent
-from trove.sync import body_queue, outside, page_values
+from trove.settings import BodySettings
+from trove.sync import bodies, body_queue, outside, page_values
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import canonical_json
 
@@ -300,6 +306,81 @@ def test_the_body_above_a_killed_revert_is_queued_as_the_next_daemon_starts(
     assert P1 in _refreshed(d)
 
 
+# What the `after_json` of a row holds, and whether it names P1 as a page above.
+SPOILED = {
+    "no JSON": ("{oops", False), "nothing": ("", False), "a text": ('"x"', False),
+    "a list": ("[1]", False), "a number of pages": ('{"above": 5}', False),
+    "a text of pages": (f'{{"above": "{P1}"}}', False),
+    "a page that is an object": ('{"above": [{"a": 1}]}', False),
+    "a page beside a number": (f'{{"above": [7, "{P1}"]}}', True),
+}
+
+
+@pytest.mark.parametrize("what", SPOILED)
+def test_a_daemon_starts_on_a_stopped_write_whose_row_it_cannot_read(
+    daemons: list[Daemon], short_dir: Path, fake: FakeNotion, what: str
+) -> None:
+    """It ends that row and those after it as any other."""
+    after, named = SPOILED[what]
+    d = daemons[0]
+    _kept(d, fake, "trash_page")
+    with d.conn:
+        for held in (after, canonical_json({"above": [P2]})):
+            d.conn.execute(
+                "INSERT INTO writes(created_at, profile, op, target_kind, target_id, state, "
+                "after_json, caller) VALUES (?, 'whole', 'trash_page', 'page', ?, 'pending', "
+                "?, 'c')", (db.utc_now(), UNDER, held))
+
+    d = _restarted(daemons, short_dir, fake)
+
+    assert [r["state"] for r in d.writes()[-2:]] == ["unknown", "unknown"]
+    assert _refreshed(d) == ({P1, P2} if named else {P2})
+
+
+# A write made while Notion fills the body of P1 from a template: of the page under it, or of
+# that body.
+MEANWHILE: dict[str, Callable[[Daemon], dict]] = {
+    "trash_page": lambda d: _call(d, "trash_page"),
+    "append_body": lambda d: d.call(
+        op="append_body", profile="whole", page_id=P1, markdown="more",
+        expected_body_version=d.read_ok()["body_version"]),
+}
+
+
+@pytest.mark.parametrize("op", MEANWHILE)
+def test_a_body_notion_fills_from_a_template_is_read_once_filled_whatever_is_written_meanwhile(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    """Notion does not mark the page edited once it has filled it: read before, the copy
+    would stay as it was then until the weekly sweep."""
+    _kept(daemon, fake, "trash_page")
+    config = _config(daemon)
+    config.write_text(config.read_text() + "\n[bodies]\nenabled = true\n")
+    done = daemon.call(op="apply_template", profile="whole", page_id=P1, template="default")
+    assert done["ok"] is True, done
+    assert MEANWHILE[op](daemon)["ok"] is True
+    ahead = [0.0]
+    worker = aged(bodies.Worker(
+        daemon.conn, daemon.client,
+        replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=600)),
+        lambda: datetime.now(UTC) + timedelta(seconds=ahead[0])))
+    worker.start()
+
+    worker.drain(30, threading.Event())
+
+    async def unfilled(s: Session) -> None:
+        answer = _payload(await s.call("read_body", page_id=P1))
+        assert answer["source"] == "live", answer
+
+    _session(config, unfilled, TROVE_PROFILE="whole", TROVE_CALLER=CALLER)
+    fake._children[P1].append(block("paragraph", "FILLED"))
+    ahead[0] = 61
+    worker.drain(30, threading.Event())
+    kept = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
+    assert "FILLED" in kept[0]
+    assert "refresh" not in {q["reason"] for q in _queue(daemon).values()}
+
+
 def _restarted(daemons: list[Daemon], root: Path, fake: FakeNotion) -> Daemon:
     daemons[-1].close()
     daemons.append(_daemon(root, fake))
@@ -502,6 +583,7 @@ def test_a_dry_run_reads_no_block(daemon: Daemon, fake: FakeNotion, op: str) -> 
     assert _call(daemon, op, dry_run=True)["ok"] is True
 
     assert _queue(daemon) == {} and _blocks_read(daemon) == []
+    assert daemon.writes()[-1]["after_json"] is None  # it names no page above
 
 
 def test_a_sync_that_keeps_no_bodies_reads_no_block(short_dir: Path, fake: FakeNotion) -> None:

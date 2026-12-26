@@ -1,5 +1,6 @@
 """The kept body of a page after a write that changes what it says of a page or a database
-under it: the title of either, and a database made, sent to the trash or brought back.
+under it: the title of either, set on the collection of the database too, and a database
+made, sent to the trash or brought back.
 
 The body of a page names each page and database under it, by its title in the version of the
 body, by its id in the markdown. No pass of the sync finds the body changed by such a write,
@@ -14,12 +15,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from daemon import DS_OTHER, P1, Daemon
+from daemon import DS_OTHER, P1, Daemon, text
 from fake_notion import FakeNotion, database_of
 from test_body_above_page import (  # noqa: F401 - two of them fixtures
     BLOCKS_MAX,
     UNDER,
     _blocks_read,
+    _daemon,
     _killed,
     _listed,
     _nested,
@@ -30,15 +32,17 @@ from test_body_above_page import (  # noqa: F401 - two of them fixtures
 )
 from test_conflict_body_copy import _keep, _queue
 from test_server_write import CALLER, Session, _config, _payload, _session
+from test_write_admin import stored_hash
 from test_write_stopped import _row
 
 BASE = database_of(DS_OTHER)  # the database of `other_db`, under P1 here
-RENAMES = ("update_page", "update_database")
+RENAMES = ("update_page", "update_database", "update_schema")
 OPS = (*RENAMES, "trash_database", "restore_database", "create_database")
 # Not create_database: a database is made under a page alone.
-IN_BLOCKS = OPS[:4]
+IN_BLOCKS = OPS[:5]
 REQUEST = {
     "update_page": ("PATCH", f"/v1/pages/{UNDER}$"),
+    "update_schema": ("PATCH", f"/v1/data_sources/{DS_OTHER}$"),
     "create_database": ("POST", "/v1/databases$"),
     **dict.fromkeys(("update_database", "trash_database", "restore_database"),
                     ("PATCH", f"/v1/databases/{BASE}$")),
@@ -49,12 +53,16 @@ def _call(d: Daemon, op: str, **more: object) -> dict:
     asked: dict[str, dict] = {
         "update_page": {"page_id": UNDER, "properties": {"title": "Renamed"}},
         "update_database": {"collection": "other_db", "title": "Renamed"},
+        "update_schema": {"collection": "other_db",
+                          "changes": [{"op": "set_title", "title": "Renamed"}]},
         "trash_database": {"collection": "other_db"},
         "restore_database": {"collection": "other_db"},
         "create_database": {"parent": {"page_id": P1}, "title": "New",
                             "properties": {"Name": {"title": {}}}}}
     if op == "update_page":
         more = {"expected_version": d.version(UNDER), **more}
+    if op == "update_schema":
+        more = {"expected_schema_hash": stored_hash(d, DS_OTHER), **more}
     return d.call(op=op, profile="whole", **{**asked[op], **more})
 
 
@@ -173,6 +181,7 @@ def test_a_write_that_wrote_nothing_queues_no_body(
 
     assert _call(daemon, op, dry_run=True)["ok"] is True
     assert _blocks_read(daemon) == []
+    assert daemon.writes()[-1]["after_json"] is None  # it names no page above
 
     method, path = REQUEST[op]
     fake.fail(path, 400, times=1, method=method)
@@ -206,6 +215,71 @@ def test_a_write_that_leaves_the_title_queues_no_body_and_reads_no_block(
     back = daemon.revert(answer["write_id"], profile="whole")
     assert back["ok"] is True, back
     assert _refreshed(daemon) == set() and _blocks_read(daemon) == []
+
+
+def _base_read(d: Daemon) -> int:
+    """How many times `BASE` was read since the mark."""
+    return d.since_mark().count(("GET", f"/v1/databases/{BASE}"))
+
+
+# A change of the schema of a collection titled "Held" that leaves its title as it is.
+UNTITLED_SCHEMA: dict[str, dict] = {
+    "the title as it was": {"op": "set_title", "title": "Held"},
+    "the icon": {"op": "set_icon", "icon": "🌵"},
+}
+
+
+@pytest.mark.parametrize("what", UNTITLED_SCHEMA)
+def test_a_change_of_a_schema_that_leaves_the_title_reads_no_database(
+    daemon: Daemon, fake: FakeNotion, what: str  # noqa: F811
+) -> None:
+    fake.source(DS_OTHER)["title"] = text("Held")
+    _kept(daemon, fake, "update_schema")
+
+    answer = _call(daemon, "update_schema", changes=[UNTITLED_SCHEMA[what]])
+
+    assert answer["ok"] is True, answer
+    back = daemon.revert(answer["write_id"], profile="whole")
+    assert back["ok"] is True, back
+    assert _refreshed(daemon) == set() and _base_read(daemon) == 0
+
+
+def test_a_title_of_a_collection_costs_one_read_of_its_database(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _kept(daemon, fake, "update_schema")
+
+    assert _call(daemon, "update_schema", dry_run=True)["ok"] is True
+    assert _base_read(daemon) == 0
+    assert _call(daemon, "update_schema")["ok"] is True
+    assert _base_read(daemon) == 1
+
+
+@pytest.mark.parametrize(("status", "wait"), [(429, "7"), (500, None), (404, None)])
+def test_a_title_of_a_collection_is_set_where_its_database_is_not_read(
+    daemon: Daemon, fake: FakeNotion, status: int, wait: str | None  # noqa: F811
+) -> None:
+    _kept(daemon, fake, "update_schema")
+    fake.fail(f"/v1/databases/{BASE}$", status, times=1, method="GET", retry_after=wait)
+
+    answer = _call(daemon, "update_schema")
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == set() and _base_read(daemon) == 1
+    method, path = REQUEST["update_schema"]
+    assert len([1 for m, p in daemon.since_mark() if m == method and re.search(path, p)]) == 1
+
+
+def test_a_title_of_a_collection_reads_no_database_where_no_body_is_kept(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    d = _daemon(short_dir, fake, bodies=False)
+    try:
+        assert _call(d, "update_schema")["ok"] is True
+
+        assert _base_read(d) == 0
+    finally:
+        d.close()
 
 
 @pytest.mark.parametrize("op", IN_BLOCKS)

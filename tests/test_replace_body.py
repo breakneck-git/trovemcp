@@ -563,6 +563,21 @@ def test_a_template_applied_queues_the_kept_copy_too(
     assert _queued(daemon)[P1]["reason"] == "refresh"
 
 
+def test_a_template_applied_again_has_the_whole_wait_anew(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _kept(daemon)
+    for _ in range(2):
+        answer = daemon.call(op="apply_template", profile="editor", page_id=P1,
+                             template="default")
+        assert answer["ok"] is True, answer
+
+    entry = _queued(daemon)[P1]
+
+    waits = [datetime.fromisoformat(entry[key]) for key in ("queued_at", "not_before")]
+    assert waits[1] - waits[0] == timedelta(seconds=60)
+
+
 def test_a_body_the_sync_does_not_keep_is_not_queued(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -584,14 +599,16 @@ def test_a_dry_run_queues_nothing(
     assert _queued(daemon) == {}
 
 
+@pytest.mark.parametrize(("reason", "attempts", "error"), [
+    ("first", 2, "HTTP 404"), ("refresh", 2, "HTTP 404"), ("same_minute", 0, None)])
 def test_a_body_queued_but_not_yet_read_is_queued_anew_at_once(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, reason: str, attempts: int, error: str | None
 ) -> None:
     _old(fake)
     daemon.conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts, last_error) "
-        "VALUES (?, 'first', '2026-01-01T00:00:00.000Z', '9999-01-01T00:00:00.000Z', 2, "
-        "'HTTP 404')", (P1,))
+        "VALUES (?, ?, '2026-01-01T00:00:00.000Z', '9999-01-01T00:00:00.000Z', ?, ?)",
+        (P1, reason, attempts, error))
 
     assert _replace(daemon, "new\n")["ok"] is True
 

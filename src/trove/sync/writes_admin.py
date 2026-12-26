@@ -269,7 +269,7 @@ class AdminWrites:
              arrived: float) -> dict:
         """`arrived`: when the call came."""
         if op in ("update_schema", "update_schema_destructive"):
-            return self._update_schema(journal, profile, op, request)
+            return self._update_schema(journal, profile, op, request, arrived)
         if op == "update_database":
             body = _database_body(request)
             look = self._database(journal, profile, op, request.get("collection"))
@@ -296,7 +296,7 @@ class AdminWrites:
     # -- the schema ---------------------------------------------------------
 
     def _update_schema(self, journal: Journal, profile: Profile, op: str,
-                       request: dict) -> dict:
+                       request: dict, arrived: float) -> dict:
         source = self._collection(journal, profile, op, request.get("collection"))
         changes = request.get("changes")
         if not isinstance(changes, list) or not changes or not all(
@@ -334,7 +334,7 @@ class AdminWrites:
             return plan
 
         return self._write_schema(journal, source, expected, planner,
-                                  dry_run=request["dry_run"],
+                                  dry_run=request["dry_run"], arrived=arrived,
                                   destructive=destructive)
 
     def _lost_files(self, source: Source, losing: list[tuple[str, dict]]
@@ -362,13 +362,18 @@ class AdminWrites:
 
     def _write_schema(
         self, journal: Journal, source: Source, expected: str,
-        planner: Callable[[dict], schema_plan.Plan], *, dry_run: bool, destructive: bool = False,
+        planner: Callable[[dict], schema_plan.Plan], *, dry_run: bool, arrived: float,
+        destructive: bool = False,
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
         data source's schema. The PATCH holds the complete list of a select's
         options: the hash is looked at again before each repeat, and before the first
         request once the client paused, and what was before the write is taken again
-        with it: the title, the icon and the files a change loses are in no hash."""
+        with it: the title, the icon and the files a change loses are in no hash.
+
+        The title of a data source is the one of its database too (seen live of a database of
+        one): the body of the page above that database is read anew after a write that gives
+        another (`Journal.under`). `arrived`: when the call came."""
         ds_id = source.data_source_id
         since = self._client.pauses()
 
@@ -380,22 +385,27 @@ class AdminWrites:
                 raise Refused("version_conflict", _schema_conflict(stored, held))
             return live
 
-        def planned() -> schema_plan.Plan:
-            plan = planner(look())
+        def planned(live: dict) -> schema_plan.Plan:
+            plan = planner(live)
             check_size("the change of the schema", plan.body)
             journal.update(before_json=canonical_json(plan.before), version_before=expected)
             return plan
 
         def look_again() -> None:
-            plan.before = planned().before
+            plan.before = planned(look()).before
 
         journal.open("pending")
-        plan = planned()
+        first = look()
+        plan = planned(first)
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
             return warned(journal.dry_run(schema_hash=expected, notion_request=notion_request,
                                           **_lost_shown(plan)), plan.cut)
+        if "title" in plan.body and not same_text(plan.body["title"], plan.before["title"]):
+            above = journal.under(self._places.page_above_source(first, arrived))
+            if above:
+                journal.update(after_json=canonical_json(above))
 
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
@@ -529,7 +539,7 @@ class AdminWrites:
 
         return self._write_schema(
             journal, source, row["version_after"], back,
-            dry_run=dry_run,
+            dry_run=dry_run, arrived=arrived,
         )
 
     # -- the database -------------------------------------------------------

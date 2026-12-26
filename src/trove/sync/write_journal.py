@@ -457,24 +457,25 @@ def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     return json.loads(row["after_json"] or "null") or {}
 
 
-def _kept(op: str, after: str | None, now: str) -> dict[str, Any]:
-    """What the `after_json` of a row of `op` is once its bodies are gone."""
+def _said(after: str | None) -> dict[str, Any]:
+    """The `after_json` of any row, one spoiled too: {} where it is no JSON or no object."""
     try:
         held = after_of({"after_json": after})
     except ValueError:
-        held = None
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def _kept(op: str, after: str | None, now: str) -> dict[str, Any]:
+    """What the `after_json` of a row of `op` is once its bodies are gone."""
+    held = _said(after)
     keys = _KEPT_OF_A_FILE if op == "attach_file" else _KEPT_PAST_KEEP
-    kept = {k: held[k] for k in keys if k in held} if isinstance(held, dict) else {}
-    return {**kept, PAST_KEEP: now}
+    return {**{k: held[k] for k in keys if k in held}, PAST_KEEP: now}
 
 
 def past_keep(row: sqlite3.Row) -> bool:
     """Whether the row's bodies are gone past [sync] writes_keep_days."""
-    try:
-        after = after_of(row)
-    except ValueError:
-        return False
-    return isinstance(after, dict) and PAST_KEEP in after
+    return PAST_KEEP in _said(row["after_json"])
 
 
 # The sync_meta key of the last row of `writes` the scrub went through.
@@ -581,9 +582,10 @@ def close_stopped(conn: sqlite3.Connection) -> int:
 
 def _above(row: sqlite3.Row) -> list[str]:
     """The pages the `pending` row names as those whose bodies its write may have changed by
-    what it did to the page or the database under them (`ABOVE`)."""
-    after = after_of(row)
-    return after.get(ABOVE) or [] if isinstance(after, dict) else []
+    what it did to the page or the database under them (`ABOVE`). What names no page is
+    passed by: a spoiled row is ended as any other, or no daemon would start on it."""
+    named = _said(row["after_json"]).get(ABOVE)
+    return [p for p in named if isinstance(p, str)] if isinstance(named, list) else []
 
 
 def outcome_unknown(journal: Journal, exc: Unknown) -> dict:

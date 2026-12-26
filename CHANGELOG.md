@@ -115,8 +115,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one moved there, until the weekly sweep, and a write at its `body_version` was refused
   `version_conflict`.
 - So it is after `create_database`, `trash_database` or `restore_database` of a database under
-  the page, after `update_page` or `update_database` that gives a page or a database under it
-  another title, and after a `revert` of these: `body_version` holds those titles.
+  the page, after `update_page`, `update_database` or a `set_title` of `update_schema` that
+  gives a page or a database under it another title, and after a `revert` of these:
+  `body_version` holds those titles.
+- The sync reads a body that Notion fills from a template of `apply_template` once it had the
+  minute for it, also where the body is written again before that, or a page under it is. Before,
+  such a write had the body read at once: the text of the template could be missing from
+  `read_body` and `search` until the weekly sweep, and a write at that `body_version` was refused
+  `version_conflict`.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed
