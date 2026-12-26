@@ -326,9 +326,9 @@ def test_the_body_is_not_read_after_an_edit_that_failed_either(
     assert answer["code"] == code, answer
     assert [p for _m, p in _after_the_patch(fake, mark) if "/children" in p] == []
     row = daemon.writes()[-1]
-    # Refused, the edit left the body as it was read.
-    assert (row["state"], row["version_after"]) == (
-        state, version if state == "failed" else "unknown")
+    # Refused, the edit left no body of its own: the row holds the one it was read at.
+    assert (row["state"], row["version_before"], row["version_after"]) == (
+        state, version, None if state == "failed" else "unknown")
 
 
 # -- the copy the sync keeps -------------------------------------------------------
