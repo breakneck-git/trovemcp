@@ -222,7 +222,6 @@ class Access:
         not read now (`_NOT_READ_NOW`) leaves the profile to be looked at by each
         call."""
         name = environ.get(PROFILE_ENV) or None
-        caller = environ.get(CALLER_ENV) or None
         if settings.write is None:
             if name is not None:
                 raise ConfigInvalid(
@@ -230,7 +229,8 @@ class Access:
                     f"{PROFILE_ENV}={name!r} is set, but there is no [write] table "
                     "to name the profile file",
                 )
-            return cls(caller=caller)
+            return cls()
+        caller = environ.get(CALLER_ENV) or None
         store = ProfileStore(settings.write.profiles, known)
         access = cls(name, caller, store, settings.write.socket)
         if name is not None:
