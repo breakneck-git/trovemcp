@@ -54,6 +54,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -788,9 +789,11 @@ class AdminWrites:
 
         Notion lists ids alone, so a view is a request. One it refuses by itself stays in
         `unread` by its id, with the reason. Past `VIEWS_S`, or `ANSWER_CHARS_MAX` of
-        views, the call stops: `next`, given back as `after`, goes on. The views are read in
-        the order of their ids, for Notion promises none of its own, and answered as it
-        listed them."""
+        views, the call stops: `next`, given back as `after`, goes on. So it does at a view
+        Notion does not serve now: no 429 is waited out, nor a request repeated past
+        `VIEWS_S`, but for the first view, without which no call would get further. The
+        views are read in the order of their ids, for Notion promises none of its own, and
+        answered as it listed them."""
         source = self._collection(journal, profile, "list_views", request.get("collection"))
         after = request.get("after")
         if after is not None and not is_id(after):
@@ -802,9 +805,17 @@ class AdminWrites:
         unread: list[dict] = []
         size, last = 0, None
         for view_id in left:
-            if last is not None and (time.monotonic() >= until or size >= ANSWER_CHARS_MAX):
+            seconds = until - time.monotonic()
+            if last is not None and (seconds <= 0 or size >= ANSWER_CHARS_MAX):
                 break
-            shown, why = self._view_or_why(view_id)
+            try:
+                with (nullcontext() if last is None
+                      else self._client.raising_429(repeat_s=seconds)):
+                    shown, why = self._view_or_why(view_id)
+            except (RateLimited, NotionUnavailable) as exc:
+                if last is None:
+                    raise failure(exc) from None
+                break
             if shown is None:
                 unread.append({"id": view_id, "error": why})
             else:
@@ -821,14 +832,15 @@ class AdminWrites:
 
     def _view_or_why(self, view_id: str) -> tuple[dict[str, Any] | None, str]:
         """The view as an answer shows it; or None and why Notion did not give it, where
-        that is of this view alone. Any other failure ends the call."""
+        that is of this view alone. Any other failure ends the call, but for one of the
+        moment (RateLimited, NotionUnavailable), which is the caller's."""
         try:
             view = self._client.get_view(view_id)
         except NotionHTTPError as exc:
             if refused_for_the_page(exc):
                 return None, notion_error(exc)
             raise failure(exc) from None
-        except (RateLimited, NotionUnavailable, NotionIncomplete, Stopped) as exc:
+        except (NotionIncomplete, Stopped) as exc:
             raise failure(exc) from None
         if "name" not in view:
             return None, f"Notion gave only the type of the view: {view.get('type')}"

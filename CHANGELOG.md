@@ -51,9 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and what `dry_run` answers. It now begins with what goes to the trash along with the write.
   What each revert does, and the level it takes, is in README, *What a revert does*.
 - `list_views` reads views for up to 30 seconds, or up to 100,000 characters of them, and then
-  gives `next`: call it again with that as `after`. Before, a collection of some hundreds of
-  views kept other writes waiting until they were refused `busy`, or passed the wait for the
-  answer.
+  gives `next`: call it again with that as `after`. It stops so too at a view Notion does not
+  serve now (a 429, a 5xx, no network), once it has read one. Before, a collection of some
+  hundreds of views, or a 429 on the way, kept other writes waiting until they were refused
+  `busy`, or passed the wait for the answer.
 
 ### Fixed
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from trove.version import schema_hash
 from trove.write_base import (
     TEXT_OBJECTS_MAX,
 )
+from trove.write_protocol import ANSWER_CHARS_MAX
 
 PROFILES_4 = PROFILES + """
 [profiles.owner]
@@ -1391,17 +1393,100 @@ def test_a_view_gone_or_not_shared_is_unread_too(
     assert unread["id"] == refused and unread["error"].startswith(f"HTTP {status} ")
 
 
-@pytest.mark.parametrize("status", [401, 408, 409, 429, 503])
+def reads_of(fake: FakeNotion, view_id: str) -> int:
+    return [(m, p) for m, p, _b, _h in fake.requests].count(("GET", f"/v1/views/{view_id}"))
+
+
+@pytest.mark.parametrize(("status", "nth"), [
+    (401, 1), (408, 1), (409, 1), (429, 0), (503, 0)])
 def test_a_failure_that_is_not_of_the_view_ends_list_views(
-    daemon: Daemon, fake: FakeNotion, status: int
+    daemon: Daemon, fake: FakeNotion, status: int, nth: int
 ) -> None:
-    _first, failed, _last = add_views(fake, 2)
+    """One of the moment, a 429 or a 503, only where no view has been read."""
+    failed = add_views(fake, 2)[nth]
     fake.fail(f"/v1/views/{failed}", status, 50, method="GET")
 
     answer = list_views(daemon)
 
     assert answer["ok"] is False, answer
     assert "views" not in answer and "unread" not in answer
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_list_views_stops_at_a_view_notion_does_not_serve_now_and_goes_on_from_it(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    first, failed, last = add_views(fake, 2)
+    fake.fail(f"/v1/views/{failed}", status, 50, retry_after="300", method="GET")
+
+    answer = list_views(daemon)
+
+    assert answer["ok"] is True, answer
+    assert [v["id"] for v in answer["views"]] == [first] and answer["next"] == first
+    assert "unread" not in answer
+    # The pause a 429 asks for is not waited out: the other writes wait for this call.
+    assert status != 429 or reads_of(fake, failed) == 1
+
+    fake.clear_failures()
+    rest = list_views(daemon, after=answer["next"])
+
+    assert [v["id"] for v in rest["views"]] == [failed, last]
+    assert "next" not in rest and "unread" not in rest
+
+
+def test_no_view_is_asked_for_again_past_the_time_of_list_views(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, failed, _last = add_views(fake, 2)
+    fake.fail(f"/v1/views/{failed}", 503, 50, method="GET")
+    monkeypatch.setattr(writes_admin, "VIEWS_S", 0.4)  # less than the first back-off step
+
+    answer = list_views(daemon)
+
+    assert [v["id"] for v in answer["views"]] == [first] and answer["next"] == first
+    assert reads_of(fake, failed) <= 1
+
+
+def test_the_first_view_of_a_call_is_asked_for_again_after_a_429(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Else no call would get past it while Notion answers 429 now and then."""
+    ids = add_views(fake, 2)
+    fake.fail(f"/v1/views/{ids[0]}", 429, 1, method="GET")
+
+    answer = list_views(daemon)
+
+    assert answer["ok"] is True, answer
+    assert [v["id"] for v in answer["views"]] == ids and "next" not in answer
+
+
+def test_the_time_of_list_views_counts_the_list_of_ids_too(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, *_others = add_views(fake, 2)
+    waits = iter([0.6])
+    fake.slow("GET", lambda: time.sleep(next(waits, 0)))
+    monkeypatch.setattr(writes_admin, "VIEWS_S", 0.5)
+
+    answer = list_views(daemon)
+
+    assert [v["id"] for v in answer["views"]] == [first] and answer["next"] == first
+
+
+def test_views_past_the_characters_of_one_answer_come_in_the_next(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    ids = add_views(fake, 7)
+    for view in fake.views().values():
+        view["name"] = "n" * (ANSWER_CHARS_MAX * 2 // 5)
+
+    answers = [list_views(daemon)]
+    while "next" in answers[-1] and len(answers) < len(ids):
+        answers.append(list_views(daemon, after=answers[-1]["next"]))
+
+    # The third passes the bound, and the call stops after it.
+    assert [len(a["views"]) for a in answers] == [3, 3, 2]
+    assert [v["id"] for a in answers for v in a["views"]] == ids
 
 
 def test_a_view_notion_gives_only_the_type_of_is_unread(
