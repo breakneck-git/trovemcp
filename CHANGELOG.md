@@ -102,13 +102,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it had failed: 3 minutes after one failure, 17 after four. Before, it waited until the clock
   came to the time it had been put off to: a day, where the clock had been a day ahead. A clock
   set back by less than an hour no longer delays the look for bodies due for their weekly check.
-- The pages under a page outside databases that Trove trashed or restored, those in the blocks
-  a `delete_blocks` or its `revert` took, and those under the rows of a database a
-  `trash_database` or a `restore_database` took, go from the answers and come back with the
-  next sweep, after a minute and `full_interval_s` from the last one, also where the answer of
-  Notion was lost, or `trove-sync` was restarted in between. Before, they were answered as live, or were missing, for up to a
-  day. Of more than `gone_check_max` pages that went at once, the rest still wait for the daily
-  sweeps.
 - `list_comments` and `list_templates` answer while the server cannot read the database, as when
   it is busy. They need no profile, and were refused because the profile file is checked against
   the database.
@@ -137,6 +130,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `db_path` that is a directory, or a symbolic link to a file that is not there, is refused in
   these words. Before, `trove-sync` said `unable to open database file` or `No such file or
   directory`, and left a lock file.
+- The pages under a page outside databases that Trove trashed or restored, those in the blocks
+  a `delete_blocks` or its `revert` took, and those under the rows of a database a
+  `trash_database` or a `restore_database` took, go from the answers and come back with the
+  next sweep, after a minute and `full_interval_s` from the last one, also where the answer of
+  Notion was lost, or `trove-sync` was restarted in between. Before, they were answered as live,
+  or were missing, for up to a day. Of more than `gone_check_max` pages that went at once, the
+  rest still wait for the daily sweeps.
 
 ## [0.4.0] - 2026-12-25
 
