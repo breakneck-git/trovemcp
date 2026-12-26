@@ -2295,6 +2295,11 @@ that changes the title of a collection, first reads which page it is under, up t
 up: after those reads, too, all this is looked at again before the first request. Found
 moved by such a look, it is looked for once more, where it is then.
 
+For a right of `page:<id>` the pages above a page are read one by one, and the page itself once
+more after them: an edit or a move of the page made meanwhile stops the write as above. That a
+page above it was moved meanwhile, once it was read, is not seen: this is not a lock on the
+place either.
+
 The way to the trash is not a lock either. The icon, the cover, comments and the pages
 inside the page are not compared (nor is the body, by `trash_page` with `expected_version`),
 and an edit made in Notion at the same moment, after the daemon's last look, goes to

@@ -59,13 +59,22 @@ class PageMoves:
         since = self._client.pauses()
         source, stored = self._places.stored(page_id)
         journal.note(collection=source.name)
-        held = None if expected is not None else self._places.allow_held(profile, level, source,
-                                                                   page_id)
-        target, to = self._move_target(profile, parent, missing, level)
+
+        def places(under: dict | None) -> tuple[dict, Source, dict]:
+            """The page, under the parent `under` where one is given, and where it goes
+            (`_move_target`), both within the rights. The page is read last: where it goes may
+            take reads up from there."""
+            page = self._places.allow_held(profile, level, source, page_id) if under is None \
+                else self._places.at_place(profile, level, page_id, source, under=under)
+            asked = self._client.asked()
+            target, to = self._move_target(profile, parent, missing, level)
+            if self._client.asked() != asked:
+                page = self._places.unmoved(profile, level, source, page)
+            return page, target, to
+
+        page, target, to = places(expected)
         journal.note(collection=target.name)
         journal.open("pending")
-        page = held if held is not None else self._places.at_place(profile, level, page_id, source,
-                                                                   under=expected)
         was = write_place.parent_of(page)
         if same_parent(page_parent(was), page_parent(to)):
             raise Refused("invalid_value", f"page {page_id} is already "
@@ -89,12 +98,8 @@ class PageMoves:
         journal.under(to)
         self._places.above(journal, arrived).at(was)
 
-        def look() -> None:
-            self._places.at_place(profile, level, page_id, source, under=was)
-            self._move_target(profile, parent, missing, level)
-
         try:
-            with as_failures(), before_repeat(self._client, look, since=since):
+            with as_failures(), before_repeat(self._client, lambda: places(was), since=since):
                 self._client.move_page(page_id, body)
         except WriteUncertain as exc:
             self._move_landed(page_id, was, to, exc.reason)

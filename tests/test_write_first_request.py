@@ -66,13 +66,21 @@ Send = Callable[[], dict]
 @dataclass(frozen=True)
 class Write:
     """`ready`: what is done first, and what then sends the write. `page_id`: its page.
-    `waits`: the read that waits, the last before the first request. `asked`: the requests
-    up to the first that writes, that one too, with no wait."""
+    `waits`: the read that waits, the last before the first request, but for the page read
+    again after it. `asked`: the requests up to the first that writes, that one too, with no
+    wait. `reads`: how many times one look reads the page, twice where it reads one above it or
+    the one it goes under: what changed while that read waited is seen by the first look."""
 
     page_id: str
     ready: Callable[[Case], Send]
     waits: str
     asked: int
+    reads: int = 1
+
+    @property
+    def state(self) -> str:
+        """The row of one that found itself stopped so."""
+        return "refused" if self.reads == 2 else "failed"
 
 
 def _retitle(c: Case) -> dict:
@@ -110,15 +118,16 @@ def _reply(c: Case) -> Send:
 
 
 WRITES = {
-    "update_page": Write(PAGE, lambda c: lambda: _retitle(c), OF_PAGE, 3),
+    "update_page": Write(PAGE, lambda c: lambda: _retitle(c), OF_PAGE, 4, reads=2),
     "update_page of a list of 25 or more":
         Write(P4, _long_list, f"^/v1/pages/{P4}/properties/eown", 3),
-    "revert of an update_page": Write(PAGE, _after(_retitle), OF_PAGE, 3),
-    "trash_page": Write(PAGE, lambda c: lambda: c.call("trash_page"), OF_PAGE, 3),
-    "restore_page": Write(PAGE, _restore, OF_PAGE, 3),
-    "revert of a trash_page": Write(PAGE, _after(lambda c: c.call("trash_page")), OF_PAGE, 3),
+    "revert of an update_page": Write(PAGE, _after(_retitle), OF_PAGE, 4, reads=2),
+    "trash_page": Write(PAGE, lambda c: lambda: c.call("trash_page"), OF_PAGE, 4, reads=2),
+    "restore_page": Write(PAGE, _restore, OF_PAGE, 4, reads=2),
+    "revert of a trash_page":
+        Write(PAGE, _after(lambda c: c.call("trash_page")), OF_PAGE, 4, reads=2),
     "add_comment": Write(PAGE, lambda c: lambda: c.call("add_comment", text="note"),
-                         OF_PAGE, 3),
+                         OF_PAGE, 4, reads=2),
     "add_comment on a block":
         Write(P2, lambda c: lambda: c.call("add_comment", text="note", anchor="a"),
               f"^/v1/blocks/{P2}/children", 4),
@@ -126,13 +135,13 @@ WRITES = {
     "apply_template_destructive": Write(P2, _erase, f"^/v1/blocks/{P2}/children", 4),
     "move_page to a collection":
         Write(PAGE, lambda c: lambda: c.call("move_page", parent={"collection": "example_db"}),
-              OF_PAGE, 3),
+              OF_PAGE, 4, reads=2),
     "move_page under a page":
         Write(P2, lambda c: lambda: c.call("move_page", parent={"page_id": CHILD}),
-              f"^/v1/pages/{CHILD}$", 3),
+              f"^/v1/pages/{CHILD}$", 4, reads=2),
     "revert of a move_page":
         Write(P2, _after(lambda c: c.call("move_page", parent={"page_id": CHILD})),
-              f"^/v1/pages/{CHILD}$", 3),
+              f"^/v1/pages/{CHILD}$", 4, reads=2),
 }
 EACH = pytest.mark.parametrize("what", WRITES)
 
@@ -151,11 +160,12 @@ def _away(case: Case) -> dict:
     return UNDER_STRAY if case.page_id == PAGE else AWAY
 
 
-def _assert_not_sent(d: Daemon, fake: FakeNotion, answer: dict, code: str) -> None:
+def _assert_not_sent(d: Daemon, fake: FakeNotion, answer: dict, code: str,
+                     state: str = "failed") -> None:
     assert answer.get("code") == code, answer
     assert d.sent() == []
     last = d.writes()[-1]
-    assert (last["state"], last["reason"]) == ("failed", code), last
+    assert (last["state"], last["reason"]) == (state, code), last
 
 
 def _asked(d: Daemon, fake: FakeNotion) -> int:
@@ -176,7 +186,7 @@ def test_a_page_moved_while_a_read_waited_is_not_written(
 
     answer = send()
 
-    _assert_not_sent(daemon, fake, answer, "forbidden")
+    _assert_not_sent(daemon, fake, answer, "forbidden", WRITES[what].state)
     assert _holds(fake, case.page_id) == before
     assert fake.page(case.page_id)["parent"] == _away(case)
 
@@ -190,7 +200,7 @@ def test_a_row_moved_to_a_place_held_while_a_read_waited_is_a_conflict(
 
     answer = send()
 
-    _assert_not_sent(daemon, fake, answer, "version_conflict")
+    _assert_not_sent(daemon, fake, answer, "version_conflict", WRITES[what].state)
 
 
 @EACH
@@ -205,7 +215,7 @@ def test_a_page_that_stays_is_written_after_one_more_look(
     assert answer["ok"] is True, answer
     before = daemon.requests()[:_asked(daemon, fake)]
     page = ("GET", f"/v1/pages/{case.page_id}")
-    assert [(m, p) for m, p, _b, _h in before].count(page) == 2
+    assert [(m, p) for m, p, _b, _h in before].count(page) == 2 * WRITES[what].reads
     assert len(daemon.sent()) == 1
 
 
@@ -233,7 +243,7 @@ def test_a_look_that_waits_every_time_stops_the_write_before_it_is_sent(
 
     _assert_not_sent(daemon, fake, answer, "notion_error")
     assert "waited" in answer["error"], answer
-    assert _reads(daemon, fake, case.page_id) == 1 + 2 * LOOKS_MAX
+    assert _reads(daemon, fake, case.page_id) == WRITES[what].reads * (1 + 2 * LOOKS_MAX)
 
 
 def test_the_read_of_the_page_is_all_an_apply_template_waits_on(
@@ -269,7 +279,7 @@ def test_a_page_edited_while_a_read_waited_is_not_written_over(
 
     answer = send()
 
-    _assert_not_sent(daemon, fake, answer, "version_conflict")
+    _assert_not_sent(daemon, fake, answer, "version_conflict", "refused")
     assert fake.page(PAGE)["properties"]["title"] == title
 
 
@@ -281,7 +291,7 @@ def test_the_place_a_page_goes_to_is_looked_at_again_too(
 
     answer = case.call("move_page", parent={"page_id": PAGE})
 
-    _assert_not_sent(daemon, fake, answer, "forbidden")
+    _assert_not_sent(daemon, fake, answer, "forbidden", "refused")
     assert fake.page(P2)["parent"]["data_source_id"] == DS_MAIN != DS_OTHER
 
 

@@ -284,7 +284,7 @@ def _delete_open(
                 raise Refused("invalid_value", f"block {inner['id']} is inside block "
                               f"{outer['id']}, which goes to the trash with its children: "
                               "name only the outer one")
-    above = admit_trash(targets, admit, journal, client)
+    above = admit_trash(targets, live, admit, journal, client)
     writer.own = sorted(body_read.own_content(targets))
     writer.old = [t["id"] for t in targets]
     gone = set(map(bare, writer.old))
@@ -334,12 +334,13 @@ TRASHED_AS = {"child_page": ("a page", "trash_page"),
               "child_database": ("a database", "trash_database")}
 
 
-def admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None],
-                journal: Journal, client: NotionClient) -> Spent:
-    """The level the trash of `targets` needs for the pages and databases that go
-    with them, asked of `admit`; its refusal names the block that needs it. What
-    it took: `admit` may read the parents of the page. That some go is kept in
-    `journal` (`carries_pages`)."""
+def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
+                admit: Callable[[str], None], journal: Journal, client: NotionClient) -> Spent:
+    """The level the trash of `targets`, blocks of the body `live`, needs for the pages and
+    databases that go with them, asked of `admit`; its refusal names the block that needs it.
+    What it took: `admit` may read the parents of the page. The body was read before those: a
+    look at it and at the page is due then (`NotionClient.look_due`), at its price here too.
+    That some go is kept in `journal` (`carries_pages`)."""
     own = body_read.own_content(targets)
     if not own:
         return Spent()
@@ -356,7 +357,14 @@ def admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None],
                       f"{'is' if target['type'] == kind else 'holds'} {what}: to send it to the "
                       f"trash takes level {level}, as {tool} does; {exc.message}; nothing was "
                       "written: call by a profile that holds the level") from None
-    return began.spent(client)
+    spent = began.spent(client)
+    if (climbed := client.asked() - began.asked) == 0:
+        return spent
+    client.look_due()
+    # The page before and after those above it, read for each of the two levels, and the body.
+    place = write_protocol.call_seconds(2 + 2 * climbed)
+    look = place + write_protocol.call_seconds(body_read.reads(live)[0])
+    return spent + Spent(look, look, look, place)
 
 
 def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
@@ -860,7 +868,7 @@ def after_read(
     if admit is not None:
         # No body read_before lets through holds one (it is not lossless): the level
         # of a trash is asked for wherever blocks go to it all the same.
-        above = admit_trash(live, admit, journal, client)
+        above = admit_trash(live, live, admit, journal, client)
     # A body read_body cannot read after is one no write can follow: its
     # requests are counted with those of the whole call.
     with nullcontext() if replace else or_else(way or partial(
@@ -1013,7 +1021,8 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
         went = [f"{took:.1f} s {doing}" for took, doing in (
             (waited.seconds, f"on what goes before its read of the body: {waited.went()}"),
             (above.seconds, "reading the pages above it, for the level the pages and databases "
-                            + "in the blocks need")) if took >= _TOLD_S]
+                            + "in the blocks need, and the page and its body again after them"),
+        ) if took >= _TOLD_S]
         raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
                       f"Notion, and of the call's {whole:.0f} s went {' and '.join(went)}; "
                       "nothing was written: call again")

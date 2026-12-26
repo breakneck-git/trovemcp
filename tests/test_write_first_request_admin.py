@@ -106,7 +106,7 @@ def _writes(d: Daemon, fake: FakeNotion) -> list[str]:
 def _look(fake: FakeNotion, what: str, target: str) -> list[str]:
     """What one look of the write reads."""
     if what in UNDER_PAGE:
-        return [PAGE, OF_PAGE.removesuffix("$").rpartition("/")[2]]
+        return [PAGE, OF_PAGE.removesuffix("$").rpartition("/")[2], PAGE]
     if what in WITH_FILES:
         return [DS_MAIN, "query"]
     look = _read_by_look(what, target)
@@ -143,11 +143,16 @@ def _refused(d: Daemon, fake: FakeNotion, ready: Ready, code: str) -> dict:
 def test_nothing_is_made_under_a_page_that_left_the_area_while_a_read_waited(
     daemon: Daemon, fake: FakeNotion, what: str, status: int
 ) -> None:
+    """The first look sees it: the page is read again after the one above it."""
     ready = _ready(daemon, fake, what)
-    _wait_on(fake, _look(fake, what, PAGE)[-1], lambda: fake.set_parent(PAGE, UNDER_STRAY),
+    _wait_on(fake, _look(fake, what, PAGE)[1], lambda: fake.set_parent(PAGE, UNDER_STRAY),
              status=status)
 
-    _refused(daemon, fake, ready, "forbidden")
+    answer = ready.send()
+
+    assert answer.get("code") == "forbidden", answer
+    assert daemon.writes()[-1]["state"] == "refused"
+    assert _writes(daemon, fake) == []
 
 
 @pytest.mark.parametrize("status", [429, 503])
@@ -244,7 +249,7 @@ def test_a_write_nothing_stands_against_goes_after_one_more_look(
 ) -> None:
     ready = _ready(daemon, fake, what)
     look, count = _look(fake, what, ready.target), _count(fake, what, ready.target)
-    _wait_on(fake, look[-1])
+    _wait_on(fake, look[-1], after=look.count(look[-1]) - 1)
 
     _done(ready.send())
 
@@ -271,13 +276,14 @@ def test_a_look_that_waits_every_time_stops_the_write_before_it_is_sent(
 ) -> None:
     ready = _ready(daemon, fake, what)
     look, count = _look(fake, what, ready.target), _count(fake, what, ready.target)
-    for n in range(1 + LOOKS_MAX):
+    waits = look.count(look[-1])
+    for n in range((1 + LOOKS_MAX) * waits):
         _wait_on(fake, look[-1], after=n)
 
     answer = _refused(daemon, fake, ready, "notion_error")
 
     assert "waited" in answer["error"], answer
-    assert len(_asked(daemon, fake)) == (1 + LOOKS_MAX) * (len(look) + 1) + len(count)
+    assert len(_asked(daemon, fake)) == (1 + LOOKS_MAX) * (len(look) + waits) + len(count)
 
 
 # -- a comment on a block --------------------------------------------------------------

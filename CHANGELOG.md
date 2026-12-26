@@ -118,6 +118,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page, after `update_page`, `update_database` or a `set_title` of `update_schema` that
   gives a page or a database under it another title, and after a `revert` of these:
   `body_version` holds those titles.
+- A write by a right of `page:<id>` no longer goes over what a person did in Notion while the
+  pages above the page were read for that right, up to 16 reads: an edit of the page, where the
+  write names a version (`update_page`, `trash_page` with `expected_version`, a `revert`), or of
+  its body, where `delete_blocks` takes a page or a database with a block; a move of the page out
+  of the area of the profile; so with the page another is made under or moved to. The page is
+  read once more after those above it, one request more a look. `delete_blocks` of such a block
+  reads the page and its body again, and is refused `body_too_large` or `busy` where the call has
+  no time for that.
 - The sync reads a body that Notion fills from a template of `apply_template` once it had the
   minute for it, also where the body is written again before that, or a page under it is. Before,
   such a write had the body read at once: the text of the template could be missing from

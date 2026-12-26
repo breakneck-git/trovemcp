@@ -71,17 +71,18 @@ class Move:
 
 MOVES = {
     "a row to a collection": Move(P2, row_of(DS_MAIN), row_of(DS_OTHER), [P2]),
-    "a row under a page": Move(P2, row_of(DS_MAIN), under(CHILD), [P2, CHILD]),
-    "a page to a collection": Move(PAGE, under(LINK), row_of(DS_OTHER), [PAGE, LINK]),
-    "a page under a page": Move(PAGE, under(LINK), under(CHILD), [PAGE, LINK, CHILD]),
+    "a row under a page": Move(P2, row_of(DS_MAIN), under(CHILD), [P2, CHILD, P2]),
+    "a page to a collection": Move(PAGE, under(LINK), row_of(DS_OTHER), [PAGE, LINK, PAGE]),
+    "a page under a page":
+        Move(PAGE, under(LINK), under(CHILD), [PAGE, LINK, PAGE, CHILD, PAGE]),
     "revert: a row to a collection":
         Move(P2, row_of(DS_OTHER), row_of(DS_MAIN), [P2], revert=True),
     "revert: a row under a page":
-        Move(P2, under(CHILD), row_of(DS_MAIN), [P2, CHILD], revert=True),
+        Move(P2, under(CHILD), row_of(DS_MAIN), [P2, CHILD, P2], revert=True),
     "revert: a page to a collection":
-        Move(PAGE, row_of(DS_OTHER), under(LINK), [PAGE, LINK], revert=True),
+        Move(PAGE, row_of(DS_OTHER), under(LINK), [PAGE, LINK, PAGE], revert=True),
     "revert: a page under a page":
-        Move(PAGE, under(CHILD), under(LINK), [PAGE, CHILD, LINK], revert=True),
+        Move(PAGE, under(CHILD), under(LINK), [PAGE, CHILD, PAGE, LINK, PAGE], revert=True),
 }
 UNDER_A_PAGE = [what for what, move in MOVES.items() if move.to["type"] == "page_id"]
 Send = Callable[[], dict]
