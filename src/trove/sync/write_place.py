@@ -498,12 +498,17 @@ class Places:
                           f"{place_text(self.named(parent_of(page)))}; {page_values.READ_AGAIN}")
         return page
 
-    def unmoved(self, profile: Profile, level: str, source: Source, page: dict) -> dict:
+    def read_again(self, profile: Profile, level: str, page_id: str, source: Source, page: dict,
+                   *, under: dict | None = None) -> dict:
         """`page`, as `at_place` gave it, read again after other reads: under the same parent
-        what was found of its place holds; under another it is looked at as a page moved."""
-        now, was = self._target(page["id"]), parent_of(page)
-        return now if parent_of(now) == was else self.at_place(
-            profile, level, page["id"], source, now, under=was)
+        what was found of its place holds. Under another its place is looked at anew (`under` as
+        there), and what those other reads told is old by then: a whole look is due
+        (`NotionClient.look_due`)."""
+        now = self._target(page_id)
+        if parent_of(now) == parent_of(page):
+            return now
+        self._client.look_due()
+        return self.at_place(profile, level, page_id, source, now, under=under)
 
     def _allow_at(self, profile: Profile, level: str, page_id: str, source: Source,
                   page: dict) -> None:

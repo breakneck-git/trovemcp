@@ -416,8 +416,9 @@ class PageWrites:
         edited = body_since is not None and body_edited(body_since)
         if body_since is not None and not (moved or edited):
             # The page was read before its body: a move, or a field changed, while
-            # the body was read is seen only by reading the page again.
-            page = self._places.at_place(profile, level, page_id, source)
+            # the body was read is seen only by reading the page again. The page alone: an
+            # edit of the body while those above it were read would not be seen.
+            page = self._places.read_again(profile, level, page_id, source, page)
             read = self.read_whole(page)
             version = page_values.version_of(read)
             moved = expected is not None and page_values.moved(page, read, expected)
@@ -462,13 +463,20 @@ class PageWrites:
         def still(seen: dict | None, _lost: bool) -> None:
             """The page still as asked, before the PATCH goes again. `seen`: the
             page as just read, if it was."""
-            if body_since is not None:
-                if body_edited(body_since):
+            nonlocal page
+
+            def body_still() -> None:
+                if body_since is not None and body_edited(body_since):
                     raise Failed("version_conflict", conflict(read, False, True))
-                seen = None  # reading the body took time: look at the page after it
-            seen, _read = self._still_at(profile, level, page_id, source, expected, seen,
-                                         lambda now: conflict(now, True, False))
-            above.at(parent_of(seen))
+
+            # With a body to look at, the page is read after it whatever it was before: its
+            # place is asked for of the page as the look before found it.
+            page, _read = self._still_at(
+                profile, level, page_id, source, expected,
+                page if seen is None and body_since is not None else seen,
+                lambda now: conflict(now, True, False),
+                body=None if body_since is None else body_still)
+            above.at(parent_of(page))
 
         # A row marked gone asks for the sweep itself (`write.mark_gone`). So does a page
         # written live again (`write.Upsert.revived`), but not one whose answer was lost: its
@@ -531,13 +539,18 @@ class PageWrites:
         seen: dict | None,
         conflict: Callable[[page_values.Read], str],
         beside: page_values.Beside | None = None,
+        body: Callable[[], None] | None = None,
     ) -> tuple[dict, page_values.Read]:
         """The page, where Trove holds it and at `expected` (None: at any version),
         before its PATCH goes again: its place (`Places.at_place`), then the version, else
         `version_conflict`, in the words `conflict` has for the page as read now,
-        its lists whole. `seen`: the page as just read, if it was. A look that cannot be taken
+        its lists whole. `seen`: the page as just read, if it was. `body`: the look at its body,
+        which raises: between the two, the page read again after it. A look that cannot be taken
         fails as that (`notion_error`, `sync_down`), not as an edit."""
         seen = self._places.at_place(profile, level, page_id, source, seen)
+        if body is not None:
+            body()
+            seen = self._places.read_again(profile, level, page_id, source, seen)
         read = self.read_whole(seen)
         if expected is not None:
             page_values.at_version(seen, read, expected, lambda: conflict(read), Failed, beside)

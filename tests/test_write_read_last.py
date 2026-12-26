@@ -313,6 +313,83 @@ def test_a_page_right_under_the_one_the_profile_names_is_read_once(
     assert _pages_read(daemon) == [_id(100)]
 
 
+# -- the revert of a restore_page, held to the body it left -----------------------------
+
+
+def _body_reads(d: Daemon) -> list[str]:
+    """What was asked for, in order, before the last request that writes: the page, one above
+    it, or its body, in two reads."""
+    asked = d.since_mark()
+    upto = max(n for n, (method, _p) in enumerate(asked) if method != "GET")
+    names = {f"/v1/pages/{PAGE}": "page", f"/v1/blocks/{PAGE}": "body",
+             f"/v1/blocks/{PAGE}/children": "body",
+             **{f"/v1/pages/{pid}": "above" for pid in CLIMB}}
+    return [names[p.partition("?")[0]] for m, p in asked[:upto] if m == "GET"]
+
+
+def _restored(d: Daemon, fake: FakeNotion) -> Send:
+    _put(fake, PAGE, [block("paragraph", "p0")])
+    send = _back(d, _restore(d)())
+    d.mark = len(fake.requests)
+    return send
+
+
+LOOKED = [*["above"] * len(CLIMB), "page", "body", "body", "page"]
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["first look", "repeat"])
+def test_the_body_a_revert_is_held_to_is_read_after_the_pages_above(
+    daemon: Daemon, fake: FakeNotion, waits: bool
+) -> None:
+    """And the page once more after it: nothing else comes between them and the request."""
+    send = _restored(daemon, fake)
+    if waits:
+        _wait_out(fake, "PATCH")
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    assert _body_reads(daemon) == ["page", *LOOKED * (2 if waits else 1)]
+
+
+@AT
+@pytest.mark.parametrize("nth", [1, 2], ids=["first look", "repeat"])
+def test_a_body_edited_while_the_pages_above_are_read_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, link: str, nth: int
+) -> None:
+    send = _restored(daemon, fake)
+    _wait_out(fake, "PATCH")
+    _as_read(fake, link, lambda: _put(fake, PAGE, [block("paragraph", "by a person")]), nth=nth)
+
+    answer = send()
+
+    assert answer.get("code") == "version_conflict", answer
+    assert len(daemon.sent()) == nth - 1
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_page_moved_within_the_area_while_its_body_is_read_is_looked_at_whole_again(
+    daemon: Daemon, fake: FakeNotion, edited: bool
+) -> None:
+    """Its body too, which may be edited while those above its new place are read."""
+    send = _restored(daemon, fake)
+    seen: list[str] = []
+
+    def hook() -> None:
+        seen.append(fake.requests[-1][1].partition("?")[0])
+        if seen[-1] == f"/v1/blocks/{PAGE}/children" and seen.count(seen[-1]) == 1:
+            fake.set_parent(PAGE, {"type": "page_id", "page_id": _id(102)})
+        if edited and seen[-1] == f"/v1/pages/{_id(102)}" and seen.count(seen[-1]) == 2:
+            _put(fake, PAGE, [block("paragraph", "by a person")])
+
+    fake.slow("GET", hook)
+
+    answer = send()
+
+    assert answer.get("code") == ("version_conflict" if edited else None), answer
+    assert len(daemon.sent()) == (0 if edited else 1)
+
+
 # -- the level of what a block holds, asked for after the body is read -------------------
 
 

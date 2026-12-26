@@ -69,7 +69,8 @@ class PageMoves:
             asked = self._client.asked()
             target, to = self._move_target(profile, parent, missing, level)
             if self._client.asked() != asked:
-                page = self._places.unmoved(profile, level, source, page)
+                page = self._places.read_again(profile, level, page_id, source, page,
+                                               under=write_place.parent_of(page))
             return page, target, to
 
         page, target, to = places(expected)
