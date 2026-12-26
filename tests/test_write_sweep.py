@@ -13,7 +13,7 @@ client, over the fake Notion, all on one clock. Every id, name and value is inve
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -388,3 +388,62 @@ def test_a_start_after_a_sweep_that_failed_asks_for_one_all_the_same(stand: Stan
     stand.next_sweep()
 
     assert stand.live() == {BESIDE, UNDER_ROW, *SPARE}
+
+
+# -- a clock that was ahead --------------------------------------------------------
+
+
+def test_a_start_after_a_sweep_stamped_ahead_asks_for_one_once_search_lists_what_went(
+    stand: Stand
+) -> None:
+    """The clock is set back, and the page trashed, before the start. The tick after it sweeps,
+    for when the last sweep was is not known: too soon for search to list what went."""
+    tick = stand.daemon.settings.host.incremental_interval_s
+    assert tick < write.SEARCH_LAG_S
+    stand.clock.now -= timedelta(hours=5)
+    stand.call("trash_page", page_id=TOP)
+    stand.restart()
+    stand.wait(tick)
+    assert stand.sweeps() == 2
+
+    stand.next_sweep()
+
+    assert stand.sweeps() == 3
+
+
+def test_a_write_stamped_ahead_does_not_put_off_the_sweep_for_one_after_it(
+    stand: Stand
+) -> None:
+    """A page trashed while the clock was ahead, another once it was set right."""
+    stand.clock.now += timedelta(hours=20)
+    stand.call("trash_page", page_id=SPARE[0])
+    stand.clock.now -= timedelta(hours=20)
+    stand.next_sweep()
+    stand.call("trash_page", page_id=TOP)
+    stand.restart()
+
+    stand.next_sweep()
+
+    assert stand.live() == {BESIDE, UNDER_ROW, *SPARE[1:]}
+
+
+@pytest.mark.parametrize("written", ["while it was ahead", "once it was set right"])
+def test_starts_after_a_clock_set_back_have_the_list_read_no_oftener_than_its_interval(
+    stand: Stand, written: str
+) -> None:
+    if written == "while it was ahead":
+        stand.call("trash_page", page_id=TOP)
+    stand.clock.now -= timedelta(hours=5)
+    if written == "once it was set right":
+        stand.call("trash_page", page_id=TOP)
+    interval = stand.daemon.settings.sync.full_interval_s
+
+    for _ in range(12):
+        stand.restart()
+        stand.wait(interval / 3)
+
+    began = [datetime.fromisoformat(row[0]) for row in stand.daemon.conn.execute(
+        "SELECT started_at FROM sync_runs WHERE kind = 'full' AND collection = ? ORDER BY id",
+        (db.PAGES,))][1:]
+    assert began and all((b - a).total_seconds() >= interval
+                         for a, b in zip(began, began[1:], strict=False))

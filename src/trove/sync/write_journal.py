@@ -516,15 +516,20 @@ def sweep_after_start(conn: sqlite3.Connection, swept_at: str) -> None:
     a note is in memory alone, and went with its process. Once, where a write of
     `_CARRY_PAGES` that may have landed ended after `swept_at`, when the last sweep that read
     the whole list began, or so little before that search may not have listed what went with
-    it yet. Called after `close_stopped`, which ends the rows left `pending`."""
-    since = datetime.fromisoformat(swept_at) - timedelta(seconds=write.SEARCH_LAG_S)
+    it yet. Where that sweep is stamped after now, the clock was ahead, and when it began is
+    not known: any such write asks. One that ended after now is taken to have ended now, not
+    to put off the sweep for those after it. Called after `close_stopped`, which ends the
+    rows left `pending`."""
+    now = db.now_utc()
+    began = datetime.fromisoformat(swept_at)
+    since = "" if began > now else db.stamp(began - timedelta(seconds=write.SEARCH_LAG_S))
     ended_at = conn.execute(
         f"SELECT max(finished_at) FROM writes WHERE op IN ({', '.join('?' * len(_CARRY_PAGES))}) "
         "AND state NOT IN ('refused', 'dry_run') AND finished_at > ?",
-        (*_CARRY_PAGES, db.stamp(since))).fetchone()[0]
+        (*_CARRY_PAGES, since)).fetchone()[0]
     if ended_at is not None:
         with write.transaction(conn):
-            write.note_sweep(conn, ended_at)
+            write.note_sweep(conn, min(ended_at, db.stamp(now)))
 
 
 def close_stopped(conn: sqlite3.Connection) -> int:
