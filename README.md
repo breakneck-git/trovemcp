@@ -1391,7 +1391,8 @@ character or as two).
 - A file goes by its name, and `contains` takes the whole of it:
   `{"Files": {"contains": "plan.pdf"}}`.
 - A value that is no one text, such as a place, a verification or a date that a formula or a
-  rollup gives, takes `exists`, `null` and the whole object as the items give it.
+  rollup gives, takes `exists`, `null` and the whole object as the items give it. Write the
+  object under an operator, `eq` or `in`: alone, its keys are read as operators and refused.
 - `id` is the page's id, with dashes or without, in either case, in braces or after
   `urn:uuid:`. What is no page id is refused.
 
@@ -1418,7 +1419,8 @@ counted from today: `today`, `today+7d`, `today-30d`, `start_of_week` (Monday), 
 
 - Days are those of the sync timezone. A stored time is compared with a day as the day it
   falls on there, by the offset on that date: 23:30Z is the next day at +02:00. Two times
-  are compared as instants.
+  are compared as instants, and a stored day is compared with a time as the start of that day
+  there.
 - The four are refused on what is no date, a number or a status for example, and on a date
   that a formula or a rollup gives: compare the property it is made from. A title, a text, a
   select or a text that a formula gives is compared where it is a date such as `2026-10-21`.
@@ -1473,7 +1475,8 @@ the items, and `degraded` names it.
 lacks, or a person in it has no name to compare: whether it meets the condition is not known.
 `fields` are those of the condition it hangs on, `count` is of all such items, `ids` a sample of
 them, and `truncated` says whether it is one. The id of a missing page or of a person with no
-name is known all the same, so a negation of ids leaves no doubt over it.
+name is known all the same, so a negation of ids written as the items give them leaves no doubt
+over it.
 
 **`sort`** takes a field, not a path. A date goes by the date itself, one that a formula or a
 rollup gives too, and an ID by its number; several dates or numbers of a rollup go by the

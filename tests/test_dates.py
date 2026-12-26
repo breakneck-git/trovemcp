@@ -201,6 +201,15 @@ def test_a_bound_with_a_time_compares_instants_not_days() -> None:
     assert ids(stamped(), {"created": {"on_or_after": bound}}) == ["early", "utc"]
 
 
+def test_a_stored_day_against_a_bound_with_a_time_is_the_start_of_that_day_in_the_zone() -> None:
+    items = [{"id": "day", "created": "2026-10-21"}]
+    start = "2026-10-20T22:00:00Z"  # midnight on the 21st in +02
+
+    assert ids(items, {"created": {"on_or_after": start, "on_or_before": start}}) == ["day"]
+    assert ids(items, {"created": {"before": "2026-10-21T00:01"}}) == ["day"]
+    assert ids(items, {"created": {"after": "2026-10-21T00:00"}}) == []
+
+
 def test_a_stored_text_that_is_no_date_is_outside_every_range() -> None:
     items = [{"id": "junk", "created": "someday"}, {"id": "ok", "created": "2026-10-21"}]
 

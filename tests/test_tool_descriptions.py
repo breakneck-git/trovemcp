@@ -109,6 +109,17 @@ def test_the_path_told_of_groups_the_demo(
     assert aggregated(demo, "reviews", {}, path, calendar=demo.calendar()).result.groups
 
 
+def test_the_journal_says_itself_what_directory_a_caller_is_told_by(tmp_path: Path) -> None:
+    """No other tool gives it: the `roots` of inspect_sync are always null."""
+    (tool,) = (each for each in listed_tools(tmp_path, everything=False, writing=True)
+               if each.name == "list_writes")
+    told = (tool.description or "").partition("A caller is ")[2].partition(". ")[0]
+
+    assert "a root its client named with the call" in told
+    assert "the server's working directory" in told
+    assert "inspect_sync" not in told
+
+
 def test_every_metric_and_every_bucket_is_told_of_and_no_other(tools: dict[str, Tool]) -> None:
     told = _arguments(tools["aggregate"])
     metrics = told["metric"].partition(".")[0]

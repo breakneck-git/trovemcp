@@ -265,6 +265,9 @@ def test_an_object_is_asked_whole_or_whether_it_is_there(
     assert ask(tools, field, {"in": [None]}) == "C"
     if field != "Rl date":
         assert ask(tools, field, {"eq": whole}) == "A"
+    # Alone, its keys are taken for operators.
+    with pytest.raises(BadCondition, match="unknown operator"):
+        ask(tools, field, whole)
 
 
 # --- a formula that gives a date on some pages and another value on the rest --------
