@@ -57,7 +57,6 @@ from trove.sync.pages import (
     seen_of,
 )
 from trove.sync.write import RunCounters
-from trove.version import page_version
 
 log = logging.getLogger("trove.sync.passes")
 
@@ -1114,13 +1113,13 @@ def write_through(
     page: dict,
     fetched_at: str | None,
     stored: sqlite3.Row | None,
-) -> tuple[str, dict] | None:
+) -> tuple[dict, dict] | None:
     """A page just read back after a write into the database, then the other side of
     each relation that moved: what the daemon does with a page it wrote. `stored` is the
-    row Trove held before, None for a new page. The version of what was written, its
-    lists whole (`page_version`), and those left cut (`relations.complete`), taken
-    before the other sides are read, so no later row can stand in for them; None for a
-    page not written: its edit time is no time (`pages.edited_at`)."""
+    row Trove held before, None for a new page. The properties that were written, their
+    lists whole, and those left cut (`relations.complete`): what the version of the page is
+    of (`page_version`), and no later row can stand in for it. None for a page not written:
+    its edit time is no time (`pages.edited_at`)."""
     try:
         edited_at(page)
     except EditTimeRefused as exc:
@@ -1141,5 +1140,4 @@ def write_through(
             conn, client, settings, {b: 0 for b in moved}, {}, now,
             windows=windows_of(conn, settings, now),
         )
-    cut = row.incomplete or {}
-    return page_version(row.props, cut), cut
+    return row.props, row.incomplete or {}

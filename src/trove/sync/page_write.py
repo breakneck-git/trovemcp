@@ -262,10 +262,11 @@ class PageWrites:
         icon_written: bool,
     ) -> dict:
         """Take the page in, close the row, answer."""
-        result, version, fresh = self.taken_in(page_id, source, schema, stored, planned, patched)
+        result, read, fresh = self.taken_in(page_id, source, schema, stored, planned, patched)
         after_live = props_as_read(result)
         diff = {p.name: [diff[p.name][0], page_values.flat(after_live.get(p.pid))] for p in planned}
-        shown, version_after = page_values.shown(page_id, result, names, version)
+        shown, version_after = page_values.shown(page_id, result, names,
+                                                 page_values.version_of(read))
         answer = {
             "ok": True,
             "write_id": journal.id,
@@ -278,26 +279,27 @@ class PageWrites:
         # Last: a row is done only once its answer is made.
         journal.end(
             "done",
-            after_json=canonical_json(page_values.record(
+            after_json=canonical_json({**page_values.record(
                 {p.pid: after_live.get(p.pid) for p in planned},
                 strip_file(result.get("icon")) if icon_written else page_values.KEEP,
                 page_values.to_make(planned),
-            )),
+            ), "fields": page_values.fields_of(read)}),
             version_after=version_after,
         )
         return answer
 
     def taken_in(self, page_id: str, source: Source, schema: dict, stored: sqlite3.Row,
-                 planned: list[Planned], patched: dict) -> tuple[dict, str, bool]:
+                 planned: list[Planned], patched: dict
+                 ) -> tuple[dict, page_values.Read, bool]:
         """The page a PATCH was just answered for, read back and written through: as
-        Notion has it now, or as it was `patched` where it could not be read; its version;
-        whether the database holds it so."""
+        Notion has it now, or as it was `patched` where it could not be read; what its
+        version is of (`as_written`); whether the database holds it so."""
         fresh, fetched_at = self.read_after(page_id)
         result = fresh if fresh is not None else patched
         schema = self.learn(source, schema, planned, result)
         written = None if fresh is None else self.write_through(
             source, schema, fresh, fetched_at, stored)
-        return result, self.version_written(result, written), written is not None
+        return result, self.as_written(result, written), written is not None
 
     def lists(
         self, page: dict, planned: list[Planned]
@@ -328,15 +330,13 @@ class PageWrites:
         shows and a write checks (`stored_version`)."""
         return page_values.version_of(self.read_whole(page))
 
-    def version_written(self, page: dict, written: tuple[str, dict] | None) -> str:
-        """`version` of a page just written through, as `passes.write_through`
-        took it from what it wrote, `written`, a list cut by a reading that failed
-        too: it is the one `query` shows for the row (`stored_version`), and a
-        later reading could take in an edit the answer does not show. Read anew
-        (`version`) only when the page was not written."""
-        if written is not None:
-            return written[0]
-        return self.version(page)
+    def as_written(self, page: dict, written: page_values.Read | None) -> page_values.Read:
+        """A page just written through, its lists whole: what `passes.write_through`
+        wrote, `written`, a list cut by a reading that failed too. Its version
+        (`page_values.version_of`) is the one `query` shows for the row
+        (`stored_version`), and a later reading could take in an edit the answer does
+        not show. Read anew (`read_whole`) only when the page was not written."""
+        return self.read_whole(page) if written is None else written
 
     # -- trash_page / restore_page -----------------------------------------
 
@@ -457,9 +457,10 @@ class PageWrites:
             patched, fetched_at = self._send(page_id, body, holds, expected, still=still,
                                              conflict=lambda now: conflict(now, True, False))
         with journal.failed_once_sent():
-            fresh, version_after = self._take_flipped(source, schema, patched, stored, trash,
-                                                      fetched_at, version)
-            shown, version_after = page_values.shown(page_id, patched, names, version_after)
+            fresh, taken = self._take_flipped(source, schema, patched, stored, trash,
+                                              fetched_at, read)
+            shown, version_after = page_values.shown(page_id, patched, names,
+                                                     page_values.version_of(taken))
             answer = {
                 "ok": True,
                 "write_id": journal.id,
@@ -469,7 +470,8 @@ class PageWrites:
                 "db_fresh": fresh,
                 **inside,
             }
-            after: dict[str, Any] = {"in_trash": flagged_gone(patched)}
+            after: dict[str, Any] = {"in_trash": flagged_gone(patched),
+                                     "fields": page_values.fields_of(taken)}
             if not trash:
                 after["body_version"] = body_write.version_after(self._conn, self._client,
                                                                   page_id)
@@ -484,19 +486,19 @@ class PageWrites:
         stored: sqlite3.Row,
         trash: bool,
         fetched_at: str | None,
-        checked: str,
-    ) -> tuple[bool, str]:
+        checked: page_values.Read,
+    ) -> tuple[bool, page_values.Read]:
         """The page into the database as the PATCH answered it, at the time of that
         answer: gone, or back with its properties. Whether the row is fresh, and
-        the version of the answer, of no reading after the PATCH: of what was
-        written (`version_written`) for a page back, the one the page was
-        `checked` at for one gone, whose properties the PATCH did not touch."""
+        what the version of the answer is of, no reading after the PATCH: what was
+        written (`as_written`) for a page back, the page as `checked` for one
+        gone, whose properties the PATCH did not touch."""
         if trash:
             write.mark_gone(self._conn, source, [page["id"]], db.utc_now(),
                             fetched_at=fetched_at)
             return True, checked
         written = self.write_through(source, schema, page, fetched_at, stored)
-        return written is not None, self.version_written(page, written)
+        return written is not None, self.as_written(page, written)
 
     # -- Notion --------------------------------------------------------------
 
@@ -640,7 +642,7 @@ class PageWrites:
         page: dict,
         fetched_at: str | None,
         stored: sqlite3.Row | None,
-    ) -> tuple[str, dict] | None:
+    ) -> page_values.Read | None:
         """The fresh page into the database (`passes.write_through`)."""
         return passes.write_through(
             self._conn, self._client, self._settings, source, schema, page, fetched_at, stored

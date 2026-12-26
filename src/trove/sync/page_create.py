@@ -636,11 +636,13 @@ class PageCreates:
             schema = self._page_writes.learn(create.source, create.schema, create.planned, page)
             written = self._page_writes.write_through(create.source, schema, page, fetched_at, None)
             fresh = written is not None
+            read = self._page_writes.as_written(page, written)
             shown, version = page_values.shown(page_id, page, create.names,
-                                               self._page_writes.version_written(page, written))
+                                               page_values.version_of(read))
             live = props_as_read(page)
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
-                                                    for p in create.planned}}
+                                                    for p in create.planned},
+                                     "fields": page_values.fields_of(read)}
             if create.icon is not None:
                 after["icon"] = strip_file(page.get("icon"))
             if create.body:

@@ -7,6 +7,7 @@ write are given.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import sqlite3
 import unicodedata
@@ -31,6 +32,7 @@ from trove.sync.pages import by_id, flagged_gone, props_as_read
 from trove.sync.write_journal import Failed, before_of
 from trove.version import (
     CAPPED,
+    canonical_json,
     normalize_whole,
     normalize_writable,
     page_version,
@@ -119,6 +121,18 @@ Read = tuple[dict[str, Any], dict[str, dict[str, int]]]
 def version_of(read: Read) -> str:
     whole, incomplete = read
     return page_version(strip_volatile(whole), incomplete)
+
+
+def fields_of(read: Read) -> dict[str, str]:
+    """Each property the version of the page as `read` is of, by id, as a mark of its value:
+    what the row of a write keeps (`fields`), for the version tells a property that came to
+    the page or left it since from no edit."""
+    whole, incomplete = read
+    return {
+        pid: hashlib.sha256(
+            canonical_json(normalize_whole(pid, prop, incomplete)).encode()).hexdigest()[:16]
+        for pid, prop in strip_volatile(whole).items() if prop.get("type") not in READ_ONLY_TYPES
+    }
 
 
 def over_limit(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:

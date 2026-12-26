@@ -88,7 +88,8 @@ def test_trash_moves_the_page_to_the_trash_and_marks_it_gone(
     assert r["profile"] == "cleaner" and r["target_id"] == P1
     assert r["collection"] == "example_db" and r["id"] == answer["write_id"]
     assert json.loads(r["before_json"]) == {"in_trash": False}
-    assert json.loads(r["after_json"]) == {"in_trash": True}
+    after = json.loads(r["after_json"])
+    assert after["in_trash"] is True and set(after) == {"in_trash", "fields"}
     assert r["version_before"] == r["version_after"] == version
 
 

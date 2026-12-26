@@ -261,8 +261,9 @@ def test_a_page_out_of_the_trash_by_the_last_429_is_told_as_it_is(
     row = daemon.writes()[-1]
     assert (row["id"], row["op"], row["reason"]) == (answer["write_id"], op, None)
     assert json.loads(row["before_json"]) == {"in_trash": True}
-    assert json.loads(row["after_json"]) == {
-        "in_trash": False, "body_version": _body_version(daemon)}
+    after = json.loads(row["after_json"])
+    assert set(after.pop("fields")) >= {"enam", "eamt"}
+    assert after == {"in_trash": False, "body_version": _body_version(daemon)}
     assert row["version_after"] == answer["version"] == daemon.version(P2)
     (reverted_by,) = [w["reverted_by"] for w in daemon.writes() if w["id"] == trashed]
     assert reverted_by == (row["id"] if op == "revert" else None)

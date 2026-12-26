@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 from trove.flatten import file_url, hosted, path_hash
 from trove.notion import NotionClient, WriteUncertain
 from trove.settings import Source
+from trove.sync import page_values
 from trove.sync.page_write import PageWrites, patch_page
 from trove.sync.pages import by_id
 from trove.sync.write_journal import Journal, before_repeat
@@ -149,9 +150,10 @@ class Row(NamedTuple):
         """The write that left `page` taken in and its row `done`, `after` kept; what the
         answer says of the page since."""
         with journal.failed_once_sent():
-            _page, version, fresh = self.writes.taken_in(
+            _page, read, fresh = self.writes.taken_in(
                 self.page_id, self.source, json.loads(self.stored["schema_json"]),
                 self.stored, [], page)
+            version = page_values.version_of(read)
             journal.end("done", reason=None, version_after=version,
                         after_json=canonical_json(after))
         said: dict[str, Any] = {"version": version, "db_fresh": fresh}

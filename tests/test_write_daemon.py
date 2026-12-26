@@ -117,7 +117,8 @@ def test_update_patches_writes_through_and_journals(daemon: Daemon, fake: FakeNo
     assert row["id"] == answer["write_id"]
     before, after = json.loads(row["before_json"]), json.loads(row["after_json"])
     # One form for every update row: the properties, and the icon when one was written.
-    assert set(before) == set(after) == {"properties"}
+    # An after says of every property what tells an edit in it.
+    assert set(before) == {"properties"} and set(after) == {"properties", "fields"}
     before, after = before["properties"], after["properties"]
     # Raw property objects of the written properties only.
     assert set(before) == set(after) == {"eamt", "edue", "edon", "eown", "ests"}

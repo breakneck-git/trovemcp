@@ -401,8 +401,9 @@ def strip_record(value: Any) -> Any:
 
 
 # What a row keeps for Trove itself to go on by: what tells the body a write left where it
-# could not be read (`left_as`), of no use to who reads the journal.
-_FOR_A_REPEAT = frozenset({"left_as"})
+# could not be read (`left_as`), and each property of the page as it left it (`fields`), of no
+# use to who reads the journal.
+_FOR_A_REPEAT = frozenset({"left_as", "fields"})
 
 
 def answered_record(value: Any) -> Any:
