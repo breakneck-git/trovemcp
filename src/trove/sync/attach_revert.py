@@ -9,8 +9,8 @@ not taken off, whoever edited the block last: a repeat of the attach_file that t
 file for ours does no harm, a DELETE does. A block a person only moved stays too: Notion
 names them as its last editor, as after an edit.
 Comments on the block are not looked at: one with comments goes all the same, and every answer
-says so. Notion takes no condition on a request: what a person changes after that read goes with the block, which the
-page history of Notion still holds.
+says so. Notion takes no condition on a request: what a person changes after that read goes
+with the block, which the page history of Notion still holds.
 
 The DELETE sent again does no harm, so its lost answer is looked into and it is sent once
 more (`Writer.trash`). Where that second one fails too, or a look stops it, the first may

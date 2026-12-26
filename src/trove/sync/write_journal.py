@@ -627,8 +627,8 @@ class Journal:
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
         target, or, for one that makes a database or a view, whether it was made. An
-        attach_file looks itself, and so does the revert of one (`way_on`). Nothing is read for it: it
-        is said where the database fails too."""
+        attach_file looks itself, and so does the revert of one (`way_on`). Nothing is read
+        for it: it is said where the database fails too."""
         late = write_protocol.LATE_IN_FILES if self.sends_list else ""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
