@@ -63,7 +63,7 @@ def test_since_takes_the_day_words_where_takes(sync_db: SyncDb, since: str, coun
     assert tools_for(sync_db).list_writes(since=since)["count"] == count
 
 
-@pytest.mark.parametrize("since", ["today-99999999d", "yesterday", "", 7])
+@pytest.mark.parametrize("since", ["today-99999999d", "yesterday", "", 7, "2026-W42"])
 def test_a_since_that_is_no_day_is_refused_naming_since(sync_db: SyncDb, since: Any) -> None:
     with pytest.raises(BadCondition, match="since"):
         tools_for(sync_db).list_writes(since=since)

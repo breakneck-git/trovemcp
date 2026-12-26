@@ -264,6 +264,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A day given to a date as `20260115` or `2026-W03-4` is written as that day. Before, Notion kept
   `20260115` as the midnight of the day, a time.
 - A date given by its week with no day, `2026-W03`, is refused `invalid_value`. Before, it was sent.
+- So it is refused in `before`, `after`, `on_or_before` and `on_or_after` of `where`, and in `since`
+  of `list_writes`. Before, it was read as the Monday of the week, so `on_or_before` left out the
+  other six days. `2026-W03-4` is a day, as before.
 - An `email`, a `phone_number` and the name of a link in a files property of more than 100
   characters are refused `invalid_value` before anything is sent. Before, Notion refused the
   whole write.

@@ -65,6 +65,7 @@ def test_a_day_in_any_spelling_is_written_as_the_day(
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize("due", [
     {"start": "2026-W03"}, {"start": "2026W03"}, {"start": "2026-W03T09:00"},
+    {"start": "2026-W03-09:00"},
     {"start": "2026-01-05", "end": "2026-W03"},
 ], ids=lambda due: " to ".join(due.values()))
 def test_a_week_with_no_day_is_refused_not_written_as_its_monday(

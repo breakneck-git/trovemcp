@@ -22,6 +22,7 @@ from typing import Any
 
 from trove.api_limits import refused
 from trove.body import same_text
+from trove.domain import WEEK_ALONE
 from trove.flatten import READ_ONLY_TYPES, file_url, flatten_value, hosted
 from trove.schema_map import with_name
 from trove.settings import bare, canonical_id, named_zone
@@ -68,8 +69,6 @@ FILES_MAX = 100
 # digit, # or *.
 ICON_MAX = 64
 _KEYCAP = re.compile("[0-9#*]\ufe0f?\u20e3")
-# The start of a date given by its week with no day, which Python reads as the Monday.
-_WEEK_ALONE = re.compile(r"\d{4}-?W(?!\d\d-?\d(?!\d))")
 _NO_PART_OF_AN_EMOJI = re.compile(r"\s|://|[0-9A-Za-z]")
 # The states a write may ask of `verification`; Notion alone makes it `expired`.
 VERIFICATION_STATES = ("verified", "unverified")
@@ -434,7 +433,7 @@ def _multi_select(prop: Mapping[str, Any], value: Any, making: _Making) -> tuple
 
 
 def _moment(text: Any) -> bool:
-    if not isinstance(text, str) or _WEEK_ALONE.match(text):
+    if not isinstance(text, str) or WEEK_ALONE.match(text):
         return False
     try:
         datetime.fromisoformat(text)

@@ -251,8 +251,8 @@ _TAKEN = ("Notion tells whether a name is taken by the schema before the call: o
 
 
 def _give(name: str, given: set[str]) -> None:
-    """Notes that a change gives `name`, which no property of the schema holds: refused where
-    another change of the call gave it."""
+    """Notes that a change gives `name`, which no other property of the schema holds: refused
+    where another change of the call gave it."""
     if name in given:
         raise Refused("invalid_value", f"{name!r} is given twice in this call: a property has a "
                                        "name of its own")
