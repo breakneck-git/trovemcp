@@ -1290,17 +1290,37 @@ def test_a_file_block_is_told_by_its_name_too(
     assert _block(fake, answer["block_id"])["file"]["name"] == "notes.txt"
 
 
-def test_a_file_whose_name_notion_cut_is_found_after_a_lost_answer(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+# Names Notion changes in an upload: a blank and U+00A0 to `_`, an emoji and a `#` gone.
+CHANGED = ["r\u00e9sum\u00e9 \U0001f4c4.txt", "my\u00a0notes.txt", "a #1.txt", "no\u200btes.txt"]
+
+
+@pytest.mark.parametrize("said", CHANGED, ids=ascii)
+def test_a_file_whose_name_notion_changes_in_an_upload_is_found_after_a_lost_answer(
+    daemon: Daemon, fake: FakeNotion, sender: Any, said: str  # noqa: F811
 ) -> None:
-    said = "no\u200btes.txt"
     row = _lost(daemon, fake, sender, name=said)
 
     answer, asked = _again(daemon, sender, name=said)
 
     assert (answer.get("created"), answer["write_id"], asked) == (False, row["id"], False), answer
     (block_id,) = fake.block_ids(P1)
-    assert _block(fake, block_id)["file"]["name"] == "notes.txt"
+    # The block has the name the file has here, but for what Notion leaves out of any text.
+    assert _block(fake, block_id)["file"]["name"] == said.replace("\u200b", "")
+
+
+@pytest.mark.parametrize(("name", "shown"), [
+    ("a b.pdf", None), ("n n" * 32 + ".txt", "n n" * 32 + ".txt"),
+    ("n n" * 33 + ".txt", "n_n" * 33 + ".txt"),
+], ids=["another kind of block", "100 signs", "103 signs"])
+def test_a_name_goes_with_a_file_block_alone_and_is_of_100_signs_at_most(
+    daemon: Daemon, fake: FakeNotion, sender: Any,  # noqa: F811
+    name: str, shown: str | None
+) -> None:
+    answer, _ = _again(daemon, sender, name=name)
+
+    assert answer["ok"] is True, answer
+    put = _block(fake, answer["block_id"])
+    assert put[put["type"]].get("name") == shown
 
 
 def _not_ours(daemon: Daemon, fake: FakeNotion, whose: str, ours: str) -> None:

@@ -99,7 +99,8 @@ def test_the_file_goes_off_the_page_and_the_blocks_beside_it_stay(
 
 
 @pytest.mark.parametrize(("name", "kind"), [
-    ("chart.png", "image"), ("talk.mp3", "audio"), ("demo.mp4", "video"), ("notes.txt", "file"),
+    ("chart 1.png", "image"), ("talk.mp3", "audio"), ("demo.mp4", "video"), ("notes.txt", "file"),
+    ("my notes.txt", "file"), ("r\u00e9sum\u00e9 \U0001f4c4.txt", "file"),
 ])
 def test_a_file_of_any_kind_goes_whether_or_not_notion_gives_its_name(
     daemon: Daemon, fake: FakeNotion, sender: Any, name: str, kind: str  # noqa: F811

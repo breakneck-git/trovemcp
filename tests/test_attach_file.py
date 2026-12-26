@@ -346,7 +346,8 @@ def test_the_file_is_the_last_block_of_the_page(
     body = fake._children[P1][-1]
     upload_id = json.loads(row["after_json"])["upload_id"]
     kept = fake.upload(upload_id)
-    assert (body["type"], kept["data"], kept["filename"]) == (kind, data, name)
+    # Notion has `_` for a blank in the name of an upload.
+    assert (body["type"], kept["data"], kept["filename"]) == (kind, data, name.replace(" ", "_"))
     assert (row["op"], row["state"], row["collection"]) == ("attach_file", "done", "example_db")
     # No link to the file, nor its folder: only what a repeat and a revert ask for.
     assert json.loads(row["after_json"]) == {

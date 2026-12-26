@@ -19,6 +19,7 @@ import mimetypes
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import suppress
@@ -1322,8 +1323,12 @@ class FakeNotion:
         upload_id = self._attachable(payload, f"body.children.{kind}")
         content = {"caption": _rich_text(payload.get("caption") or [], "caption"),
                    **self._attached(upload_id)}
-        if kind == "file":
-            content["name"] = self._uploads[upload_id]["filename"]
+        said = payload.get("name")
+        if said is not None and (kind != "file" or len(said.encode("utf-16-le")) // 2 > 100):
+            raise _invalid(f"body.children.{kind}: a name of another kind of block, or of more "
+                           "than 100 signs, was not seen live")
+        if kind == "file":  # Seen live: the name sent, as a text, else that of the upload.
+            content["name"] = kept_text(said or "") or self._uploads[upload_id]["filename"]
         made, by = _whole_minute(_stamp(self._now())), {"object": "user", "id": BOT_ID}
         return {"created_time": made, "last_edited_time": made, "created_by": by,
                 "last_edited_by": by, kind: content}
@@ -2290,10 +2295,16 @@ def _bound_kept(bound: str | None) -> str | None:
     return f"{datetime.fromisoformat(bound).date()}T00:00:00.000+00:00"
 
 
+# What Notion was seen to leave out of the name of an upload, emoji beside.
+_NOT_IN_A_FILENAME = "#%/:\x07\x85\xad\u200b\u200c\u200d\u202e\u2060\ufe0f"
+
+
 def _name_kept(name: str) -> str:
-    """The name of an upload as Notion keeps it, in the answer that makes it already:
-    without U+200B, at each place of it."""
-    return name.replace("\u200b", "")
+    """The name of an upload as live Notion keeps it, in the answer that makes it already:
+    much cleaner than a text."""
+    name = re.sub("[ \xa0\u2028\u2029\ufeff]", "_", name)
+    return "".join(c for c in name
+                   if c not in _NOT_IN_A_FILENAME and unicodedata.category(c) != "So")
 
 
 def _rich_text(value: Any, name: str) -> list[dict]:

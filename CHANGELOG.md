@@ -90,6 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `attach_file` called again after a lost answer, whose request Notion refuses because the first
   one landed at that moment, answers with the file that is there and `created: false`. Before,
   it said `outcome_unknown`, and only a further call found the file.
+- A file `attach_file` puts in the body of a page keeps its name there: `a #1.txt` was `a_1.txt`,
+  an emoji went. With such a name, a blank in it too, the `revert` was refused
+  `version_conflict` ("shows another file now"), and a call made again after a lost answer said
+  `outcome_unknown`. For a file an earlier version put there it is still so: take it off with
+  `delete_blocks`. A name of more than 100 characters, and that of an image, a PDF, a sound or
+  a video, Notion still changes.
 - The `dry_run` of `create_page` and `add_comment` with an `idempotency_key` an earlier write
   holds says what the call would: `created: false` with what that write made, a refusal
   `idempotency_mismatch`, or the request with a `warning` that what the earlier write may have

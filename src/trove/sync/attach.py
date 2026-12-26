@@ -178,8 +178,15 @@ class InBody:
     def put(self) -> dict:
         """The one request that puts the upload there; what its row is to keep of that."""
         kind = self._asked.block
-        answer = self._client.append_block_children(self._asked.page_id, {"children": [
-            {"type": kind, kind: {"type": "file_upload", "file_upload": {"id": self._upload_id}}}]})
+        shown: dict[str, Any] = {"type": "file_upload", "file_upload": {"id": self._upload_id}}
+        # Without a name of its own a `file` block has that of the upload, which Notion
+        # changes: a blank to `_`, an emoji gone. The name sent it keeps as a text. Whether
+        # it takes one of more than `FIELD_NAME_MAX`, or in a block of another kind, was not
+        # asked: there the name is left to the upload.
+        if kind == "file" and units(self._asked.name) <= FIELD_NAME_MAX:
+            shown["name"] = self._asked.name
+        answer = self._client.append_block_children(
+            self._asked.page_id, {"children": [{"type": kind, kind: shown}]})
         results = answer.get("results")
         first = results[0] if isinstance(results, list) and results else None
         if not isinstance(first, dict) or not is_id(first.get("id")):
