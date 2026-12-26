@@ -59,10 +59,8 @@ def test_a_folder_to_send_files_from_that_is_not_there_is_named_until_it_is(
     (home / "file.txt").write_text("no folder")
 
     assert problems(text) == [
-        "[profiles.editor] upload_from names '~/repots': no folder is there now, and "
-        "attach_file sends nothing from it",
-        f"[profiles.editor] upload_from names '{home}/file.txt': no folder is there now, and "
-        "attach_file sends nothing from it"]
+        f"[profiles.editor] upload_from names {folder!r}: no folder is there now, and attach_file "
+        f"sends nothing from it" for folder in ("~/repots", f"{home}/file.txt")]
 
     (home / "repots").mkdir()
     assert len(problems(text)) == 1
@@ -75,8 +73,8 @@ def test_the_home_folder_or_one_that_holds_it_is_named(
     spelled = folder.format(home=home)
 
     assert problems(_profile(f'upload_from = ["~/reports", "{spelled}"]')) == [
-        f"[profiles.editor] upload_from names {spelled!r}, the home folder or one that holds "
-        "it: name a folder inside it; until then attach_file sends nothing by this profile"]
+        (f"[profiles.editor] upload_from names {spelled!r}, the home folder or one that holds "
+         "it: name a folder inside it; until then attach_file sends nothing by this profile")]
 
 
 def test_a_field_to_make_options_in_that_the_collection_lacks_is_named(
@@ -86,10 +84,8 @@ def test_a_field_to_make_options_in_that_the_collection_lacks_is_named(
     fields = '["loans.Name", "loans.name", "loans.Stauts"]'
 
     assert problems(_profile(f"create_options = {fields}")) == [
-        "[profiles.editor] create_options names 'loans.name', but loans has no property "
-        "'name': no option is made there",
-        "[profiles.editor] create_options names 'loans.Stauts', but loans has no property "
-        "'Stauts': no option is made there"]
+        f"[profiles.editor] create_options names 'loans.{field}', but loans has no property "
+        f"{field!r}: no option is made there" for field in ("name", "Stauts")]
 
 
 def test_of_a_collection_that_cannot_be_read_no_field_is_told_of(
