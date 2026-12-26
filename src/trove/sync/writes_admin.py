@@ -201,9 +201,8 @@ class _Target:
     it (`unchanged`); whether a field as read holds what was sent (`holds`); how the
     answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
     else the answer says, from what it held before (`extra`); what is done with it
-    once the write landed, before the answer (`then`); and, from the target before the
-    write, what the row is to hold of the pages above (`above`, as `Journal.under`
-    gives it)."""
+    once the write landed, before the answer (`then`); and what is done with it at each
+    look before the request, the first one too, but for a dry run (`looked`)."""
 
     kind: str
     get: Callable[[str], dict]
@@ -215,7 +214,7 @@ class _Target:
     flat: Callable[[str, Any], Any]
     extra: Callable[[dict], dict[str, Any]]
     then: Callable[[dict], None]
-    above: Callable[[dict], dict[str, Any]] = lambda _target: {}
+    looked: Callable[[dict], None] = lambda _target: None
 
 
 @dataclass(frozen=True)
@@ -246,9 +245,11 @@ class _Before:
         self.held = self._take(seen)
         self._journal.update(before_json=canonical_json(self.held))
 
-    def again(self) -> None:
-        """The look taken again."""
-        self._of(self._look.again())
+    def again(self) -> dict:
+        """The look taken again: the target as it is then."""
+        seen = self._look.again()
+        self._of(seen)
+        return seen
 
     def untouched(self, seen: dict) -> bool:
         """Whether the target read after the write holds what it held before it."""
@@ -391,8 +392,16 @@ class AdminWrites:
             journal.update(before_json=canonical_json(plan.before), version_before=expected)
             return plan
 
+        above = self._places.above(journal, arrived)
+
+        def name_above(live: dict) -> None:
+            if "title" in plan.body and not same_text(plan.body["title"], plan.before["title"]):
+                above.of_source(live)
+
         def look_again() -> None:
-            plan.before = planned(look()).before
+            live = look()
+            plan.before = planned(live).before
+            name_above(live)
 
         journal.open("pending")
         first = look()
@@ -402,10 +411,7 @@ class AdminWrites:
                               "body": plan.body}
             return warned(journal.dry_run(schema_hash=expected, notion_request=notion_request,
                                           **_lost_shown(plan)), plan.cut)
-        if "title" in plan.body and not same_text(plan.body["title"], plan.before["title"]):
-            above = journal.under(self._places.page_above_source(first, arrived))
-            if above:
-                journal.update(after_json=canonical_json(above))
+        name_above(first)
 
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
@@ -762,13 +768,12 @@ class AdminWrites:
             return {**({"revertible": _database_revertible(held)} if says_revertible else {}),
                     **says}
 
-        def above(database: dict) -> dict[str, Any]:
-            if "in_trash" not in body and (
-                    "title" not in body
-                    or _database_holds("title", database.get("title"), body["title"])):
-                return {}
-            parent = parent_of(database)
-            return journal.under(parent, self._places.page_above(parent, arrived))
+        above = self._places.above(journal, arrived)
+
+        def name_above(database: dict) -> None:
+            if "in_trash" in body or ("title" in body and not _database_holds(
+                    "title", database.get("title"), body["title"])):
+                above.at(parent_of(database))
 
         with sweep_after(self._conn) if "in_trash" in body and not dry_run else nullcontext():
             return self._patch_target(
@@ -776,7 +781,7 @@ class AdminWrites:
                     "database", self._client.get_database, self._client.patch_database,
                     lambda database, key: strip_file(database.get(key)),
                     lambda database: _unchanged_flat("database", expect, database),
-                    _database_holds, _database_shown, _database_flat, extra, follow, above),
+                    _database_holds, _database_shown, _database_flat, extra, follow, name_above),
                 dry_run=dry_run)
 
     def _rows_of(self, database: dict) -> dict[str, Any]:
@@ -996,14 +1001,14 @@ class AdminWrites:
                 notion_request={"method": "PATCH", "path": f"/v1/{target.kind}s/{target_id}",
                                 "body": body},
                 **target.extra(before.held))
-        if above := target.above(look.first):
-            journal.update(after_json=canonical_json(above))
+        target.looked(look.first)
 
         check = _Check(lambda: _read(target.get, target_id), lambda seen: all(
             target.holds(k, seen.get(k), v) for k, v in body.items()
         ), before.untouched)
         patched = _send(self._client, lambda: target.patch(target_id, body),
-                        before.again, look.since, check, f"the {target.kind}").target
+                        lambda: target.looked(before.again()), look.since, check,
+                        f"the {target.kind}").target
         with journal.failed_once_sent():
             target.then(look.first)
             after = {key: target.taken(patched, key) for key in body}

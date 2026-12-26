@@ -2292,7 +2292,8 @@ had to wait itself is taken anew, three times in all at most, then the write sto
 with the schema, the database and every data source in it, the view, or the place a
 database is made in. With `[bodies]` on, a write of a page or a database in a block, and one
 that changes the title of a collection, first reads which page it is under, up to 16 blocks
-up: after those reads, too, all this is looked at again before the first request.
+up: after those reads, too, all this is looked at again before the first request. Found
+moved by such a look, it is looked for once more, where it is then.
 
 The way to the trash is not a lock either. The icon, the cover, comments and the pages
 inside the page are not compared (nor is the body, by `trash_page` with `expected_version`),

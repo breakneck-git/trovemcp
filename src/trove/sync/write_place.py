@@ -45,6 +45,7 @@ from trove.sync.write_journal import (
     failure,
     read,
 )
+from trove.version import canonical_json
 from trove.write_base import Refused
 from trove.write_values import page_id_of
 
@@ -78,6 +79,69 @@ def asked_block_id(value: Any) -> str:
         raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
                       "with_ids names it")
     return hyphenated(value)
+
+
+# How many times at most one write reads Notion up for the page above: as it is first looked
+# at, and once more where a later look finds it elsewhere.
+_CLIMBS_MAX = 2
+
+
+class Above:
+    """The pages above what one write changes, whose bodies name it (`Journal.under`), as the
+    last look before its request finds them: each look says where the page or the database
+    stands (`at`, `of_source`), and what is new goes into the row, before the request does.
+    One found by an earlier look stays beside it: its body is read once for nothing.
+    `arrived`: when the call came.
+
+    What the write read before those reads is old by then, however they ended: they make the
+    look it declares due (`NotionClient.look_due`). That look asks for no more where it finds
+    the page or the database in the same place, and none does past `_CLIMBS_MAX`, so the
+    looks come to an end wherever a person moves it meanwhile."""
+
+    def __init__(self, places: Places, client: NotionClient, journal: Journal,
+                 arrived: float) -> None:
+        self._places, self._client, self._journal = places, client, journal
+        self._arrived = arrived
+        self._parent: Mapping[str, Any] | None = None
+        self._climbs = 0
+        self._row: dict[str, Any] = {}
+
+    def at(self, parent: Mapping[str, Any]) -> None:
+        """What the write changes stands under `parent`, as Notion names a parent."""
+        self._at(parent, self._client.asked())
+
+    def of_source(self, data_source: Mapping[str, Any]) -> None:
+        """It is the database that holds `data_source`, one read from Notion, which does not
+        say where that stands: each look reads the database, until a read of it fails."""
+        if self._climbs == _CLIMBS_MAX:
+            return
+        asked = self._client.asked()
+        parent = self._places.database_stands(data_source, self._arrived)
+        if parent is not None:
+            self._at(parent, asked)
+            return
+        self._climbs = _CLIMBS_MAX
+        self._due_since(asked)
+
+    def _at(self, parent: Mapping[str, Any], asked: int) -> None:
+        if parent == self._parent:
+            return
+        self._parent = parent
+        holder: Mapping[str, Any] = {}
+        if self._climbs < _CLIMBS_MAX:
+            holder = self._places.page_above(parent, self._arrived)
+            self._climbs += self._due_since(asked)
+        row = self._journal.under(parent, holder)
+        if row != self._row:
+            self._journal.update(after_json=canonical_json(row))
+            self._row = row
+
+    def _due_since(self, asked: int) -> bool:
+        """Whether Notion was asked for anything since its count `asked`: a look is due then."""
+        if self._client.asked() == asked:
+            return False
+        self._client.look_due()
+        return True
 
 
 class Places:
@@ -299,16 +363,17 @@ class Places:
             allow(profile, level, source.name)
         return self.at_place(profile, level, page_id, source)
 
+    def above(self, journal: Journal, arrived: float) -> Above:
+        """The pages above what the write of `journal` changes, its call come at `arrived`."""
+        return Above(self, self._client, journal, arrived)
+
     def page_above(self, parent: Mapping[str, Any], arrived: float) -> dict:
         """The page whose body the block `parent`, as Notion names a parent, is in, named as
         a parent too (`Journal.under`); {} for a parent that is no block, where the sync keeps
         no bodies, and where it is not known (`write_area.page_of`). The write it is asked for
         goes on without it: each block is asked for once, with no wait after a 429 or a
         failure, and only where the call, which came at `arrived`, would have time for all a
-        call may ask of Notion were that read to hang (`write_protocol.past_answer`).
-
-        What the write read before is old by then, however those reads ended: they make the
-        look it declares due before its request goes (`NotionClient.look_due`)."""
+        call may ask of Notion were that read to hang (`write_protocol.past_answer`)."""
         block_id = parent.get("block_id")
         if (not self._settings.bodies.enabled or parent.get("type") != "block_id"
                 or not isinstance(block_id, str)):
@@ -319,21 +384,20 @@ class Places:
             write_area.MAX_DEPTH)
         return {} if page_id is None else {"page_id": page_id}
 
-    def page_above_source(self, data_source: Mapping[str, Any], arrived: float) -> dict:
-        """The page whose body names the database that holds `data_source`, one read from
-        Notion, as `page_above` names it: the database is read for where it is, by the same
-        rule as a block."""
+    def database_stands(self, data_source: Mapping[str, Any], arrived: float) -> dict | None:
+        """The parent of the database that holds `data_source`, one read from Notion, as Notion
+        names it: the database is read for it, by the rule of a block in `page_above`. None
+        where it is not known, or the sync keeps no bodies."""
         parent = parent_of(data_source)
         db_id = parent.get("database_id")
         if (not self._settings.bodies.enabled or parent.get("type") != "database_id"
                 or not isinstance(db_id, str)):
-            return {}
-        above = parent_of(self._asked_once(self._client.get_database, db_id, arrived) or {})
-        return above if above.get("page_id") else self.page_above(above, arrived)
+            return None
+        database = self._asked_once(self._client.get_database, db_id, arrived)
+        return None if database is None else parent_of(database)
 
     def _asked_once(self, get: Callable[[str], dict], oid: str, arrived: float) -> dict | None:
-        """What `get` gives of `oid`, asked for as `page_above` says; None where it is not.
-        The one place that asks for it, so the one that makes the look due."""
+        """What `get` gives of `oid`, asked for as `page_above` says; None where it is not."""
         if write_protocol.past_answer(time.monotonic() - arrived,
                                       REQUEST_S + write_protocol.CALL_SECONDS_MAX, 1.0):
             return None
@@ -342,8 +406,6 @@ class Places:
                 return get(oid)
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
             return None
-        finally:
-            self._client.look_due()
 
     def _parent_held(self, page_id: str) -> str | None:
         """The parent Trove holds the page under (`pages.parent_json`)."""

@@ -6,10 +6,10 @@ pages with no body that a start or the end of a full pass finds, or that move in
 collection that keeps none, are queued `first`; a body written through the daemon, or
 found by a write it refused at another version than the copy's (`behind`), or that a
 write a daemon was stopped in may have changed (`write_journal.close_stopped`), is queued
-`refresh`, and so is that of a page whose page under it a write made, moved, sent to the
-trash or brought back (`write_journal.Journal.under`); a body read a week ago is queued
-`sweep`, one made by an older render `render`, as is one kept too large under other bounds
-of a read (`bounds`);
+`refresh`, and so is that of a page whose page or database under it a write made, moved, sent
+to the trash, brought back or gave another title (`write_journal.Journal.under`); a body read
+a week ago is queued `sweep`, one made by an older render `render`, as is one kept too large
+under other bounds of a read (`bounds`);
 `sync/bodies.py` takes them off once read. A page gone, out of the window or in a
 collection that keeps no bodies, moved there too, takes its body and its queuing with it
 (`forget`, `forget_unkept`). How the queue of each collection stands goes to
@@ -64,9 +64,10 @@ def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
 def refresh(conn: sqlite3.Connection, page_id: str, now: str,
             not_before: str | None = None) -> None:
     """Queue the page to be read first, its body written through the daemon, or
-    changed by what the daemon wrote of a page under it, not before `not_before` when
-    one is given: inside the caller's transaction, and only when the sync keeps its body
-    (a row of `bodies` or of the queue), so a collection that keeps none gets no row.
+    changed by what the daemon wrote of a page or a database under it, not before
+    `not_before` when one is given: inside the caller's transaction, and only when the
+    sync keeps its body (a row of `bodies` or of the queue), so a collection that keeps
+    none gets no row.
     Like `edited`, a queuing already there is made anew, but one that waits for Notion to
     fill a template waits on, to the later of the two times: Notion does not mark the page
     edited once it has filled it, and a body read before would be kept as it was then. The

@@ -4,7 +4,8 @@ anew.
 A write of a page or a database in a block, and one that sets the title of a collection, reads
 Notion up from it before the request goes (`Places.page_above`): up to sixteen reads after the
 place, the rights and the version were looked at. They are looked at again after it, as after a
-pause of the client (`test_write_first_request.py`), however those reads ended.
+pause of the client (`test_write_first_request.py`), however those reads ended. The page whose
+body is read anew is the one the last look found above.
 
 The daemon and the pages are those of `test_body_above_page.py`. Every id and text is invented.
 """
@@ -22,11 +23,14 @@ import test_body_above_named as named
 import test_body_above_page as paged
 from daemon import DS_MAIN, DS_OTHER, P1, P2, PROFILES, Daemon, text
 from fake_notion import FakeNotion
+from test_body import other
 from test_body_above_named import BASE
 from test_body_above_page import (  # noqa: F401 - two of them fixtures
     AWAY,
     UNDER,
+    _blocks_read,
     _listed,
+    _refreshed,
     daemon,
     daemons,
 )
@@ -254,3 +258,110 @@ def test_a_revert_that_reads_the_body_after_the_blocks_reads_nothing_twice_for_t
 
     assert _read_before_the_patch(daemon, f"/v1/blocks/{UNDER}/children.*") == 1
     assert _read_before_the_patch(daemon, f"/v1/pages/{UNDER}") == 2
+
+
+# The writes that may go on wherever the page or the database stands: a move is held to the very
+# parent it was found under ("move_page, moved").
+ANYWHERE = ("update_page", "trash_page", "restore_page", "update_database", "trash_database",
+            "restore_database", "update_schema")
+REQUEST = {**named.REQUEST, **paged.REQUEST}
+# When a person does it: as the last block is read, or while the client waits after a 429.
+WHEN = ("climbing", "limited")
+
+
+def _put_under(fake: FakeNotion, op: str, parent: dict) -> None:
+    """What `op` writes, or the database of the collection it does, stands under `parent`."""
+    if op in ("update_page", *paged.OPS):
+        fake.set_parent(UNDER, parent)
+    else:
+        fake.database(BASE)["parent"] = parent
+
+
+def _meanwhile(fake: FakeNotion, op: str, blocks: list[str], when: str,
+               then: Callable[[], None]) -> None:
+    if when == "climbing":
+        fake.fail(f"/v1/blocks/{blocks[0]}$", 503, times=1, method="GET", then=then)
+    else:
+        method, path = REQUEST[op]
+        fake.fail(path, 429, times=1, method=method, retry_after="1", then=then)
+
+
+@pytest.mark.parametrize("reverted", [False, True], ids=["write", "revert"])
+@pytest.mark.parametrize("when", WHEN)
+@pytest.mark.parametrize("op", ANYWHERE)
+def test_a_page_or_a_database_moved_meanwhile_queues_the_body_it_went_to(
+    daemon: Daemon, fake: FakeNotion, op: str, when: str, reverted: bool  # noqa: F811
+) -> None:
+    blocks, send = _ready(daemon, fake, op, reverted=reverted)
+    _meanwhile(fake, op, blocks, when,
+               lambda: _put_under(fake, op, {"type": "page_id", "page_id": P2}))
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    assert P2 in _refreshed(daemon)
+
+
+@pytest.mark.parametrize("op", ANYWHERE)
+def test_one_moved_into_a_block_meanwhile_queues_the_body_the_block_is_in(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    """With the row naming it before the request goes, for the next daemon."""
+    _blocks, send = _ready(daemon, fake, op, depth=0)
+    into = {**other("toggle", {"rich_text": text("Open")}), "has_children": True}
+    fake.put_children(P2, [into])
+    _meanwhile(fake, op, [], "limited",
+               lambda: _put_under(fake, op, {"type": "block_id", "block_id": into["id"]}))
+    rows: list[str] = []
+    fake.slow(REQUEST[op][0], lambda: rows.append(daemon.writes()[-1]["after_json"]))
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == {P1, P2}
+    assert json.loads(rows[-1])["above"] == sorted([P1, P2])
+
+
+@pytest.mark.parametrize("op", ANYWHERE)
+def test_one_moved_at_every_look_is_looked_for_twice_and_written(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    """The reads up from it make a look due, and that look may find it moved again."""
+    blocks, send = _ready(daemon, fake, op, depth=1)
+    others = [{**other("toggle", {"rich_text": text("Open")}), "has_children": True}
+              for _ in range(6)]
+    fake.put_children(P2, others)
+    left = iter(others)
+
+    def hook() -> None:
+        if fake.requests[-1][1].startswith("/v1/blocks/") and fake.requests[-1][1].count("/") == 3:
+            _put_under(fake, op, {"type": "block_id", "block_id": next(left)["id"]})
+
+    fake.slow("GET", hook)
+
+    answer = send()
+
+    fake.slow("GET", lambda: None)
+    assert answer["ok"] is True, answer
+    assert _blocks_read(daemon) == [blocks[0], others[0]["id"]]
+    assert _refreshed(daemon) == {P1, P2}
+
+
+@pytest.mark.parametrize("depth", [0, 2])
+@pytest.mark.parametrize("op", TITLED)
+def test_a_title_set_over_the_one_a_person_gave_meanwhile_queues_the_body_above(
+    daemon: Daemon, fake: FakeNotion, op: str, depth: int  # noqa: F811
+) -> None:
+    """The first look found it as asked: no body was to be read anew for it."""
+    TITLED[op](fake)[:] = text("As asked")
+    blocks, _send = _ready(daemon, fake, op, depth=depth)
+    _meanwhile(fake, op, blocks, "limited",
+               lambda: (_base_edited if op == "update_database" else _source_edited)(fake))
+    title: dict[str, object] = {"title": "As asked"} if op == "update_database" else {
+        "changes": [{"op": "set_title", "title": "As asked"}]}
+
+    answer = named._call(daemon, op, **title)
+
+    assert answer["ok"] is True, answer
+    assert "".join(t["plain_text"] for t in TITLED[op](fake)) == "As asked"
+    assert _refreshed(daemon) == {P1}

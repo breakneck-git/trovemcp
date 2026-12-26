@@ -553,9 +553,9 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     the database then, and no row of this process is pending yet; once more
     closes none. The body of a page such a write may have changed is queued with it to be
     read anew, as at the end of any write of a body (`body_write.then_queued`): Notion may
-    not mark the page edited by it. So are the bodies of the pages above one that may have
-    been moved, trashed or brought back (`Journal.under`), with no request to Notion. The
-    number closed."""
+    not mark the page edited by it. So are the bodies of the pages above a page or a database
+    that may have been made, moved, sent to the trash, brought back or given another title
+    (`Journal.under`), with no request to Notion. The number closed."""
     now = db.now_utc()
     with write.transaction(conn):
         stopped = conn.execute(
@@ -625,8 +625,8 @@ class Journal:
         # this write of a body is to put there or take out: asked for, not landed
         # (`body_write.then_queued`).
         self.carries_pages = False
-        # The pages whose bodies the write changes by what it does to the page under them
-        # (`under`).
+        # The pages whose bodies the write changes by what it does to the page or the database
+        # under them (`under`).
         self._above: set[str] = set()
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
@@ -729,7 +729,7 @@ class Journal:
         database it was not asked. A page whose body the sync
         does not keep is not queued (`body_queue.refresh`). One in a block (`block_id`) does
         not say whose body it is in: that page is found before the write is sent, where it can
-        be (`Places.page_above`), and given here beside it. What the `after_json` of the row is
+        be (`write_place.Above`), and given here beside it. What the `after_json` of the row is
         to hold before the request goes, for the next daemon should this one stop
         (`close_stopped`); {} where no page is named."""
         self._above.update(p["page_id"] for p in parents if isinstance(p.get("page_id"), str))

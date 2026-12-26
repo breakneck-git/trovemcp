@@ -165,18 +165,12 @@ class PageWrites:
         before = strip_volatile({p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned})
         diff = {p.name: [page_values.flat(before[p.pid]), p.flat] for p in planned}
 
-        above: dict[str, Any] = {}
-        if not dry_run and any(p.kind == "title" and diff[p.name][0] != diff[p.name][1]
-                               for p in planned):
-            parent = parent_of(page)
-            above = journal.under(parent, self._places.page_above(parent, arrived))
         # What the page held goes into the row before anything is sent: a write
         # that lands and a process that dies after it can still be undone.
         journal.update(
             before_json=canonical_json(page_values.record(
                 before, strip_file(page.get("icon")) if "icon" in body else page_values.KEEP)),
             version_before=version,
-            **({"after_json": canonical_json(above)} if above else {}),
         )
         if dry_run:
             told = dict(body)
@@ -187,6 +181,17 @@ class PageWrites:
             return journal.dry_run(version=version, notion_request=notion_request, diff=diff,
                                    **page_values.made_key(page_values.to_make(planned)))
 
+        above = self._places.above(journal, arrived)
+
+        def name_above(seen: dict) -> None:
+            """The page as a look before the PATCH finds it: where it stands, for the body
+            there, if the write gives it another title than it has."""
+            now_held = by_id(seen["properties"])
+            if any(p.kind == "title" and page_values.flat(now_held.get(p.pid)) != p.flat
+                   for p in planned):
+                above.at(parent_of(seen))
+
+        name_above(page)
         icon_before = strip_file(page.get("icon"))
 
         def holds(seen: dict) -> tuple[bool, bool]:
@@ -239,6 +244,7 @@ class PageWrites:
                     raise Failed("version_conflict", page_values.conflict(["icon"]))
                 icon_before = now
                 journal.update(before_json=canonical_json(page_values.record(before, now)))
+            name_above(seen)
 
         # A list that takes the place of files Notion hosts goes once: lost and landed late, it
         # takes out one put there since, which no write brings back.
@@ -385,8 +391,10 @@ class PageWrites:
                           f"write {body_since[0]}; {then}")
         moved = expected is not None and page_values.moved(page, read, expected)
         # Before the body is read: the page is read again after it, below after its body, else
-        # by the look those reads make due (`Places.page_above`).
-        holder = {} if dry_run or moved else self._places.page_above(parent_of(page), arrived)
+        # by the look those reads make due (`write_place.Above`).
+        above = self._places.above(journal, arrived)
+        if not (dry_run or moved):
+            above.at(parent_of(page))
 
         # What goes to the trash with the page, for the answer. The version of a body holds
         # each page and database in it: every reading at the same version says the same.
@@ -439,14 +447,13 @@ class PageWrites:
             raise Refused("version_conflict", conflict(read, moved, edited))
         was = flagged_gone(page)
         body = {"in_trash": trash}
-        above = {} if dry_run else journal.under(parent_of(page), holder)
-        journal.update(before_json=canonical_json({"in_trash": was}), version_before=version,
-                       **({"after_json": canonical_json(above)} if above else {}))
+        journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
         diff = {"in_trash": [was, trash]}
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
             return journal.dry_run(version=version, notion_request=notion_request, diff=diff,
                                    **inside)
+        above.at(parent_of(page))
 
         def holds(seen: dict) -> tuple[bool, bool]:
             # Of two values, one not sent is the one before.
@@ -459,8 +466,9 @@ class PageWrites:
                 if body_edited(body_since):
                     raise Failed("version_conflict", conflict(read, False, True))
                 seen = None  # reading the body took time: look at the page after it
-            self._still_at(profile, level, page_id, source, expected, seen,
-                           lambda now: conflict(now, True, False))
+            seen, _read = self._still_at(profile, level, page_id, source, expected, seen,
+                                         lambda now: conflict(now, True, False))
+            above.at(parent_of(seen))
 
         # A row marked gone asks for the sweep itself (`write.mark_gone`). So does a page
         # written live again (`write.Upsert.revived`), but not one whose answer was lost: its

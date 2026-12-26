@@ -246,15 +246,17 @@ def test_a_change_of_a_schema_that_leaves_the_title_reads_no_database(
     assert _refreshed(daemon) == set() and _base_read(daemon) == 0
 
 
-def test_a_title_of_a_collection_costs_one_read_of_its_database(
+def test_a_title_of_a_collection_costs_a_read_of_its_database_at_each_look(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
+    """The first look, and the one that read makes due: the data source does not tell where
+    its database stands."""
     _kept(daemon, fake, "update_schema")
 
     assert _call(daemon, "update_schema", dry_run=True)["ok"] is True
     assert _base_read(daemon) == 0
     assert _call(daemon, "update_schema")["ok"] is True
-    assert _base_read(daemon) == 1
+    assert _base_read(daemon) == 2
 
 
 @pytest.mark.parametrize(("status", "wait"), [(429, "7"), (500, None), (404, None)])

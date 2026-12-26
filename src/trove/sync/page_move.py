@@ -73,10 +73,8 @@ class PageMoves:
         body: dict[str, Any] = {"parent": to}
         if missing is not None:
             body["missing_properties"] = missing
-        above = {} if dry_run else journal.under(was, to, self._places.page_above(was, arrived))
         journal.update(before_json=canonical_json({"parent": was}),
-                       version_before=self._page_writes.version(page),
-                       **({"after_json": canonical_json(above)} if above else {}))
+                       version_before=self._page_writes.version(page))
         moved = {"from": self._places.named(was), "to": self._places.named(to)}
         if dry_run:
             planned = journal.dry_run(
@@ -87,6 +85,9 @@ class PageMoves:
                     page, write.stored_schema(self._conn, source),
                     write.stored_schema(self._conn, target), add=missing != "omit")
             return planned
+        # Said once: each look holds the page to the very parent it was found under.
+        journal.under(to)
+        self._places.above(journal, arrived).at(was)
 
         def look() -> None:
             self._places.at_place(profile, level, page_id, source, under=was)
