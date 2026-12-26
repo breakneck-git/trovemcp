@@ -480,7 +480,7 @@ fewer requests a moment ago, the question is of more than three collections, `se
 names none, or it is of the pages outside databases, which no check reads. `read_body`
 reads the page in Notion instead, and gives its copy, with `body_stale: true` and the
 reason in `warning`, where that fails too, unless Notion refuses the page or a block in it
-(403 or 404); for one in the trash the copy answers, unless Notion answers 403 for a page
+(403 or 404); for one in the trash the copy answers, unless that read meets a 403 for a page
 above it.
 
 After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
@@ -1354,7 +1354,7 @@ tools; the rest appear only when you allow them.
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
 | `inspect_sync` | how far behind the database is and what the last sync passes did | always |
 | `list_writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`), a file `attach_file` may not or cannot send (outside the folders, hidden, a link, not there, empty, over 20 MiB, of an extension Notion does not list). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | with `[write]` |
-| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); an empty body read live under a page or a database in the trash is refused `body_not_kept`, naming that page or database, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
+| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); an empty body read live under a page or a database in the trash is refused `body_not_kept`, naming that page or database, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale` (`notion_error` where the live read meets a 403 for a page above), and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
 | `list_comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts, which the first keeps ([Files in a property](#files-in-a-property)) | profile: `write` |
@@ -2608,9 +2608,11 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   the page read again. Where Notion refuses the page or a block in it (403 or 404), the
   copy is not given and the call is refused `notion_error`, for the page may be deleted
   for good, or closed to the integration; for one in the trash the copy answers, unless
-  Notion answers 403 for a page above it. A page with no copy, and a read `with_ids`,
-  whose ids no copy holds, have nothing to fall back on: any failure of the live read
-  refuses the call. The requests spent on the bodies of
+  the live read meets a 403 for a page above it. A copy the sync holds, having found the
+  page or one above it in the trash, is given with no live read, so a 403 that comes later
+  does not withhold it. A page with no copy, and a read `with_ids`, whose ids no copy
+  holds, have nothing to fall back on: any failure of the live read refuses the call. The
+  requests spent on the bodies of
   a collection, and how many bodies they read, add up in its `sync_runs` row of kind
   `bodies`, one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
