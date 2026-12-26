@@ -69,6 +69,7 @@ from trove.sync.write_journal import (
     Unknown,
     after_of,
     before_repeat,
+    by_type,
     failure,
     held_to_asked,
     key_checked,
@@ -285,8 +286,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     except (Failed, body_read.OutOfGets, NotionHTTPError, NotionUnavailable, RateLimited,
             NotionIncomplete, Stopped) as exc:
         raise Unknown(f"the answer to the comment was lost, and the comments of {on} could "
-                      f"not be read to see whether it was made ({type(exc).__name__}: "
-                      f"{exc})") from None
+                      f"not be read to see whether it was made ({by_type(exc)})") from None
     candidates = made_since(
         conn, journal.id,
         (c for c in listed if discussion is None or c.get("discussion_id") == discussion),

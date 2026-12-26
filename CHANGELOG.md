@@ -69,6 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aggregate` by a relation Trove does not follow no longer has a group `""`: an empty text left
   by a page not read since the field came to hold pages is no value, as everywhere else, and its
   page is counted in `without_value`.
+- Where Notion does not accept the integration token, the `warning` of `freshness`, the refusal
+  of a read or a write in Notion and the log of `trove-sync` say what to do: check the token, put
+  a valid one in the variable `token_env` names and restart `trove-sync`. Before, they said
+  `401 unauthorized` alone, and the log of the search for databases advised to check the token
+  for a 403 too, which is of access (#166).
 
 ## [0.4.0] - 2026-12-25
 

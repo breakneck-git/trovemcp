@@ -89,10 +89,24 @@ LOOPBACK = ("127.0.0.1", "::1", "localhost")
 RESULT_LIMIT = "query_result_limit_reached"
 
 
+# What Notion answers where it does not accept the integration token.
+UNAUTHORIZED = 401
+
+
+def token_refused(token_env: str | None) -> str:
+    """What to do where Notion does not accept the integration token (a 401), said after
+    the refusal wherever one comes to a person or a model. `token_env`: the name of the
+    variable that holds the token, None where it is not known; the token is never said."""
+    variable = token_env or "the variable `token_env` names"
+    return (f"Notion did not accept the integration token: check it, put a valid one in {variable} "
+            "in the environment of trove-sync, and restart trove-sync")
+
+
 class NotionHTTPError(TroveError):
     """A 4xx other than 429: a request Notion refuses; retrying cannot help."""
 
-    def __init__(self, status: int, code: str | None, message: str | None = None) -> None:
+    def __init__(self, status: int, code: str | None, message: str | None = None,
+                 advice: str | None = None) -> None:
         super().__init__(
             f"Notion answered {status}" + (f" ({code})" if code else "")
         )
@@ -101,6 +115,15 @@ class NotionHTTPError(TroveError):
         # Notion's own words, as it sent them; not in str(): the sync's
         # journal keeps the short form.
         self.message = message
+        # What to do about it (`token_refused`), None for a refusal that has no advice;
+        # not in str() either: `advised` says it.
+        self.advice = advice
+
+
+def advised(said: str, exc: BaseException) -> str:
+    """`said`, the words of the failure `exc`, with what to do about it after them."""
+    advice = exc.advice if isinstance(exc, NotionHTTPError) else None
+    return f"{said}; {advice}" if advice else said
 
 
 class SourceInTrash(NotionHTTPError):
@@ -647,14 +670,17 @@ class NotionClient:
         upload_s: float = UPLOAD_S,
         stop_write_s: float = STOP_WRITE_S,
         stop: threading.Event | None = None,
+        token_env: str | None = None,
     ) -> None:
-        """`stop`, once set, has no request sent and cuts the pause between
+        """`token_env`: the variable `token` came from, for the words of a 401
+        (`token_refused`). `stop`, once set, has no request sent and cuts the pause between
         attempts short, both with Stopped; by default the pause is its wait.
         A read already out is given up then too; a write already out is waited for
         `stop_write_s` more. `timeout_s` bounds each socket operation of a request,
         `request_s` the whole of it, `upload_s` that of one that sends a file, by the
         time as it is, not by `clock`."""
         self._token = token
+        self._token_env = token_env
         self._version = version
         self._base_url = base_url.rstrip("/")
         self._interval_s = 1.0 / rps
@@ -1417,7 +1443,8 @@ class NotionClient:
             raise _Retry("rate limited", pause, limited=True)
         if status >= 500:
             raise _Retry(f"HTTP {status}", _backoff(attempt), status=status)
-        raise NotionHTTPError(status, code, message)
+        raise NotionHTTPError(status, code, message,
+                              token_refused(self._token_env) if status == UNAUTHORIZED else None)
 
     def _exchanged(self, request: _Request, write: bool, attempt: int) -> _Reply:
         """The answer to a request, within its `limit_s` and as the stop lets it."""

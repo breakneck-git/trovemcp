@@ -23,6 +23,7 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     Stopped,
+    advised,
 )
 from trove.profiles import Profile
 from trove.settings import Settings, Source
@@ -74,7 +75,8 @@ def patch_page(client: NotionClient, page_id: str, body: dict) -> dict:
                  for one in value.get("files") or ()]
         if not any(map(link_path, files)):
             raise
-        raise NotionHTTPError(exc.status, exc.code, _linkless(exc.message or "", files)) from None
+        raise NotionHTTPError(exc.status, exc.code, _linkless(exc.message or "", files),
+                              exc.advice) from None
 
 
 class PageWrites:
@@ -617,7 +619,7 @@ class PageWrites:
         try:
             page = self._client.get_page(page_id)
         except (NotionHTTPError, NotionUnavailable, RateLimited, Stopped) as exc:
-            log.warning("%s: written, but not read back: %s", page_id, exc)
+            log.warning("%s: written, but not read back: %s", page_id, advised(str(exc), exc))
             return None, None
         return page, self._client.received_at()
 

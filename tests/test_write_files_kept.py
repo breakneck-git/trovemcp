@@ -34,6 +34,7 @@ from test_revert_attach_file import _undo
 from test_server_write import CALLER, Session, _config, _payload, _session
 from test_write_create import MAIN_PARENT
 
+from trove.notion import token_refused
 from trove.write_protocol import LATE_LIST
 
 A, Q3, OTHER_Q3 = _by_hand("a.pdf", 1), _by_hand("q3.pdf", 2), _by_hand("q3.pdf", 3)
@@ -523,6 +524,17 @@ def test_what_notion_refuses_is_said_without_the_links_it_was_sent(
     assert answer["code"] == "notion_error" and "is not taken" in answer["error"], answer
     assert "<link>" in answer["error"]
     _no_link(fake, answer, daemon.writes()[-1], caplog.text)
+
+
+def test_a_token_refused_for_a_list_with_a_kept_file_says_what_to_do(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The words of such a refusal are made anew, without the links."""
+    fake.fail(f"/v1/pages/{P1}$", 401, 1, method="PATCH", code="unauthorized")
+
+    answer = update(daemon, [*ALL, NEW])
+
+    assert answer["code"] == "notion_error" and token_refused(None) in answer["error"], answer
 
 
 @pytest.mark.parametrize("held", [[LINK]])

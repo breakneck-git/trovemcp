@@ -27,6 +27,7 @@ from trove.notion import (
     RateLimited,
     Stopped,
     WriteUncertain,
+    advised,
 )
 from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same
@@ -973,14 +974,22 @@ def send_write(
     return NotLanded(lost)
 
 
+def by_type(exc: BaseException) -> str:
+    """The failure of a look at Notion, for the words of an outcome not known: its type,
+    its text and what to do about it (`advised`)."""
+    return advised(f"{type(exc).__name__}: {exc}", exc)
+
+
 def notion_error(exc: NotionHTTPError) -> str:
-    """`HTTP 400 code: Notion's words`; a part Notion did not send is left out,
-    and words past `_WORDS_MAX` are cut: Notion may list every value it would
-    have taken, tens of kilobytes of them."""
+    """`HTTP 400 code: Notion's words`, and what to do where there is advice (`advised`);
+    a part Notion did not send is left out, and words past `_WORDS_MAX` are cut: Notion
+    may list every value it would have taken, tens of kilobytes of them."""
     text = f"HTTP {exc.status}" + (f" {exc.code}" if exc.code else "")
     words = exc.message or ""
     words = cut(words, _WORDS_MAX)
-    return text + (f": {words}" if words else "")
+    if exc.advice:
+        words = words.removesuffix(".")  # the advice goes on after it
+    return advised(text + (f": {words}" if words else ""), exc)
 
 
 def forbidden(name: Any, profile: Profile, collection: str, level: str) -> str:

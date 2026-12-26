@@ -28,6 +28,7 @@ from trove.notion import (
     NotionHTTPError,
     NotionUnavailable,
     RateLimited,
+    token_refused,
 )
 from trove.server import Tools
 from trove.sync import passes, write
@@ -214,6 +215,18 @@ def test_a_later_failure_follows_the_cause_of_the_refusal(
     assert refusal(cat) == (
         f"the data source is gone: Notion answered {status}; "
         f"the last sync attempt failed: {error}"
+    )
+
+
+def test_a_token_refused_since_says_what_to_do_after_the_cause(sync, fake, cat) -> None:
+    remove_source(sync, fake, 404)
+    fake.fail(r"/query$", 401, times=1, code="unauthorized")
+    with pytest.raises(NotionHTTPError):
+        incremental(sync, client_for(fake), T2)
+
+    assert refusal(cat) == (
+        "the data source is gone: Notion answered 404; the last sync attempt failed: "
+        f"Notion answered 401 (unauthorized); {token_refused('TROVE_NOTION_TOKEN')}"
     )
 
 

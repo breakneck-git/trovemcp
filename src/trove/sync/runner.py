@@ -93,6 +93,7 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     SourceInTrash,
+    advised,
 )
 from trove.profiles import ProfileStore
 from trove.settings import Settings, Source, bare, load_settings, token
@@ -340,7 +341,8 @@ class Runner:
             try:
                 passes.refresh_schema(self._conn, self._client, source, now)
             except TroveError as exc:
-                log.warning("%s: schema not read at start: %s", source.name, exc)
+                log.warning("%s: schema not read at start: %s", source.name,
+                            advised(str(exc), exc))
         if self._settings.bodies.enabled:
             queued = self._bodies.start()
             if queued:
@@ -503,7 +505,8 @@ class Runner:
             with self._client.raising_429():
                 passes.refresh_schema(self._conn, self._client, source, db.stamp(now))
         except TroveError as exc:
-            log.warning("%s: schema not read for a question: %s", source.name, exc)
+            log.warning("%s: schema not read for a question: %s", source.name,
+                        advised(str(exc), exc))
             return False
         except (sqlite3.Error, MemoryError):
             raise  # everyone's, as in `_one_pass`
@@ -615,7 +618,7 @@ class Runner:
             return
         repeated = f" (the previous one repeated {last[1]} more times)" if last and last[1] else ""
         if isinstance(exc, TroveError):
-            log.warning("%s: %s pass failed: %s%s", source, kind, error, repeated)
+            log.warning("%s: %s pass failed: %s%s", source, kind, advised(error, exc), repeated)
         else:
             log.error("%s: %s pass failed: %s%s", source, kind, error, repeated, exc_info=exc)
         self._failing[source] = (error, 0, (last[2] if last else 0) + 1)
@@ -981,6 +984,7 @@ def main() -> None:
         base_url=url or API_URL,
         rps=settings.sync.rps,
         stop=stop,
+        token_env=settings.host.token_env,
     )
     try:
         with db_lock.held(settings.host.db_path):

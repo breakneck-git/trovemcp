@@ -84,7 +84,15 @@ from trove.flatten import (
 )
 from trove.join import Path as JoinPath
 from trove.join import parse_path
-from trove.notion import BROUGHT_BACK, GONE, IN_TRASH, REFUSED, STOPPED
+from trove.notion import (
+    BROUGHT_BACK,
+    GONE,
+    IN_TRASH,
+    REFUSED,
+    STOPPED,
+    UNAUTHORIZED,
+    token_refused,
+)
 from trove.query import condition_fields, range_on, refuse_mistyped
 from trove.schema_map import (
     BODY,
@@ -592,9 +600,17 @@ class Answer:
         meta = self.meta()
         stopped_at = meta.get("process_stopped_at") or None
         periods = {name: self._full_period(name) for name in names}
-        return _freshness(rows, self._catalog._now(), threshold, stopped_at, periods,
+        told = _freshness(rows, self._catalog._now(), threshold, stopped_at, periods,
                           _catching_up_since(meta),
                           {name: self._answers_since(name) for name in periods})
+        return replace(told, warning=self._advised(told.warning)) if told.warning else told
+
+    def _advised(self, said: str) -> str:
+        """`said`, which may quote errors the sync kept, with what to do, once, where one of
+        them is that Notion does not accept the token."""
+        if f"Notion answered {UNAUTHORIZED}" not in said:
+            return said
+        return f"{said}; {token_refused(self._catalog._settings.host.token_env)}"
 
     @property
     def asks_first(self) -> bool:
@@ -729,7 +745,8 @@ class Answer:
             rows = conn.execute(_SEARCH, (STOPPED,)).fetchall()
         if not rows or rows[0]["ok"]:
             return None
-        return f"the search for databases failed at {rows[0]['started_at']}: {rows[0]['error']}"
+        return self._advised(
+            f"the search for databases failed at {rows[0]['started_at']}: {rows[0]['error']}")
 
     def meta(self) -> dict[str, str]:
         """`sync_meta` as key -> value; it holds no secret (`db.META_KEYS`)."""
@@ -1133,7 +1150,8 @@ class Answer:
         # unshared. A 403, a Notion outage or a 429 leaves it alone: its rows are
         # served as stale, and the warning names a 403 (`_freshness`).
         if status in GONE:
-            raise CollectionUnavailable(name, _gone(status, state["attempt_error"]))
+            raise CollectionUnavailable(
+                name, self._advised(_gone(status, state["attempt_error"])))
         with self._catalog._lock:
             cache = self._catalog._cache
             cached = cache.get(name)

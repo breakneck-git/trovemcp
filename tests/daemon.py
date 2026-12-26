@@ -155,7 +155,7 @@ class Daemon:
     connection and one client for both, as `trove-sync` has them."""
 
     def __init__(self, root: Path, fake: FakeNotion, *, sleep=lambda s: None,
-                 rps: float = 1000, **service: Any) -> None:
+                 rps: float = 1000, token_env: str | None = None, **service: Any) -> None:
         self.fake = fake
         self.root = root
         self.socket_path = root / "w.sock"
@@ -170,7 +170,7 @@ class Daemon:
         )
         self.conn = db.open_writer(root / "t.db")
         self.client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,
-                                   sleep=sleep, rps=rps)
+                                   sleep=sleep, rps=rps, token_env=token_env)
         for source in self.settings.sources:
             passes.full_pass(self.conn, self.client, self.settings, source, NOW)
         store = ProfileStore(self.profiles_path, lambda: sources.names(self.conn, self.settings))

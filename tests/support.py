@@ -50,11 +50,11 @@ def aged(worker: bodies.Worker) -> bodies.Worker:
 
 def client_for(
     fake: FakeNotion, *, token: str = "t", sleep: Callable[[float], object] = lambda s: None,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] = time.monotonic, token_env: str | None = None,
 ) -> NotionClient:
     """A client of the fake that does not wait."""
     return NotionClient(token, version=NOTION_VERSION, base_url=fake.base_url, sleep=sleep,
-                        clock=clock)
+                        clock=clock, token_env=token_env)
 
 
 def link_hash(shown: dict[str, Any]) -> str:

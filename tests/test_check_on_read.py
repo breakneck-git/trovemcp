@@ -40,7 +40,7 @@ from support import NOTION_VERSION, FakeClock
 from test_sync_runner import process_env, trove_sync
 
 from trove import body_search, db, sources
-from trove.notion import NotionClient, RateLimited
+from trove.notion import NotionClient, RateLimited, token_refused
 from trove.profiles import ProfileStore
 from trove.settings import BodySettings, Source, SyncSettings, WriteSettings
 from trove.sync import accounts, passes, write
@@ -936,9 +936,9 @@ def test_a_question_for_the_schema_does_not_join_a_check_under_way(started) -> N
     assert sync.since()[:2] == [of(DS_MAIN), source_of(DS_MAIN)]
 
 
-@pytest.mark.parametrize("how", ["500", "404", "in the trash", "429", "an odd answer"])
+@pytest.mark.parametrize("how", ["500", "401", "404", "in the trash", "429", "an odd answer"])
 def test_a_schema_that_cannot_be_read_ends_neither_the_question_nor_the_sync(
-    started, how: str
+    started, how: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     sync = started(interval=600).run()
     path = rf"{source_of(DS_MAIN)}$"
@@ -952,6 +952,9 @@ def test_a_schema_that_cannot_be_read_ends_neither_the_question_nor_the_sync(
 
     assert sync.check("example_db", schema=True) == []
     until(lambda: not sync.asks.waiting)  # the tries of a 5xx outlast the question
+    (line,) = [r.getMessage() for r in caplog.records
+               if "schema not read for a question" in r.getMessage()]
+    assert (token_refused(None) in line) is (how == "401"), line
     asked = len(sync.fake.requests)
     assert asked > mark
     # Nor is it asked for again at once.

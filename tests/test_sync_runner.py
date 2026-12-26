@@ -38,7 +38,7 @@ from test_server_stdio import TOOLS, _calls, _payload
 from trove import db
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, ConfigInvalid
-from trove.notion import STOPPED, NotionClient
+from trove.notion import STOPPED, NotionClient, token_refused
 from trove.server import Tools
 from trove.settings import Settings, Source, SyncSettings
 from trove.sync import passes, runner, write
@@ -2091,18 +2091,19 @@ def test_start_keeps_the_data_source_titles(conn, fake) -> None:
     assert titles == {"loans": "Loans", "notices": ""}  # an untitled source is "", not unknown
 
 
-@pytest.mark.parametrize("status", [401, 403])
-def test_a_refused_discovery_says_to_check_the_token_and_the_connection(
-    conn, fake, caplog: pytest.LogCaptureFixture, status: int
+@pytest.mark.parametrize(("status", "said", "unsaid"), [
+    (401, token_refused(None), "connected"), (403, "the integration is connected", "token")],
+    ids=["401", "403"])
+def test_a_refused_discovery_says_to_check_the_token_or_the_connection(
+    conn, fake, caplog: pytest.LogCaptureFixture, status: int, said: str, unsaid: str
 ) -> None:
-    fake.fail(r"/v1/search", status, times=1, code="unauthorized")
+    fake.fail(r"/v1/search", status, times=1)
 
     make_runner(conn, fake, FakeClock(T0)).start()
 
     (line,) = [r.getMessage() for r in caplog.records if "discovery" in r.getMessage()]
     assert str(status) in line
-    assert "check the token" in line
-    assert "connected" in line
+    assert said in line and unsaid not in line
 
 
 def test_a_discovery_that_failed_otherwise_gives_no_hint_of_the_token(

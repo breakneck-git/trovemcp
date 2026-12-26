@@ -26,7 +26,7 @@ from support import NOTION_VERSION, client_for
 from trove import db, sources
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable, NothingRegistered, UnknownCollection
-from trove.notion import NotionClient
+from trove.notion import NotionClient, token_refused
 from trove.profiles import ProfileStore
 from trove.server import RUNS_IN_STATUS, Tools
 from trove.settings import Settings, Source, SyncSettings
@@ -639,7 +639,7 @@ def test_with_nothing_to_read_the_refusal_names_the_search_that_failed(
     runner = runner_for(conn, fake, settings)
     runner.start()
     failure = (f"the search for databases failed at {NOW}: NotionHTTPError: Notion answered "
-               "401 (unauthorized)")
+               f"401 (unauthorized); {token_refused(settings.host.token_env)}")
 
     with tools_over(settings) as tools:
         for call in (tools.inspect_sync, tools.describe, tools.list_writes):

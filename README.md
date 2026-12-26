@@ -719,6 +719,14 @@ next search that goes through. Where the sync has no database to read and the pa
 outside databases are left out, `inspect_sync`, `describe`, `search` and `list_writes` are
 refused, and the refusal names that error.
 
+**When Notion no longer accepts the token**, revoked or replaced in Notion, the answers from
+the copy go on, with `stale` true, and what is read or written in Notion is refused
+`notion_error`. `warning`, those refusals and the log of `trove-sync` say `401` and what to
+do: check the secret of the integration, put a valid one in the variable `[sync] token_env`
+names (`TROVE_NOTION_TOKEN` by default), where the service of `trove-sync` takes its
+environment from, and restart `trove-sync`. It reads the token only as it starts. The server
+needs no restart.
+
 **How old the data of a healthy sync may get.** After a 429 the passes begin twice as
 far apart, 120 s at the least, and twice that after each round of them that meets
 another, up to 480 s (`backoff_floor_s`, `backoff_cap_s`) but never closer than

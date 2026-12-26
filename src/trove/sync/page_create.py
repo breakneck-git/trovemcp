@@ -51,6 +51,7 @@ from trove.sync.write_journal import (
     allow,
     before_repeat,
     by_itself,
+    by_type,
     failure,
     held_to_asked,
     key_checked,
@@ -500,7 +501,7 @@ class PageCreates:
                 Stopped) as exc:
             raise Unknown(
                 f"{lost}, and the collection could not be read to see whether the page "
-                f"was made ({type(exc).__name__}: {exc})"
+                f"was made ({by_type(exc)})"
             ) from None
         found = one_made(candidates, partial(self._open_before, journal, create), "page")
         if found is None:
@@ -560,7 +561,7 @@ class PageCreates:
                 Stopped) as exc:
             raise Unknown(
                 f"{lost}, and page {page['id']}, the one made, could not be read whole "
-                f"({type(exc).__name__}: {exc})"
+                f"({by_type(exc)})"
             ) from None
         if cut & set(incomplete or {}):
             raise Unknown(
