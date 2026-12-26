@@ -13,6 +13,9 @@ of 0.4.0 does not say it, and then to naming any. A call goes:
     rights and the place again → journal, `unsent` off → the block, or the list of the
     property → `done`
 
+The rights and the place are asked for again before that last request goes again after a 429,
+too: a person may have taken them back in the pause.
+
 The bytes are asked for only once nothing refuses the call, and are kept nowhere but in
 memory: one file at a time (`Attachments.turn`). An upload takes as long as the network
 does, and the other writes go on meanwhile: the turn of bodies is taken after it.
@@ -46,7 +49,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -170,12 +173,13 @@ class InBody:
         return {"block": self._asked.block, "created": made is None,
                 **({} if made is None else self.there(made))}
 
-    def held(self, _page: dict, _again: Callable[[], dict],
+    def held(self, _page: dict, again: Callable[[], dict],
              upload_id: str) -> AbstractContextManager[None]:
         """The page as just read, for the upload `put` there inside, and how to read it
-        again."""
+        again: before each later time it is put there, or once the client paused since. In
+        place of the look of `Places.held`, which `again` is to take."""
         self._upload_id = upload_id
-        return nullcontext()
+        return before_repeat(self._client, again, since=self._client.looked_at())
 
     def learnt(self) -> dict:
         """What the row is to keep of the place before the request goes."""
@@ -233,9 +237,10 @@ class Attachments:
         """The file described by `request`, its bytes from `receive`, put at the end of the
         body of the page, or of the files property the request names. `allowed`: the profile
         as its file gives it now, Refused where it no longer lets the caller write; asked once
-        the file is uploaded, for that takes a minute and more, and the right may be taken
-        back meanwhile. `arrived`: when the caller's wait began (`time.monotonic`); `wait_s`:
-        the longest wait for the turn of the place."""
+        the file is uploaded, for that takes a minute and more, and again after each pause
+        before the file is put on the page: the right may be taken back meanwhile. `arrived`:
+        when the caller's wait began (`time.monotonic`); `wait_s`: the longest wait for the turn
+        of the place."""
         file = Described.of(request)
         _sends_files(profile, file.folder)
         asked = Asked(page_id, file.name, file.sha256, file.block)
@@ -276,6 +281,12 @@ class Attachments:
         if dry_run:
             return would(**to.would(None))
         in_time = partial(_in_time, arrived, gets=to.gets + (waiting is not None))
+
+        def let() -> Profile:
+            now = allowed()
+            _sends_files(now, file.folder)
+            return now
+
         if waiting is not None:
             kept = taken_up(waiting)
         else:
@@ -289,12 +300,11 @@ class Attachments:
             with _not_put(again=waiting is not None):
                 until_done.enter_context(
                     self._turn(to, arrived, wait_s, gets=1 if waiting is None else 2))
-                profile = allowed()
-                _sends_files(profile, file.folder)
                 live, _admit = until_done.enter_context(
-                    self._places.held(profile, _LEVEL, source, page_id))
-                until_done.enter_context(to.held(live, partial(
-                    self._places.at_place, profile, _LEVEL, page_id, source), kept["upload_id"]))
+                    self._places.held(let(), _LEVEL, source, page_id))
+                until_done.enter_context(to.held(
+                    live, lambda: self._places.at_place(let(), _LEVEL, page_id, source),
+                    kept["upload_id"]))
                 self._client.look_if_paused()
                 in_time()
                 if waiting is None:

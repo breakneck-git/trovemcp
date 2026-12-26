@@ -199,12 +199,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comments on the block of the file go to the trash with it.
 - Naming another folder in `upload_from` in place of the one a file is being sent from stops the
   file, as taking `upload_from` out does: `forbidden`, with nothing put on the page. Before, it was
-  put there. **Update `trove-sync` and the server together and restart both**: until `trove-sync`
+  put there. A file for which Notion asks to wait right before it is put on the page is stopped
+  so too, by `write` taken out as well: before, what was changed in that wait stopped nothing.
+  **Update `trove-sync` and the server together and restart both**: until `trove-sync`
   is restarted it refuses `attach_file` from a new server, `invalid_value`, with no byte of the file
   sent. A server of 0.4.0 that is at work yet sends files as before.
-- `attach_file` asks the system nothing of a path outside the folders of `upload_from`. Before, a
-  look at one could mount a share or wait for a server that is gone. So a path by a link elsewhere
-  that leads into a folder is refused `forbidden`: give the path through the folder.
+- `attach_file` asks the system nothing of a path written as one outside the folders of
+  `upload_from`. Before, a look at one could mount a share or wait for a server that is gone. So a
+  path by a link elsewhere that leads into a folder is refused `forbidden`: give the path through
+  the folder. A link in a folder that leads out of it is still followed before it is refused.
+- A `trove-sync` older than the server, which does not take all that a call gives it, is said to
+  be older, and to be updated and restarted, as one that has no such tool is. Before, the refusal
+  was only `takes no` and a name.
 - A file that is moved to another folder as `attach_file` opens it is refused `forbidden`, and one
   that is deleted or replaced by then `invalid_value`, on macOS and Linux alike: call again. Before,
   one moved under a hidden folder could be sent.

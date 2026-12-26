@@ -76,6 +76,7 @@ from trove.write_protocol import (
     look_first,
     no_operation,
     request_line,
+    takes_no,
 )
 
 PROFILE_ENV = "TROVE_PROFILE"
@@ -482,9 +483,11 @@ class Access:
             raise _lost(request, f"the daemon answered with no code: {answer!r}",
                         reading=reading, op=op)
         said = error.removeprefix(f"{code}: ")
-        if said.startswith(no_operation(op)):
-            raise Refused(code, f"trove-sync is of an older version than this server and has "
-                                f"no {op}: update it and restart it; nothing was "
+        lacks = (f"has no {op}" if said.startswith(no_operation(op))
+                 else f"its {said}" if said.startswith(takes_no(op)) else None)
+        if lacks is not None:
+            raise Refused(code, f"trove-sync is of an older version than this server and {lacks}: "
+                                "update it and restart it; nothing was "
                                 + ("read" if reading else "written"))
         raise Refused(code, said)
 

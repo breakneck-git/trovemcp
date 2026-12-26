@@ -249,6 +249,18 @@ def test_the_file_is_known_in_any_spelling_the_file_system_takes(home: Path) -> 
     assert _read("~/reports/cafe\u0301.txt").data == b"cafe"
 
 
+@pytest.mark.parametrize("path, folder", [
+    ("~/cafe\u0301/a.txt", "~/caf\u00e9"), ("~/caf\u00e9/a.txt", "~/cafe\u0301")])
+def test_a_folder_is_known_however_its_letters_are_composed(
+    home: Path, path: str, folder: str
+) -> None:
+    (home / "caf\u00e9").mkdir()
+    (home / "caf\u00e9" / "a.txt").write_bytes(b"cafe")
+    if not (home / "cafe\u0301").exists():
+        pytest.skip("the file system tells the two spellings apart")
+    assert _read(path, folder).data == b"cafe"
+
+
 def test_the_name_is_the_one_on_the_disk(home: Path) -> None:
     if not (home / "REPORTS").exists():
         pytest.skip("the file system tells the cases apart")

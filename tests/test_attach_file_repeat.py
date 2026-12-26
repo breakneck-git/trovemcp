@@ -27,6 +27,7 @@ from test_attach_file import (  # noqa: F401 - fixtures
     ALL_SENT,
     PDF,
     TAKEN,
+    TAKEN_OR_FOLDER,
     _attach,
     _described,
     _sender,
@@ -1395,6 +1396,27 @@ def test_a_right_taken_back_before_the_file_is_put_again_stops_it(
     daemon.profiles_path.write_text(PROFILES + _sender(folder))
     again, _ = _again(daemon, sender)
     assert (again["created"], again["write_id"]) == (True, row["id"])
+
+
+@pytest.mark.parametrize(("take", "code", "why"), TAKEN_OR_FOLDER)
+def test_a_right_taken_back_while_notion_asks_the_repeat_to_wait_stops_it(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str
+) -> None:
+    row = _lost(daemon, fake, sender, landed=False, folder=str(folder))
+    with monkeypatch.context() as patch:
+        fake.fail("/children$", 429, times=1, retry_after="1", method="PATCH",
+                  then=lambda: take(daemon, folder, patch))
+        answer, asked = _again(daemon, sender, folder=str(folder))
+
+    # The request of the first call may land yet.
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+    assert why in answer["error"], answer
+    assert "nothing was put on the page by this call" in answer["error"]
+    assert _uploads(daemon) == [PUT] and fake.block_ids(P1) == []
+    # The write is of the call that may have put the file there, let by the file of then.
+    [now] = daemon.writes()
+    assert (now["state"], now["profiles_sha"]) == ("unknown", row["profiles_sha"])
 
 
 # -- whose block it is -------------------------------------------------------------------

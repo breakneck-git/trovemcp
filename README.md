@@ -1807,8 +1807,8 @@ folder, or add a folder to a profile file it may write. A secret with an ordinar
 such as `credentials.json`, is sent like any other file. Whoever can put a symbolic link in
 place of the folder chooses what is sent. So name a folder kept for sending, not one you work
 in. The folder is looked for in the profile again once the file is uploaded, before it is put on
-the page: a file on its way is stopped by taking its folder or `write` out of the profile, or
-naming another folder in place of that one.
+the page, and again where Notion asks to wait with that: a file on its way is stopped by taking
+its folder or `write` out of the profile, or naming another folder in place of that one.
 
 **In Notion** whoever can see the page can open the file. Notion's API deletes no file from its
 storage: `revert` takes it off the page and no more.

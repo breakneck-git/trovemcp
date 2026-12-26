@@ -135,6 +135,13 @@ def no_operation(op: Any) -> str:
     return f"no operation {op!r}"
 
 
+def takes_no(what: Any) -> str:
+    """How keys that `what` does not have are refused, before their names. A server sends a
+    daemon those of its own version alone, so of an operation the words say that the daemon is
+    of an earlier one."""
+    return f"{what} takes no "
+
+
 # What a create_page whose answer is lost says when nothing can find its page
 # again: the daemon's, and the server's when the daemon's own answer is lost.
 SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under the "

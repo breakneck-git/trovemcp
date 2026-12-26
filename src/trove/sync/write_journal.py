@@ -665,6 +665,16 @@ class Journal:
         with client.telling(lambda: named(self._fields), lambda: named(self._was_by)):
             yield
 
+    def let_by(self, profiles_sha: str | None) -> None:
+        """The profile file the call was let by, or refused by, last, for its row, open or
+        still to be opened. A taken row (`take`) names it once a request of this call goes
+        (`by_this_call`)."""
+        if self._fields.get("profiles_sha") == profiles_sha:
+            return
+        self.note(profiles_sha=profiles_sha)
+        if self.id is not None and not self._was_by:
+            self.update(profiles_sha=profiles_sha)
+
     def again_unsent(self, row: sqlite3.Row) -> bool:
         """Whether the taken row `row` (`take`) ended `failed` before any request of
         it went (`UNSENT`, `sent_none`): then it made nothing, and it is `pending`

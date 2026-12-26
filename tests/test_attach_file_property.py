@@ -25,7 +25,7 @@ from fake_notion import FILES_HOST, FakeNotion, _invalid
 from support import link_hash
 from test_attach_file import (  # noqa: F401 - fixtures
     PDF,
-    TAKEN,
+    TAKEN_OR_FOLDER,
     _attach,
     _attach_to,
     _described,
@@ -266,11 +266,11 @@ def test_a_full_property_is_refused_before_the_bytes(
 
 
 def _while_uploading(daemon: Daemon, sender: Any, held: Any,  # noqa: F811
-                     happens: Callable[[], object]) -> dict[str, Any]:
+                     happens: Callable[[], object], **changed: Any) -> dict[str, Any]:
     """The answer to the file sent to the property, `happens` once its bytes went."""
     release = held("/send$")
     with ThreadPoolExecutor(1) as pool:
-        call = pool.submit(_put, daemon, sender)
+        call = pool.submit(_put, daemon, sender, **changed)
         _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
         happens()
         release.set()
@@ -340,16 +340,28 @@ def test_a_page_that_takes_the_file_no_more_is_not_written(
                             for f in p.get("files") or []]
 
 
-@pytest.mark.parametrize(("take", "code", "why"), TAKEN)
+@pytest.mark.parametrize("when", ["the upload", "the pause after a 429"])
+@pytest.mark.parametrize(("take", "code", "why"), TAKEN_OR_FOLDER)
 def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
     daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any, held: Any,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str
+    monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str, when: str
 ) -> None:
     with monkeypatch.context() as patch:
-        answer = _while_uploading(daemon, sender, held, lambda: take(daemon, folder, patch))
+        def taken() -> None:
+            take(daemon, folder, patch)
+
+        if when == "the upload":
+            answer = _while_uploading(daemon, sender, held, taken, folder=str(folder))
+        else:
+            fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH", then=taken)
+            answer, _ = _put(daemon, sender, folder=str(folder))
+        refused_by = daemon.service._profiles.load().sha
 
     assert answer["code"] == code and why in answer["error"], answer
-    assert _patched(daemon) == 0 and _files(fake) == []
+    assert "nothing was put on the page" in answer["error"]
+    assert _patched(daemon) == (when != "the upload") and _files(fake) == []
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"], row["profiles_sha"]) == ("failed", code, refused_by)
 
 
 def test_it_waits_for_the_writes_of_properties_and_not_for_those_of_bodies(
