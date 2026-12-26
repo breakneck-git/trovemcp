@@ -2390,14 +2390,13 @@ the body is as it was but for these. Set the list to start at
 The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
 not hold it. That of an append sends its blocks to the trash; the `revert` of that
 revert puts back only those blocks, where they stood, by one append, the blocks around
-them left as they are, and its own `revert` sends to the trash the blocks it made. That
-of a replace brings
-back the body before it: where the replace stopped before it asked Notion to trash an old block, only
-its own blocks go to the trash and the old ones keep their ids; otherwise the body before
-is written anew at the end, as new blocks, and read back, and only then the blocks that
-stood before it go to the trash. A call trashes as many blocks as it has time for and
-names the rest in `left`: call `revert` on the same `write_id` again until `left` is
-empty. Between the calls the page holds both bodies. A `revert` that does not go on says
+them left as they are, and its own `revert` sends to the trash the blocks it made. That of a
+replace brings back the body before it: where the replace stopped before it asked Notion to
+trash an old block, only its own blocks go to the trash and the old ones keep their ids;
+otherwise the body before is written anew at the end, as new blocks, and read back, and only
+then the blocks that stood before it go to the trash. A call trashes as many blocks as it has
+time for and names the rest in `left`: call `revert` on the same `write_id` again until `left`
+is empty. Between the calls the page holds both bodies. A `revert` that does not go on says
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it; where `append_body` refuses even the
@@ -2558,8 +2557,9 @@ block to send to the trash, or to take out of it, had not moved when it was last
 `outcome_unknown` whatever ended it, and says how many moved at least. A revert of an
 `append_body`, a `replace_body` or a `delete_blocks` that ended so does not stop the next one:
 call `revert` again with the same `write_id`. It reads the body and goes on from there, with that
-block moved since or not, or is refused `version_conflict`, nothing sent, where that body is not
-one the first could have left.
+block moved since or not. Where that body is not one the first could have left, it is refused
+`version_conflict`, nothing sent; so it is where the block is out of the body for it was moved to
+another page, not sent to the trash.
 
 A `replace_body` that ended so has a `revert` too, from the body with that old block and from the
 one without. Where the block still stands, the revert first sends it to the trash again, and
@@ -2567,8 +2567,21 @@ writes the body before once it is there: a request that lands late then takes no
 body away. So all its blocks are new ones, though the replace may have trashed none. While Notion
 does not take that request, the revert writes nothing, and is to be called again.
 
-After a wait the revert of a `delete_blocks` does not read the body again: a block taken out of the trash twice takes no edit
-away.
+The revert of a `delete_blocks` that ended so does the same: a block that still stands is sent
+to the trash again first, and then comes back with the others. With none of the blocks in the
+trash there is nothing to bring back so far: the revert is refused, and is to be called again if
+that block goes there. Where one of the blocks holds a page or a database, or that block did not
+stand at the end of its parent, it is left where it stands, and `warning` says that it may go to
+the trash yet.
+
+After a wait the revert of a `delete_blocks` reads the body again only before such a trash: a
+block taken out of the trash twice takes no edit away. A block of it that someone moved
+elsewhere is named with the place it stands in; the revert goes on once it is moved back.
+
+**A trash that Notion refuses.** Where it answers that of a revert with 400, 403 or 404, the
+revert again would be refused so too: the answer names the block. Trash it in Notion and call
+`revert` again, which goes on past it. After a 429, or while Notion is not available, call it
+again as it is.
 
 **What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
 file, `name` with `block_id`, or with `property` and `beside`, the files that stay. For blocks,

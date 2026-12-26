@@ -111,7 +111,8 @@ class _Undo:
     progress: dict  # `after_json` of the row
     dry_run: bool
     since: body_write.Came
-    # A replace_body whose last trash may land yet (`Reverts.replaced`).
+    # A write whose last trash may land yet: what closes its row once it has
+    # (`Reverts.replaced`, `Reverts.known`).
     settle: Callable[[str], None] | None = None
 
 
@@ -209,7 +210,7 @@ class PageReverts:
             if row["state"] == UNKNOWN and done == "replace_body":
                 row, settle = self._reverts.replaced(row, page_id, since)
             elif row["state"] == UNKNOWN:
-                row = self._reverts.known(row, page_id, since)
+                row, settle = self._reverts.known(row, page_id, since)
             if self._reverts.last_revert(write_id, True) is None:
                 # The body is as the write left it, or edited since: no revert moved it.
                 row = self._reverts.settled(
@@ -387,7 +388,15 @@ class PageReverts:
                 "parent, and whether that is where they stood is not known; they stay "
                 f"in the trash: {_DELETE_FROM_HISTORY}")
         trashed = u.progress.get("trashed_ids") or []
-        if not body_write.revertible(trashed, siblings):
+        yet = None
+        if u.settle is not None:
+            # Sent to the trash again only where it comes back to its place, and holds no page
+            # or database: that trash would take another level than the restore.
+            may_go = u.progress["may_go"]
+            again = u.progress.get("own") == [] \
+                and body_write.revertible([*trashed, may_go], siblings)
+            yet = body_revert.Yet(may_go, u.settle if again else None)
+        if (yet is None or yet.landed is None) and not body_write.revertible(trashed, siblings):
             raise Refused(
                 "invalid_value",
                 f"write {write_id} trashed blocks that did not stand at the end of "
@@ -403,13 +412,15 @@ class PageReverts:
             write_id, u.page_id, trashed, u.row["version_after"],
             lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
             since=u.since, in_body=False, siblings=siblings)
+        if yet is not None and yet.landed is not None:
+            left = [*left, yet.block_id]
         left = body_revert.as_they_stood(left, siblings)
         if version == VERSION_UNKNOWN:
             raise _left_not_known(
                 write_id, f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}")
         return body_revert.undelete(self._conn, self._client, u.journal, u.page_id, left,
                                    siblings, version, u.progress.get("reads"),
-                                   dry_run=u.dry_run, since=u.since)
+                                   dry_run=u.dry_run, since=u.since, yet=yet)
 
     def _undo_update_block(self, u: _Undo) -> dict:
         """The markdown of the block before."""

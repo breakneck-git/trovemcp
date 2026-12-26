@@ -79,9 +79,9 @@ A revert of these writes, and the rows of the reverts of a write before, which i
 goes on from: `trove.sync.body_revert`.
 
 A write that only sends blocks to the trash (the revert of an append, that of a
-replace once the body before stands, `delete_blocks`) reads no body after: its `version_after` is the version of
-the body read before without the blocks it trashed, done or failed, which
-blocks those were known. With the outcome of a trash not known the body is
+replace once the body before stands, `delete_blocks`) reads no body after: its
+`version_after` is the version of the body read before without the blocks it trashed, done
+or failed, which blocks those were known. With the outcome of a trash not known the body is
 read after. So is it after a `delete_blocks` that trashes the last children
 of a block: whether Notion then says the block has children is not known.
 A write that has a way to leave blocks for a call again (the revert of an
@@ -128,6 +128,7 @@ from trove import body, db, write_protocol
 from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.notion import (
     NotionClient,
+    NotionHTTPError,
     NotionUnavailable,
     Stopped,
     WriteUncertain,
@@ -663,6 +664,22 @@ def _fewer(blocks: list[dict[str, Any]]) -> str:
     return _NO_PIECE
 
 
+def elsewhere(kind: str, parent_id: str) -> str:
+    """The place of a block of a delete that stands out of the trash where it did not before
+    (`parent_of`)."""
+    place = {"page_id": "on page", "block_id": "under block"}.get(kind, f"in {kind}")
+    return f"{place} {parent_id}, where someone moved it, not where it stood"
+
+
+def to_move_back(write_id: int | None, *, more: bool) -> str:
+    """What to do with such a block. The revert again of delete `write_id` looks for it where
+    it stood, before the blocks it is still to bring back, if any (`more`)."""
+    if more:
+        return ("move it back in Notion to where it stood, and then revert write "
+                f"{write_id} again for the blocks left")
+    return "move it back in Notion, or trash it there; read_body before writing again"
+
+
 def by_hand(write_id: int) -> str:
     """How the body before a write is put back by hand, where its revert does not
     do it: the one text of every refusal that leaves it to the caller.
@@ -1157,11 +1174,22 @@ _READ_AGAIN = "read it again with read_body and write against its body_version"
 
 class BodyChanged(Failed):
     """The body, or a block of it still to trash, is not as the write read it:
-    someone else's edit is in it, or a request of the write itself landed late. The body after such a write is not read for
-    its row (`ended`): a revert would take the edit for what the write left."""
+    someone else's edit is in it, or a request of the write itself landed late. The body
+    after such a write is not read for its row (`ended`): a revert would take the edit for
+    what the write left."""
 
     def __init__(self, message: str) -> None:
         super().__init__("version_conflict", message)
+
+
+class MayLand(Unknown):
+    """The answer to a request that moves a block was lost, the block not moved when it was
+    last read: it may land once the call has ended. `ended_by`: what ended the call, where it
+    is not the time nor that answer lost again."""
+
+    def __init__(self, message: str, ended_by: Failed | None = None) -> None:
+        super().__init__(message)
+        self.ended_by = ended_by
 
 
 class OutOfTime(Failed):
@@ -1274,8 +1302,8 @@ def carried_out(
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc),
-                      versions=_either(kept, writer, left if trashes else None)
-                      if isinstance(exc, Unknown) else None,
+                      versions=None if isinstance(exc, LookBroke) else
+                      _either(kept, writer, left if trashes else None),
                       left=left and left(), told_later=True)
     after = finished(conn, client, journal, page_id, writer.progress(),
                       _reckoned(kept, writer), left=left and left(), told_later=True)
@@ -1301,8 +1329,7 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     the row; with nothing landed, the reason's own code. The body read after is the
     write's own only where it is the one the part that landed left: `left` (as for
     `finished`). Else its version is `unknown`: a revert at it would erase someone's edit.
-    `versions`: those it can be at with the outcome of a trash not known (`_either`), kept in
-    `after_json`.
+    `versions`: those it can be at, ended at a trash (`_either`), kept in `after_json`.
     Nor is a body read where a request may land after any read of it (`Writer.lost`): the
     revert tells by the body it finds how far the write came (`body_revert.Reverts`).
     `known`: the children that read is given, by block (`body_read.Reader`).
@@ -1318,10 +1345,10 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     not be read, once it is: the row keeps what tells the one of `left` (`left_as`), where
     all that landed is known, and of an append_body, whose revert finds out whether more did
     (`body_revert.Reverts.known`), where it is not."""
-    if writer.lost is not None and (isinstance(exc, Unknown) or writer.mode == "restore"):
+    if writer.lost is not None:
         version = VERSION_UNKNOWN
     broke = isinstance(exc, LookBroke)
-    changed = isinstance(exc, BodyChanged) or broke
+    changed = broke or isinstance(exc.ended_by if isinstance(exc, MayLand) else exc, BodyChanged)
     away = found_changed(exc) and not writer.landed
     after, unread = version or VERSION_UNKNOWN, False
     if version is None and not (changed or away):
@@ -1542,10 +1569,12 @@ def _reckoned(kept: list[dict[str, Any]] | None, writer: Writer,
 
 def _either(kept: list[dict[str, Any]] | None, writer: Writer,
             left: Callable[..., list[dict[str, Any]]] | None = None) -> list[str] | None:
-    """A write whose last trash has no outcome known: what tells the body after it as that
+    """A write that ended at a trash: what tells the body after it as that
     trash did not land, and as it did (`versions` in its row). Of the revert of an append, its
-    version (read by `body_revert.unappended_at`). Of a replace, `left` its body, what tells
-    the blocks as sent (`body.kept_as`, read by `body_revert.Reverts.replaced`). None with no
+    version (read by `body_revert.unappended_at`), however Notion ended it: the block may be in
+    the trash by a request of a revert before, landed since the body was read. Of a replace, `left`
+    its body, what tells the blocks as sent (`body.kept_as`, read by
+    `body_revert.Reverts.replaced`), where the answer was lost. None with no
     body kept, and where no trash was sent."""
     if left is not None and writer.lost is not None:
         return [body.kept_as(left(more)) for more in (0, 1)]
@@ -1628,6 +1657,10 @@ class Writer:
         # Why the answer to the last request was lost, the write not there when last read
         # (`_twice`): it may land yet. None with none lost, and once it landed.
         self.lost: str | None = None
+        # Whether that request takes a block out of the trash, not to it.
+        self.takes_out = False
+        # The block Notion refused to send to the trash, where it would refuse it again.
+        self.refused: str | None = None
         # delete_blocks ("delete") and its revert ("restore"): `old` are the
         # blocks to trash or to take out of the trash, `trashed` how many are.
         self.mode: str | None = None
@@ -1682,6 +1715,9 @@ class Writer:
         if self.mode is not None:
             done = "trashed_ids" if self.mode == "delete" else "restored_ids"
             return {done: self.old[:self.trashed], "left": self.old[self.trashed:],
+                    # What its revert is to look for (`body_revert.Reverts.known`).
+                    **({"may_go": self.old[self.trashed]}
+                       if self.mode == "delete" and self.lost is not None else {}),
                     **self.kept()}
         out: dict[str, Any] = {"written": self.written, "of": self.of}
         if self.made is not None:
@@ -1765,21 +1801,35 @@ class Writer:
             if self.landed or lost:
                 assert self.began is not None
                 return by_hand(self.began)
-        if not known or (self.mode == "delete" and not (
-                self.trashed and revertible(self.old[:self.trashed], self.siblings))):
+        # A block whose trash may land yet goes there and comes back with those trashed.
+        if not known or (self.mode == "delete" and not (self.trashed and any(
+                revertible(self.old[:self.trashed + more], self.siblings)
+                for more in range(1 + (self.lost is not None))))):
             return "read the body before writing it again"
         if self.mode == "delete":
             return f"revert write {journal.id} to take them out of the trash"
+        if self.astray:
+            return to_move_back(journal.reverts, more=True)
         if self.mode == "restore":
-            return f"revert write {journal.reverts} again to take them out of the trash"
+            return self._again(journal, "to take them out of the trash")
         if self.rest is not None:
-            return f"revert write {journal.reverts} again to trash them"
+            return self._again(journal, "to trash them")
         # A replace whose last trash may land yet, and its revert, stopped at that block.
         if journal.reverts is not None and self.old:
-            return f"revert write {journal.reverts} again to bring the body before back"
+            assert self.began is not None
+            return self._again(journal, "to bring the body before back") + (
+                "" if self.refused is None else f"; if that does not do, {by_hand(self.began)}")
         if self.lost is not None:
             return f"revert write {journal.id} to bring the body before back"
         return "read the body before writing it again"
+
+    def _again(self, journal: Journal, what: str) -> str:
+        """The next step of a revert that a revert again goes on from. Where Notion refused a
+        trash for good (`refused`), the block is trashed by hand first: that revert passes it
+        over there."""
+        again = f"revert write {journal.reverts} again {what}"
+        return again if self.refused is None else (
+            f"Notion refuses the trash of block {self.refused}: trash it in Notion, then {again}")
 
     def in_time(self, cost: float) -> bool:
         """Whether a request of price `cost` sent now ends by `until`."""
@@ -1801,6 +1851,14 @@ class Writer:
     def trash_first(self) -> None:
         self._each_old(self.trash, write_protocol.DELETE_COST_S, self.old[:1])
 
+    def trash_again(self, block_id: str) -> None:
+        """The revert of a delete_blocks: a block whose trash by that write may land yet to the
+        trash, none of the blocks it takes out."""
+        self._each_old(self.trash, write_protocol.DELETE_COST_S, [block_id])
+        if not self.trashed:
+            raise OutOfTime()
+        self.trashed = 0
+
     def restore_old(self, looked: list[dict[str, Any]]) -> None:
         """The first of the `old`, each as `looked` at by its id, out of the trash; the rest
         is left."""
@@ -1812,8 +1870,7 @@ class Writer:
     def _each_old(self, send: Callable[[str], None], cost: float, old: list[str]) -> None:
         """`send` each of `old`, of price `cost`, while the call has time for it; the rest is
         left. A call that ends with the answer to one of them lost and that one not moved when
-        last read is Unknown, however it ended: the request may land yet. But for what a look
-        found changed (`found_changed`): that is said."""
+        last read is Unknown, whatever ended it: the request may land yet."""
         for block_id in old:
             if not self.in_time(cost):
                 return
@@ -1821,28 +1878,38 @@ class Writer:
                 send(block_id)
             except Failed as exc:
                 late = isinstance(exc, OutOfTime)
-                if self.lost is not None and (late or not found_changed(exc)):
+                if self.lost is not None:
                     raise self._may_land(block_id, "the call has no time left to send it again"
-                                         if late else f"what ended the call: {exc.message}"
-                                         ) from None
+                                         if late else f"what ended the call: {exc.message}",
+                                         None if late else exc) from None
                 if late:
                     return
                 raise
             self.trashed += 1
 
-    def _may_land(self, block_id: str, then: str) -> Unknown:
+    def _may_land(self, block_id: str, then: str, ended_by: Failed | None = None) -> MayLand:
         """The end of a call whose request to move the block may land yet: its answer `lost`."""
         sent, stood = (("taking block {} out of the trash", "still in the trash")
-                       if self.mode == "restore" else
+                       if self.takes_out else
                        ("the trash of block {}", "not in the trash"))
-        return Unknown(f"the answer to {sent.format(block_id)} was lost ({self.lost}), the "
-                       f"block was {stood} when last read, and {then}")
+        return MayLand(f"the answer to {sent.format(block_id)} was lost ({self.lost}), the "
+                       f"block was {stood} when last read, and {then}", ended_by)
 
     def trash(self, block_id: str) -> None:
         """DELETE a block: to the trash with its children (`_twice`)."""
-        self._twice(block_id, partial(self._client.delete_block, block_id),
-                    lambda lost: self._in_trash(
-                        block_id, lost, f"the trash of block {block_id}"))
+        self.takes_out = False
+
+        def send() -> None:
+            try:
+                self._client.delete_block(block_id)
+            except NotionHTTPError as exc:
+                if exc.status in (400, 403, 404) and not _OF_THE_TRASH.search(exc.message or ""):
+                    self.refused = block_id
+                raise
+
+        self._twice(block_id, send, lambda lost: self._in_trash(
+            block_id, lost, f"the trash of block {block_id}"))
+        self.refused = None  # the refusal came of the trash landed before it
 
     def _twice(self, block_id: str, send: Callable[[], object],
                landed: Callable[[str], bool]) -> None:
@@ -1908,6 +1975,7 @@ class Writer:
         (`_twice`). A page goes by the endpoint of
         pages: Notion refuses it by that of blocks. Either answer names the parent, a page
         in a block the block."""
+        self.takes_out = True
         patch = self._client.patch_page if kind == "child_page" else self._client.update_block
 
         def landed(lost: str) -> bool:
@@ -1922,9 +1990,7 @@ class Writer:
         stood in, moved there after it was read, that is kept to be said (`astray`)."""
         kind, parent_id = parent_of(block)
         if parent_id and bare(parent_id) != bare(self.under[bare(block["id"])]):
-            place = {"page_id": "on page", "block_id": "under block"}.get(kind, f"in {kind}")
-            self.astray.append(f"block {block['id']} came back {place} {parent_id}, where "
-                               "someone moved it, not where it stood")
+            self.astray.append(f"block {block['id']} came back {elsewhere(kind, parent_id)}")
         return True
 
     def _in_trash(self, block_id: str, lost: str, sent: str) -> bool:

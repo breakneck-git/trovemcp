@@ -246,13 +246,32 @@ def test_a_trash_refused_after_the_body_before_was_written_says_all_that_landed(
 
     assert failed["code"] == "partial_write", failed
     assert ("3 of 3 blocks were written, 1 of the 3 blocks were trashed, 2 of the replace's "
-            f"left ({new[1]}, {new[2]}): revert write {write_id} again to trash them"
+            f"left ({new[1]}, {new[2]}): Notion refuses the trash of block {new[1]}: trash it "
+            f"in Notion, then revert write {write_id} again to trash them"
             ) in failed["error"], failed
 
     answer = daemon.revert(write_id)
 
     assert answer["ok"] is True and (answer["written"], answer["trashed"]) == (0, 2), answer
     assert daemon.read_ok()["markdown"] == before
+
+
+def test_a_revert_that_lost_the_answer_to_the_body_before_is_not_to_be_called_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Which blocks that request made is not known: the next would be refused, and the first
+    says so."""
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=3)
+    fake.fail(f"^/v1/blocks/{P1}/children$", 502, 1, method="PATCH", applied=True)
+
+    lost = daemon.revert(write_id)
+
+    assert lost["code"] == "outcome_unknown", lost
+    assert f"'before' of write {write_id}" in lost["error"], lost
+    assert f"revert write {write_id} again" not in lost["error"], lost
+    again = daemon.revert(write_id)
+    assert again["code"] == "invalid_value", again
+    assert f"'before' of write {write_id}" in again["error"], again
 
 
 def test_a_dry_run_says_what_the_call_would_write_trash_and_leave(

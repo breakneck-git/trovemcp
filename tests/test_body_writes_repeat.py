@@ -26,6 +26,7 @@ from test_delete_blocks_repeat import (
     _edit,
     _in_body,
     _lands_in_the_look,
+    _lose,
     _move_away,
     _paragraphs,
     _said,
@@ -52,13 +53,16 @@ def _replace(daemon: Daemon, markdown: str = "new") -> dict:
 
 
 def _assert_half_replaced(daemon: Daemon, fake: FakeNotion, answer: dict, *, written: int,
-                          trashed: int) -> None:
-    """Stopped part way on a change; its revert writes nothing over it."""
-    assert answer["code"] == "partial_write", answer
+                          trashed: int, fault: Fault = _wait) -> None:
+    """Stopped part way on a change; its revert writes nothing over it. After an answer
+    lost, the request may land yet."""
+    lost = fault is _lose
+    assert answer["code"] == ("outcome_unknown" if lost else "partial_write"), answer
     assert answer["error"].endswith("read the body before writing it again"), answer
     row = daemon.writes()[-1]
     assert (row["state"], row["reason"], row["version_after"]) == (
-        "failed", "version_conflict", "unknown"), row
+        *(("unknown", "outcome_unknown") if lost else ("failed", "version_conflict")),
+        "unknown"), row
     after = json.loads(row["after_json"])
     assert (after["written"], after["trashed"]) == (written, trashed), after
     before = [_said(b) for b in fake._children[P1]]
@@ -66,8 +70,9 @@ def _assert_half_replaced(daemon: Daemon, fake: FakeNotion, answer: dict, *, wri
 
     back = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
 
-    assert back["code"] == "invalid_value", back
-    assert "this row's before_json, any edit of the body carried over" in back["error"], back
+    assert back["code"] == ("version_conflict" if lost else "invalid_value"), back
+    assert ("someone edited it since" if lost else
+            "this row's before_json, any edit of the body carried over") in back["error"], back
     assert _changes(daemon) == []
     assert [_said(b) for b in fake._children[P1]] == before
 
@@ -86,7 +91,7 @@ def test_an_old_block_edited_as_another_is_trashed_is_not_replaced(
     assert fake.deletes() == [old[0]["id"], old[1]["id"]]
     assert _in_body(fake)[:2] == [old[1]["id"], old[2]["id"]]
     assert _said(fake._children[P1][edited - 1]) == EDITED
-    _assert_half_replaced(daemon, fake, answer, written=1, trashed=1)
+    _assert_half_replaced(daemon, fake, answer, written=1, trashed=1, fault=fault)
 
 
 def test_an_old_block_edited_as_the_new_ones_are_appended_is_not_replaced(
@@ -169,14 +174,17 @@ def _appended(daemon: Daemon, fake: FakeNotion, count: int) -> tuple[int, list[d
 
 
 def _assert_revert_stopped(daemon: Daemon, fake: FakeNotion, write_id: int, answer: dict,
-                           trashed: list[dict], left: list[dict]) -> None:
+                           trashed: list[dict], left: list[dict], fault: Fault = _wait) -> None:
     """Stopped on a change, its row keeps what is left; a revert again sends nothing."""
-    assert answer["code"] == ("partial_write" if trashed else "version_conflict"), answer
+    lost = fault is _lose
+    assert answer["code"] == ("outcome_unknown" if lost else "partial_write" if trashed
+                              else "version_conflict"), answer
     assert "nothing was written" not in answer["error"], answer
     assert answer["error"].endswith("read the body before writing it again"), answer
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == (
-        "revert", "failed", "version_conflict"), row
+        "revert", *(("unknown", "outcome_unknown") if lost
+                    else ("failed", "version_conflict"))), row
     after = json.loads(row["after_json"])
     assert (after["trashed"], after["left"]) == (len(trashed), [b["id"] for b in left]), after
     daemon.mark = len(fake.requests)
@@ -198,7 +206,7 @@ def test_an_appended_block_edited_as_its_revert_waits_is_not_trashed(
 
     answer = daemon.revert(write_id)
 
-    _assert_revert_stopped(daemon, fake, write_id, answer, [], made)
+    _assert_revert_stopped(daemon, fake, write_id, answer, [], made, fault)
     assert fake.deletes() == [made[0]["id"]]
     assert _said(fake._children[P1][1 + edited]) == EDITED
 
@@ -267,12 +275,14 @@ def test_a_lost_trash_of_an_appended_block_that_lands_during_the_look_leaves_the
 
 
 def _assert_left_there(daemon: Daemon, fake: FakeNotion, answer: dict, moved: dict,
-                       said: str) -> None:
+                       said: str, fault: Fault = _wait) -> None:
     """The body reads as it did: only the id tells that the block is elsewhere."""
-    assert answer.get("code") == "version_conflict", answer
+    lost = fault is _lose
+    assert answer.get("code") == ("outcome_unknown" if lost else "version_conflict"), answer
     assert f"block {moved['id']} is no longer in the body" in answer["error"], answer
     row = daemon.writes()[-1]
-    assert (row["state"], row["reason"]) == ("failed", "version_conflict"), row
+    assert (row["state"], row["reason"]) == (
+        ("unknown", "outcome_unknown") if lost else ("failed", "version_conflict")), row
     assert fake._children[P2][-1]["id"] == moved["id"]
     assert _said(fake._children[P2][-1]) == said
 
@@ -288,7 +298,7 @@ def test_an_old_block_moved_away_is_not_trashed_by_a_replace(
 
     answer = _replace(daemon, "")
 
-    _assert_left_there(daemon, fake, answer, old[0], "p0")
+    _assert_left_there(daemon, fake, answer, old[0], "p0", fault)
     assert fake.deletes() == [old[0]["id"]]
 
 
@@ -316,7 +326,7 @@ def test_an_appended_block_moved_away_is_not_trashed_by_its_revert(
 
     answer = daemon.revert(write_id)
 
-    _assert_left_there(daemon, fake, answer, made[0], "new 0")
+    _assert_left_there(daemon, fake, answer, made[0], "new 0", fault)
     assert fake.deletes() == [made[0]["id"]]
 
 

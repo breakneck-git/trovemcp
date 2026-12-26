@@ -248,7 +248,7 @@ def test_a_look_that_cannot_be_taken_before_the_repeat_ends_the_write_failed(
 
 
 @pytest.mark.parametrize("status", [429, 502])
-def test_a_page_moved_before_the_second_block_is_trashed_is_a_partial_write(
+def test_a_page_moved_before_the_second_block_is_trashed_stops_the_delete(
     daemon: Daemon, fake: FakeNotion, status: int
 ) -> None:
     case = _ready(daemon, fake, "delete_blocks")
@@ -257,10 +257,12 @@ def test_a_page_moved_before_the_second_block_is_trashed_is_a_partial_write(
 
     answer = case.body("delete_blocks", block_ids=ids)
 
-    assert answer.get("code") == "partial_write", answer
+    if status == 502:  # the request lost may land yet
+        _assert_unknown(daemon, answer)
+    else:
+        _assert_failed(daemon, answer, "forbidden", partial=True)
     assert "other_db" in answer["error"]
     row = daemon.writes()[-1]
-    assert (row["state"], row["reason"]) == ("failed", "forbidden")
     progress = json.loads(row["after_json"])
     assert (progress["trashed_ids"], progress["left"]) == ([ids[0]], [ids[1]])
     assert fake.deletes() == ids  # the second once, and not again
@@ -338,13 +340,14 @@ def _times(d: Daemon, fake: FakeNotion, method: str) -> int:
 def test_a_page_moved_after_a_lost_answer_is_not_written_again(
     daemon: Daemon, fake: FakeNotion, what: str
 ) -> None:
+    """The request sent may land yet: the page moved does not tell that it did not."""
     case = _ready(daemon, fake, what)
-    method, partial = TWICE[what]
+    method, _partial = TWICE[what]
     _wait_out(fake, method, lambda: fake.set_parent(P2, AWAY), status=502)
 
     answer = WRITES[what][1](case)
 
-    _assert_failed(daemon, answer, "forbidden", partial=partial)
+    _assert_unknown(daemon, answer)
     assert "other_db" in answer["error"]
     assert _times(daemon, fake, method) == 1
 
@@ -492,7 +495,7 @@ def test_a_page_moved_before_the_first_block_is_restored_counts_no_blocks(
     assert answer["error"] == "forbidden: profile 'old_only' has no write on 'other_db'"
 
 
-def test_a_page_moved_before_the_second_block_is_restored_is_a_partial_write(
+def test_a_page_moved_once_the_answer_for_the_second_block_was_lost_is_unknown(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     case = Case(daemon, fake)
@@ -503,7 +506,8 @@ def test_a_page_moved_before_the_second_block_is_restored_is_a_partial_write(
 
     answer = case.revert()
 
-    _assert_failed(daemon, answer, "forbidden", partial=True)
+    _assert_unknown(daemon, answer)
+    assert "other_db" in answer["error"], answer
     progress = json.loads(daemon.writes()[-1]["after_json"])
     assert len(progress["restored_ids"]) == len(progress["left"]) == 1, progress
     assert _times(daemon, fake, "PATCH") == 2  # one for each block
@@ -551,7 +555,10 @@ def test_the_body_of_a_page_moved_away_before_anything_landed_is_not_read(
 
     answer = send(case)
 
-    _assert_failed(daemon, answer, "forbidden")
+    if status == 502:
+        _assert_unknown(daemon, answer)
+    else:
+        _assert_failed(daemon, answer, "forbidden")
     sent = daemon.since_mark()
     after = sent[max(i for i, (m, _p) in enumerate(sent) if m != "GET") + 1:]
     assert [p for _m, p in after if p.startswith(f"/v1/blocks/{P2}")] == [], after

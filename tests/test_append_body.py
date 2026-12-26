@@ -688,6 +688,7 @@ def test_a_revert_whose_trash_landed_with_its_answer_lost_goes_on_past_that_bloc
     assert lost["code"] == "outcome_unknown", lost
     assert fake.block_ids(P1)[1:] == made[2:]
 
+    fake.clear_failures()
     rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert rest["ok"] is True and rest["left"] == [], rest
@@ -713,6 +714,7 @@ def test_a_revert_whose_first_trash_landed_with_its_answer_lost_goes_on_past_it(
     assert json.loads(row["after_json"]).get("trashed", 0) == 0
     assert fake.block_ids(P1)[1:] == made[1:]
 
+    fake.clear_failures()
     rest = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert rest["ok"] is True and rest["left"] == [], rest

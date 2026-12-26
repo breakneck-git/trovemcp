@@ -87,7 +87,9 @@ def test_a_delete_done_does_not_bring_back_a_block_that_stands_on_another_page(
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["code"] == "version_conflict", answer
-    assert f"block {ids['d']} is neither in the body nor in the trash" in answer["error"], answer
+    assert f"block {ids['d']} is on page {ANOTHER_PAGE}" in answer["error"], answer
+    assert answer["error"].endswith("move it back in Notion to where it stood, and then revert "
+                                    f"write {write_id} again for the blocks left"), answer
     assert _restores(fake) == []
 
 
@@ -207,6 +209,45 @@ def test_a_block_that_came_back_in_another_place_with_blocks_left_is_to_be_moved
     fake._children[P1].insert(1, fake._children[ANOTHER_PAGE].pop())
     again = daemon.revert(write_id)
     assert again["ok"] is True and again["restored"] > 0, again
+
+
+@pytest.mark.parametrize("end", ["the answer to the next lost", "the next refused"])
+def test_a_block_that_came_back_in_another_place_is_to_be_moved_back_before_the_revert_again(
+    daemon: Daemon, fake: FakeNotion, end: str
+) -> None:
+    """The revert again would be refused while it stands elsewhere: the answer says so at once,
+    and so does that refusal, in the same words."""
+    ids = _nested(fake)
+    before = daemon.read_ok()["markdown"]
+    write_id = _delete(daemon, [ids["c"], ids["d"]])["write_id"]
+
+    def moved() -> None:
+        if fake.requests[-1][1].endswith(ids["c"]):
+            _moved(fake, ids["c"], ANOTHER_PAGE)
+
+    fake.slow("PATCH", moved)
+    path = rf"^/v1/blocks/{ids['d']}$"
+    if end == "the next refused":
+        fake.fail(path, 400, 1, method="PATCH", code="validation_error")
+    else:
+        fake.fail(path, 502, 2, method="PATCH")
+    way = ("move it back in Notion to where it stood, and then revert write "
+           f"{write_id} again for the blocks left")
+
+    first = daemon.revert(write_id)
+
+    assert first["ok"] is False and first["error"].endswith(way), first
+    fake.clear_failures()
+    fake.slow("PATCH", lambda: None)
+    sent = len(_restores(fake))
+    second = daemon.revert(write_id)
+    assert second.get("code") == "version_conflict" and way in second["error"], second
+    assert f"block {ids['c']} is on page {ANOTHER_PAGE}" in second["error"], second
+    assert len(_restores(fake)) == sent
+    fake._children[P1].append(fake._children[ANOTHER_PAGE].pop())
+    third = daemon.revert(write_id)
+    assert third["ok"] is True and third["left"] == [], third
+    assert daemon.read_ok()["markdown"] == before
 
 
 @pytest.mark.parametrize("parent", [None, {}], ids=["no parent", "a parent of no type"])

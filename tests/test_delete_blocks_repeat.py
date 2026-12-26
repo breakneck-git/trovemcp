@@ -77,17 +77,22 @@ def _in_body(fake: FakeNotion) -> list[str]:
     return [b["id"] for b in fake._children[P1]]
 
 
-def _assert_stopped(daemon: Daemon, answer: dict, trashed: list[dict], left: list[dict]) -> None:
-    """The call ended on a body changed: what landed, what did not, what to do next."""
+def _assert_stopped(daemon: Daemon, answer: dict, trashed: list[dict], left: list[dict],
+                    fault: Fault | None = None) -> None:
+    """The call ended on a body changed: what landed, what did not, what to do next. With an
+    answer lost by then (`fault`), the request it was of may land yet."""
+    lost = fault is _lose
     assert answer["ok"] is False, answer
-    assert answer["code"] == ("partial_write" if trashed else "version_conflict"), answer
-    assert f"{len(trashed)} of the {len(trashed) + len(left)} blocks were trashed" \
-        in answer["error"], answer
+    assert answer["code"] == ("outcome_unknown" if lost else
+                              "partial_write" if trashed else "version_conflict"), answer
+    assert f"{'; at least' if lost else ';'} {len(trashed)} of the " \
+        f"{len(trashed) + len(left)} blocks were trashed" in answer["error"], answer
     assert answer["error"].endswith("read the body before writing it again"), answer
     assert "nothing was written" not in answer["error"], answer
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == (
-        "delete_blocks", "failed", "version_conflict"), row
+        "delete_blocks", *(("unknown", "outcome_unknown") if lost
+                           else ("failed", "version_conflict"))), row
     after = json.loads(row["after_json"])
     assert after["trashed_ids"] == [b["id"] for b in trashed]
     assert after["left"] == [b["id"] for b in left]
@@ -107,7 +112,7 @@ def test_a_sub_page_or_database_put_in_the_block_meanwhile_is_not_trashed(
 
     answer = _delete(daemon, [holder])
 
-    _assert_stopped(daemon, answer, [], [holder])
+    _assert_stopped(daemon, answer, [], [holder], fault)
     assert fake.deletes() == [holder["id"]]
     assert holder["id"] in _in_body(fake)
     back = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
@@ -125,7 +130,7 @@ def test_a_block_edited_meanwhile_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, [], named)
+    _assert_stopped(daemon, answer, [], named, fault)
     assert fake.deletes() == [named[0]["id"]]
     assert _said(fake._children[P1][1 + edited]) == EDITED
 
@@ -143,7 +148,7 @@ def test_a_block_edited_once_another_is_in_the_trash_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, named[:1], named[1:])
+    _assert_stopped(daemon, answer, named[:1], named[1:], fault)
     assert f"block {named[edited]['id']} has changed" in answer["error"], answer
     assert fake.deletes() == [named[0]["id"], named[1]["id"]]
     assert _said(fake._children[P1][edited]) == EDITED
@@ -227,7 +232,7 @@ def test_a_block_moved_to_another_page_meanwhile_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, named[:landed], named[landed:])
+    _assert_stopped(daemon, answer, named[:landed], named[landed:], fault)
     assert fake.deletes() == [b["id"] for b in named[:landed + 1]]
     assert fake._children[P2][-1]["id"] == moved["id"]
 
@@ -243,7 +248,7 @@ def test_the_block_after_the_one_sent_moved_away_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, [], named)
+    _assert_stopped(daemon, answer, [], named, fault)
     assert f"block {named[1]['id']} is no longer in the body" in answer["error"], answer
     assert fake._children[P2][-1]["id"] == named[1]["id"]
 
