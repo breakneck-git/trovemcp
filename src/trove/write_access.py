@@ -380,16 +380,20 @@ class Access:
             return [p for p in (self._profiles() or {}).values() if p.roots]
         return []  # a file that lets no root decide, or has no root to decide by
 
-    def problems(self) -> list[str]:
+    def problems(self, lacks_property: Callable[[str, str], bool]) -> list[str]:
         """What a profile a write may go by (`_may_decide`) names that is not there now, a
-        line each, for `inspect_sync`. It is no fault of the file: it may come later. A
+        line each, for `inspect_sync`: a folder, or a property of a collection that
+        `lacks_property` tells of. It is no fault of the file: it may come later. A
         file that cannot be used is told of by `state`."""
         try:
             profiles = self._may_decide()
         except ConfigInvalid:
             return []
-        return [f"[profiles.{p.name}] {line}" for p in profiles
-                for line in folder_problems(p.upload_from)]
+        return [f"[profiles.{p.name}] {line}" for p in profiles for line in (
+            *folder_problems(p.upload_from),
+            *(f"create_options names {f'{name}.{field}'!r}, but {name} has no property "
+              f"{field!r}: no option is made there"
+              for name, field in p.create_options if lacks_property(name, field)))]
 
     @property
     def reads_live(self) -> bool:

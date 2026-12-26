@@ -830,6 +830,16 @@ class Answer:
         """Whether the schema of the collection (or the page itself) has the field."""
         return field_name in PAGE_KEYS or self._current(name).schema.id_of(field_name) is not None
 
+    def lacks_property(self, name: str, field_name: str) -> bool:
+        """Whether no property of the collection is so named, as Notion spells it; False
+        where that is not known, for the collection cannot be read or is gone meanwhile."""
+        if name not in self.names:
+            return False
+        try:
+            return self._current(name).schema.id_of(field_name) is None
+        except CollectionUnavailable:
+            return False
+
     def holds_page_ids(self, name: str, field_name: str) -> bool:
         """Whether the field is ids of pages: a relation, followed or not, a rollup that
         shows one, or `id`. Of a rollup its values say it: its schema may not."""

@@ -390,7 +390,7 @@ class Tools:
             "sync_state": states,
             "sync_runs": answer.runs(RUNS_IN_STATUS),
             "sync_meta": answer.meta(),
-            "problems": [*answer.problems(), *self.access.problems()],
+            "problems": [*answer.problems(), *self.access.problems(answer.lacks_property)],
             "access": self.access.state(),
         })
 

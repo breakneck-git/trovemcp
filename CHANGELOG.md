@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the request it shows: `{"data_source_id": ...}` or `{"page_id": ...}`.
 - `problems` in `inspect_sync` names a folder of `upload_from` that is not there, or that no file
   is sent from (`/`, the home folder or one that holds it). Before, only a call of `attach_file`
-  told of it.
+  told of it. So it names a field of `create_options` that the collection does not have, as
+  Notion spells it: before, a name mistyped in the profile showed only as options refused.
 
 ### Changed
 

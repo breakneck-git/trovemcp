@@ -1632,6 +1632,11 @@ comments too; `delete` moves pages to the trash and back and nothing else;
 `admin` holds them all, and the schema, the database, the views and moves
 of pages besides.
 
+`create_options = ["example_db.Status"]` in a profile names the select and multi-select fields
+where its writes of pages may make an option the field lacks; anywhere else such a value is
+refused `unknown_option`. Write the field as Notion spells it: `problems` in `inspect_sync` names
+one the collection does not have.
+
 What a level is given on:
 
 - `"example_db"`, a collection: its rows, with their bodies and comments. Not the pages

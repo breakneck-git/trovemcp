@@ -79,6 +79,29 @@ def test_the_home_folder_or_one_that_holds_it_is_named(
         "it: name a folder inside it; until then attach_file sends nothing by this profile"]
 
 
+def test_a_field_to_make_options_in_that_the_collection_lacks_is_named(
+    problems: Problems,
+) -> None:
+    """As Notion spells it: a write compares the name so."""
+    fields = '["loans.Name", "loans.name", "loans.Stauts"]'
+
+    assert problems(_profile(f"create_options = {fields}")) == [
+        "[profiles.editor] create_options names 'loans.name', but loans has no property "
+        "'name': no option is made there",
+        "[profiles.editor] create_options names 'loans.Stauts', but loans has no property "
+        "'Stauts': no option is made there"]
+
+
+def test_of_a_collection_that_cannot_be_read_no_field_is_told_of(
+    problems: Problems, sync_db: SyncDb
+) -> None:
+    sync_db.conn.execute("DELETE FROM sync_state WHERE collection = 'loans'")
+
+    told = problems(_profile('create_options = ["loans.Stauts"]'))
+
+    assert [line.split()[0] for line in told if "loans" in line] == ["loans:"]
+
+
 def test_only_the_profiles_this_server_may_write_by_are_looked_at(problems: Problems) -> None:
     """Another's `~` is another home, and one with no roots is for another launcher."""
     wrong = 'upload_from = ["~/repots"]'
