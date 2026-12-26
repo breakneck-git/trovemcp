@@ -317,6 +317,26 @@ def test_a_token_revoked_again_is_told_of_again(
         assert ADVICE in told_of(settings)[1]
 
 
+def test_an_outage_after_the_token_is_accepted_brings_no_advice_back(
+    conn: sqlite3.Connection, fake: FakeNotion, settings: Settings
+) -> None:
+    """The last pass failed, though not by the token: the pages outside databases, not swept
+    since, quote the 401 still."""
+    revoke(fake)
+    Sync(conn, fake, settings, hours=6).full_pass()
+    fake.clear_failures()
+    sync = Sync(conn, fake, settings, hours=5.7)
+    sync.runner.tick()
+    fake.fail(".*", 503, times=10_000)
+    sync.clock.advance(120)
+    sync.runner.tick()
+
+    last = conn.execute("SELECT ok, error FROM sync_runs ORDER BY id DESC").fetchone()
+    assert not last["ok"] and "503" in last["error"]
+    pages = told_of(settings)[0]
+    assert ANSWERED in pages and SINCE in pages and ADVICE not in pages, pages
+
+
 def test_a_pass_with_no_edits_after_it_says_the_token_is_accepted(
     conn: sqlite3.Connection, fake: FakeNotion, settings: Settings
 ) -> None:
