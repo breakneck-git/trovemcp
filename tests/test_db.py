@@ -938,12 +938,14 @@ def test_a_schema_that_could_be_ours_does_not_make_a_database_ours(
     assert db_path.stat().st_mode & 0o777 == 0o644
 
 
-@pytest.mark.parametrize("damage", [
-    *(f"UPDATE sync_meta SET value = {value} WHERE key = 'db_schema'"
+@pytest.mark.parametrize("damage, named", [
+    *((f"UPDATE sync_meta SET value = {value} WHERE key = 'db_schema'", "`db_schema`")
       for value in ("'spring'", "''", "x'00ff'", "'0'", "'-1'")),
-    "DELETE FROM sync_meta WHERE key = 'db_schema'"])
-def test_a_database_of_ours_whose_version_is_damaged_is_not_said_to_be_of_another_program(
-    db_path: Path, damage: str
+    ("DELETE FROM sync_meta WHERE key = 'db_schema'", "`db_schema`"),
+    *((f"DROP TABLE {table}", f"`{table}`")
+      for table in ("data_sources", "pages", "sync_state", "sync_runs", "sync_meta"))])
+def test_a_damaged_database_of_ours_is_not_said_to_be_of_another_program(
+    db_path: Path, damage: str, named: str
 ) -> None:
     """The advice to name a new file would leave the journal of writes in the old one."""
     db.close_writer(db.open_writer(db_path), db_path)
@@ -957,7 +959,7 @@ def test_a_database_of_ours_whose_version_is_damaged_is_not_said_to_be_of_anothe
         db.open_writer(db_path)
 
     said = str(refusal.value)
-    assert "db_schema" in said and "do not delete it" in said
+    assert "it is damaged" in said and named in said and "do not delete it" in said
     assert '"A damaged database"' in said and "## A damaged database\n" in README.read_text()
     assert "another program" not in said and "new one" not in said
     assert _files_beside(db_path) == before

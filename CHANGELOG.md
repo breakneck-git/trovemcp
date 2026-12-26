@@ -124,9 +124,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `trove-sync` refuses the database of another program that keeps a table `sync_meta` with a
   number under `db_schema`, and leaves the file as it was. Before, it took such a file for its
   own, changed it and ended with a traceback.
-- A database of Trove whose version of the schema is damaged is said to be damaged, not to be of
-  another program, and the refusal says to keep the file and names the part of README to follow.
-  Before, it advised to name a new file, which would have been without the journal of writes.
+- A database of Trove whose version of the schema is damaged, or that lost a table, is said to be
+  damaged, not to be of another program, and the refusal says to keep the file and names the part
+  of README to follow. Before, where the version was lost, it advised to name a new file, which
+  would have been without the journal of writes.
 - A `db_path` that is a directory, or a symbolic link to a file that is not there, is refused in
   these words. Before, `trove-sync` said `unable to open database file` or `No such file or
   directory`, and left a lock file.

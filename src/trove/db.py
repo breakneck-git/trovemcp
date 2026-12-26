@@ -523,25 +523,33 @@ def _close_to_others(path: Path) -> int | None:
 
 # The tables a file of ours is told by, whatever its `db_schema` says: the first migration
 # makes them in one transaction, and every file since has them. Were a later one to take
-# one out, this code would call that file another program's, not newer than itself.
+# one out, this code would call that file damaged, not newer than itself.
 _OURS = frozenset({"data_sources", "pages", "sync_state", "sync_runs", "sync_meta"})
+# Those another program may well have under the same name: they do not make a file ours.
+_COMMON_NAMES = frozenset({"pages", "sync_meta"})
 
 
 def _refuse_unfit(conn: sqlite3.Connection) -> None:
-    """DatabaseUnfit for a file that holds something and not the tables of ours
-    (`_OURS`), and for one of ours whose version is lost: a new file in its place would
-    be without its journal of writes."""
+    """DatabaseUnfit for a file that holds something and no table that is ours alone, and
+    for one of ours that lost a table of `_OURS` or its version: a new file in its place
+    would be without its journal of writes."""
     if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
         return
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not tables >= _OURS:
+    if not tables & (_OURS - _COMMON_NAMES):
         raise DatabaseUnfit("it is the database of another program: it holds tables, and "
                             "not those of a Trove database; name another file, or a new one")
+    lost = ", ".join(f"`{name}`" for name in sorted(_OURS - tables))
+    if lost:
+        raise _damaged(f"these tables of a Trove database are not in it: {lost}")
     if _current_version(conn) < 1:
-        raise DatabaseUnfit("it is damaged: `db_schema` in its table `sync_meta` is no version "
-                            "of a Trove database; do not delete it, the journal of writes is "
-                            "nowhere else; what to do is in Trove's README, "
-                            '"A damaged database"')
+        raise _damaged("`db_schema` in its table `sync_meta` is no version of a Trove database")
+
+
+def _damaged(how: str) -> DatabaseUnfit:
+    return DatabaseUnfit(f"it is damaged: {how}; do not delete it, the journal of writes is "
+                         "nowhere else; what to do is in Trove's README, "
+                         '"A damaged database"')
 
 
 def _refuse_unfit_unopened(path: Path) -> None:
@@ -576,8 +584,8 @@ def open_writer(path: Path) -> WriterConnection:
     (the umask may take more), and an existing one loses the bits of others.
     SQLite gives the WAL and shared-memory files the mode of the database.
 
-    The database of another program is refused (DatabaseUnfit), and so is one of ours
-    whose version is lost, the file as it was; a file that cannot be told for ours
+    The database of another program is refused (DatabaseUnfit), and so is a damaged one
+    of ours (`_refuse_unfit`), the file as it was; a file that cannot be told for ours
     (locked, no database) keeps its mode too.
     """
     if str(path) == ":memory:":  # no file: nothing to close
