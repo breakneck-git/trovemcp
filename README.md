@@ -781,7 +781,7 @@ run as another account, stop it, then give that account both, or delete them.
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
 | 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
-| 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43) | one line, after what it logged before |
+| 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a damaged version of the schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43) | one line, after what it logged before |
 
 Asked to stop, it gives up the request to Notion it waits for, but for a write it has
 sent: that one has 10 s more for its answer, and may have landed if none comes
@@ -797,7 +797,8 @@ mounted yet is a 2 as well.
 
 The log of `trove-sync` ends with `database disk image is malformed` or `file is
 not a database`, it ends with 1 at every start, and calls of the server are
-refused with `cannot be read` and the same words once they read a damaged place. With
+refused with `cannot be read` and the same words once they read a damaged place. Or it
+ends with 2 and says `it is damaged`, where all that is lost is the version of the schema. With
 `TROVE_PROFILE` set the server may not start at all: the client says `Connection closed`,
 and the reason is in the server's stderr.
 
@@ -808,7 +809,8 @@ a second page or comment. `/path/to/trove.db` is your database; run the commands
 the account that runs `trove-sync`.
 
 1. **Stop `trove-sync`** and the clients, and look. A whole database answers `ok`,
-   and then it is not the file that is at fault:
+   and then it is not the file that is at fault, unless `trove-sync` said `it is
+   damaged`: this does not look at the version, so go on:
 
    ```bash
    sqlite3 /path/to/trove.db "PRAGMA integrity_check;"

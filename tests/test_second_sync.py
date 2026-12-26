@@ -304,6 +304,15 @@ def a_newer_schema(root: Path) -> tuple[Path, str]:
                   f"({db.SCHEMA_VERSION})")
 
 
+def a_damaged_version(root: Path) -> tuple[Path, str]:
+    path = _made(root)
+    raw = sqlite3.connect(path)
+    db.set_meta(raw, "db_schema", "spring", NOW)
+    raw.commit()
+    raw.close()
+    return path, "do not delete it, the journal of writes is nowhere else"
+
+
 def a_database_of_another_program(root: Path) -> tuple[Path, str]:
     path = root / "contacts.db"
     raw = sqlite3.connect(path)
@@ -313,7 +322,8 @@ def a_database_of_another_program(root: Path) -> tuple[Path, str]:
 
 
 @pytest.mark.parametrize("broken", [
-    no_directory, a_file_for_a_directory, a_newer_schema, a_database_of_another_program,
+    no_directory, a_file_for_a_directory, a_newer_schema, a_damaged_version,
+    a_database_of_another_program,
     *(pytest.param(case, marks=not_root) for case in (
         no_right_to_the_file, no_right_to_write_the_file,
         no_right_to_write_a_file_closed_well, a_closed_directory,

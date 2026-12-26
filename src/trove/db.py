@@ -527,19 +527,25 @@ def _close_to_others(path: Path) -> int | None:
 _OURS = frozenset({"data_sources", "pages", "sync_state", "sync_runs", "sync_meta"})
 
 
-def _refuse_foreign(conn: sqlite3.Connection) -> None:
+def _refuse_unfit(conn: sqlite3.Connection) -> None:
     """DatabaseUnfit for a file that holds something and not the tables of ours
-    (`_OURS`), or no version of our schema."""
+    (`_OURS`), and for one of ours whose version is lost: a new file in its place would
+    be without its journal of writes."""
     if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
         return
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not tables >= _OURS or _current_version(conn) < 1:
+    if not tables >= _OURS:
         raise DatabaseUnfit("it is the database of another program: it holds tables, and "
-                            "none of a Trove database; name another file, or a new one")
+                            "not those of a Trove database; name another file, or a new one")
+    if _current_version(conn) < 1:
+        raise DatabaseUnfit("it is damaged: `db_schema` in its table `sync_meta` is no version "
+                            "of a Trove database; do not delete it, the journal of writes is "
+                            "nowhere else; what to do is in Trove's README, "
+                            '"A damaged database"')
 
 
-def _refuse_foreign_unopened(path: Path) -> None:
-    """`_refuse_foreign` before the writer opens the file: a writer's close moves into
+def _refuse_unfit_unopened(path: Path) -> None:
+    """`_refuse_unfit` before the writer opens the file: a writer's close moves into
     it what its -wal holds, and a read-only one leaves both as they are. What cannot be
     read so (a journal to roll back, a lock) is asked again of the writer.
 
@@ -552,7 +558,7 @@ def _refuse_foreign_unopened(path: Path) -> None:
         whole = _header_mode(path) == _WAL and not (wal.exists() and wal.stat().st_size)
         conn = open_reader(path, immutable=whole)
         try:
-            _refuse_foreign(conn)
+            _refuse_unfit(conn)
         finally:
             conn.close()
     except (sqlite3.Error, OSError, DatabaseNotReadable):
@@ -570,15 +576,16 @@ def open_writer(path: Path) -> WriterConnection:
     (the umask may take more), and an existing one loses the bits of others.
     SQLite gives the WAL and shared-memory files the mode of the database.
 
-    The database of another program is refused (DatabaseUnfit), its file as it was; a
-    file that cannot be told for ours (locked, no database) keeps its mode too.
+    The database of another program is refused (DatabaseUnfit), and so is one of ours
+    whose version is lost, the file as it was; a file that cannot be told for ours
+    (locked, no database) keeps its mode too.
     """
     if str(path) == ":memory:":  # no file: nothing to close
         conn = _connect_writer(path)
     else:
         mode = _close_to_others(path)
         try:
-            _refuse_foreign_unopened(path)
+            _refuse_unfit_unopened(path)
             conn = _connect_writer(path)
         except BaseException:
             if mode is not None:
@@ -606,7 +613,7 @@ def _connect_writer(path: Path) -> WriterConnection:
     try:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={BUSY_S * 1000}")
-        _refuse_foreign(conn)
+        _refuse_unfit(conn)
     except BaseException:
         conn.close()
         raise
@@ -751,8 +758,8 @@ def meta_of(conn: sqlite3.Connection, *keys: str) -> dict[str, str]:
 
 
 def _current_version(conn: sqlite3.Connection) -> int:
-    """`db_schema` of the file, 0 for one that has none, or one that is no number: of
-    another program, which `_refuse_foreign` tells."""
+    """`db_schema` of the file, 0 for one that has none, or one that is no number, which
+    `_refuse_unfit` lets by in an empty file alone."""
     try:
         return int(meta_of(conn, "db_schema").get("db_schema", 0))
     except (TypeError, ValueError, OverflowError):
