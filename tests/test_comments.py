@@ -1282,6 +1282,22 @@ def test_an_anchor_that_is_no_text_is_refused(
     assert fake.comments() == []
 
 
+def test_a_comment_on_a_block_as_deep_as_notion_holds_goes_again_after_a_429(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The look before it goes again follows the block up to the page, however deep."""
+    held = inner = block("paragraph", "the nested line")
+    for _ in range(body.DEPTH_MAX - 1):
+        held = block("bulleted_list_item", "an item", children=[held])
+    _body(fake, P1, [held])
+    fake.fail("^/v1/comments$", 429, 1, method="POST", code="rate_limited", retry_after="1")
+
+    answer = _comment(daemon, "on the block", anchor="the nested line")
+
+    assert answer["ok"] is True, answer
+    assert answer["block_id"] == inner["id"]
+
+
 def test_a_thread_of_a_block_is_answered_with_its_anchor_only(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

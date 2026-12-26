@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from trove import db, sources
+from trove import db, sources, write_protocol
 from trove.flatten import page_parent
 from trove.notion import (
+    REQUEST_S,
     STOPPED,
     NotionClient,
     NotionHTTPError,
@@ -296,6 +298,29 @@ class Places:
         else:
             allow(profile, level, source.name)
         return self.at_place(profile, level, page_id, source)
+
+    def page_above(self, parent: Mapping[str, Any], arrived: float) -> dict:
+        """The page whose body the block `parent`, as Notion names a parent, is in, named as
+        a parent too (`Journal.under`); {} for a parent that is no block, where the sync keeps
+        no bodies, and where it is not known (`write_area.page_of`). The write it is asked for
+        goes on without it: each block is asked for once, with no wait after a 429 or a
+        failure, and only where the call, which came at `arrived`, would have time for all a
+        call may ask of Notion were that read to hang (`write_protocol.past_answer`)."""
+        if not self._settings.bodies.enabled or parent.get("type") != "block_id":
+            return {}
+
+        def block(oid: str) -> dict | None:
+            if write_protocol.past_answer(time.monotonic() - arrived,
+                                          REQUEST_S + write_protocol.CALL_SECONDS_MAX, 1.0):
+                return None
+            try:
+                with self._client.raising_429(repeat_s=0):
+                    return self._client.get_block(oid)
+            except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
+                return None
+
+        page_id = write_area.page_of(parent["block_id"], block, write_area.MAX_DEPTH)
+        return {} if page_id is None else {"page_id": page_id}
 
     def _parent_held(self, page_id: str) -> str | None:
         """The parent Trove holds the page under (`pages.parent_json`)."""

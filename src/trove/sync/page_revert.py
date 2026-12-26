@@ -267,7 +267,7 @@ class PageReverts:
             return self._moves.move(journal, profile, page_id,
                                     self._parent_asked(before, write_id),
                                     missing=None, expected=after,
-                                    dry_run=request["dry_run"])
+                                    dry_run=request["dry_run"], arrived=since.at)
         source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
         with self._places.held(profile, REVERSE_LEVEL[reverse], source,
@@ -433,7 +433,7 @@ class PageReverts:
                 return self._page_writes.flip(
                     journal, page_id, source, stored, live, profile=profile,
                     level=REVERSE_LEVEL[reverse], trash=trash,
-                    expected=row["version_after"], dry_run=dry_run,
+                    expected=row["version_after"], dry_run=dry_run, arrived=since.at,
                     body_since=(write_id, progress.get("body_version")) if trash else None,
                     reverts=(write_id, progress.get("properties") or {}),
                     then=(f"to trash it all the same, trash_page page_id={page_id} with "

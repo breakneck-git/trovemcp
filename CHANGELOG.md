@@ -109,9 +109,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until the weekly sweep.
 - `read_body` of a page gives the pages under it as they are after `trash_page`,
   `restore_page`, `move_page` or `create_page` of one of them, a `revert` of these, or one that
-  said `outcome_unknown`. Notion marks the page above edited only for a page made under it: the
-  body the sync keeps named a page in the trash or moved away, or not one moved there, until
-  the weekly sweep, and a write at its `body_version` was refused `version_conflict`.
+  said `outcome_unknown`; of one in a block of the body too (a toggle, a column), where the
+  daemon can read which page the block is in. Notion marks the page above edited only for a
+  page made under it: the body the sync keeps named a page in the trash or moved away, or not
+  one moved there, until the weekly sweep, and a write at its `body_version` was refused
+  `version_conflict`.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

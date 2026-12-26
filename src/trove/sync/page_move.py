@@ -45,7 +45,7 @@ class PageMoves:
 
     def move(
         self, journal: Journal, profile: Profile, page_id: str, parent: Any, *,
-        missing: str | None, expected: dict | None, dry_run: bool,
+        missing: str | None, expected: dict | None, dry_run: bool, arrived: float,
     ) -> dict:
         """The page moved to `parent` ({"collection"} or {"page_id"}), with level
         admin where Trove holds it and where it goes; the parent it leaves is in
@@ -54,7 +54,7 @@ class PageMoves:
         where Notion has the page: Trove may hold it where it was before. Both
         places are looked at again before the POST is sent again after a 429, or sent
         the first time once the client paused since, the page under the very parent it
-        was found under."""
+        was found under. `arrived`: when the call came."""
         level = OP_LEVEL["move_page"]
         since = self._client.pauses()
         source, stored = self._places.stored(page_id)
@@ -73,13 +73,10 @@ class PageMoves:
         body: dict[str, Any] = {"parent": to}
         if missing is not None:
             body["missing_properties"] = missing
-        # Where it goes is in the row before the POST too: of a daemon stopped in it, that
-        # page's body may have changed (`write_journal.close_stopped`).
+        above = {} if dry_run else journal.under(was, to, self._places.page_above(was, arrived))
         journal.update(before_json=canonical_json({"parent": was}),
                        version_before=self._page_writes.version(page),
-                       **({} if dry_run else
-                          {"after_json": canonical_json({"asked": {"parent": to}})}))
-        journal.under(was, to)
+                       **({"after_json": canonical_json(above)} if above else {}))
         moved = {"from": self._places.named(was), "to": self._places.named(to)}
         if dry_run:
             planned = journal.dry_run(

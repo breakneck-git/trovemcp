@@ -1,6 +1,6 @@
 """The kept body of a page after a write of the page under it: `trash_page`,
 `restore_page`, `move_page` and `create_page`, their reverts, one whose outcome is not
-known, and one its daemon was stopped in.
+known, and one its daemon was stopped in; and where the page stands in a block of that body.
 
 The body of a page names each page under it. Notion marks the page above edited when a page
 is made under it, and not when one goes to the trash, comes back or is moved (seen live):
@@ -12,6 +12,7 @@ by the sync's own worker; Notion is the fake on 127.0.0.1. Every id and text is 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -23,9 +24,12 @@ from test_conflict_body_copy import _drain, _keep, _queue
 from test_server_write import CALLER, Session, _config, _payload, _session
 from test_write_stopped import _row, _stopped
 
-from trove import db, sources
+from trove import db, sources, write_protocol
+from trove.flatten import page_parent
 from trove.sync import body_queue, outside, page_values
+from trove.sync.write_area import MAX_DEPTH
 from trove.sync.write_journal import LANDED_THEN_FAILED
+from trove.version import canonical_json
 
 UNDER = page_id(501)  # a page under P1
 AWAY = page_id(502)  # a page at the top of the workspace
@@ -40,8 +44,8 @@ REQUEST = {
 }
 
 
-def _daemon(root: Path, fake: FakeNotion) -> Daemon:
-    d = Daemon(root, fake)
+def _daemon(root: Path, fake: FakeNotion, *, bodies: bool = True) -> Daemon:
+    d = Daemon(root, fake, bodies=bodies)
     d.profiles_path.write_text(PROFILES + '\n[profiles.whole]\nadmin = ["*"]\n')
     return d
 
@@ -70,13 +74,39 @@ def daemon(daemons: list[Daemon]) -> Daemon:
 
 
 def _listed(fake: FakeNotion) -> None:
-    """The bodies of P1 and P2 name the pages under them that are not in the trash, as
-    Notion lists them."""
-    for above in (P1, P2):
-        fake.put_children(above, [block("paragraph", "said"), *(
+    """The bodies of P1 and P2, and the innermost block of `_nested`, name the pages under
+    them that are not in the trash, as Notion lists them."""
+    for above in (P1, P2, fake._pages[UNDER]["parent"].get("block_id")):
+        if above is None:
+            continue
+        kept = [b for b in fake._children.get(above, []) if b["type"] != "child_page"]
+        fake.put_children(above, [*(kept or [block("paragraph", "said")]), *(
             {**other("child_page", {"title": "Under"}), "id": pid, "has_children": False}
             for pid, page in fake._pages.items()
-            if page["parent"].get("page_id") == above and not page["in_trash"])])
+            if above in (page["parent"].get("page_id"), page["parent"].get("block_id"))
+            and not page["in_trash"])])
+
+
+def _nested(d: Daemon, fake: FakeNotion, depth: int) -> list[str]:
+    """`UNDER` stands in the innermost of `depth` blocks, each in the one before, the first
+    in the body of P1: there in Notion and in Trove. The ids of the blocks, the first first."""
+    blocks = [{**other("toggle", {"rich_text": text("Open")}), "has_children": True}
+              for _ in range(depth)]
+    for holder, held in zip([P1, *(b["id"] for b in blocks)], blocks, strict=False):
+        fake.put_children(holder, [held])
+    parent = {"type": "block_id", "block_id": blocks[-1]["id"]}
+    fake.set_parent(UNDER, parent)
+    with d.conn:
+        d.conn.execute("UPDATE pages SET parent_json = ? WHERE id = ?",
+                       (canonical_json(page_parent(parent)), UNDER))
+    return [b["id"] for b in blocks]
+
+
+def _blocks_read(d: Daemon) -> list[str]:
+    """The blocks read by their ids since the mark, in order: not `UNDER`, which a restore
+    reads so for its own body."""
+    return [path.rsplit("/", 1)[1] for method, path in d.since_mark()
+            if method == "GET" and re.fullmatch(f"/v1/blocks/(?!{UNDER})[^/]+", path)]
 
 
 def _call(d: Daemon, op: str, **more: object) -> dict:
@@ -307,3 +337,193 @@ def test_a_row_ends_with_the_bodies_above_queued_or_not_at_all(
 
     assert daemon.writes()[-1]["state"] == "unknown"
     assert _refreshed(daemon) == {P1}
+
+
+# -- a page in a block of the body above ------------------------------------------------
+
+# Not create_page: a page is made under a page alone.
+IN_BLOCKS = OPS[:3]
+
+
+# A toggle; a column, which stands in the list of its columns.
+@pytest.mark.parametrize("depth", [1, 2, MAX_DEPTH])
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_a_write_of_a_page_in_a_block_queues_the_body_the_block_is_in(
+    daemon: Daemon, fake: FakeNotion, op: str, depth: int
+) -> None:
+    """Found up the blocks, one read each, and none of a page."""
+    blocks = _nested(daemon, fake, depth)
+    _kept(daemon, fake, op)
+    daemon.mark = len(fake.requests)
+
+    answer = _call(daemon, op)
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == ABOVE[op]
+    assert _blocks_read(daemon) == blocks[::-1]
+
+
+@pytest.mark.parametrize("op", IN_BLOCKS[:2])
+def test_a_revert_of_a_page_in_a_block_queues_the_body_the_block_is_in(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    _nested(daemon, fake, 2)
+    _kept(daemon, fake, op)
+    done = _call(daemon, op)
+    _listed(fake)
+    _keep(daemon)
+
+    back = daemon.revert(done["write_id"], profile="whole")
+
+    assert back["ok"] is True, back
+    assert _refreshed(daemon) == {P1}
+
+
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_a_write_of_a_page_in_a_block_with_no_known_outcome_queues_the_body_above(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    _nested(daemon, fake, 2)
+    _kept(daemon, fake, op)
+    method, path = REQUEST[op]
+    fake.fail(path, 503, times=1, method=method, applied=True)
+    fake.slow(method, lambda: fake.fail(f"/v1/pages/{UNDER}$", 500, times=9, method="GET"))
+
+    answer = _call(daemon, op)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert _refreshed(daemon) == ABOVE[op]
+
+
+@pytest.mark.parametrize("written", [False, True])
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_the_next_daemon_queues_the_body_above_a_killed_write_of_a_page_in_a_block(
+    daemons: list[Daemon], short_dir: Path, fake: FakeNotion, op: str, written: bool
+) -> None:
+    """The row names the page before the request goes: Notion is not asked for it again."""
+    d = daemons[0]
+    _nested(d, fake, 2)
+    _kept(d, fake, op)
+    _killed(d, fake, REQUEST[op][0], lambda: _call(d, op), written)
+    asked = len(fake.requests)
+
+    d = _restarted(daemons, short_dir, fake)
+
+    assert _refreshed(d) == ABOVE[op]
+    assert not [p for _m, p, _b, _h in fake.requests[asked:] if p.startswith("/v1/blocks/")]
+
+
+def _trashed(fake: FakeNotion, blocks: list[str]) -> None:
+    fake._children[P1][0]["in_trash"] = True
+
+
+def _failing(status: int, wait: str | None = None) -> Callable[[FakeNotion, list[str]], None]:
+    def fail(fake: FakeNotion, blocks: list[str]) -> None:
+        fake.fail(f"/v1/blocks/{blocks[-1]}$", status, times=1, method="GET", retry_after=wait)
+    return fail
+
+
+# How the blocks do not tell the page, and how many of the two are read.
+UNTOLD: dict[str, tuple[Callable[[FakeNotion, list[str]], None], int]] = {
+    "in the trash": (_trashed, 2),
+    "not shared": (_failing(404), 1),
+    "limited": (_failing(429, "7"), 1),
+    "failing": (_failing(503), 1),
+}
+
+
+@pytest.mark.parametrize("why", UNTOLD)
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_a_write_goes_on_where_the_block_does_not_tell_its_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, why: str
+) -> None:
+    """Nothing is asked twice for it, nor waited for."""
+    blocks = _nested(daemon, fake, 2)
+    _kept(daemon, fake, op)
+    spoil, reads = UNTOLD[why]
+    spoil(fake, blocks)
+    daemon.mark = len(fake.requests)
+    waited: list[float] = []
+    monkeypatch.setattr(daemon.client, "_sleep", waited.append)
+
+    answer = _call(daemon, op)
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == ABOVE[op] - {P1}
+    assert len(_blocks_read(daemon)) == reads
+    assert not [s for s in waited if s > 0.1]  # the pace of the requests apart
+    method, path = REQUEST[op]
+    assert len([1 for m, p in daemon.since_mark() if m == method and re.search(path, p)]) == 1
+
+
+def test_a_page_deeper_in_blocks_than_is_followed_queues_no_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _nested(daemon, fake, MAX_DEPTH + 1)
+    _kept(daemon, fake, "trash_page")
+    daemon.mark = len(fake.requests)
+
+    assert _call(daemon, "trash_page")["ok"] is True
+
+    assert _refreshed(daemon) == set()
+    assert len(_blocks_read(daemon)) == MAX_DEPTH
+
+
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_a_call_short_of_time_does_not_read_the_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The client waits for the write: what is left is for it."""
+    _nested(daemon, fake, 1)
+    _kept(daemon, fake, op)
+    daemon.mark = len(fake.requests)
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S",
+                        write_protocol.CALL_SECONDS_MAX + write_protocol.ANSWER_MARGIN_S)
+
+    assert _call(daemon, op)["ok"] is True
+
+    assert _refreshed(daemon) == ABOVE[op] - {P1}
+    assert _blocks_read(daemon) == []
+
+
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_a_dry_run_reads_no_block(daemon: Daemon, fake: FakeNotion, op: str) -> None:
+    _nested(daemon, fake, 1)
+    _kept(daemon, fake, op)
+    daemon.mark = len(fake.requests)
+
+    assert _call(daemon, op, dry_run=True)["ok"] is True
+
+    assert _queue(daemon) == {} and _blocks_read(daemon) == []
+
+
+def test_a_sync_that_keeps_no_bodies_reads_no_block(short_dir: Path, fake: FakeNotion) -> None:
+    fake.put_loose_page({"id": UNDER, "last_edited_time": NOW, "properties": {"title": {
+        "id": "title", "type": "title", "title": text("Under")}}}, {"type": "page_id",
+                                                                       "page_id": P1})
+    d = _daemon(short_dir, fake, bodies=False)
+    try:
+        pages = sources.named(d.conn, d.settings, db.PAGES)
+        assert pages is not None
+        outside.outside_pass(d.conn, d.client, d.settings, pages, NOW)
+        _nested(d, fake, 1)
+        d.mark = len(fake.requests)
+
+        assert _call(d, "trash_page")["ok"] is True
+
+        assert _blocks_read(d) == []
+    finally:
+        d.close()
+
+
+def test_a_page_in_a_block_of_a_body_not_kept_queues_none(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _nested(daemon, fake, 1)
+    _kept(daemon, fake, "trash_page")
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM bodies")
+
+    assert _call(daemon, "trash_page")["ok"] is True
+
+    assert P1 not in _queue(daemon)

@@ -348,16 +348,17 @@ class PageWrites:
         trash: bool,
         expected: str | None,
         dry_run: bool,
+        arrived: float,
         body_since: tuple[int, Any] | None = None,
         then: str = page_values.READ_AGAIN,
         reverts: tuple[int, dict] | None = None,
     ) -> dict:
         """PATCH `in_trash` and take the page from the PATCH's answer. `page`: the
-        page as `Places.allow_held` read it, of `profile` at `level`. `body_since`: a write
-        and the version of the body it left, which the body must still be at
-        (`unknown` or none: whether it is cannot be told). `then`: the way out a
-        version_conflict names. `reverts`: the write a revert undoes and the properties its row
-        holds as the page after it, by id; a field changed since that the row
+        page as `Places.allow_held` read it, of `profile` at `level`. `arrived`: when the
+        call came. `body_since`: a write and the version of the body it left, which the body
+        must still be at (`unknown` or none: whether it is cannot be told). `then`: the way
+        out a version_conflict names. `reverts`: the write a revert undoes and the properties
+        its row holds as the page after it, by id; a field changed since that the row
         does not hold is told by the write, not named.
 
         The PATCH carries no condition (Notion takes none), so an edit made past
@@ -374,6 +375,9 @@ class PageWrites:
             raise Refused("version_conflict", "cannot tell whether the body changed since "
                           f"write {body_since[0]}; {then}")
         moved = expected is not None and page_values.moved(page, read, expected)
+        # Before the body is read: the page is read again after it.
+        holder = {} if dry_run or moved else self._places.page_above(
+            page.get("parent") or {}, arrived)
 
         # What goes to the trash with the page, for the answer. The version of a body holds
         # each page and database in it: every reading at the same version says the same.
@@ -424,8 +428,9 @@ class PageWrites:
             raise Refused("version_conflict", conflict(read, moved, edited))
         was = flagged_gone(page)
         body = {"in_trash": trash}
-        journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
-        journal.under(page.get("parent") or {})
+        above = {} if dry_run else journal.under(page.get("parent") or {}, holder)
+        journal.update(before_json=canonical_json({"in_trash": was}), version_before=version,
+                       **({"after_json": canonical_json(above)} if above else {}))
         diff = {"in_trash": [was, trash]}
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}

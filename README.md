@@ -2620,13 +2620,16 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   `trove.example.toml`). Restart `trove-sync` and the clients after turning it on
   or off: a server already running goes on as it started. A body is read again
   when its page is edited or its body written through the daemon (or may have been, by a write the daemon
-  was stopped in), or when a page right under it is made, moved, sent to the trash or brought
-  back through the daemon, once more after the minute
+  was stopped in), or when a page under it, in a block of it too (a toggle, a column), is
+  made, moved, sent to the trash or brought back through the daemon, once more after the minute
   of an edit (Notion stamps edits to the minute), and in any case a week after
   its last read, or up to an hour later (those due are looked for once an hour):
   Notion does not mark a page edited when another program deletes a block of it, or
   brings one back, through the API (seen of blocks of the top level; a nested one was not
   asked), or when it moves a page under it, sends it to the trash or brings it back.
+  So a page in a block waits for that week too where the daemon could not read which page the
+  block is in: the block is in the trash, not shared or more than 16 blocks deep, Notion failed
+  or limited the read, or the call had waited too long to ask.
   Such a block or page may stay in, or be missing from, `read_body` answered from the database,
   `search` and a condition of `query` on `body` for that week or a little more.
   So too a copy of a synced block: an edit of its original, one made through Trove

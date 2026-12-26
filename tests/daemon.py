@@ -20,7 +20,7 @@ from support import NOTION_VERSION
 from trove import db, sources
 from trove.notion import NotionClient, WriteTurn
 from trove.profiles import ProfileStore
-from trove.settings import Source, WriteSettings
+from trove.settings import BodySettings, Source, WriteSettings
 from trove.sync import accounts, passes
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
@@ -160,7 +160,8 @@ class Daemon:
     connection and one client for both, as `trove-sync` has them."""
 
     def __init__(self, root: Path, fake: FakeNotion, *, sleep=lambda s: None,
-                 rps: float = 1000, token_env: str | None = None, **service: Any) -> None:
+                 rps: float = 1000, token_env: str | None = None, bodies: bool = False,
+                 **service: Any) -> None:
         self.fake = fake
         self.root = root
         self.socket_path = root / "w.sock"
@@ -172,6 +173,7 @@ class Daemon:
             OTHER,
             path=root / "t.db",
             write=WriteSettings(socket=self.socket_path, profiles=self.profiles_path),
+            bodies=BodySettings(enabled=bodies),
         )
         self.conn = db.open_writer(root / "t.db")
         self.client = NotionClient(TOKEN, version=NOTION_VERSION, base_url=fake.base_url,

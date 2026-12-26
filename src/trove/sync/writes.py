@@ -661,7 +661,7 @@ class WriteService:
             if op in writes_admin.KEYS:
                 return self._admin.call(journal, profile, op, request)
             if op == "move_page":
-                return self._move_page(journal, profile, call)
+                return self._move_page(journal, profile, call, since.at)
             if op == "attach_file":
                 answer = self._attachments.attach(journal, profile, call.page(), request,
                                                   allowed=allowed, receive=receive,
@@ -709,7 +709,7 @@ class WriteService:
                 return self._page_writes.flip(
                     journal, page_id, source, stored, live, profile=profile, level=LEVEL[op],
                     trash=op == "trash_page", expected=expected,
-                    dry_run=request["dry_run"],
+                    dry_run=request["dry_run"], arrived=since.at,
                 )
         except (Refused, _Failed) as exc:
             if isinstance(exc, Refused):
@@ -872,11 +872,12 @@ class WriteService:
 
     # -- move_page -----------------------------------------------------------
 
-    def _move_page(self, journal: _Journal, profile: Profile, call: Call) -> dict:
+    def _move_page(self, journal: _Journal, profile: Profile, call: Call,
+                   arrived: float) -> dict:
         page_id, request = call.page(), call.args
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):
             raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
         return self._page_moves.move(journal, profile, page_id, request.get("parent"),
                                      missing=missing, expected=None,
-                                     dry_run=request["dry_run"])
+                                     dry_run=request["dry_run"], arrived=arrived)
