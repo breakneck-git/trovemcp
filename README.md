@@ -2572,9 +2572,12 @@ does not take that request, the revert writes nothing, and is to be called again
 The revert of a `delete_blocks` that ended so does the same: a block that still stands is sent
 to the trash again first, and then comes back with the others. With none of the blocks in the
 trash there is nothing to bring back so far: the revert is refused, and is to be called again if
-that block goes there. Where one of the blocks holds a page or a database, or that block did not
-stand at the end of its parent, it is left where it stands, and `warning` says that it may go to
-the trash yet.
+that block goes there. The block that still stands is not sent to the trash where one of the
+blocks deleted held a page or a database, where someone has put one in that block since, where it
+did not stand at the end of its parent, or where one call has the time to bring back the others
+alone. It is left where it stands, and `warning` says that it may go to the trash yet, in the
+`dry_run` too. Where the others would then come back after it and not before, the revert is
+refused, and nothing is sent.
 
 After a wait the revert of a `delete_blocks` reads the body again only before such a trash: a
 block taken out of the trash twice takes no edit away. A block of it that someone moved

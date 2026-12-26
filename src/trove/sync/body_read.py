@@ -336,6 +336,15 @@ def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     return reader.children(page_id)
 
 
+def block_tree(client: NotionClient, block_id: str) -> dict:
+    """The block as Notion has it now, the blocks in it under its key `children` (`tree`)."""
+    reader = Reader(client)
+    block = reader.get(client.get_block, block_id)
+    if holds_body(block):
+        block["children"] = reader.children(block_id)
+    return block
+
+
 def check_page(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                reader: Reader) -> None:
     """Refused unless `page_id` is a page, asked of Notion as a block by `reader`."""

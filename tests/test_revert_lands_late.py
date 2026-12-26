@@ -341,28 +341,36 @@ def test_the_trash_sent_again_is_in_the_price_of_the_revert_of_a_delete(
     write_id, gone, before = _delete_lost(daemon, fake, monkeypatch, 1)
 
     def dry(holds: int, delete: int = 1, look: int = 1) -> dict:
-        clock, of_it = priced(monkeypatch, holds, delete=delete), []
+        clock = priced(monkeypatch, holds, delete=delete)
 
         def passes(cost: int) -> None:
             mine = fake.requests[-1][:2] == ("GET", f"/v1/blocks/{gone[0]}")
-            of_it.extend([1] * mine)  # to tell what the delete did, then before the restore
-            clock.now += look if mine and len(of_it) == 2 else cost
+            clock.now += look if mine else cost
 
         for method, cost in (("GET", 1), ("PATCH", 1), ("DELETE", delete)):
             fake.slow(method, partial(passes, cost))
         answer = daemon.revert(write_id, dry_run=True)
         clock.now = 0  # for the call after it
-        of_it.clear()
         return answer
 
     def least(delete: int) -> int:
-        return next(n for n in range(3, 60) if dry(n, delete)["ok"])
+        """With less, the other block is brought back, and that trash is not sent."""
+        whole = next(n for n in range(3, 60) if "restore" in (
+            answer := dry(n, delete)) and "warning" not in answer)
+        assert "may go to the trash yet" in dry(whole - 1, delete)["warning"]
+        return whole
 
     holds = least(1)
     assert least(5) == holds + 4
     look = next(n for n in range(1, 60) if dry(holds, look=n).get("restore") == 1)
     assert dry(holds, look=look)["left"] == 1
 
+    late = priced(monkeypatch, holds)  # the read of the page takes a second more than its price
+    fake.slow("GET", lambda: setattr(late, "now", late.now + 1 + (late.now == 0)))
+    held_up = daemon.revert(write_id)
+    assert held_up.get("code") == "busy" and "call again" in held_up["error"], held_up
+
+    assert dry(holds, look=look)["left"] == 1
     first = daemon.revert(write_id)
 
     assert (first["ok"], first.get("restored"), len(first["left"])) == (True, 1, 1), first
@@ -1179,3 +1187,226 @@ def test_a_body_of_many_reads_is_reverted_after_both_answers_were_lost(
         restored += again["restored"]
 
     assert daemon.read_ok()["markdown"] == before
+
+
+def _puts(fake: FakeNotion, block_id: str, kind: str, where: str) -> Callable[[], None]:
+    """What puts a page or a database (`kind`) where the block of the body is, in it, or in a
+    block in it, as a person does; called again, it takes that away."""
+    held, theirs = _held(fake, block_id), copy.deepcopy(_held(fake, block_id))
+    own = _own(kind)
+
+    def puts() -> None:
+        if held != theirs:
+            held.clear()
+            held.update(copy.deepcopy(theirs))
+            fake._children.pop(block_id, None)
+        elif where == "itself":
+            held.pop("paragraph")
+            held.update({k: v for k, v in own.items() if k != "id"})
+        else:
+            held["has_children"] = True
+            inner = {**block("toggle", "inner"), "has_children": True}
+            fake.put_children(block_id, [own if where == "in it" else inner])
+            fake.put_children(inner["id"], [own])
+
+    return puts
+
+
+KINDS = pytest.mark.parametrize("kind", ["child_page", "child_database"])
+
+
+@KINDS
+@pytest.mark.parametrize("where", ["itself", "in it", "deeper"])
+def test_a_block_of_a_delete_a_page_was_put_in_since_is_not_sent_to_the_trash_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, kind: str, where: str
+) -> None:
+    """Its trash would take a level the revert of the delete does not ask for."""
+    write_id, gone, _before = _delete_lost(daemon, fake, monkeypatch, 1)
+    stood = [*fake.block_ids(P1), gone[0]]
+    _puts(fake, gone[1], kind, where)()
+    says = f"block {gone[1]} stands in the body and may go to the trash yet"
+    dry = daemon.revert(write_id, dry_run=True)
+    assert (dry["ok"], dry.get("restore"), dry.get("left")) == (True, 1, None), dry
+    assert says in dry["warning"], dry
+
+    answer = daemon.revert(write_id)
+
+    assert (answer["ok"], answer.get("restored"), answer.get("left")) == (True, 1, []), answer
+    assert says in answer["warning"], answer
+    assert fake.deletes().count(gone[1]) == 2 and fake.block_ids(P1) == stood
+    row = _row(daemon, write_id)
+    assert row["state"] == "unknown" and json.loads(row["after_json"])["may_go"] == gone[1]
+
+
+@KINDS
+def test_blocks_that_would_come_back_past_one_a_page_was_put_in_wait_for_it_to_be_moved(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    write_id, gone, before = _delete_lost(daemon, fake, monkeypatch, 2, order=(1, 2, 3))
+    puts = _puts(fake, gone[2], kind, "in it")
+    puts()
+    sent = len(daemon.sent())
+    for dry_run in (True, False):
+        refused = daemon.revert(write_id, dry_run=dry_run)
+        assert refused.get("code") == "invalid_value", refused
+        assert "did not stand at the end of their parent" in refused["error"], refused
+        assert f"({gone[0]}, {gone[1]})" in refused["error"], refused
+        assert "page history" in refused["error"], refused
+    assert len(daemon.sent()) == sent
+
+    puts()
+    answer = daemon.revert(write_id)
+
+    assert (answer["ok"], answer.get("restored"), answer.get("left")) == (True, 3, []), answer
+    assert "warning" not in answer and daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("change", ["child_page", "child_database", "moved"])
+@pytest.mark.parametrize("waits", [False, True], ids=["as blocks are read", "as Notion waits"])
+def test_a_change_of_a_block_after_the_body_was_read_is_seen_before_its_trash(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, change: str, waits: bool
+) -> None:
+    write_id, gone, _before = _delete_lost(daemon, fake, monkeypatch, 1)
+    done: list[int] = []
+    puts = partial(_moved, fake, gone[1], ANOTHER_PAGE, trashed=False) if change == "moved" \
+        else _puts(fake, gone[1], change, "in it")
+
+    def as_it_is_read() -> None:
+        if fake.requests[-1][1] == f"/v1/blocks/{gone[0]}" and not done:
+            done.append(1)
+            puts()
+
+    if waits:
+        fake.fail(rf"^/v1/blocks/{gone[1]}$", 429, 1, retry_after="0", then=puts, method="DELETE")
+    else:
+        fake.slow("GET", as_it_is_read)
+    sent = fake.deletes().count(gone[1])
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert gone[1] not in fake._trashed_blocks and gone[0] in fake._trashed_blocks
+    assert fake.deletes().count(gone[1]) == sent + waits
+    if change != "moved":
+        again = daemon.revert(write_id)
+        assert (again["ok"], again.get("restored")) == (True, 1), again
+        assert gone[1] in again["warning"] and fake.deletes().count(gone[1]) == sent + waits
+
+
+def test_a_block_with_blocks_in_it_is_sent_to_the_trash_again_and_comes_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocks = [block("paragraph", "p0"), _item("a", _item("b", _item("c"))), block("paragraph", "p")]
+    _put(fake, P1, blocks)
+    gone = [blocks[2]["id"], blocks[1]["id"]]
+    before = daemon.read_ok()["markdown"]
+    lost = _loses(fake, monkeypatch, gone[1], "lost twice")
+    first = _delete(daemon, gone)
+    assert first.get("code") == "outcome_unknown", first
+    _ended(fake, lost, gone[1], False)
+
+    answer = daemon.revert(first["write_id"])
+
+    assert (answer["ok"], answer.get("restored")) == (True, 2), answer
+    assert "warning" not in answer and daemon.read_ok()["markdown"] == before
+
+
+@KINDS
+@pytest.mark.parametrize("at", [0, 1])
+def test_a_block_of_a_replace_a_page_was_put_in_since_is_not_sent_to_the_trash_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, at: int, kind: str
+) -> None:
+    write_id, going, _before = _replace_lost(daemon, fake, monkeypatch, "lost twice", at, False)
+    _puts(fake, going[at], kind, "in it")()
+    sent = len(daemon.sent())
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert len(daemon.sent()) == sent and going[at] in fake.block_ids(P1)
+
+
+def _dear(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, toggles: int,
+          went: int, each_read: float, onwards: bool = False) -> tuple[Clock, int, str]:
+    """A delete of the last blocks of a body that lost the answer to its last DELETE, `went` in
+    the trash before it, in a call of 100 s where each request takes the time it does; before
+    them `toggles` blocks with children, each a read. `onwards`: the first of them first."""
+    monkeypatch.setattr(daemon.client, "_sleep", lambda _s: None)
+    blocks = [block("toggle", f"t{n}", children=[block("paragraph", "u")])
+              for n in range(toggles)] + [block("paragraph", f"p{n}") for n in range(went + 2)]
+    _put(fake, P1, blocks)
+    gone = [b["id"] for b in blocks[-went - 1:]][::1 if onwards else -1]
+    before = daemon.read_ok()["markdown"]
+    fake.fail(rf"^/v1/blocks/{gone[-1]}$", 502, 2, method="DELETE")
+    first = _delete(daemon, gone)
+    assert first.get("code") == "outcome_unknown", first
+    fake.clear_failures()
+    clock = priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
+    for method, took in (("GET", each_read), ("PATCH", 2.5), ("DELETE", 0.85)):
+        fake.slow(method, partial(lambda s: setattr(clock, "now", clock.now + s), took))
+    return clock, first["write_id"], before
+
+
+@pytest.mark.parametrize("toggles, went, each_read, late", [
+    *((*case, late) for late in (False, True) for case in (
+        (0, 34, 0.77), (20, 20, 0.77), (40, 1, 0.77), (40, 2, 0.77), (40, 5, 0.77), (0, 34, 0.3),
+        (20, 20, 0.3))),
+    (0, 34, 2.7, False), (0, 34, 3.5, False)])
+def test_the_revert_of_a_delete_that_lost_an_answer_goes_on_with_each_call(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, toggles: int, went: int,
+    each_read: float, late: bool
+) -> None:
+    """What tells whether the delete landed is read by each call while its last block stands:
+    it leaves time to bring back a block at the least."""
+    clock, write_id, before = _dear(daemon, fake, monkeypatch, toggles, went, each_read)
+    if late:
+        fake._trash_block(json.loads(_row(daemon, write_id)["after_json"])["may_go"])
+
+    restored = 0
+    while restored <= went:
+        clock.now = 0
+        answer = daemon.revert(write_id)
+        assert answer["ok"] is True and answer["restored"] > 0, answer
+        assert "warning" not in answer, answer
+        restored += answer["restored"]
+
+    assert restored == went + 1 and daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("onwards", [False, True], ids=["the last first", "the first first"])
+def test_a_trash_the_call_has_no_price_for_is_not_sent_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, onwards: bool
+) -> None:
+    """The block in the trash alone comes back in one call; with that trash first it would not."""
+    clock, write_id, before = _dear(daemon, fake, monkeypatch, 60, 1, 0.77, onwards)
+    sent = len(daemon.sent())
+    dry = daemon.revert(write_id, dry_run=True)
+    clock.now = 0
+
+    answer = daemon.revert(write_id)
+
+    if onwards:  # past the block that stands
+        assert dry.get("code") == answer.get("code") == "invalid_value", answer
+        assert len(daemon.sent()) == sent
+        return
+    assert (dry["restore"], answer["ok"], answer.get("restored")) == (1, True, 1), answer
+    assert "may go to the trash yet" in answer["warning"], answer
+    assert daemon.read_ok()["markdown"] == before
+
+
+@LATE
+def test_the_revert_of_a_delete_that_lost_an_answer_reads_nothing_twice_before_it_writes(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    write_id, gone, _before = _delete_lost(daemon, fake, monkeypatch, 2)
+    if late:
+        fake._trash_block(gone[2])
+    asked = len(fake.requests)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True, answer
+    read = [path for method, path, *_ in fake.requests[asked:asked + next(
+        n for n, r in enumerate(fake.requests[asked:]) if r[0] != "GET")]]
+    assert sum(path.startswith(f"/v1/blocks/{P1}/children") for path in read) == 1, read
+    assert [read.count(f"/v1/blocks/{block_id}") for block_id in gone] == [1, 1, 1], read

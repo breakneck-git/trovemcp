@@ -287,7 +287,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the first of the old blocks, it alone comes back as a new one, and the others keep their ids.
 - The `revert` of a `delete_blocks` whose block may go to the trash yet sends it there again,
   and then brings it back with the others: a request that lands late takes nothing away. Where
-  it cannot, the block is left where it stands and `warning` names it.
+  it cannot, or someone has put a page or a database in that block since, the block is left where
+  it stands and `warning` names it, in the `dry_run` too.
 - A `revert` whose trash Notion refuses with 400, 403 or 404 names the block, to be trashed in
   Notion before the `revert` is called again. Before, it said only to call it again, which was
   refused so too.

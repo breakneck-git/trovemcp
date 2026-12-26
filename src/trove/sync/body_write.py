@@ -119,7 +119,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from typing import Any, NamedTuple, TypeVar
@@ -954,8 +954,10 @@ class Came:
     lost_s: float  # `NotionClient.lost_s`
     parsed: float = 0.0  # the seconds the parse of its markdown took, before its turn
     closing: float = 0.0  # the seconds of `once`
-    # The body read to tell what a write before left (`reads`).
+    # The body read to tell what a write before left (`reads`), and the blocks read by their
+    # ids to tell it.
     found: Found | None = None
+    looked: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def spent(self, client: NotionClient) -> Spent:
         now, asked = time.monotonic(), client.asked() - self.asked
@@ -984,8 +986,10 @@ class Came:
         self.lost_s += client.lost_s() - lost_s
 
     def reads(self, conn: sqlite3.Connection, client: NotionClient, page_id: str) -> Found:
-        """The body as read now, to tell what a write before left: the call goes on from
-        this read, with no second one (`read_on`)."""
+        """The body, read the first time it is asked for: a call that tells from it what a
+        write before left goes on from that read, with no second one (`read_on`)."""
+        if self.found is not None:
+            return self.found
         waited = self.spent(client)
         began, before = time.monotonic(), client.lost_s()
         live = body_read.tree(conn, client, page_id)
@@ -1154,7 +1158,7 @@ def read_on(
 ) -> Found:
     """The body a write goes on from, `read_before` it: read now, but where the call has read
     it already, to tell what a write before left (`Came.reads`)."""
-    found = since.found or since.reads(conn, client, page_id)
+    found = since.reads(conn, client, page_id)
     read_before(conn, journal, page_id, expected, found.live, erased_by=erased_by)
     return found
 

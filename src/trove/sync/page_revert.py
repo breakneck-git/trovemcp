@@ -30,7 +30,7 @@ from trove.sync import (
 from trove.sync.attach_field import Row
 from trove.sync.attach_repeat import Earlier
 from trove.sync.attach_revert import TAKE_OFF, TAKE_OUT
-from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
+from trove.sync.body_revert import DELETE_FROM_HISTORY, NOT_KNOWN, Reverts, moved_blocks
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, flagged_gone, names_by_id
@@ -63,9 +63,6 @@ log = logging.getLogger("trove.sync.write")
 _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
 # Those whose own outcome, not known, their row and the body tell (`Reverts.known`).
 _TOLD_BY_BODY = frozenset({"append_body", "delete_blocks"})
-# Where a delete_blocks has no revert, or its revert no way on, for the blocks
-# it sent to the trash: the one wording of every refusal that says so.
-_DELETE_FROM_HISTORY = "bring back from the page history in Notion what is left of the delete"
 # What undoes each operation.
 REVERSE: Mapping[str, str] = {
     "update_page": "update_page", "trash_page": "restore_page", "restore_page": "trash_page",
@@ -386,7 +383,7 @@ class PageReverts:
                 f"write {write_id} was journaled before where its blocks stood was "
                 "kept: Notion brings a block out of the trash to the end of its "
                 "parent, and whether that is where they stood is not known; they stay "
-                f"in the trash: {_DELETE_FROM_HISTORY}")
+                f"in the trash: {DELETE_FROM_HISTORY}")
         trashed = u.progress.get("trashed_ids") or []
         yet = None
         if u.settle is not None:
@@ -397,12 +394,7 @@ class PageReverts:
                 and body_write.revertible([*trashed, may_go], siblings)
             yet = body_revert.Yet(may_go, u.settle if again else None)
         if (yet is None or yet.landed is None) and not body_write.revertible(trashed, siblings):
-            raise Refused(
-                "invalid_value",
-                f"write {write_id} trashed blocks that did not stand at the end of "
-                f"their parent ({', '.join(trashed)}): Notion brings a block out of "
-                "the trash to the end of its parent, not where it stood; they stay in "
-                f"the trash: {_DELETE_FROM_HISTORY}")
+            raise body_revert.not_at_the_end(write_id, trashed)
         _admit_restore(write_id, u.progress.get("own"), u.admit)
         # A row that does not say what its blocks held (None) may hold a page.
         u.journal.carries_pages = u.progress.get("own") != []
@@ -410,14 +402,14 @@ class PageReverts:
         # version the last write to restore some of them left.
         left, version, _gone = self._reverts.left_by_reverts(
             write_id, u.page_id, trashed, u.row["version_after"],
-            lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
+            lambda left: f"read_body, then {DELETE_FROM_HISTORY}: {', '.join(left)}",
             since=u.since, in_body=False, siblings=siblings)
         if yet is not None and yet.landed is not None:
             left = [*left, yet.block_id]
         left = body_revert.as_they_stood(left, siblings)
         if version == VERSION_UNKNOWN:
             raise _left_not_known(
-                write_id, f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}")
+                write_id, f"read_body, then {DELETE_FROM_HISTORY}: {', '.join(left)}")
         return body_revert.undelete(self._conn, self._client, u.journal, u.page_id, left,
                                    siblings, version, u.progress.get("reads"),
                                    dry_run=u.dry_run, since=u.since, yet=yet)
