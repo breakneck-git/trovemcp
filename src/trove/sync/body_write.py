@@ -11,6 +11,10 @@ its id is known: the answer names the blocks of the first level only,
 the ones below are found by `GET /v1/blocks/{id}/children`, one request per
 parent.
 
+An `append_body` keeps that in its row after each request answered (`_keep_landed`): where the
+process ends among the requests, or an answer is lost, the revert tells by it and by the body
+what landed (`body_revert.Reverts.known`).
+
 A request is never sent twice: a second append is a second copy. A failure in
 the middle leaves the blocks already written; the row and the answer say how
 many of how many (`after_json = {"written": n, "of": m}`), and
@@ -835,12 +839,28 @@ def after_read(
                                                "path": f"/v1/blocks/{page_id}/children",
                                                "body": _body(first.children, anchor)})
     if not replace:
-        return carried_out(conn, client, journal, page_id, blocks, anchor, writer,
-                            left=lambda: _placed(live, writer.tree, anchor))
+        def left() -> list[dict[str, Any]]:
+            return _placed(live, writer.tree, anchor)
+
+        if journal.reverts is None:
+            writer.keep = lambda: _keep_landed(journal, writer, left())
+        return carried_out(conn, client, journal, page_id, blocks, anchor, writer, left=left)
     with body_kept(conn, client, page_id, expected, writer, live):
         return carried_out(conn, client, journal, page_id, blocks, anchor, writer,
                             left=lambda: [*_without_trashed(live, writer), *writer.tree],
                             trashes=True)
+
+
+def _keep_landed(journal: Journal, writer: Writer, left: list[dict[str, Any]]) -> None:
+    """What of an append landed, in its row while it goes on, with what tells the body it
+    `left` so far: its revert goes by them where the process ends before the row does
+    (`body_revert.Reverts.known`). A database busy or locked is logged, not raised: the row
+    then tells less, and the append goes on."""
+    try:
+        journal.update(after_json=canonical_json(
+            {**writer.progress(), LEFT_AS: body.kept_as(left)}))
+    except sqlite3.OperationalError:
+        log.exception("body write %s: what of it landed could not be kept", journal.id)
 
 
 # The seconds a refusal names, to a tenth: fewer are none.
@@ -1268,7 +1288,8 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     have written nothing (`unwritten`). `seen`: that read of the body after, where the
     caller made it (`read_after`). `told_later`: a revert can go on from a body that could
     not be read, once it is: the row keeps what tells the one of `left` (`left_as`), where
-    all that landed is known."""
+    all that landed is known, and of an append_body, whose revert finds out whether more did
+    (`body_revert.Reverts.known`), where it is not."""
     broke = isinstance(exc, LookBroke)
     changed = isinstance(exc, BodyChanged) or broke
     away = found_changed(exc) and not writer.landed
@@ -1277,7 +1298,7 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
         after, own = seen or read_after(conn, client, page_id, left, known=known)
         unread = own and after == VERSION_UNKNOWN
     if unread and told_later and left is not None and writer.landed \
-            and not isinstance(exc, Unknown):
+            and (writer.keep is not None or not isinstance(exc, Unknown)):
         progress = {**progress, LEFT_AS: body.kept_as(left)}
     if versions:
         # Kept also where the body is at one of them: at the second, the block that
@@ -1552,6 +1573,8 @@ class Writer:
         self.began: int | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
+        # append_body: keeps in its row what landed, after each request answered.
+        self.keep: Callable[[], None] | None = None
         self.page = ""  # the page the blocks go to (`append`)
         # The blocks read on the way up to the page, by id, and the client's count of
         # pauses they were read at: one is read once after each pause (`_in_body`).
@@ -1860,6 +1883,8 @@ class Writer:
                              f"{len(request.children)} new blocks; the rest is not written")
             if top and self.made is not None:
                 self.made.extend(ids)
+            if self.keep is not None:
+                self.keep()
             there.update(bare(block_id) for block_id in ids)
             blocks = blocks[request.taken:]
             anchor = {"type": "after_block", "after_block": {"id": ids[-1]}}

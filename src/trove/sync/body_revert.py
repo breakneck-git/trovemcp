@@ -653,6 +653,22 @@ def _back_by_hand(row: sqlite3.Row, progress: dict[str, Any], began: int, *,
     return by_hand(began)
 
 
+def _not_told(row: sqlite3.Row, progress: dict[str, Any]) -> Refused:
+    """The refusal of the revert of a write whose outcome is not known, where neither its row
+    nor the body tells it (`Reverts.known`)."""
+    unknown = f"write {row['id']} is unknown"
+    if not progress.get("made"):
+        return Refused("invalid_value", f"{unknown}: it may or may not have landed; look at "
+                       "the page first and write what it should hold")
+    return Refused(
+        "invalid_value",
+        f"{unknown}: {progress['written']} of {progress['of']} blocks were written, and one more "
+        "request of it may have landed; the body is not the one those blocks left, by that "
+        "request or by an edit since; nothing was sent; by hand: read_body with_ids, then "
+        "delete_blocks what the write wrote and nobody edited since; at the top level the "
+        f"blocks known to be its own are {', '.join(progress['made'])}")
+
+
 class Reverts:
     """The rows of the reverts of one write in the journal: what of the write is
     still to carry back, and at which version of the body (`left_by_reverts`),
@@ -699,6 +715,48 @@ class Reverts:
         settled: sqlite3.Row = self._conn.execute(
             "SELECT * FROM writes WHERE id = ?", (row["id"],)).fetchone()
         return settled
+
+    def known(self, row: sqlite3.Row, page_id: str, since: Came) -> sqlite3.Row:
+        """`row` of an append_body whose outcome is not known, closed by
+        what the body as read now tells of it: `done` where all of it landed, `failed` where a
+        part did, with that part and the version of the body to revert it at. Where none of it
+        stands, closed `failed` and refused: there is nothing to revert. Where the body does
+        not tell, refused, the row left as it is; nothing is sent either way. A read Notion
+        fails is `Failed`, raised. A call again finds the row closed and reads nothing here."""
+        progress = after_of(row)
+        with since.once(self._client):
+            whole, fields = self._known_append(row, page_id, progress)
+        closed = Journal(self._conn)
+        closed.id = row["id"]
+        if fields is None:
+            closed.close("failed", reason="not_landed")
+            raise Refused("invalid_value", f"write {row['id']} did not land, or was undone "
+                          "since: nothing of it stands; nothing to revert")
+        closed.close("done" if whole else "failed", reason=None if whole else row["reason"],
+                     **fields)
+        now: sqlite3.Row = self._conn.execute(
+            "SELECT * FROM writes WHERE id = ?", (row["id"],)).fetchone()
+        return now
+
+    def _known_append(self, row: sqlite3.Row, page_id: str, progress: dict[str, Any],
+                      ) -> tuple[bool, dict[str, Any] | None]:
+        """Of `known`: whether all the blocks were written, and what the row is to say; None
+        where none was. The blocks of a request whose answer did not come are named nowhere:
+        where it landed, the body is not the one the requests answered left."""
+        made = progress.get("made")
+        whole = progress.get("written") == progress.get("of")
+        if made and row["version_after"] not in (None, VERSION_UNKNOWN):
+            return whole, {}  # read after them; the revert reads the body at that version
+        if made and LEFT_AS not in progress:
+            raise _not_told(row, progress)
+        live = body_read.tree(self._conn, self._client, page_id)
+        version = body.render(live).version
+        if not made and version == row["version_before"]:
+            return False, None
+        if not made or body.kept_as(live) != progress[LEFT_AS]:
+            body_write.copy_behind(self._conn, page_id, version)
+            raise _not_told(row, progress)
+        return whole, {"version_after": version}
 
     def _by_hand_after(self, row: sqlite3.Row, progress: dict[str, Any]) -> str:
         """How the write of a body `row` is undone by hand, its body edited since."""

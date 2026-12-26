@@ -61,6 +61,8 @@ log = logging.getLogger("trove.sync.write")
 # their PATCH is sent (`PageWrites.carry_out`, `PageWrites.flip`): a page that still
 # holds it shows the write did not land, or was undone since.
 _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
+# Those whose own outcome, not known, their row and the body tell (`Reverts.known`).
+_TOLD_BY_BODY = frozenset({"append_body"})
 # Where a delete_blocks has no revert, or its revert no way on, for the blocks
 # it sent to the trash: the one wording of every refusal that says so.
 _DELETE_FROM_HISTORY = "bring back from the page history in Notion what is left of the delete"
@@ -201,6 +203,8 @@ class PageReverts:
         with self._places.held(profile, REVERSE_LEVEL[reverse], source,
                                page_id) as (live, admit):
             journal.reverts = write_id
+            if row["state"] == UNKNOWN:
+                row = self._reverts.known(row, page_id, since)
             if self._reverts.last_revert(write_id, True) is None:
                 # The body is as the write left it, or edited since: no revert moved it.
                 row = self._reverts.settled(
@@ -235,7 +239,8 @@ class PageReverts:
             self._stopped(profile, row)
         if row["state"] == UNKNOWN or (broke_once_sent(row) and not past_keep(row)):
             self._file_unknown(row)
-        if row["state"] == UNKNOWN:
+        by_body = row["state"] == UNKNOWN and row["op"] in _TOLD_BY_BODY
+        if row["state"] == UNKNOWN and not by_body:
             raise Refused(
                 "invalid_value",
                 f"write {write_id} is unknown: it may or may not have landed; look at the "
@@ -244,6 +249,8 @@ class PageReverts:
         if past_keep(row):
             raise Refused("invalid_value", f"journal row {write_id} past writes_keep_days: "
                           "what it overwrote is no longer kept")
+        if by_body:
+            return  # `Reverts.known`, the place of the page and the rights there asked first
         partly = _body_partly_written(row, done)
         # The body it left is not known, nor told by its row once it is read
         # (`Reverts.settled`).

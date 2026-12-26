@@ -188,16 +188,16 @@ def test_a_body_not_read_at_the_revert_either_is_a_failure_to_call_again(
     assert _markdown(daemon) == before
 
 
-def test_a_write_whose_answer_was_lost_keeps_nothing_to_tell_its_body_by(
+def test_an_append_whose_last_request_landed_with_its_answer_lost_has_no_revert(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """The second of its requests landed or not: which body it left is not known."""
+    """Its row tells the body the first of its two requests left, and the body is another."""
     _paragraphs(fake, "kept")
     version = _version(daemon)
     fake.fail(BODY, 502, 1, method="PATCH", after=1, applied=True)
     lost = _unread(fake, lambda: _append(daemon, LONG, expected_body_version=version))
     assert lost["code"] == "outcome_unknown", lost
-    assert "left_as" not in _after(daemon, lost["write_id"])
+    assert "left_as" in _after(daemon, lost["write_id"])
 
     answer = daemon.revert(lost["write_id"])
 

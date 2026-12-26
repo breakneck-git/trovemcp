@@ -2535,6 +2535,14 @@ collection lacks, and values may be lost: `dry_run` lists them in `adds_to_schem
 `values_lost`. A value that Notion did not keep when the page left is not written back. A page
 moved from the top of the workspace has no revert.
 
+**A write broken off.** An `append_body` whose outcome is not known, for the
+answer to a request of it was lost or `trove-sync` ended in the middle, has a `revert`: it reads
+the body, tells by it what of the write landed, and takes that back. Where nothing of it landed,
+it says so. An `append_body` broken off before the answer to one of its requests came is refused
+where that request landed: the refusal names the blocks known to be its own, and the rest are
+taken out by hand. It is refused so too where someone edited the body since. A
+`replace_body` or a `delete_blocks` broken off so has no `revert`, nor has a write that an older version of `trove-sync` was killed in.
+
 **After an answer that was lost.** A revert of an `append_body` or a `delete_blocks` whose
 outcome is not known does not stop the next one: call `revert` again with the same `write_id`.
 It reads the body and goes on from there, or is refused `version_conflict`, nothing sent, where
