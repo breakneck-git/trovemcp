@@ -106,6 +106,13 @@ RETRY_CAP_S = 6 * 3600
 # The cap where Notion did not serve the read (`NotionUnavailable.reached`): it may be
 # an outage of bodies alone, which the passes do not tell, and that ends.
 UNSERVED_CAP_S = 30 * 60
+# The longest a page that failed so many times (the index) may be put off, a little over:
+# from the last on it is the cap. `Worker._due` compares with these times, reckoned once a
+# query: reckoned for each row they were most of its time.
+_PUT_OFF_S = [min(RETRY_CAP_S, RETRY_BASE_S << n) + RETRY_BASE_S
+              for n in range((RETRY_CAP_S // RETRY_BASE_S).bit_length() + 1)]
+_PUT_OFF_TO = (f"CASE min(q.attempts, {len(_PUT_OFF_S) - 1}) "
+               + " ".join(f"WHEN {n} THEN ?" for n in range(len(_PUT_OFF_S))) + " END")
 # After a read that failed no failed body is tried again for this many times as long as
 # that read took: all the tries again take a quarter of the time at most, however many
 # bodies fail and however long each takes, and the rest is for the bodies not failed.
@@ -562,21 +569,20 @@ class Worker:
     def _due(self, keeping: list[str], rest: str, *given: object) -> list[_Item]:
         """The queued pages of these data sources that may be read now, those `rest` of
         the query leaves, in its order. One put off for longer than any wait of a page with
-        as many failures, the first `RETRY_BASE_S` with a little over (`_store`), was put off
-        by a clock since set back: it may be read now too."""
-        now = db.stamp(self._clock())
+        as many failures (`_PUT_OFF_S`), was put off by a clock since set back: it may be
+        read now too."""
+        now = self._clock()
         return [((row[0], row[1], row[2], row[3]), row[4]) for row in self._conn.execute(
             "SELECT q.page_id, q.queued_at, p.last_edited_time, q.attempts, d.collection "
             "FROM body_queue q JOIN pages p ON p.id = q.page_id "
             "JOIN data_sources d ON d.id = p.data_source_id "
             "LEFT JOIN bodies b ON b.page_id = q.page_id "
             "WHERE p.gone_at IS NULL AND (q.not_before IS NULL OR q.not_before <= ? "
-            "OR q.not_before > strftime('%Y-%m-%dT%H:%M:%fZ', ?, "
-            "(min(?, ? << min(q.attempts, 20)) + ?) || ' seconds')) "
+            f"OR q.not_before > {_PUT_OFF_TO}) "
             f"AND +p.data_source_id IN ({', '.join('?' * len(keeping))}) "
             f"AND q.page_id NOT IN (SELECT value FROM json_each(?)) {rest}",
-            (now, now, RETRY_CAP_S, RETRY_BASE_S, RETRY_BASE_S, *keeping,
-             json.dumps(sorted(self._down)), *given))]
+            (db.stamp(now), *(db.stamp(now + timedelta(seconds=s)) for s in _PUT_OFF_S),
+             *keeping, json.dumps(sorted(self._down)), *given))]
 
     def _read(self, reading: _Reading, stretch: Stretch, gets: float,
               stop: threading.Event) -> bool | None:

@@ -407,20 +407,22 @@ def test_a_read_that_fails_part_way_keeps_the_old_body_and_is_tried_again(
     assert queued(conn) == {}
 
 
-@pytest.mark.parametrize(("tries", "within"), [(1, 3), (4, 17)])
+@pytest.mark.parametrize(("tries", "ahead", "within"), [(1, 1, 3), (4, 1, 17), (11, 24, 1)])
 def test_a_body_that_failed_while_the_clock_was_ahead_does_not_wait_for_that_time(
-    conn, fake, tries: int, within: int
+    conn, fake, tries: int, ahead: int, within: int
 ) -> None:
-    """The clock is an hour ahead while the reads fail, then set right."""
+    """The clock is so many hours ahead while the reads fail, then set right."""
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", "text")])
     fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=tries)
-    clock = FakeClock(T0 + timedelta(hours=1), stop_after=1)
+    clock = FakeClock(T0 + timedelta(hours=ahead), stop_after=1)
     runner = runner_for(conn, fake, clock, settings_for())
-    while queued(conn).get(page_id(1), {}).get("attempts") != tries:
+    while (failed := queued(conn).get(page_id(1), {})).get("attempts") != tries:
+        if failed.get("not_before"):
+            clock.now = max(clock.now, datetime.fromisoformat(failed["not_before"]))
         run_once(runner, clock)
 
-    clock.now -= timedelta(hours=1)
+    clock.now -= timedelta(hours=ahead)
     clock.advance(60 * within)
     run_once(runner, clock)
 
