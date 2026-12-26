@@ -1721,10 +1721,7 @@ class FakeNotion:
                 if (db_ids and v["parent"]["database_id"] == db_ids[0])
                 or (ds_ids and v["data_source_id"] == ds_ids[0])
             ]
-            return {
-                "object": "list", "results": found, "next_cursor": None, "has_more": False,
-                "type": "view", "view": {},
-            }
+            return _listed(found, query, "view")
         if method == "POST" and not rest:
             if not isinstance(body, dict):
                 raise _invalid("body should be an object")
@@ -2154,7 +2151,7 @@ def _form_file(content_type: str, raw: bytes) -> dict:
     return {"file": {"filename": told[1], "content_type": told[2], "data": data}}
 
 
-def _listed(results: list[dict], query: dict[str, list[str]]) -> dict:
+def _listed(results: list[dict], query: dict[str, list[str]], of: str = "block") -> dict:
     """One page of a listing by `start_cursor` (an offset here) and `page_size` ≤ 100."""
     size = int((query.get("page_size") or ["100"])[0])
     if not 1 <= size <= 100:
@@ -2163,7 +2160,7 @@ def _listed(results: list[dict], query: dict[str, list[str]]) -> dict:
     chunk = results[start:start + size]
     more = start + size < len(results)
     return {"object": "list", "results": chunk, "has_more": more,
-            "next_cursor": str(start + size) if more else None, "type": "block", "block": {}}
+            "next_cursor": str(start + size) if more else None, "type": of, of: {}}
 
 
 def _mib(size: int) -> str:

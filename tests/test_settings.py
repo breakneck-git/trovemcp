@@ -384,6 +384,16 @@ def test_a_number_python_does_not_read_is_a_config_error_of_the_file(tmp_path: P
     assert str(caught.value) == f"config profiles.toml{said}"
 
 
+@pytest.mark.parametrize(("text", "said"), [
+    ("profiles = 3", "profiles must be written as [profiles.<name>]"),
+    ("[profiles]\nexample = 3", "[profiles.example] must be a table"),
+])
+def test_profiles_that_are_no_tables_are_a_config_error(text: str, said: str) -> None:
+    with pytest.raises(ConfigInvalid) as caught:
+        profiles.parse(text, (), "profiles.toml")
+    assert str(caught.value) == f"config profiles.toml is not usable: {said}"
+
+
 def test_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
     path = tmp_path / "trove.toml"
     path.write_bytes((HOSTS + '\n# r\xe9sum\xe9\n').encode("latin-1"))

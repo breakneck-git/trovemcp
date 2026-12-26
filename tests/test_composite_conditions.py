@@ -325,6 +325,15 @@ def test_an_aggregate_takes_the_same_conditions_on_such_a_formula(blended: Tools
         blended.aggregate("members", "Name", where={"Fx mixed": "2026-10-10"})
 
 
+def test_a_day_is_compared_with_a_text_beside_an_object_that_is_no_date(tmp_path: Path) -> None:
+    """The property a rollup reads was of another type when some of the pages were read."""
+    tools = _tools_over(tmp_path / "mixed.db", {
+        "P": {"Rl place": _rolled(_given("place", _place(1)))},
+        "T": {"Rl place": _rolled(_given("rich_text", [{"plain_text": "2026-10-10"}]))}})
+    for ask in (_of_field, _of_path, _of_alternative):
+        assert ask(tools, "Rl place", {"contains": "2026-10-10"}) == "T"
+
+
 # --- a value of another type than a formula or a rollup gives ---------------------
 
 
@@ -638,3 +647,17 @@ def test_a_rollup_of_dates_and_of_words_is_ordered_without_a_failure(tmp_path: P
                                     _given("rich_text", [{"plain_text": "soon"}]))},
         "sooner": {"Rl date": _rolled(_given("date", _day("2026-10-02", "2026-12-31")))}})
     assert _ordered(tools, "Rl date") == ["sooner", "both", "later", "word"]
+
+
+def test_a_rollup_of_objects_with_no_order_of_their_own_is_ordered_as_one_of_words(
+    tmp_path: Path
+) -> None:
+    """By the text of the whole list, not by its elements."""
+    def shown(*numbers: int) -> dict[str, Any]:
+        return {"Rl place": _rolled(*(_given("place", _place(n)) for n in numbers)),
+                "Rl text": _rolled(*(_given("rich_text", [{"plain_text": f"Hill {n}"}])
+                                     for n in numbers))}
+
+    tools = _tools_over(tmp_path / "order.db", {
+        "1": shown(1), "1 2": shown(1, 2), "2": shown(2), "none": {}})
+    assert _ordered(tools, "Rl place") == _ordered(tools, "Rl text") == ["1 2", "1", "2", "none"]

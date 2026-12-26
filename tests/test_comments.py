@@ -235,6 +235,24 @@ def test_a_retry_with_the_key_of_a_comment_that_did_not_land_posts_once_notion_l
     assert row["state"] == "done" and row["id"] == lost["write_id"]
 
 
+def test_a_retry_that_cannot_read_the_comments_makes_none_and_the_next_finds_the_one_made(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    lost = _comment(daemon, idempotency_key="note-3b")
+    fake.fail("/v1/comments", 403, 1, method="GET", code="restricted_resource")
+
+    unread = _comment(daemon, idempotency_key="note-3b")
+    again = _comment(daemon, idempotency_key="note-3b")
+
+    assert lost["code"] == unread["code"] == "outcome_unknown", (lost, unread)
+    assert f"the comments of {P1} could not be read to see whether it was made" in unread["error"]
+    assert "HTTP 403" in unread["error"], unread
+    (made,) = fake.comments()
+    assert (again["ok"], again["comment_id"], again["created"]) == (True, made["id"], False), again
+    assert _comment_posts(fake) == 1
+
+
 def test_the_look_passes_over_a_comment_another_write_made_and_one_of_another_author(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -1685,9 +1703,11 @@ def test_a_copy_of_a_synced_block_is_not_looked_in(
     fake.put_children(copy["id"], [block("paragraph", "of the original")])
     since = len(fake.requests)
 
-    daemon.call(op="list_comments", page_id=P1)
+    answer = daemon.call(op="list_comments", page_id=P1)
 
-    assert f"tree:{copy['id']}" not in _asked(fake, since)
+    assert answer["ok"] is True, answer
+    asked = _asked(fake, since)
+    assert f"tree:{P1}" in asked and f"tree:{copy['id']}" not in asked
 
 
 # -- what an anchor is matched against: what the caller can see of a block -----------

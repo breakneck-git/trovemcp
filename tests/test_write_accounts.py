@@ -531,6 +531,27 @@ def test_the_owner_given_is_of_the_file_whose_profiles_are_given(
     assert loaded.owner == 1002
 
 
+def _why_unusable(path: Path) -> str:
+    with pytest.raises(ConfigInvalid) as said:
+        ProfileStore(path, lambda: {"example_db"}).load().usable()
+    return str(said.value)
+
+
+def test_a_profile_file_that_cannot_be_read_gives_no_profile_and_says_why(tmp_path: Path) -> None:
+    """A directory in its place: looked at as a file is, and not opened as one."""
+    path = tmp_path / "profiles.toml"
+    path.mkdir()
+
+    assert _why_unusable(path).endswith("is not usable: Is a directory")
+
+
+def test_a_profile_file_not_in_utf8_gives_no_profile_and_says_so(tmp_path: Path) -> None:
+    path = tmp_path / "profiles.toml"
+    path.write_bytes('[profiles.example]\nwrite = ["example_db"]  # r\xe9sum\xe9\n'.encode("latin-1"))
+
+    assert _why_unusable(path).endswith("is not usable: not UTF-8")
+
+
 def test_a_file_put_back_after_another_was_read_in_its_place_is_read_again(
     tmp_path: Path,
 ) -> None:

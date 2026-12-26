@@ -102,6 +102,17 @@ def test_apply_template_takes_a_template_of_the_pages_collection(
         (f"/v1/pages/{P1}", {"template": {"type": "template_id", "template_id": OWN}})]
 
 
+@pytest.mark.parametrize("op", ["apply_template", "apply_template_destructive"])
+def test_apply_template_with_no_template_is_refused_with_what_to_give(
+    daemon: Daemon, templates: FakeNotion, op: str
+) -> None:
+    answer = daemon.call(op=op, profile="wide", page_id=P1)
+
+    assert answer["code"] == "invalid_value", answer
+    assert 'template is required: "default" or the id of a template' in answer["error"], answer
+    assert templates.patches() == []
+
+
 def test_a_template_found_past_the_first_hundred_is_taken(
     daemon: Daemon, templates: FakeNotion
 ) -> None:

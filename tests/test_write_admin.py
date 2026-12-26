@@ -1319,6 +1319,20 @@ def test_list_views_reads_every_view_of_the_collection(daemon: Daemon, fake: Fak
     assert daemon.writes() == []
 
 
+def test_list_views_reads_every_view_past_the_first_page_of_them(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    for n in range(100):  # with the one there is, one more than a page of the listing holds
+        fake._new_view({"data_source_id": DS_MAIN, "database_id": DB_MAIN,
+                        "name": f"View {n}", "type": "table"})
+
+    answer = daemon.call(op="list_views", profile="owner", collection="example_db")
+
+    assert answer["ok"] is True, answer
+    assert [view["name"] for view in answer["views"]] == [
+        "Default view", *(f"View {n}" for n in range(100))]
+
+
 def test_list_views_gives_the_ids_a_configuration_names_properties_by(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

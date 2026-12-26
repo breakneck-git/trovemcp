@@ -482,3 +482,38 @@ def test_a_gap_in_the_list_beside_the_pages_left_out_does_not_have_it_read_soon(
 
     error = pages_state(conn)["full_error"]
     assert "by id: 1, " in error and "; cut at the result limit from both ends" in error
+
+
+def test_a_page_written_by_the_page_above_it_is_none_of_those_read_by_id(
+    conn, fake, clock, top, runner
+) -> None:
+    """A page above, marked gone and live again, has the one under it written with no read of
+    its own: the sweep brought none of the pages left out all the same."""
+    unserved(fake, clock, top, 1, 503)
+    back = put(fake, 80, WORKSPACE, edited=minute(clock))
+    ticks(runner, clock, 30)
+    assert live(conn) == {back: db.PAGES}
+    clock.advance(900 - 15)
+    conn.execute("UPDATE pages SET gone_at = ? WHERE id = ?", (db.stamp(clock.now), back))
+    conn.commit()
+    beside = put(fake, 81, under(back), edited=minute(clock))
+    count = sweeps(conn)
+
+    ticks(runner, clock, 15)
+
+    assert sweeps(conn) == count + 1 and live(conn).keys() == {back, beside}
+    assert [next_sweep(conn, runner, clock) for _ in range(2)] == [900, 1800]
+
+
+def test_what_is_above_a_page_read_live_by_id_is_not_asked_for_again(
+    conn, fake, clock, top, runner
+) -> None:
+    fake.fail(rf"^/v1/pages/{top}$", 403, times=10**6, code="restricted_resource")
+    new = put(fake, 2, under(top), edited=minute(clock))
+    clock.advance(A_DAY)
+    mark, count = len(fake.requests), sweeps(conn)
+
+    ticks(runner, clock, 15)
+
+    assert sweeps(conn) == count + 1 and live(conn) == {new: db.PAGES}
+    assert sorted(reads(fake, mark)) == sorted([top, new])

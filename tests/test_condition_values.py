@@ -194,6 +194,7 @@ def _where_each(field: str, test: Any) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("test", [
     True, {"eq": False}, {"not": True}, {"in": [1, True]}, {"not_in": [False]}, "1", {"in": ["1"]}, [True],
+    {"eq": ""}, {"in": [None, ""]},
 ], ids=str)
 @pytest.mark.parametrize("field", ["Fee", "Loans.Fee"])
 def test_a_number_is_compared_with_a_number_alone(tools: Tools, field: str, test: Any) -> None:
@@ -204,7 +205,7 @@ def test_a_number_is_compared_with_a_number_alone(tools: Tools, field: str, test
 
 
 @pytest.mark.parametrize("test", [
-    1, {"eq": 0}, {"not": 1}, {"in": [True, 1]}, {"not_in": [0]}, "true", [1],
+    1, {"eq": 0}, {"not": 1}, {"in": [True, 1]}, {"not_in": [0]}, "true", [1], {"eq": ""},
 ], ids=str)
 @pytest.mark.parametrize("field", ["Paid", "archived", "Member.Left"])
 def test_a_checkbox_is_compared_with_true_or_false_alone(

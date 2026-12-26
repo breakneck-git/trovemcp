@@ -779,6 +779,22 @@ def test_a_revert_that_only_trashed_stopped_after_its_last_trash_is_closed_and_t
     assert daemon.read_ok()["markdown"] == before
 
 
+@pytest.mark.parametrize("held", ["[1]", '"text"'])
+def test_a_row_of_a_stopped_revert_that_keeps_no_object_is_read_as_one_that_keeps_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    write_id, stopped, stood, before, _after_it = _only_trashed_them_all(
+        daemon, fake, monkeypatch, "pending")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (held, stopped))
+
+    answer = daemon.revert(write_id)
+
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, {}, answer)
+    assert fake.block_ids(P1) == stood
+    assert daemon.read_ok()["markdown"] == before
+
+
 def test_a_revert_past_one_that_only_trashed_and_stopped_after_its_last_trash_is_reverted(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

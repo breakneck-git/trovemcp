@@ -411,6 +411,7 @@ def test_dry_run_into_a_page_has_no_schema_to_add_to(daemon: Daemon) -> None:
     answer = daemon.call(op="move_page", profile="mover", page_id=P2,
                          parent={"page_id": FOLDER}, dry_run=True)
 
+    assert answer["ok"] is True and answer["dry_run"] is True, answer
     assert "adds_to_schema" not in answer and "values_lost" not in answer
 
 

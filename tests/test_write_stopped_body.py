@@ -123,13 +123,14 @@ def test_a_killed_write_of_properties_queues_no_body(
     d = started[-1]
     _three(fake)
     _keep(d)
-    _killed(d, d.call(profile="editor", page_id=P1, expected_version=d.version(P1),
-                      properties={"Amount": 42}))
+    write_id = _killed(d, d.call(profile="editor", page_id=P1, expected_version=d.version(P1),
+                                 properties={"Amount": 42}))
     with d.conn:  # the copy is of the page as the write left it
         d.conn.execute("DELETE FROM body_queue")
 
     d = _restart(started, short_dir, fake)
 
+    assert _row(d, write_id)["reason"] == "daemon_stopped"
     assert "refresh" not in {q["reason"] for q in _queue(d).values()}
 
 

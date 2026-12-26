@@ -163,7 +163,8 @@ def test_a_folder_without_the_right_to_write_gives_no_tool(
     daemon.profiles_path.write_text(
         f'[profiles.sender]\n{level} = ["example_db"]\nupload_from = ["{folder}"]\n')
 
-    assert "attach_file" not in _tools(daemon, "sender")
+    offered = _tools(daemon, "sender")
+    assert "query" in offered and "attach_file" not in offered
 
 
 def test_the_right_and_the_folder_of_two_profiles_give_no_tool(
@@ -845,6 +846,24 @@ def test_what_notion_does_not_take_leaves_nothing_on_the_page(
 
     _nothing_put(daemon, answer, "notion_error")
     assert said in answer["error"]
+    assert _sent(sender)["ok"] is True
+
+
+@pytest.mark.parametrize(("status", "said"), [(404, "HTTP 404"), (503, "HTTP 503")])
+def test_an_upload_lost_that_notion_cannot_be_asked_about_puts_nothing_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, status: int, said: str
+) -> None:
+    """The bytes may all be there: that is not known, and the file is not put on the page."""
+    fake.fail("/send$", 503, times=1, applied=True)
+    fake.fail("/file_uploads/[^/]+$", status, times=9, method="GET")
+
+    answer = _sent(sender)
+
+    _nothing_put(daemon, answer, "notion_error")
+    assert "the upload of the file was lost" in answer["error"], answer
+    assert "could not be asked whether it has the file" in answer["error"], answer
+    assert said in answer["error"].partition("could not be asked")[2], answer
+    fake.clear_failures()
     assert _sent(sender)["ok"] is True
 
 

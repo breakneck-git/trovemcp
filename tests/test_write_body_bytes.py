@@ -423,6 +423,16 @@ def test_an_append_that_only_its_long_requests_take_past_a_call_is_refused(
     assert says in error, error
 
 
+@pytest.mark.parametrize(("letters", "long"), [(100, 0), (200, 1)])
+def test_a_request_of_more_than_100_kb_is_reckoned_a_long_one(letters: int, long: int) -> None:
+    """100 paragraphs, one request by their count: of 89 KB and of 129 KB."""
+    blocks = [block("paragraph", ZHE * letters) for _ in range(100)]
+    sent = body.next_request(blocks, blocks).bytes
+    assert round(sent, -3) == (129_000 if long else 89_000)
+
+    assert body_write.appends(blocks) == body_write.Appends(patches=1, finds=0, long=long)
+
+
 def test_a_revert_of_more_long_requests_than_a_call_has_time_for_is_refused(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

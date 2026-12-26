@@ -308,3 +308,18 @@ def test_a_row_open_again_since_it_was_read_is_left(loans, conn, tmp_path: Path)
     (row,) = [r for r in rows(conn) if r["id"] == taken]
     assert row == {**held, "state": "pending"}
     assert [r["before_json"] for r in rows(conn) if r["id"] == other] == [None]
+
+
+@pytest.mark.parametrize("after", ["{cut", '["name"]', '"name"'])
+def test_a_row_whose_after_is_no_object_is_trimmed_as_the_others(
+    loans, conn, tmp_path: Path, after: str
+) -> None:
+    broken, whole = (journal_row(conn, OLD, op="attach_file", after=text)
+                     for text in (after, canonical_json({"name": "q3.pdf"})))
+
+    full(conn, loans, tmp_path / "trove.db", 30)
+
+    held = {r["id"]: r for r in rows(conn)}
+    assert json.loads(held[broken]["after_json"]) == {PAST_KEEP: NOW}
+    assert held[broken]["before_json"] is None
+    assert json.loads(held[whole]["after_json"]) == {"name": "q3.pdf", PAST_KEEP: NOW}

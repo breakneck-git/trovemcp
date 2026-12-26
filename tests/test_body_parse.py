@@ -23,6 +23,7 @@ from trove.body import (
     READER_DEPTH,
     Request,
     next_request,
+    one_request,
     parse,
     parsed,
     render,
@@ -619,6 +620,31 @@ def test_a_request_is_filled_to_the_byte() -> None:
 
     assert (full.taken, full.bytes) == (3, room)
     assert past.taken == 2
+
+
+# One paragraph of 499.5 KB: a request that keeps nothing for what goes around the blocks
+# (`one_request`) holds it, one that keeps AROUND_BYTES does not.
+NEARLY_WHOLE = "\u5b57" * 165_300
+
+
+def _not_one_request(markdown: str) -> Refused:
+    with pytest.raises(Refused) as said:
+        one_request(parse(markdown))
+    return said.value
+
+
+def test_a_body_too_deep_for_one_request_and_within_its_bytes_is_refused_for_its_depth() -> None:
+    assert next_request(parse(NEARLY_WHOLE), around=0).bytes > REQUEST_BYTES_MAX - AROUND_BYTES
+
+    said = _not_one_request("- a\n\n  - b\n\n    - c\n\n      - d\n\n" + NEARLY_WHOLE)
+
+    assert said.code == "invalid_value" and "nested deeper" in said.message, said.message
+
+
+def test_a_body_too_long_for_one_request_names_no_block_that_fits_one() -> None:
+    said = _not_one_request(NEARLY_WHOLE + "\n\n" + "x" * 1500)
+
+    assert said.message.startswith("body is ") and str(REQUEST_BYTES_MAX) in said.message
 
 
 def test_a_request_holds_two_levels_under_the_top_one() -> None:

@@ -249,6 +249,17 @@ def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> No
     assert refusal(cat) == "the data source is gone: Notion answered 404 (object_not_found)"
 
 
+def test_a_stop_of_the_pass_after_the_refusal_is_said_and_not_called_a_failure(
+    sync, fake, cat
+) -> None:
+    """The pass began anew, with no error kept, and the daemon was stopped in it."""
+    remove_source(sync, fake)
+    for error in (None, STOPPED):
+        write.record_attempt(sync.conn, "members", "incremental", T2, error)
+
+    assert refusal(cat) == f"the data source is gone: Notion answered 404; {STOPPED}"
+
+
 def _served(cat: Catalog) -> dict:
     return Tools(cat).query("members")
 

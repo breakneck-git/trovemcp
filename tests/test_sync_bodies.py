@@ -33,6 +33,7 @@ from trove.sync import bodies, body_queue, body_read, write
 from trove.sync.body_read import Reader
 from trove.sync.runner import Runner
 from trove.sync.write_journal import Failed
+from trove.write_base import Refused
 
 DS_A = "00000000-0000-4000-8000-0000000000d1"
 DS_B = "00000000-0000-4000-8000-0000000000d2"
@@ -497,6 +498,29 @@ def test_a_body_the_sync_cannot_render_is_kept_queued_and_the_rest_are_read(
     assert stored(conn, 2) is None
     entry = queued(conn)[page_id(2)]
     assert entry["attempts"] == 1 and "KeyError" in entry["last_error"]
+
+
+def test_a_body_refused_for_another_cause_than_its_length_is_tried_again(
+    conn, fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kept as too large, it would not be read before its next edit."""
+    clock = FakeClock(T0, stop_after=1)
+    synced(conn, fake, clock, 1)
+    put_body(fake, page_id(1), [block("paragraph", "text 1")])
+    worker = worker_for(conn, fake, clock)
+
+    def refuses(_tree: list[dict]) -> body.Body:
+        raise Refused("invalid_value", "a block that is none")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(body, "render", refuses)
+        after(worker, clock, 15)
+
+    assert stored(conn, 1) is None
+    entry = queued(conn)[page_id(1)]
+    assert entry["attempts"] == 1 and "a block that is none" in entry["last_error"]
+    after(worker, clock, 3600)
+    assert stored(conn, 1)["markdown"] == "text 1\n"
 
 
 def test_a_page_outside_databases_has_its_body_kept_too(conn, fake) -> None:
@@ -2914,6 +2938,35 @@ def test_a_body_never_served_does_not_hold_the_others_where_a_full_pass_waits(
         page_id(n) for n in range(1, 5)}
     error = conn.execute("SELECT full_error FROM sync_state WHERE collection = 'loans'").fetchone()
     assert (error[0] is not None) is waits  # the collection is said to fail all the same
+
+
+def test_a_collection_whose_edits_wait_says_nothing_of_whether_notion_answers(
+    conn, fake
+) -> None:
+    """Its pass of edits was not given whole and waits for the full tick: the ticks between
+    send no request, so a body not served may be Notion down, not a failure of its page."""
+    settings = settings_for(LOANS)
+    settings = replace(settings, sync=replace(
+        settings.sync, exclude=(*settings.sync.exclude, db.PAGES)))
+    clock = FakeClock(T0)
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", "text 1")])
+    runner = runner_for(conn, fake, clock, settings)
+    runner.tick()
+    for n in range(2, 7):
+        fake.put_page(DS_A, loan(n, edited=db.stamp(clock.now)))
+    fake.limit_results(DS_A, 3)
+    clock.advance(15)
+    runner.tick()  # cut: from here on it waits
+    fake.fail(r"/children", 503, times=10**9)
+
+    for _ in range(4):
+        clock.advance(15)
+        mark = len(fake.requests)
+        assert runner.tick() == "incremental" and len(fake.requests) == mark
+        runner._bodies.drain(15, clock.stop)
+
+    assert body_gets(fake) != [] and _failed_pages(conn) == []
 
 
 def test_a_body_notion_answers_incomplete_waits_its_turn_and_the_next_is_read(
