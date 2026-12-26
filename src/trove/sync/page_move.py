@@ -10,14 +10,7 @@ import sqlite3
 from typing import Any
 
 from trove.flatten import page_parent
-from trove.notion import (
-    NotionClient,
-    NotionHTTPError,
-    NotionUnavailable,
-    RateLimited,
-    Stopped,
-    WriteUncertain,
-)
+from trove.notion import NotionClient, WriteUncertain
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Source, bare, hyphenated
 from trove.sync import page_values, passes, write, write_place, writes_admin
@@ -27,8 +20,8 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
+    as_failures,
     before_repeat,
-    failure,
     look_failed,
     once_sent,
     whether_landed,
@@ -98,12 +91,10 @@ class PageMoves:
             self._move_target(profile, parent, missing, level)
 
         try:
-            with before_repeat(self._client, look, since=since):
+            with as_failures(), before_repeat(self._client, look, since=since):
                 self._client.move_page(page_id, body)
         except WriteUncertain as exc:
             self._move_landed(page_id, was, to, exc.reason)
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-            raise failure(exc) from None
         with journal.failed_once_sent():
             after, fetched_at = self._page_writes.read_after(page_id)
             answer: dict[str, Any] = {"ok": True, "write_id": journal.id, "moved": moved,

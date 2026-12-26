@@ -82,6 +82,7 @@ from trove.sync.write_journal import (
     LookBroke,
     Unknown,
     after_of,
+    as_failures,
     before_repeat,
     failure,
     in_trash,
@@ -340,7 +341,7 @@ class Attachments:
         again after a 429, while the call has time (`in_time`): none of them touches a page,
         so nothing is looked at. An upload whose creation lost its answer is let go: it
         expires within its hour."""
-        with _not_put(), before_repeat(self._client, in_time):
+        with _not_put(), as_failures(), before_repeat(self._client, in_time):
             in_time()
             try:
                 upload_id, content_type = _created(self._client.create_file_upload(file.name))
@@ -350,8 +351,6 @@ class Attachments:
                     self._sent_whole(upload_id, _upload_lost(exc))
             except WriteUncertain as exc:
                 raise Failed("notion_error", _upload_lost(exc)) from None
-            except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-                raise failure(exc) from None
         return upload_id
 
     def _sent_whole(self, upload_id: str, lost: str) -> None:

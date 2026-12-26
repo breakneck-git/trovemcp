@@ -169,6 +169,21 @@ def test_whether_a_write_is_a_dry_run_is_read_off_its_request_in_one_place() -> 
         "sync/body_revert.py", "sync/page_revert.py", "sync/writes_admin.py", "write_access.py"}
 
 
+def test_the_live_pages_of_a_collection_are_listed_in_one_place() -> None:
+    """The probe of a page Notion serves takes one of them, the last written first."""
+    assert _said(r"^SELECT id FROM pages WHERE data_source_id = \? AND gone_at IS NULL$") == [
+        "sync/write.py"]
+
+
+def test_a_request_of_a_write_that_failed_ends_the_call_in_one_place() -> None:
+    """`write_journal.as_failures`; one that frees a key first, or looks again, has more
+    to do than that."""
+    tail = re.compile(r"\(NotionHTTPError, RateLimited, NotionUnavailable, Stopped\) as exc:"
+                      r"\s+raise _?failure\(exc\)")
+    assert [str(path.relative_to(SRC)) for path in sorted(SRC.rglob("*.py"))
+            for _ in tail.finditer(path.read_text("utf-8"))] == ["sync/write_journal.py"]
+
+
 def test_what_another_write_made_is_told_in_one_place() -> None:
     """The look for what a lost request made leaves out what another row names, of a page, a
     comment or a file alike."""

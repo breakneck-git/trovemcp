@@ -93,7 +93,6 @@ from trove.sync.write import RunCounters
 
 log = logging.getLogger("trove.sync.outside")
 
-SWEEP_S = db.SWEEP_S
 # The longest wait after a failed sweep while none has passed yet: the pages are not
 # read at all till one does.
 FIRST_SWEEP_MAX_S = 3600
@@ -174,13 +173,7 @@ def outside_pass(
         trash = _Trash(conn, client, source, met, settings.sync.gone_check_max)
         unread = _write_held(conn, client, settings, source, now, counters, met, trash, attempt)
         if sweep:
-            live = {
-                row[0] for row in conn.execute(
-                    "SELECT id FROM pages WHERE data_source_id = ? AND gone_at IS NULL",
-                    (source.data_source_id,),
-                )
-            }
-            candidates = live - met.outside - met.held.keys()
+            candidates = write.live_ids(conn, source) - met.outside - met.held.keys()
             sent = client.stats().requests
             asked_at = client.received_at() or now  # before the first of the reads
             read: dict[str, dict] = {}
@@ -286,9 +279,9 @@ def _sweep_due(conn: sqlite3.Connection, settings: Settings, source: Source, now
         wait = _backed_off(settings.sync.full_interval_s, rows, FIRST_SWEEP_MAX_S,
                            lambda _error: True)
     elif not ok and _passing(error):
-        wait = _backed_off(settings.sync.full_interval_s, rows, SWEEP_S, _passing)
+        wait = _backed_off(settings.sync.full_interval_s, rows, db.SWEEP_S, _passing)
     else:
-        wait = SWEEP_S
+        wait = db.SWEEP_S
     return _waited(started, wait, now)
 
 
@@ -308,7 +301,7 @@ def _note_due(conn: sqlite3.Connection, settings: Settings, source: Source, now:
     if rows[0][1] or _read_list(rows[0][2]):
         wait = interval
     else:
-        wait = _backed_off(interval, rows, SWEEP_S, lambda error: not _read_list(error))
+        wait = _backed_off(interval, rows, db.SWEEP_S, lambda error: not _read_list(error))
     return _waited(rows[0][0], wait, now)
 
 
@@ -738,7 +731,7 @@ def _take(
 
 def _outside(page: dict) -> bool:
     """Whether the page's parent is no data source or database."""
-    return (page.get("parent") or {}).get("type") in passes.ELSEWHERE
+    return (page.get("parent") or {}).get("type") in write.ELSEWHERE
 
 
 def _of_a_wiki(conn: sqlite3.Connection, page: dict, synced: Container[str]) -> bool:

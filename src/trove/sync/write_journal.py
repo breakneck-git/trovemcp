@@ -648,9 +648,10 @@ class Journal:
                 f"INSERT INTO writes({columns}) VALUES ({', '.join('?' * len(row))})",
                 tuple(row.values()),
             )
+        assert cursor.lastrowid is not None
         self.id = cursor.lastrowid
         self.sent_before = False
-        return self.id  # type: ignore[return-value]
+        return self.id
 
     def open_unsent(self, **kept: Any) -> int:
         """Open the row `pending`, saying that no request of it has gone yet
@@ -822,6 +823,16 @@ def failure(
     if isinstance(exc, NotionIncomplete):
         return Failed("notion_error", str(exc), answered=True)
     return Failed("notion_error", str(exc), reached=exc.reached, cut_off=not exc.reached)
+
+
+@contextmanager
+def as_failures() -> Iterator[None]:
+    """A request of a write sent inside that Notion refuses, or that is never sent, ends the
+    call as `failure` says. A lost answer (WriteUncertain) goes on to the caller."""
+    try:
+        yield
+    except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
+        raise failure(exc) from None
 
 
 def of_the_next(said: str) -> str:

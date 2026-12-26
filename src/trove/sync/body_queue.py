@@ -22,6 +22,13 @@ from collections.abc import Iterable
 
 from trove import body_held, body_search
 
+# The indexes of `ensure`: the name, the column, and which rows of the queue it holds.
+_INDEXES = (
+    ("body_queue_by_error", "last_error", "last_error IS NOT NULL"),
+    ("body_queue_refresh", "queued_at", "reason = 'refresh'"),
+    ("body_queue_failed", "not_before", "attempts > 0"),
+)
+
 
 def ensure(conn: sqlite3.Connection) -> None:
     """The indexes `release` finds the held bodies by, for each page written, and the
@@ -31,18 +38,9 @@ def ensure(conn: sqlite3.Connection) -> None:
     transaction, at each start of the sync, [bodies] on or not: `release` runs in both.
     They are no migration and `db_schema` does not count them: the version before opens
     the file, and keeps the indexes with every row it writes, as any SQLite does."""
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS body_queue_by_error ON body_queue(last_error) "
-        "WHERE last_error IS NOT NULL"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS body_queue_refresh ON body_queue(queued_at) "
-        "WHERE reason = 'refresh'"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS body_queue_failed ON body_queue(not_before) "
-        "WHERE attempts > 0"
-    )
+    for name, column, held in _INDEXES:
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {name} ON body_queue({column}) WHERE {held}")
 
 
 def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:

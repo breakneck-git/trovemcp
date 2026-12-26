@@ -746,9 +746,8 @@ class NotionClient:
         filter: dict | None,
         sorts: list[dict] | None = None,
         start_cursor: str | None = None,
-        page_size: int = PAGE_SIZE,
     ) -> dict:
-        body: dict[str, Any] = {"page_size": page_size}
+        body: dict[str, Any] = {"page_size": PAGE_SIZE}
         if sorts is not None:
             body["sorts"] = sorts
         if filter is not None:

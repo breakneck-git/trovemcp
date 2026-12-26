@@ -119,9 +119,7 @@ from trove import body, db, write_protocol
 from trove.api_limits import REQUEST_BYTES_MAX, too_long, wire
 from trove.notion import (
     NotionClient,
-    NotionHTTPError,
     NotionUnavailable,
-    RateLimited,
     Stopped,
     WriteUncertain,
 )
@@ -136,6 +134,7 @@ from trove.sync.write_journal import (
     LookBroke,
     NotLanded,
     Unknown,
+    as_failures,
     before_repeat,
     failure,
     found_changed,
@@ -1596,11 +1595,10 @@ class Writer:
         self._look_if_paused()
         self._going()
         try:
-            return self._client.update_block(block_id, sent)
+            with as_failures():
+                return self._client.update_block(block_id, sent)
         except WriteUncertain as exc:
             lost = exc.reason
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-            raise failure(exc) from None
         try:
             now: dict[str, Any] = read(self._client.get_block, block_id)
         except Failed as exc:
@@ -1685,14 +1683,12 @@ class Writer:
                 self._in_body(parent_id)
 
         try:
-            with before_repeat(self._client, look, also=True):
+            with as_failures(), before_repeat(self._client, look, also=True):
                 self._look_if_paused(look)
                 self._going()
                 answer = self._client.append_block_children(parent_id, request)
         except WriteUncertain as exc:
             raise Unknown(f"the answer to an append was lost ({exc.reason})") from None
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-            raise failure(exc) from None
         return [b["id"] for b in answer.get("results") or []]
 
     def _look_if_paused(self, own: Callable[[], None] = lambda: None) -> None:

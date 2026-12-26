@@ -111,7 +111,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -120,9 +120,6 @@ from trove import sources, write_protocol
 from trove.errors import ConfigInvalid
 from trove.notion import (
     NotionClient,
-    NotionHTTPError,
-    NotionUnavailable,
-    RateLimited,
     Stopped,
     WriteTurn,
     WriteUncertain,
@@ -160,6 +157,7 @@ from trove.sync.page_write import PageWrites
 from trove.sync.write_journal import (
     TEMPLATE_FILL_S,
     UNKNOWN,
+    as_failures,
     close_stopped,
     outcome_unknown,
 )
@@ -168,7 +166,6 @@ from trove.sync.write_journal import Failed as _Failed
 from trove.sync.write_journal import Journal as _Journal
 from trove.sync.write_journal import LookBroke as _LookBroke
 from trove.sync.write_journal import Unknown as _Unknown
-from trove.sync.write_journal import failure as _failure
 from trove.sync.write_place import Places
 from trove.sync.write_socket import Receive, no_file
 from trove.tool_names import LIST_COMMENTS
@@ -817,19 +814,15 @@ class WriteService:
         if request["dry_run"]:
             return journal.dry_run(notion_request=notion_request)
         try:
-            if expected is None:
+            with as_failures(), (nullcontext() if expected is None else body_write.body_kept(
+                    self._conn, self._client, page_id, expected)):
                 self._client.patch_page(page_id, api)
-            else:
-                with body_write.body_kept(self._conn, self._client, page_id, expected):
-                    self._client.patch_page(page_id, api)
         except WriteUncertain as exc:
             # Never sent again: a second template is a second copy of its content.
             lost = _Unknown(f"the answer to the template was lost ({exc.reason})")
             return body_write.then_queued(self._conn, journal, page_id,
                                           lambda: outcome_unknown(journal, lost),
                                           after_s=TEMPLATE_FILL_S)
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped) as exc:
-            raise _failure(exc) from None
         done = {**template, "erase_content": erase}
 
         def applied() -> dict:

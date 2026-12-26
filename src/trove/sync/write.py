@@ -224,6 +224,13 @@ def stored_schema(conn: sqlite3.Connection, source: Source) -> dict:
     return schema_held(conn, source) or {}
 
 
+def live_ids(conn: sqlite3.Connection, source: Source) -> set[str]:
+    """The ids of the pages of the collection that are not gone."""
+    return {page_id for (page_id,) in conn.execute(
+        "SELECT id FROM pages WHERE data_source_id = ? AND gone_at IS NULL",
+        (source.data_source_id,))}
+
+
 def _touch_state(conn: sqlite3.Connection, data_source_id: str) -> None:
     """data_rev + 1 and a fresh pages_live for the collection; inside a transaction."""
     conn.execute(

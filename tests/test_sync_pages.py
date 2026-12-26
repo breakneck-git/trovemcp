@@ -430,7 +430,7 @@ def test_a_page_read_by_id_answered_403_is_not_gone_and_the_search_goes_on(
     for one in made:
         fake.put_loose_page(one)
     sweep(conn, fake, path, T0)
-    later = T0 + timedelta(seconds=outside.SWEEP_S)
+    later = T0 + timedelta(seconds=db.SWEEP_S)
     newer = loose(10, later - timedelta(seconds=30))
     fake.put_loose_page(newer)
     fake.partial_search()
@@ -871,7 +871,7 @@ def test_a_sweep_with_a_gap_asks_by_id_about_the_pages_in_it(
     fake.cut_search(3)
     fake.trash(made[5]["id"])
     mark = len(fake.requests)
-    later = T0 + timedelta(seconds=outside.SWEEP_S)
+    later = T0 + timedelta(seconds=db.SWEEP_S)
     sweep(conn, fake, path, later)
 
     asked = {p.rsplit("/", 1)[1] for m, p, *_ in fake.requests[mark:] if m == "GET"}
@@ -986,7 +986,7 @@ def test_a_cut_search_short_of_the_mark_goes_on_as_a_sweep(
     mark = len(fake.requests)
     assert runner.tick() == "incremental"
     assert len(directions(fake, mark)) <= 2 and "ascending" not in directions(fake, mark)
-    clock.advance(outside.SWEEP_S - 15 - 1)
+    clock.advance(db.SWEEP_S - 15 - 1)
     runner.tick()
     sweeps = conn.execute("SELECT count(*) FROM sync_runs WHERE collection = ? "
                           "AND kind = 'full'", (db.PAGES,)).fetchone()[0]
@@ -1088,7 +1088,7 @@ def test_a_failing_pass_of_pages_does_not_make_the_answers_stale(
     runner.start()
     runner.tick()
     fake.cut_search(3)
-    clock.advance(outside.SWEEP_S)
+    clock.advance(db.SWEEP_S)
     runner.tick()
     assert last_run(conn)["kind"] == "full" and last_run(conn)["ok"] == 0
     clock.advance(60)
@@ -1118,7 +1118,7 @@ def test_a_failed_sweep_waits_a_day_like_one_that_passed(
     runner.start()
     runner.tick()
     fake.cut_search(3)
-    clock.advance(outside.SWEEP_S)
+    clock.advance(db.SWEEP_S)
     runner.tick()
     assert last_run(conn)["kind"] == "full" and last_run(conn)["ok"] == 0
 
@@ -1127,7 +1127,7 @@ def test_a_failed_sweep_waits_a_day_like_one_that_passed(
     assert last_run(conn)["kind"] != "full"
     assert "incomplete" in state(conn)["full_error"]  # status still shows it
 
-    clock.advance(outside.SWEEP_S)
+    clock.advance(db.SWEEP_S)
     runner.tick()
     assert last_run(conn)["kind"] == "full"
 
@@ -1206,7 +1206,7 @@ def test_a_sweep_the_network_broke_is_tried_again_after_full_interval_s(
     runner = runner_for(conn, fake, path, clock)
     runner.start()
     runner.tick()
-    clock.advance(outside.SWEEP_S)
+    clock.advance(db.SWEEP_S)
     # The search of the discovery goes through; the pages' sweep finds the network down.
     fake.fail(r"/search$", 500, times=3, after=1)
     assert runner.tick() == "full"
@@ -1264,24 +1264,24 @@ def test_a_sweep_that_keeps_failing_for_the_moment_waits_longer_each_time(
         sweep(conn, fake, path, at + timedelta(seconds=wait - 1))
         assert sweeps() == before
 
-    at = T0 + timedelta(seconds=outside.SWEEP_S)
+    at = T0 + timedelta(seconds=db.SWEEP_S)
     fails(at)
     waits = []
     for n in range(8):
-        wait = min(interval * 2 ** n, outside.SWEEP_S)
+        wait = min(interval * 2 ** n, db.SWEEP_S)
         waits.append(wait)
         waits_for(at, wait)
         at += timedelta(seconds=wait)
         fails(at)
     assert waits[:3] == [interval, 2 * interval, 4 * interval]
-    assert waits[-1] == outside.SWEEP_S
+    assert waits[-1] == db.SWEEP_S
 
-    waits_for(at, outside.SWEEP_S)
-    at += timedelta(seconds=outside.SWEEP_S)
+    waits_for(at, db.SWEEP_S)
+    at += timedelta(seconds=db.SWEEP_S)
     sweep(conn, fake, path, at)
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
-    at += timedelta(seconds=outside.SWEEP_S)
+    at += timedelta(seconds=db.SWEEP_S)
     fails(at)
     waits_for(at, interval)
     at += timedelta(seconds=interval)
@@ -1349,11 +1349,11 @@ def test_while_no_sweep_has_passed_a_failed_one_is_tried_again_within_the_hour(
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
     # A sweep has passed: a refusal waits a day again, the pages read from the mark.
-    at += timedelta(seconds=outside.SWEEP_S)
+    at += timedelta(seconds=db.SWEEP_S)
     fails(at, 400)
-    sweep(conn, fake, path, at + timedelta(seconds=outside.SWEEP_S - 1))
+    sweep(conn, fake, path, at + timedelta(seconds=db.SWEEP_S - 1))
     assert last_run(conn)["kind"] != "full"
-    sweep(conn, fake, path, at + timedelta(seconds=outside.SWEEP_S))
+    sweep(conn, fake, path, at + timedelta(seconds=db.SWEEP_S))
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
 
@@ -1363,7 +1363,7 @@ def test_a_failed_sweep_waits_full_interval_s_where_that_is_longer_than_a_day(
     """The day is a cap on the doubling, not on `full_interval_s` itself."""
     put_pages(fake, 3)
     settings = settings_for(db_path=path)
-    interval = 2 * outside.SWEEP_S
+    interval = 2 * db.SWEEP_S
     settings = dataclasses.replace(
         settings, sync=dataclasses.replace(settings.sync, full_interval_s=interval))
     pages = sources.named(conn, settings, db.PAGES)
@@ -1374,7 +1374,7 @@ def test_a_failed_sweep_waits_full_interval_s_where_that_is_longer_than_a_day(
                             " AND kind = 'full'", (db.PAGES,)).fetchone()[0]
 
     outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(T0))
-    failed_at = T0 + timedelta(seconds=outside.SWEEP_S)
+    failed_at = T0 + timedelta(seconds=db.SWEEP_S)
     fake.fail(r"/search$", 500, times=100)
     with pytest.raises(NotionUnavailable):
         outside.outside_pass(conn, client_for(fake), settings, pages, db.stamp(failed_at))
@@ -1403,7 +1403,7 @@ def test_a_sweep_notion_refuses_waits_a_day(
     `full_interval_s` after, as after a failure of the moment."""
     put_pages(fake, 3)
     sweep(conn, fake, path, T0)
-    failed_at = T0 + timedelta(seconds=outside.SWEEP_S)
+    failed_at = T0 + timedelta(seconds=db.SWEEP_S)
     fake.fail(r"/search$", status, times=1)
     with pytest.raises(NotionHTTPError):
         sweep(conn, fake, path, failed_at)
@@ -1412,7 +1412,7 @@ def test_a_sweep_notion_refuses_waits_a_day(
     interval = settings_for(db_path=path).sync.full_interval_s
     sweep(conn, fake, path, failed_at + timedelta(seconds=interval))
     assert last_run(conn)["kind"] != "full"
-    sweep(conn, fake, path, failed_at + timedelta(seconds=outside.SWEEP_S))
+    sweep(conn, fake, path, failed_at + timedelta(seconds=db.SWEEP_S))
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
 
 
@@ -1423,7 +1423,7 @@ def test_a_sweep_a_stop_cut_short_is_tried_again_after_full_interval_s(
     one would never come."""
     put_pages(fake, 3)
     sweep(conn, fake, path, T0)
-    stopped_at = T0 + timedelta(seconds=outside.SWEEP_S)
+    stopped_at = T0 + timedelta(seconds=db.SWEEP_S)
     stop = threading.Event()
     stop.set()
     stopping = NotionClient("t", version=NOTION_VERSION, base_url=fake.base_url,
@@ -3168,7 +3168,7 @@ def test_a_note_after_sweeps_with_a_gap_waits_a_full_interval(
     put_pages(fake, 12)
     fake.cut_search(3)
     sweep(conn, fake, path, T0)
-    later = T0 + timedelta(seconds=outside.SWEEP_S)
+    later = T0 + timedelta(seconds=db.SWEEP_S)
     sweep(conn, fake, path, later)
     assert full_runs(conn) == 2 and "cut at the result limit" in last_run(conn)["error"]
     rows = a_row(conn, path, later)
@@ -3207,17 +3207,17 @@ def test_a_note_after_sweeps_that_failed_waits_longer_and_a_stop_ends_the_row(
     fails(at)
     waits = []
     for n in range(8):
-        wait = min(interval * 2 ** n, outside.SWEEP_S)
+        wait = min(interval * 2 ** n, db.SWEEP_S)
         waits.append(wait)
         waits_for(at, wait)
         at += timedelta(seconds=wait)
         fails(at)
     assert waits[:4] == [interval, 2 * interval, 4 * interval, 8 * interval]
-    assert waits[-1] == outside.SWEEP_S
+    assert waits[-1] == db.SWEEP_S
     assert child["id"] in in_pages(conn)
 
-    waits_for(at, outside.SWEEP_S)
-    at += timedelta(seconds=outside.SWEEP_S)
+    waits_for(at, db.SWEEP_S)
+    at += timedelta(seconds=db.SWEEP_S)
     sweep(conn, fake, path, at)
     assert (last_run(conn)["kind"], last_run(conn)["ok"]) == ("full", 1)
     assert child["id"] not in in_pages(conn)

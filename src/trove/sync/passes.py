@@ -316,19 +316,12 @@ def full_pass(
             raise
         if window is not None:
             # Leaving the window is not a deletion. The rows older than it
-            # are cut before `live` is taken, so every row left in it is either
+            # are cut before the live ones are taken, so every row left in it is either
             # in the window or without a date: only those meet the listing.
             counters.pages_pruned = write.prune_window(conn, source, *window, now)
-        live = {
-            row[0]
-            for row in conn.execute(
-                "SELECT id FROM pages WHERE data_source_id = ? AND gone_at IS NULL",
-                (source.data_source_id,),
-            )
-        }
         mark_confirmed_gone(
-            conn, client, settings, source, live - seen, now, settings.sync.gone_check_max,
-            counters, window,
+            conn, client, settings, source, write.live_ids(conn, source) - seen, now,
+            settings.sync.gone_check_max, counters, window,
         )
     except _WindowUnusable as exc:
         # Not a failure to reach Notion: the attempt stays clean, the full pass
@@ -778,9 +771,6 @@ def _stored(
     return json.loads(found["props_json"]), json.loads(cut) if cut else None
 
 
-ELSEWHERE = write.ELSEWHERE
-
-
 def left_source(page: dict, source: Source, database_id: str | None = None) -> bool | None:
     """Whether the page now lives outside `source`; None if `parent` is unreadable.
     A page outside databases left `pages` when a data source took it in, or a
@@ -795,8 +785,8 @@ def left_source(page: dict, source: Source, database_id: str | None = None) -> b
     if sources.is_pages(source):
         if kind in ("data_source_id", "database_id"):
             return True
-        return False if kind in ELSEWHERE else None
-    if kind in ELSEWHERE:
+        return False if kind in write.ELSEWHERE else None
+    if kind in write.ELSEWHERE:
         return True
     if kind == "data_source_id":
         ds_id = parent.get("data_source_id")

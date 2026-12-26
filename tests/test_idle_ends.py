@@ -21,7 +21,7 @@ from trove import db
 from trove.catalog import Catalog
 from trove.server import Tools
 from trove.settings import Settings, Source
-from trove.sync import outside, passes, write
+from trove.sync import passes, write
 from trove.sync.idle_ends import IdleEnds
 from trove.sync.runner import Runner
 
@@ -396,7 +396,7 @@ def test_an_end_that_could_not_be_recorded_is_no_success_later(stand, monkeypatc
 
 def test_a_sweep_that_writes_is_still_told_of_as_a_full_pass(stand) -> None:
     at = stand(1)
-    at.clock.advance(outside.SWEEP_S)
+    at.clock.advance(db.SWEEP_S)
     at.runner._last_full = at.clock.now  # no full pass of the databases is due
     for n in range(100, 350):  # three answers of the search
         at.fake.put_loose_page(page(n, at.clock.now))

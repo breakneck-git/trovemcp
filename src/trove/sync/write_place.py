@@ -26,7 +26,7 @@ from trove.notion import (
 )
 from trove.profiles import ALL, OP_LEVEL, Profile
 from trove.settings import Settings, Source, hyphenated, is_id
-from trove.sync import page_values, passes, write_area
+from trove.sync import page_values, passes, write, write_area
 from trove.sync.pages import (
     before_window,
     database_now,
@@ -488,10 +488,10 @@ def _a_database(page_id: str) -> Refused:
 
 def _elsewhere(parent_json: str | None) -> bool:
     """Whether the parent Trove holds a page under (`pages.parent_json`) is never a data
-    source (`passes.ELSEWHERE`). A query of a wiki database gives the pages under its rows
+    source (`write.ELSEWHERE`). A query of a wiki database gives the pages under its rows
     as well: of a collection to read, and no rows of it. False where no parent is held."""
     return (parent_json is not None
-            and json.loads(parent_json).get("type") in passes.ELSEWHERE)
+            and json.loads(parent_json).get("type") in write.ELSEWHERE)
 
 
 def _no_row(profile: Profile, level: str, source: Source, page_id: str, why: str) -> str:
