@@ -592,6 +592,13 @@ def _copy_then_trash(
         expected = body.render(live).version
         settle(expected)
         read_before(conn, journal, page_id, expected, live)
+        # The row of the write counts that one: of this revert nothing has landed yet.
+        writer.old, writer.trashed = ours[1:], 0
+
+    def stands_written() -> None:
+        writer.old, writer.rest, writer.copied = ours[:taken], ours[taken:], True
+        writer.trashed = len(ours) - len(live)
+
     writer.copied = False
     whole, now, seen = False, None, None
     try:
@@ -606,19 +613,18 @@ def _copy_then_trash(
                 "that leaves: someone edited it meanwhile, or Notion keeps the text in "
                 "another form; none of the blocks before it was sent to the trash")
         # Only a block that is in the body just read goes to the trash from it.
-        _to_trash(now, ours[writer.trashed:], 0, told=True)
+        _to_trash(now, writer.old, 0, told=True)
     except (Failed, Unknown) as exc:
         left = [*live, *writer.tree]
         if whole and now is None and not isinstance(exc, LookBroke):
             seen = read_after(conn, client, page_id, left, known=known)
             if seen == (VERSION_UNKNOWN, True):  # not read this time either
-                writer.old, writer.rest, writer.copied = ours[:taken], ours[taken:], True
+                stands_written()
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown), left=left, known=known,
                       seen=seen, told_later=True)
     version = body.render(now).version
-    writer.old, writer.rest = ours[:taken], ours[taken:]
-    writer.copied = True
+    stands_written()
     journal.update(after_json=canonical_json(writer.progress()), version_after=version)
     return _trash_taken(conn, client, journal, page_id, now, version, writer, since)
 
@@ -920,8 +926,8 @@ class Reverts:
         it or without (`versions`). Without, the trash landed, and the row is closed so. With,
         the first of the body is that block, and the trash may land yet: the row stays, to be
         looked at again, and what closes it is given back, for the revert to call once the
-        block is in the trash (`unreplace`). A body that is neither is `version_conflict`, one
-        with nothing of the write in it `invalid_value`; nothing is sent."""
+        block is in the trash (`unreplace`); with the body as before the write even so,
+        `invalid_value`. A body that is neither is `version_conflict`; nothing is sent."""
         progress = after_of(row)
         live = since.reads(self._conn, self._client, page_id).live
         version, versions = body.render(live).version, progress["versions"]
@@ -937,6 +943,7 @@ class Reverts:
                             "trashed": trashed}))
 
         now = body.kept_as(live)
+        stands = now == versions[0]
         if now not in versions:
             body_write.copy_behind(self._conn, page_id, version)
             raise Failed(
@@ -944,11 +951,10 @@ class Reverts:
                 f"the body is not one write {row['id']}, whose outcome is not known, can have "
                 "left: someone edited it since, or Notion keeps the text in another form; "
                 f"nothing was written; {self._by_hand_after(row, progress)}")
-        if version == row["version_before"]:
-            raise Refused("invalid_value", f"write {row['id']} has not landed so far: nothing of "
-                          "it stands; nothing to revert; revert it again if the first block of "
-                          "the body goes to the trash")
-        stands = now == versions[0]
+        if stands and version == row["version_before"]:
+            raise Refused("invalid_value", "the body reads as it did before write "
+                          f"{row['id']}: nothing to revert so far; revert it again if the first "
+                          "block of the body goes to the trash: the answer to that was lost")
         if stands:
             kept.update(version_after=version)
         else:

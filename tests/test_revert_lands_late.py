@@ -762,6 +762,76 @@ def test_an_edit_made_as_the_revert_of_a_replace_that_lost_an_answer_waits_is_no
     assert going[1] not in fake._trashed_blocks
 
 
+@pytest.mark.parametrize("at", [0, 1, 2])
+def test_an_edit_made_as_that_revert_waits_to_write_the_body_before_is_not_built_upon(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, at: int
+) -> None:
+    """A block added in the pause of a 429, that trash landed: the body before is not written
+    over it, and the revert goes on once the block is away."""
+    write_id, _going, before = _replace_lost(daemon, fake, monkeypatch, "lost twice", at, False)
+    fake.fail(rf"^/v1/blocks/{P1}/children$", 429, 1, retry_after="0", method="PATCH",
+              then=lambda: fake._children[P1].append(block("paragraph", "someone's")))
+
+    first = daemon.revert(write_id)
+
+    assert first.get("code") == "version_conflict", first
+    row = _row(daemon, first["write_id"])
+    assert (row["state"], json.loads(row["after_json"])["written"]) == ("failed", 0)
+    stood = fake.block_ids(P1)
+    assert daemon.read_ok()["markdown"].endswith("new\n\nsomeone's\n")
+    for _ in range(2):
+        again = daemon.revert(write_id)
+        assert again.get("code") == "version_conflict", again
+        assert fake.block_ids(P1) == stood
+
+    fake._children[P1].pop()
+    last = daemon.revert(write_id)
+    assert last["ok"] is True and last["left"] == [], last
+    assert daemon.read_ok()["markdown"] == before
+
+
+def test_a_replace_by_the_same_text_that_lost_an_answer_is_closed_once_the_trash_landed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body reads as before it, but its blocks are those of the replace."""
+    _put(fake, P1, [block("paragraph", "same")])
+    [old], read = fake.block_ids(P1), daemon.read_ok()
+    lost = _loses(fake, monkeypatch, old, "lost twice")
+    write_id = daemon.call(op="replace_body", profile="editor", page_id=P1, markdown="same",
+                           expected_body_version=read["body_version"])["write_id"]
+    assert _row(daemon, write_id)["state"] == "unknown"
+    _ended(fake, lost, old, True)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert _row(daemon, write_id)["state"] == "done"
+    assert daemon.read_ok()["markdown"] == read["markdown"]
+
+
+def test_a_replace_that_left_the_body_reading_as_before_is_not_said_to_have_written_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two blocks alike replaced by one like them, the trash of the second lost."""
+    _put(fake, P1, [block("paragraph", "same"), block("paragraph", "same")])
+    going, read = fake.block_ids(P1), daemon.read_ok()
+    lost = _loses(fake, monkeypatch, going[1], "lost twice")
+    write_id = daemon.call(op="replace_body", profile="editor", page_id=P1, markdown="same",
+                           expected_body_version=read["body_version"])["write_id"]
+    _ended(fake, lost, going[1], False)
+    sent = len(daemon.sent())
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "invalid_value" and len(daemon.sent()) == sent, answer
+    assert "the body reads as it did before" in answer["error"], answer
+    assert "nothing of it stands" not in answer["error"], answer
+
+    fake._trash_block(going[1])
+    assert daemon.revert(write_id)["ok"] is True
+    assert daemon.read_ok()["markdown"] == read["markdown"]
+
+
 def test_the_revert_of_a_replace_that_lost_an_answer_reads_the_body_once_before_it_writes(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -788,7 +858,7 @@ def test_a_replace_by_nothing_whose_only_request_did_not_land_has_nothing_to_rev
 
     for _ in range(2):
         answer = daemon.revert(write_id)
-        assert "nothing of it stands" in answer["error"], answer
+        assert "the body reads as it did before" in answer["error"], answer
     assert len(daemon.sent()) == sent and daemon.read_ok()["markdown"] == before
 
     fake._trash_block(going[0])
