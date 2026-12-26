@@ -10,7 +10,7 @@ import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from trove.errors import UnknownType
 from trove.settings import bare, canonical_or_same
@@ -79,13 +79,19 @@ def file_url(element: Mapping[str, Any]) -> Any:
     return element.get("url")
 
 
-def link_path(element: Any) -> str | None:
-    """The path of the link of a file Notion hosts; None for any other. The rest of the
-    link is signed anew in every read, the path is not."""
+def signed_link(element: Any) -> SplitResult | None:
+    """The link of a file Notion hosts, in its parts; None for any other. Never given out."""
     kind = element.get("type") if hosted(element) else None
     held = element.get(kind) if isinstance(kind, str) else None
     url = held.get("url") if isinstance(held, Mapping) else None
-    return urlsplit(url).path if isinstance(url, str) else None
+    return urlsplit(url) if isinstance(url, str) else None
+
+
+def link_path(element: Any) -> str | None:
+    """The path of the link of a file Notion hosts; None for any other. The rest of the
+    link is signed anew in every read, the path is not."""
+    link = signed_link(element)
+    return None if link is None else link.path
 
 
 def path_hash(element: Any) -> str | None:
@@ -398,6 +404,20 @@ def strip_record(value: Any) -> Any:
         if key in out:
             out[key] = strip_file(out[key])
     return out
+
+
+# What the row of an attach_file, or of the revert of one, keeps for the same file sent
+# again alone: hashes of the links of files (`path_hash`), of no use to who reads the journal.
+_FOR_A_REPEAT = frozenset({"path_hash", "namesakes"})
+
+
+def answered_record(value: Any) -> Any:
+    """`before_json` or `after_json` as the journal is answered: by `strip_record`, for a row
+    an older version wrote may not be cleaned yet, and without what a repeat alone reads."""
+    kept = strip_record(value)
+    if not isinstance(kept, Mapping):
+        return kept
+    return {key: held for key, held in kept.items() if key not in _FOR_A_REPEAT}
 
 
 # Notion cuts a relation, a people list and the mentions of a text at 25.

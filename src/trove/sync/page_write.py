@@ -12,11 +12,12 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from typing import Any
+from urllib.parse import unquote
 
 from trove import body as body_blocks
 from trove import db, sources
 from trove.api_limits import check_size
-from trove.flatten import link_path, strip_file, strip_volatile
+from trove.flatten import link_path, signed_link, strip_file, strip_volatile
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -26,7 +27,7 @@ from trove.notion import (
     advised,
 )
 from trove.profiles import Profile
-from trove.settings import Settings, Source
+from trove.settings import Settings, Source, bare
 from trove.sync import body_read, body_write, page_values, passes, relations, write
 from trove.sync.pages import by_id, flagged_gone, names_by_id, props_as_read
 from trove.sync.write_journal import (
@@ -51,18 +52,33 @@ from trove.write_values import Planned, hosted_names, landed, with_kept
 log = logging.getLogger("trove.sync.write")
 
 
-_LINK = re.compile(r"://|%3A%2F%2F|:\\/\\/|X-Amz-", re.IGNORECASE)
-# A shorter part of a path is no id, and may be a word.
+# The start of each key of a signature.
+_SIGNATURE = "xamz"
+# A shorter part of a path is no id, and may be a word: so is a shorter part of an id.
 _ID_CHARS_MIN = 8
+_ID_PART = re.compile(rf"[0-9a-z]{{{_ID_CHARS_MIN},}}")
+
+
+def _plain(text: str) -> str:
+    """The text as an id in it is compared (`bare`), decoded: a link may spell it so."""
+    return bare(unquote(text))
 
 
 def _linkless(words: str, files: Iterable[Mapping[str, Any]]) -> str:
-    """Notion's `words` on a list it refused, without a link or a part of one: it may say
-    again what it was sent. The last part of a path is the name of the file."""
-    ids = {part for one in files for part in (link_path(one) or "").split("/")[:-1]
+    """Notion's `words` on a list it refused, without a link of the `files` or a part of one:
+    it may say again what it was sent, cut or spelled its own way. Every other word stays, as
+    do the name of the file, which is the last part of a path, and the line ends."""
+    links = [link for one in files if (link := signed_link(one)) is not None]
+    hosts = {_plain(link.netloc) for link in links if link.netloc}
+    ids = {part for link in links for part in map(_plain, link.path.split("/")[:-1])
            if len(part) >= _ID_CHARS_MIN}
-    return " ".join("<link>" if _LINK.search(word) or any(part in word for part in ids) else word
-                    for word in words.split())
+
+    def tells(word: str) -> bool:
+        plain = _plain(word)
+        return (_SIGNATURE in plain or any(whole in plain for whole in (*hosts, *ids))
+                or any(cut in one for cut in _ID_PART.findall(plain) for one in ids))
+
+    return re.sub(r"\S+", lambda word: "<link>" if tells(word[0]) else word[0], words)
 
 
 def patch_page(client: NotionClient, page_id: str, body: dict) -> dict:

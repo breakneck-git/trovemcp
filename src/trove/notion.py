@@ -59,8 +59,10 @@ UPLOAD_S = 60.0
 # over TLS too, so one of the whole file would end at it while its bytes still move.
 _PIECE = 16 * 1024
 # The most of a file the system holds unsent. Left to itself it takes megabytes ahead of a
-# slow network, and the wait for the answer would end before they have gone.
-_SEND_BUFFER = 128 * 1024
+# slow network, and the wait for the answer would end before they have gone. At 100 ms to
+# Notion and back this much carries some 40 Mbit/s, and it goes in 1.5 s at the slowest a
+# file of 20 MiB may go.
+_SEND_BUFFER = 512 * 1024
 # How long a write that has gone is waited for once a stop is asked for: within the 20 s
 # launchd gives a process to end.
 STOP_WRITE_S = 10.0
@@ -437,14 +439,15 @@ class _Form:
 # What may not stand in a quoted string of a header, as it is: its end, its escape and
 # the control characters, line ends among them.
 _NOT_QUOTED = re.compile(r'[\x00-\x1f\x7f"\\]')
-_HEADER_VALUE = re.compile(r"[\x20-\x7e]+")
+# A content type, parameters and all: printable ASCII, so that a header can carry it.
+CONTENT_TYPE = re.compile(r"[!-.0-~]+/[ -~]+")
 
 
 def _file_form(name: str, content_type: str, data: bytes) -> _Form:
     """A file as the field `file` of a form. A sign of its name that would break the header
     goes percent-encoded, as browsers send it; the name Notion keeps is the one the upload
-    was created with. ValueError for a type that is no value of a header."""
-    if _HEADER_VALUE.fullmatch(content_type) is None:
+    was created with. ValueError for a type that is none (`CONTENT_TYPE`)."""
+    if CONTENT_TYPE.fullmatch(content_type) is None:
         raise ValueError("the content type of a file is not one a header can carry")
     quoted = _NOT_QUOTED.sub(lambda sign: f"%{ord(sign[0]):02X}", name)
     boundary = secrets.token_hex(16)

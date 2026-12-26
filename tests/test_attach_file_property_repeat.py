@@ -32,6 +32,7 @@ from test_attach_file_property import (  # noqa: F401 - a fixture
 )
 from test_attach_file_repeat import _again, _block, _gets, _kept
 from test_attach_file_repeat import _lost as _lost_in_body
+from test_server_write import Session, _config, _payload, _session
 
 from trove import db, write_protocol
 from trove.sync import page_write
@@ -70,6 +71,26 @@ def _new_format(fake: FakeNotion) -> None:
 def _nothing_sent(daemon: Daemon, answer: dict[str, Any], asked: bool, code: str) -> str:
     assert (answer["code"], asked, daemon.sent()) == (code, False, []), answer
     return answer["error"]
+
+
+def test_the_journal_answers_nothing_a_repeat_alone_reads(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The hashes the same file is known by stay in the row, and are no use to who reads it."""
+    made, _ = _put(daemon, sender)
+    _lost(daemon, fake, sender, landed=False, data=OTHER)
+    first, last = map(_kept, daemon.writes())
+    assert "path_hash" in first and "namesakes" in last
+
+    async def body(s: Session) -> Any:
+        return await s.call("list_writes")
+
+    rows = _payload(_session(_config(daemon), body))["writes"]
+
+    assert [row["after"] for row in rows] == [
+        {key: held for key, held in kept.items() if key not in ("path_hash", "namesakes")}
+        for kept in (last, first)]
+    assert rows[1]["after"]["name"] == "q3.pdf" and rows[1]["id"] == made["write_id"]
 
 
 # -- a write whose outcome is known -----------------------------------------------------------

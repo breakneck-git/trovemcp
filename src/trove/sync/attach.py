@@ -52,6 +52,7 @@ from typing import Any, NamedTuple
 
 from trove import write_protocol
 from trove.notion import (
+    CONTENT_TYPE,
     UPLOAD_S,
     NotionClient,
     NotionHTTPError,
@@ -100,8 +101,6 @@ from trove.write_protocol import UPLOAD_MAX
 
 _LEVEL = OP_LEVEL["attach_file"]
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# A content type, parameters and all: printable ASCII, so that a header can carry it.
-_CONTENT_TYPE = re.compile(r"[!-.0-~]+/[ -~]+")
 
 _NOT_PUT = "nothing was put on the page"
 # Where the request of an earlier write may have put the file there.
@@ -514,7 +513,7 @@ def _created(answer: Mapping[str, Any]) -> tuple[str, str]:
     if not is_id(upload_id):
         raise Failed("notion_error", "Notion created an upload for the file and gave no id of "
                                      "it, so the file was not sent", answered=True)
-    if not isinstance(content_type, str) or not _CONTENT_TYPE.fullmatch(content_type):
+    if not isinstance(content_type, str) or not CONTENT_TYPE.fullmatch(content_type):
         raise Failed("notion_error", "Notion created an upload for the file and gave no content "
                                      "type to send it with, so it was not sent", answered=True)
     return upload_id, content_type

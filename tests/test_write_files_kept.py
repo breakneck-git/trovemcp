@@ -526,6 +526,52 @@ def test_what_notion_refuses_is_said_without_the_links_it_was_sent(
     _no_link(fake, answer, daemon.writes()[-1], caplog.text)
 
 
+A_ID = "00000000-0000-4000-9100-00000000abcd"
+HOST = urlsplit(A["file"]["url"]).netloc
+OF_LETTERS = {**A, "file": {**A["file"], "url": f"https://{HOST}/w/{A_ID}/a.pdf"}}
+
+
+@pytest.mark.parametrize("held", [[OF_LETTERS, LINK, Q3, OTHER_Q3]], ids=[""])
+@pytest.mark.parametrize(("part", "said"), [
+    (A_ID.upper(), "the id {} is not taken"),
+    (A_ID.replace("-", ""), "the id {} is not taken"),
+    (A_ID[-13:], "the id \u2026{} is not taken"),
+    (A_ID.replace("-", "%2D"), "files%2F{}%2Fa.pdf is not taken"),
+    (HOST.upper(), "//{}/a.pdf is not taken"),
+    ("x-amz-signature=0f", "a.pdf?{} is not taken"),
+], ids=["upper case", "no dashes", "cut", "encoded", "host", "signature"])
+def test_a_part_of_a_link_is_not_said_however_notion_spells_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, part: str, said: str
+) -> None:
+    def refused(_name: str, _value: list[dict], _held: list[dict]) -> list[dict]:
+        raise _invalid(said.format(part))
+
+    monkeypatch.setattr(fake, "_files", refused)
+    answer = update(daemon, [*ALL, NEW])
+
+    assert answer["code"] == "notion_error" and "<link> is not taken" in answer["error"], answer
+    assert part not in json.dumps([answer, daemon.writes()[-1]])
+
+
+@pytest.mark.parametrize("said", [
+    "see https://developers.example.test/reference/file for a.pdf",
+    f"the page {P1} takes no such list",
+    "body failed validation:\n  body.files[0] should be defined",
+], ids=["another link", "another id", "lines"])
+def test_what_notion_refuses_is_said_whole_beside_the_links_it_was_sent(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, said: str
+) -> None:
+    def refused(_name: str, value: list[dict], _held: list[dict]) -> list[dict]:
+        [url] = [one["file"]["url"] for one in value if one["name"] == "a.pdf"]
+        raise _invalid(f"{url} is not taken: {said}")
+
+    monkeypatch.setattr(fake, "_files", refused)
+    answer = update(daemon, [*ALL, NEW])
+
+    assert f"<link> is not taken: {said}" in answer["error"], answer
+    _no_link(fake, answer, daemon.writes()[-1])
+
+
 def test_a_token_refused_for_a_list_with_a_kept_file_says_what_to_do(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

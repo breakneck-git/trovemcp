@@ -2077,7 +2077,8 @@ with an `idempotency_key` that is not `done`: a repeat with its key takes it up
 again. The row of an `attach_file` keeps past its days what the same file is known by when it is
 sent again: its name, its `upload_id`, the block or the property it is in, `path_hash`, a
 hash of the path of its link, and one hash of the page, the place on it, the name of the file and
-its content.
+its content. `list_writes` answers `path_hash` in no row, nor `namesakes`, the hashes of the files
+of the same name that a row holds while its outcome is not known: a repeat alone reads them.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A row shorter than a page of SQLite (4 KB) lies inside a page of the table;
