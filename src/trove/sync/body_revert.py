@@ -144,9 +144,9 @@ def undelete(
     reads: dict[str, int] | None, *, dry_run: bool, since: Came,
 ) -> dict:
     """The revert of a delete_blocks: the blocks of it still in the trash
-    (`trashed`, `as_they_stood`) out of the trash (`PATCH /v1/blocks/{id}
-    {"in_trash": false}`), the body read first at `expected`, the version the last
-    write to it left. `siblings`: where the blocks stood, as the delete kept it.
+    (`trashed`, `as_they_stood`) out of the trash (`Writer.restore`), the body read first
+    at `expected`, the version the last write to it left. `siblings`: where the blocks
+    stood, as the delete kept it.
     `reads`: the requests reading the children of each block takes, by id, as
     the delete kept them (None: it kept none). None is brought back where one of them
     read is not in the trash where the delete left it (`_in_their_place`); one the call has
@@ -163,9 +163,10 @@ def undelete(
 
 
 def _in_their_place(client: NotionClient, block_ids: list[str], siblings: dict[str, list[str]],
-                    since: Came, each: float = 0.0) -> tuple[int, str | None]:
-    """How many of `block_ids`, blocks of a delete that are not in the body, from the first,
-    are in the trash of the parent they stood in (`siblings`), and why the one after those is
+                    since: Came, each: float = 0.0
+                    ) -> tuple[list[dict[str, Any]], str | None]:
+    """Those of `block_ids`, blocks of a delete that are not in the body, from the first, that
+    are in the trash of the parent they stood in (`siblings`), as read, and why the one after is
     not to be brought back; None where all are there, or where the call has no time to read
     that one. Each is read: a block moved and trashed there comes out of the trash where
     it was moved to, on a page the profile may hold nothing of. The version of the body does
@@ -176,7 +177,7 @@ def _in_their_place(client: NotionClient, block_ids: list[str], siblings: dict[s
     under = under_of(siblings)
     whole = write_protocol.CALL_SECONDS_MAX
     began = now = since.spent(client).seconds
-    looked = 0
+    looked: list[dict[str, Any]] = []
     for n, block_id in enumerate(block_ids):
         look = max(write_protocol.GET_COST_S, (now - began) / n if n else 0.0)
         if now + look + each * (n + 1) > whole:
@@ -184,10 +185,10 @@ def _in_their_place(client: NotionClient, block_ids: list[str], siblings: dict[s
         block = read(client.get_block, block_id, unreadable_none=True)
         now = since.spent(client).seconds
         if block is None or not block.get("in_trash"):
-            return n, f"block {block_id} is neither in the body nor in the trash"
+            return looked, f"block {block_id} is neither in the body nor in the trash"
         if bare(parent_of(block)[1]) != bare(under[bare(block_id)]):
-            return n, f"block {block_id} went to the trash from another place"
-        looked = n + 1
+            return looked, f"block {block_id} went to the trash from another place"
+        looked.append(block)
     return looked, None
 
 
@@ -228,8 +229,8 @@ def _undelete_open(
     if writer.old and not (looked and writer.in_time(write_protocol.PATCH_COST_S)):
         raise Refused("busy", _no_time(_BRING_ONE_BACK))
     if dry_run:
-        left = len(writer.old) - looked
-        return journal.dry_run(restore=looked, **({"left": left} if left else {}))
+        left = len(writer.old) - len(looked)
+        return journal.dry_run(restore=len(looked), **({"left": left} if left else {}))
     try:
         with before_repeat(client, partial(writer.repeat_in_time, write_protocol.PATCH_COST_S),
                            also=True):
@@ -846,7 +847,7 @@ class Reverts:
         looked, why = _in_their_place(self._client, trashed, siblings, since)
         if why is not None:
             raise _delete_not_told(row, asked, why)
-        if looked < len(trashed):
+        if len(looked) < len(trashed):
             raise Refused("busy", _no_time("read where the blocks of the delete are"))
         if not trashed:
             return False, None

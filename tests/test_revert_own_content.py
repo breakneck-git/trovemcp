@@ -49,8 +49,13 @@ def _without(daemon: Daemon, write_id: int, key: str) -> None:
                             (json.dumps(progress), write_id))
 
 
+def _path(gone: dict) -> str:
+    """Where Notion takes a block out of the trash: a page by its own endpoint alone."""
+    return f"/v1/{'pages' if gone['type'] == 'child_page' else 'blocks'}/{gone['id']}"
+
+
 def _restored(*blocks: dict) -> list[tuple[str, str]]:
-    return [("PATCH", f"/v1/blocks/{b['id']}") for b in blocks]
+    return [("PATCH", _path(b)) for b in blocks]
 
 
 def _assert_refused(daemon: Daemon, answer: dict, *said: str) -> None:
@@ -94,6 +99,75 @@ def test_a_profile_with_the_level_brings_it_out_of_the_trash(
     assert answer["ok"] is True, answer
     assert daemon.sent() == _restored(own)
     assert daemon.writes()[-1]["state"] == "done"
+
+
+@pytest.mark.parametrize("inside", [False, True], ids=["of the page", "in a toggle"])
+def test_a_page_among_other_blocks_comes_back_where_it_stood(
+    daemon: Daemon, fake: FakeNotion, inside: bool
+) -> None:
+    gone = [block("paragraph", "p1"), _own("child_page"), block("paragraph", "p2")]
+    kept = block("paragraph", "p0")
+    _put(fake, P1, [block("toggle", "outer", children=[kept, *gone])] if inside
+         else [kept, *gone])
+    before = daemon.read_ok()
+    write_id = _delete(daemon, [b["id"] for b in gone], "full")["write_id"]
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(write_id, "wide")
+
+    assert answer["ok"] is True and answer["restored"] == 3, answer
+    assert answer["left"] == [] and "warning" not in answer, answer
+    assert daemon.sent() == _restored(*gone)
+    after = daemon.read_ok()
+    assert (after["markdown"], after["body_version"]) \
+        == (before["markdown"], before["body_version"])
+    assert answer["body_version"] == before["body_version"]
+
+
+def test_a_page_in_a_toggle_comes_back_with_the_toggle(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The block the delete named is no page: Notion brings back what it holds with it."""
+    gone = _folded(_own("child_page"))
+    write_id = _deleted(daemon, fake, gone)
+
+    answer = daemon.revert(write_id, "wide")
+
+    assert answer["ok"] is True and "warning" not in answer, answer
+    assert daemon.sent() == _restored(gone)
+
+
+@pytest.mark.parametrize(("landed", "times"), [(True, 1), (False, 2)])
+def test_a_page_whose_answer_was_lost_is_sent_again_only_where_it_is_still_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, landed: bool, times: int
+) -> None:
+    own = _own("child_page")
+    write_id = _deleted(daemon, fake, own)
+    fake.fail(rf"^{_path(own)}$", 502, 1, method="PATCH", applied=landed)
+
+    answer = daemon.revert(write_id, "wide")
+
+    assert answer["ok"] is True and answer["restored"] == 1, answer
+    assert daemon.sent() == _restored(own) * times
+
+
+def test_a_page_moved_after_it_was_read_is_named_with_where_it_came_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    toggle, own = block("toggle", "elsewhere"), _own("child_page")
+    _put(fake, P1, [toggle, own])
+    write_id = _delete(daemon, [own["id"]], "full")["write_id"]
+
+    def moved() -> None:
+        if fake.requests[-1][1] == _path(own):
+            fake._trashed_from[own["id"]] = toggle["id"]
+
+    fake.slow("PATCH", moved)
+
+    answer = daemon.revert(write_id, "wide")
+
+    assert answer["ok"] is True, answer
+    assert f"block {own['id']} came back under block {toggle['id']}" in answer["warning"]
 
 
 def test_a_profile_with_write_alone_brings_back_blocks_of_the_body(
@@ -177,6 +251,23 @@ def test_a_revert_that_stopped_part_way_goes_on_at_the_level_of_the_delete(
 
     assert undone["ok"] is True, undone
     assert daemon.sent() == _restored(plain)
+
+
+def test_a_revert_that_stopped_at_the_page_goes_on_with_it_and_what_is_after(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first, own, last = block("paragraph", "p1"), _own("child_page"), block("paragraph", "p2")
+    write_id = _deleted(daemon, fake, first, own, last)
+    fake.fail(rf"^{_path(own)}$", 400, 1, method="PATCH", code="validation_error")
+
+    stopped = daemon.revert(write_id, "wide")
+
+    assert stopped["code"] == "partial_write" and daemon.sent() == _restored(first, own), stopped
+    daemon.mark = len(fake.requests)
+    undone = daemon.revert(write_id, "wide")
+    assert undone["ok"] is True and undone["restored"] == 2, undone
+    assert daemon.sent() == _restored(own, last)
+    assert [b["id"] for b in fake._children[P1]][1:] == [first["id"], own["id"], last["id"]]
 
 
 # -- the look before a request is sent again ------------------------------------------------

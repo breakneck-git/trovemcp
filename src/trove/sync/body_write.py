@@ -1777,9 +1777,13 @@ class Writer:
     def trash_old(self) -> None:
         self._each_old(self.trash, write_protocol.DELETE_COST_S, self.old)
 
-    def restore_old(self, count: int) -> None:
-        """The first `count` of the `old` out of the trash; the rest is left."""
-        self._each_old(self.restore, write_protocol.PATCH_COST_S, self.old[:count])
+    def restore_old(self, looked: list[dict[str, Any]]) -> None:
+        """The first of the `old`, each as `looked` at by its id, out of the trash; the rest
+        is left."""
+        kinds = {block_id: str(b.get("type"))
+                 for block_id, b in zip(self.old, looked, strict=False)}
+        self._each_old(lambda block_id: self.restore(block_id, kinds[block_id]),
+                       write_protocol.PATCH_COST_S, list(kinds))
 
     def _each_old(self, send: Callable[[str], None], cost: float, old: list[str]) -> None:
         """`send` each of `old`, of price `cost`, while the call has time for it."""
@@ -1858,15 +1862,18 @@ class Writer:
                           "and the block does not hold what was sent, yet")
         return now
 
-    def restore(self, block_id: str) -> None:
-        """PATCH a block out of the trash, the same PATCH sent again
-        (`_twice`); Unknown when both answers were lost."""
+    def restore(self, block_id: str, kind: str) -> None:
+        """PATCH a block of the type `kind` out of the trash, the same PATCH sent again
+        (`_twice`); Unknown when both answers were lost. A page goes by the endpoint of
+        pages: Notion refuses it by that of blocks. Either answer names the parent, a page
+        in a block the block."""
+        patch = self._client.patch_page if kind == "child_page" else self._client.update_block
+
         def landed(lost: str) -> bool:
             now = self._read_lost(block_id, lost, f"taking block {block_id} out of the trash")
             return not now.get("in_trash") and self._came_back(now)
 
-        lost = self._twice(lambda: self._came_back(
-            self._client.update_block(block_id, {"in_trash": False})), landed)
+        lost = self._twice(lambda: self._came_back(patch(block_id, {"in_trash": False})), landed)
         if lost is not None:
             raise Unknown(f"the answer to taking block {block_id} out of the trash was lost "
                           f"({lost}), twice, and the block is still in the trash")

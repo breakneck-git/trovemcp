@@ -848,7 +848,15 @@ class FakeNotion:
 
     def _patch_page(self, page_id: str, body: Any) -> dict:
         """Apply a PATCH of a page: its properties, by name or id, its icon, and
-        `in_trash`, which moves it to the trash or out of it."""
+        `in_trash`, which moves it to the trash or out of it; one whose block
+        (`child_page`) went to the trash comes back to the end of its parent, as Notion
+        did live."""
+        if body == {"in_trash": False} and page_id not in self._pages \
+                and (block := self._block_in_body(page_id)) is not None \
+                and block["type"] == "child_page":
+            self._out_of_the_trash(page_id)
+            return {"object": "page", "id": page_id, "parent": self._parent_in_body(page_id),
+                    "in_trash": False, "properties": {}}
         if page_id not in self._pages:
             raise _Rejected(404, "object_not_found", "no such page")
         if not isinstance(body, dict):
@@ -899,6 +907,8 @@ class FakeNotion:
                 self._children[page_id] = []
         if "in_trash" in body:
             page["in_trash"] = body["in_trash"]
+            if not body["in_trash"]:
+                self._out_of_the_trash(page_id)
         self._edits += 1
         page["last_edited_time"] = self.edited_as or _whole_minute(
             f"2026-11-01T00:{self._edits // 60:02d}:{self._edits % 60:02d}.000Z")
@@ -1440,14 +1450,24 @@ class FakeNotion:
                     del blocks[n]
                     self._trashed_blocks[block_id] = {**block, "in_trash": True}
                     self._trashed_from[block_id] = parent_id
+                    if block_id in self._pages:
+                        self.trash(block_id)
                     return self._trashed_blocks[block_id]
         raise _Rejected(404, "object_not_found", "no such block")
+
+    def _out_of_the_trash(self, block_id: str) -> None:
+        """A block in the trash to the end of the children of the parent it had; one that
+        is not there stays where it is."""
+        if block_id in self._trashed_blocks:
+            block = {**self._trashed_blocks.pop(block_id), "in_trash": False}
+            self._children.setdefault(self._trashed_from.pop(block_id), []).append(block)
 
     def _update_block(self, block_id: str, body: Any) -> dict:
         """Update a block (PATCH /v1/blocks/{id}): `{"in_trash": false}` takes it
         out of the trash to the end of its parent's children, not where it stood,
         its children with it (as Notion did live: A B C D, B and C trashed, then
-        restored B first, reads A D B C); `{<its type>: {...}}` replaces the fields given of
+        restored B first, reads A D B C), but a page, refused in the words Notion
+        used live; `{<its type>: {...}}` replaces the fields given of
         its own content, its children and the fields not given left alone: the first item of
         a numbered list keeps `list_start_index` and `list_format`, and the answer holds
         both, in the trash and out of it too, the next item never (read live). Another
@@ -1459,13 +1479,15 @@ class FakeNotion:
         if "in_trash" in body:
             if set(body) != {"in_trash"} or body["in_trash"] is not False:
                 raise _invalid("only in_trash: false is understood here")
-            if block_id not in self._trashed_blocks:
-                block = self._block_in_body(block_id)
-                if block is None:
-                    raise _Rejected(404, "object_not_found", "no such block")
-                return block
-            block = {**self._trashed_blocks.pop(block_id), "in_trash": False}
-            self._children.setdefault(self._trashed_from.pop(block_id), []).append(block)
+            block = self._block_in_body(block_id)
+            if block is None:
+                raise _Rejected(404, "object_not_found", "no such block")
+            if block["type"] == "child_page":
+                raise _invalid("Updating a page via the blocks endpoint unsupported. Call "
+                               "patch /v1/pages/:page_id instead")
+            self._out_of_the_trash(block_id)
+            block = self._block_in_body(block_id)
+            assert block is not None
             return block
         block = self._block_in_body(block_id)
         if block is None or block_id in self._trashed_blocks:
