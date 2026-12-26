@@ -1285,7 +1285,7 @@ tools; the rest appear only when you allow them.
 | `attach_file` | puts a file of this machine at the end of a page's body, or last in a files property of it; at most 20 MiB, or what the Notion plan of the workspace takes where that is less ([Files from this machine](#files-from-this-machine)) | profile: `write`, with `upload_from` |
 | `add_comment` | comments on a page or answers a thread | profile: `comment` (or `write`, `admin`) |
 | `trash_page`, `restore_page` | moves a page to Notion's trash and back | profile: `delete` |
-| `revert` | undoes one write from the journal | profile: `write`, `delete` or `admin` |
+| `revert` | undoes one write from the journal ([What a revert does](#what-a-revert-does)) | profile: `write`, `delete` or `admin` |
 | `update_schema`, `update_schema_destructive` | changes a collection's properties; the second may lose values, and names the files Notion hosts it loses | profile: `admin` |
 | `update_database`, `create_database`, `trash_database`, `restore_database` | a database's title, description, icon and cover; a new one; to the trash and back | profile: `admin` |
 | `list_views`, `create_view`, `update_view`, `delete_view` | the views of a collection | profile: `admin` |
@@ -2114,18 +2114,6 @@ its body have changed since. Where the journal has no version of that body (a
 page made from a template, or a body that could not be read after the write),
 such a revert is refused: use `trash_page`.
 
-**What goes to the trash along with a page.** The pages and databases inside it go too, as they
-are now, with what people wrote in them since. A linked view of a database that stands elsewhere
-goes alone: the database stays. The answer, and that of the `dry_run`, lists them in `inside`:
-`type`, `id` and `title` of each that stands in the body of the page, in the order of the body; a
-linked view is a `database` there too. The list holds the first hundred; where there are more,
-`inside_more` is true and `warning` gives their number. `inside` is empty where there are none.
-What is inside those pages and databases is not looked at, and an edit made there is not told of.
-Such an edit does not stop the revert; a page or a database put into the page, renamed or taken
-out since the write does, as a change of its body. The icon, the cover and comments are not
-compared and not named. `restore_page` brings all of it back while Notion keeps it. Comments on a
-block go with the block.
-
 The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
 while the collection it shows, the name, the type, the filter, the sorts, the quick filters
 and the configuration are as the view was made: one that someone changed since is refused
@@ -2339,6 +2327,69 @@ the icon of the collection, those the call set and no other: `{"title": ["Old", 
 a title written over the same words in other formatting shows as the same on both sides;
 an icon is an emoji as text, `null`, or another icon as Notion gives it, without the
 signed link of an image Notion hosts. A `dry_run` shows neither key.
+
+### What a revert does
+
+`revert` takes the `write_id` of one write that is done and does the reverse of it. Where
+someone changed since what the write left, it is refused `version_conflict`. It does no more
+than this table says, and what goes to the trash may hold the work of others: call it with
+`dry_run` first.
+
+| The write | Its revert | Level |
+|---|---|---|
+| `update_page` | puts back the values and the icon, formatting included | `write` |
+| `create_page`, `restore_page` | sends the page to the trash | `delete` |
+| `trash_page` | brings the page back | `delete` |
+| `append_body` | sends the blocks it made to the trash | `write`, and more for blocks that hold a page or a database |
+| `replace_body` | puts back the body before | the same |
+| `update_block` | puts back the markdown of the block | `write` |
+| `delete_blocks` | takes the blocks out of the trash, where each stood at the end of its parent with only blocks of the same call after it; Notion brings a block back to the end, so any other delete is refused | as for the delete |
+| `attach_file` | takes the file off the page or out of the property | `write` |
+| `move_page` | moves the page back to the parent it left | `admin` on both places |
+| `update_schema` | puts back names, configurations, the title and the icon | `admin` |
+| `update_database`, `update_view` | puts back the fields it changed | `admin` |
+| `create_database`, `restore_database` | sends the database to the trash with every row | `admin` |
+| `trash_database` | brings the database back with its rows | `admin` |
+| `create_view` | deletes the view for good | `admin` |
+
+`update_page_destructive`, `update_schema_destructive`, `apply_template`,
+`apply_template_destructive`, `add_comment` and `delete_view` have no revert. A revert is a
+write too, and can be reverted, but for that of a `create_view`, a `delete_blocks` or an
+`attach_file`.
+
+**What goes to the trash along with a page.** The pages and databases inside it go too, as they
+are now, with what people wrote in them since. A linked view of a database that stands elsewhere
+goes alone: the database stays. The answer, and that of the `dry_run`, lists them in `inside`:
+`type`, `id` and `title` of each that stands in the body of the page, in the order of the body; a
+linked view is a `database` there too. The list holds the first hundred; where there are more,
+`inside_more` is true and `warning` gives their number. `inside` is empty where there are none.
+What is inside those pages and databases is not looked at, and an edit made there is not told of.
+Such an edit does not stop the revert; a page or a database put into the page, renamed or taken
+out since the write does, as a change of its body. The icon, the cover and comments are not
+compared and not named. `restore_page` brings all of it back while Notion keeps it. Comments on a
+block go with the block.
+
+**What stays.** An option that `create_page` or `update_page` made (`options_created`) stays in
+the schema: remove it by hand in Notion. So does a property that `move_page` added to the
+collection the page went to. An `update_schema` that added a property or an option is refused
+whole, and nothing of it is put back.
+
+**The revert of a `move_page`** is a move like any other, and Notion does with it what it does
+with any. Into a collection it adds to the schema the properties the page has and the
+collection lacks, and values may be lost: `dry_run` lists them in `adds_to_schema` and
+`values_lost`. A value that Notion did not keep when the page left is not written back. A page
+moved from the top of the workspace has no revert.
+
+**After an answer that was lost.** A revert of an `append_body` or a `delete_blocks` whose
+outcome is not known does not stop the next one: call `revert` again with the same `write_id`.
+It reads the body and goes on from there, or is refused `version_conflict`, nothing sent, where
+that body is not one the first could have left. After a wait the revert of a `delete_blocks`
+does not read the body again: a block taken out of the trash twice takes no edit away.
+
+**What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
+file, `name` with `block_id`, or with `property` and `beside`, the files that stay. For blocks,
+counts: `restore`, or `trash` and `left`, with `blocks` where a body before is written back; one
+that is written back may give `notion_request` instead of `trash` and `left`.
 
 ## Four things it refuses to fake
 

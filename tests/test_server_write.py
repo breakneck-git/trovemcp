@@ -1255,29 +1255,15 @@ def test_a_restore_whose_body_cannot_be_read_after_is_done_with_its_version_unkn
     assert not _in_trash(fake, P1)
 
 
-def test_the_revert_tool_says_a_trash_by_revert_checks_the_version(daemon: Daemon) -> None:
-    async def body(s: Session) -> dict[str, types.Tool]:
-        return await s.tools()
-
-    text = _session(_config(daemon), body, TROVE_PROFILE="editor")["revert"].description or ""
-    assert "checks no version" not in text
-    assert "version_conflict" in text and "trash_page" in text and "expected_version" in text
-
-
 def test_the_tools_say_the_revert_of_a_replace_goes_in_parts(daemon: Daemon) -> None:
     async def body(s: Session) -> dict[str, types.Tool]:
         return await s.tools()
 
     tools = _session(_config(daemon), body, TROVE_PROFILE="editor")
     text = tools["revert"].description or ""
-    assert "A replace_body gets back the body before it" in text
-    of_a_replace = text[text.index("A replace_body gets back the body before it"):]
-    of_a_replace = of_a_replace[:of_a_replace.index("The body is read before")]
     # What is left, the call again, and what the page holds between the calls.
-    assert "'left' lists the blocks still to trash" in of_a_replace
-    assert "a revert of the same write_id again goes on" in of_a_replace
-    assert "until 'left' is empty" in of_a_replace
-    assert "between the calls the page holds both bodies" in of_a_replace
+    assert "'left'" in text and "until 'left' is empty" in text
+    assert "may hold both bodies" in text
     replace = tools["replace_body"].description or ""
     assert "revert brings back the body before" in replace
     assert "in parts" in replace and "'left'" in replace
@@ -1290,8 +1276,7 @@ def test_the_revert_tool_says_the_revert_of_a_delete_blocks_has_no_revert(
         return await s.tools()
 
     text = _session(_config(daemon), body, TROVE_PROFILE="editor")["revert"].description or ""
-    assert "The revert of a delete_blocks has no revert of its own" in text
-    assert "to trash its blocks again, delete_blocks them" in text
+    assert "Nor has the revert of a create_view, a delete_blocks or an attach_file" in text
 
 
 def test_update_block_says_how_an_empty_paragraph_is_written(daemon: Daemon) -> None:
@@ -2583,8 +2568,7 @@ def test_the_descriptions_name_the_level_of_each_block_that_is_a_page_or_a_datab
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8")
     for kind, level in TRASH_LEVEL.items():
         what = kind.removeprefix("child_")
-        for tool in ("delete_blocks", "revert"):
-            said = f"{level} where a block is or holds a {what}"
-            assert said in (tools[tool].description or ""), tool
+        said = f"{level} where a block is or holds a {what}"
+        assert said in (tools["delete_blocks"].description or "")
         assert f"`{level}` where a block is or holds a {what}" in readme
     assert "(level write, and" in (tools["delete_blocks"].description or "")

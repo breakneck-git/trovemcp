@@ -673,7 +673,6 @@ def test_the_tools_say_how_a_file_notion_hosts_is_kept(daemon: Daemon) -> None:
 
     assert "url null keeps" in told["update_page"] and LATE_LIST in told["update_page"]
     assert "does not name" in told["update_page_destructive"]
-    assert "files Notion hosts" in told["revert"] and LATE_LIST in told["revert"]
     assert "{name, url: null}" in limit and "attach_file" in limit
 
 

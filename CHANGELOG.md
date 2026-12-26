@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The descriptions of `describe` and `aggregate` say when to call them and when to use another
   tool, and each argument of `aggregate` has its own, `include_empty` too, which had none. How
   `aggregate` counts is in README, *How aggregate counts*.
+- The description of `revert` is a third of its former length and reaches the model whole:
+  Claude Code cuts one at 4,096 characters, and what it cut was how `attach_file` is undone
+  and what `dry_run` answers. It now begins with what goes to the trash along with the write.
+  What each revert does, and the level it takes, is in README, *What a revert does*.
 
 ### Fixed
 

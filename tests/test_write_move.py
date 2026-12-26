@@ -657,6 +657,22 @@ def test_revert_moves_the_page_back(daemon: Daemon, fake: FakeNotion) -> None:
     assert again["ok"] is True and held(daemon, P2) == (DS_OTHER, None)
 
 
+def test_the_dry_run_of_the_revert_of_a_move_says_what_it_adds_and_loses(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Going back is a move as any other: what the page was given where it is goes along into
+    the schema it left, and what Notion does not carry is lost."""
+    moved = to_other(daemon)
+    _give(fake, Extra={"type": "number", "number": 7},
+          Ref={"type": "unique_id", "unique_id": {"prefix": "T", "number": 3}})
+
+    answer = daemon.call(op="revert", profile="mover", write_id=moved["write_id"], dry_run=True)
+
+    assert _adds(answer) == {"Extra": {"name": "Extra", "type": "number"}}
+    assert _lost(answer)["Ref"] == {"name": "Ref", "reason": "not_carried"}
+    assert len(moves(fake)) == 1
+
+
 def test_revert_needs_admin_on_both_places_too(daemon: Daemon, fake: FakeNotion) -> None:
     moved = to_other(daemon)
 

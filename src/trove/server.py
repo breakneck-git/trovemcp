@@ -900,6 +900,10 @@ def build_server(tools: Tools) -> MCPServer:
                 except TroveError as exc:
                     raise ToolError(str(exc)) from None
 
+            # The annotations of `fn` are strings, with names of the module it is written in,
+            # and the SDK would look for them in this one.
+            guarded.__signature__ = inspect.signature(fn, eval_str=True)  # type: ignore[attr-defined]
+
             # A write learns its profile from the roots its client names with it.
             if registration["name"] in WRITE_TOOLS:
                 return register(_with_call_roots(guarded, tools.access))

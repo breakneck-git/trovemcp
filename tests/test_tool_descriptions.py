@@ -1,5 +1,5 @@
-"""What `tools/list` tells of the tools that read the database: short enough to be read, of
-each argument too, and with examples that are answered.
+"""What `tools/list` tells of the tools: short enough to be read, of each argument too, and
+with examples that are answered.
 
 The examples run on the demo, whose every row is invented.
 """
@@ -20,13 +20,18 @@ from test_demo_db import demo  # noqa: F401 - the fixture
 from trove.aggregate import METRICS
 from trove.catalog import Answer
 from trove.domain import BUCKETS
+from trove.profiles import OP_LEVEL
 from trove.selection import aggregated, queried
+from trove.sync.page_revert import REVERSE
+
+# Claude Code shows a model so many characters of the description of a tool, and cuts the rest.
+CUT_AT = 4_096
 
 
 @pytest.fixture(scope="module")
 def tools(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Tool]:
     folder: Path = tmp_path_factory.mktemp("listed")
-    return {tool.name: tool for tool in listed_tools(folder, everything=False)}
+    return {tool.name: tool for tool in listed_tools(folder, everything=True)}
 
 
 def _arguments(tool: Tool) -> dict[str, str]:
@@ -35,8 +40,16 @@ def _arguments(tool: Tool) -> dict[str, str]:
             for name, about in tool.input_schema["properties"].items()}
 
 
+def test_no_description_is_longer_than_a_client_shows(tools: dict[str, Tool]) -> None:
+    told = {name: len(tool.description or "") for name, tool in tools.items()}
+
+    assert "revert" in told and all(told.values())
+    assert {name: length for name, length in told.items() if length > CUT_AT} == {}
+
+
 @pytest.mark.parametrize(("name", "most"), [
     ("query", 3_000), ("inspect_sync", 1_200), ("describe", 1_200), ("aggregate", 2_300),
+    ("revert", 3_000),
 ])
 def test_what_a_client_is_told_of_a_tool_is_short(
     tools: dict[str, Tool], name: str, most: int
@@ -47,7 +60,7 @@ def test_what_a_client_is_told_of_a_tool_is_short(
     assert told[0] and sum(map(len, told)) <= most
 
 
-@pytest.mark.parametrize("name", ["query", "aggregate"])
+@pytest.mark.parametrize("name", ["query", "aggregate", "revert"])
 def test_each_argument_is_told_of(tools: dict[str, Tool], name: str) -> None:
     told = _arguments(tools[name])
 
@@ -128,3 +141,21 @@ def test_every_metric_and_every_bucket_is_told_of_and_no_other(tools: dict[str, 
 
     assert sorted(re.split(r", | or ", metrics)) == sorted(METRICS)
     assert sorted(buckets) == sorted(BUCKETS)
+
+
+def test_revert_says_first_what_goes_with_it(tools: dict[str, Tool]) -> None:
+    """The loss no refusal tells of stands where a cut would not reach it."""
+    first, answer, _ = (tools["revert"].description or "").partition("The answer:")
+
+    assert answer
+    for lost in ("with the pages and databases inside it", "with every row", "deleted for good"):
+        assert lost in first, lost
+
+
+def test_revert_names_each_write_that_has_no_revert(tools: dict[str, Tool]) -> None:
+    said = re.search(r"- ([\w, ]+) have no revert\.", tools["revert"].description or "")
+
+    assert said is not None
+    # list_views is an operation of the daemon and writes nothing.
+    assert sorted(re.split(r", | and ", said[1])) == sorted(
+        OP_LEVEL.keys() - REVERSE.keys() - {"list_views"})
