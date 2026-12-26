@@ -107,7 +107,7 @@ def _look(fake: FakeNotion, what: str, target: str) -> list[str]:
     if what in UNDER_PAGE:
         return [PAGE, OF_PAGE.removesuffix("$").rpartition("/")[2], PAGE]
     if what in WITH_FILES:
-        return [DS_MAIN, "query"]
+        return [DS_MAIN, "query", DS_MAIN]
     look = _read_by_look(what, target)
     if look[0] == "":  # the data source of the database made by the test
         look[0] = fake.database(target)["data_sources"][0]["id"]
@@ -257,9 +257,12 @@ def test_a_schema_edited_while_the_read_of_the_files_waited_is_not_written(
     extra = {"id": "eext", "name": "Extra", "type": "checkbox", "checkbox": {}}
     _wait_on(fake, "query", lambda: fake.source(DS_MAIN)["properties"].update(Extra=extra))
 
-    answer = _refused(daemon, fake, ready, "version_conflict")
+    answer = ready.send()
 
-    assert "Extra" in answer["error"]
+    assert answer.get("code") == "version_conflict" and "Extra" in answer["error"], answer
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"]) == ("refused", "version_conflict"), row
+    assert _writes(daemon, fake) == []
 
 
 # -- a wait with nothing changed, and no wait -----------------------------------------

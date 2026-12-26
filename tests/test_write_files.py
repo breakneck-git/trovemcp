@@ -11,7 +11,7 @@ The daemon is that of `daemon.py`, whose main collection has a
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -577,8 +577,90 @@ def test_the_files_are_read_once_before_each_request(
 
     assert_lost(hosted, answer, "kept.txt")
     asked = [m for m, _p, _b, _h in hosted.requests()]
-    # The schema, the files, the change; then the schema read into Trove.
-    assert asked == ["GET", "POST", "PATCH"] * (waits + 1) + ["GET"]
+    # The schema, the files, the schema again, the change; then the schema read into Trove.
+    assert asked == ["GET", "POST", "GET", "PATCH"] * (waits + 1) + ["GET"]
+
+
+def test_a_dry_run_that_loses_files_reads_the_schema_once(
+    hosted: Daemon, fake: FakeNotion
+) -> None:
+    assert schema(hosted, LOSING[0], dry_run=True)["ok"] is True
+
+    assert [m for m, _p, _b, _h in hosted.requests()] == ["GET", "POST"]
+
+
+def _as_the_rows_are_read(fake: FakeNotion, then: Callable[[], object], *, nth: int = 1) -> None:
+    """`then` as Notion is asked for the rows for the `nth` time from now."""
+    seen = [0]
+
+    def hook() -> None:
+        if fake.requests[-1][1].endswith("/query"):
+            seen[0] += 1
+            if seen[0] == nth:
+                then()
+
+    fake.slow("POST", hook)
+
+
+def _an_option_is_added(fake: FakeNotion) -> None:
+    fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"].append(
+        {"id": "opt-new", "name": "Added in Notion", "color": "red"})
+
+
+def _options(fake: FakeNotion) -> list[str]:
+    return [o["name"] for o in fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"]]
+
+
+def _losing_with_an_option(d: Daemon, change: dict) -> dict:
+    """The call loses the files of a property and sends the options of a select, whole."""
+    d.profiles_path.write_text(PROFILES_4)
+    return d.call(op="update_schema_destructive", profile="owner", collection="example_db",
+                  changes=[change, {"op": "remove_options", "property": "Status",
+                                    "options": ["Beta"]}],
+                  expected_schema_hash=stored_hash(d))
+
+
+@pytest.mark.parametrize("change", LOSING)
+def test_an_option_added_while_the_files_are_read_is_not_taken_away(
+    hosted: Daemon, fake: FakeNotion, change: dict
+) -> None:
+    """The options of a select go as the complete list: the schema is what is read last."""
+    _as_the_rows_are_read(fake, lambda: _an_option_is_added(fake))
+
+    answer = _losing_with_an_option(hosted, change)
+
+    assert _options(fake) == ["Alpha", "Beta", "Added in Notion"], answer
+    assert answer["code"] == "version_conflict" and "Status" in answer["error"], answer
+    assert fake.patches() == []
+    row = hosted.writes()[-1]
+    assert (row["state"], row["reason"]) == ("refused", "version_conflict"), row
+
+
+def test_an_option_added_while_the_files_are_read_again_is_not_taken_away(
+    hosted: Daemon, fake: FakeNotion
+) -> None:
+    """The request waited to be sent again, and the files are read anew before it is."""
+    _wait_out(fake, "PATCH")
+    _as_the_rows_are_read(fake, lambda: _an_option_is_added(fake), nth=2)
+
+    answer = _losing_with_an_option(hosted, LOSING[0])
+
+    assert _options(fake) == ["Alpha", "Beta", "Added in Notion"], answer
+    _assert_failed(hosted, answer, "version_conflict")
+    assert len(fake.patches()) == 1
+
+
+def test_a_files_property_deleted_while_the_request_waits_is_a_version_conflict(
+    hosted: Daemon, fake: FakeNotion
+) -> None:
+    """The schema is read before the files too: a query by a property gone is refused."""
+    _wait_out(fake, "PATCH", lambda: fake.source(DS_MAIN)["properties"].pop("Files"))
+
+    answer = schema(hosted, LOSING[0])
+
+    _assert_failed(hosted, answer, "version_conflict")
+    assert "Files" in answer["error"], answer
+    assert len(fake.patches()) == 1
 
 
 # -- an icon or a cover Notion hosts -------------------------------------------

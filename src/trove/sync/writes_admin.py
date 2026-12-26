@@ -325,16 +325,17 @@ class AdminWrites:
         def planner(live: dict) -> schema_plan.Plan:
             plan = schema_plan.plan_changes(changes, live, destructive=destructive)
             self._other_sides(profile, op, plan.body.get("properties") or {}, live, source)
+            return plan
+
+        def lost_by(plan: schema_plan.Plan) -> dict[str, list[dict]]:
             lost = self._lost_files(source, plan.losing)
             if lost and not destructive:
                 raise Refused("invalid_value", _loses_hosted(lost))
             if plan.refusal is not None:
                 raise plan.refusal
-            if destructive:
-                plan.before["lost_files"] = lost
-            return plan
+            return lost
 
-        return self._write_schema(journal, source, expected, planner,
+        return self._write_schema(journal, source, expected, planner, lost_by,
                                   dry_run=request["dry_run"], arrived=arrived,
                                   destructive=destructive)
 
@@ -363,14 +364,17 @@ class AdminWrites:
 
     def _write_schema(
         self, journal: Journal, source: Source, expected: str,
-        planner: Callable[[dict], schema_plan.Plan], *, dry_run: bool, arrived: float,
-        destructive: bool = False,
+        planner: Callable[[dict], schema_plan.Plan],
+        lost_by: Callable[[schema_plan.Plan], dict[str, list[dict]]] = lambda _plan: {},
+        *, dry_run: bool, arrived: float, destructive: bool = False,
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
         data source's schema. The PATCH holds the complete list of a select's
         options: the hash is looked at again before each repeat, and before the first
         request once the client paused, and what was before the write is taken again
         with it: the title, the icon and the files a change loses are in no hash.
+        `lost_by` reads those files, row after row, so the data source is read once more after
+        them: it is what is read last before the request.
 
         The title of a data source is the one of its database too (seen live of a database of
         one): the body of the page above that database is read anew after a write that gives
@@ -386,11 +390,17 @@ class AdminWrites:
                 raise Refused("version_conflict", _schema_conflict(stored, held))
             return live
 
-        def planned(live: dict) -> schema_plan.Plan:
+        def planned() -> tuple[dict, schema_plan.Plan]:
+            live = look()
             plan = planner(live)
+            lost = lost_by(plan)
+            if plan.losing and not dry_run:
+                look()  # a schema at the hash expected still: the plan stands
             check_size("the change of the schema", plan.body)
+            if destructive:
+                plan.before["lost_files"] = lost
             journal.update(before_json=canonical_json(plan.before), version_before=expected)
-            return plan
+            return live, plan
 
         above = self._places.above(journal, arrived)
 
@@ -400,13 +410,12 @@ class AdminWrites:
 
         def look_again() -> None:
             above.before_source()
-            live = look()
-            plan.before = planned(live).before
+            live, anew = planned()
+            plan.before = anew.before
             name_above(live)
 
         journal.open("pending")
-        first = look()
-        plan = planned(first)
+        first, plan = planned()
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}

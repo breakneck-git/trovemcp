@@ -2477,6 +2477,11 @@ where another change of the same call frees it: Notion would give it with a numb
 `revert` that would ask for such a name is refused `invalid_value`, and names the property
 that holds it.
 
+An `update_schema_destructive` that deletes or converts a files property reads the rows that
+hold files, 100 to a request, and then the schema once more before its request: an option or a
+property a person changed meanwhile stops the write, `version_conflict`. A file put in the
+property once its row was read is lost and not named in `lost_files`.
+
 After an `update_schema` or an `update_schema_destructive` the schema is read once more.
 Where it is not, in every property, the one Notion answered the change with — someone
 edited it meanwhile, or Notion gives it in another form, or late — the change has landed,
