@@ -1770,7 +1770,9 @@ comments *Read comments* and *Insert comments*. The server holds no token: it pa
 to `trove-sync`, which checks the profile, the page's version and the value
 against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
-restart, and the server tells the client its tools changed.
+restart, and the server tells the client its tools changed. A write whose turn has come goes on
+to its end by the profile as it was then, all the requests of a `replace_body` or a `revert` too:
+only an `attach_file` is stopped on its way ([below](#files-from-this-machine)).
 
 ### Files from this machine
 
