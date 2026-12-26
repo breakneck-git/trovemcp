@@ -182,7 +182,7 @@ def test_a_retry_with_a_key_never_says_only_that_nothing_was_written(
 def test_a_retry_with_a_key_that_failed_once_has_a_row_and_says_the_same(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    FailingDatabase(monkeypatch).at(2, once=True)  # past the names of the collections
+    FailingDatabase(monkeypatch).at(3, once=True)  # past the names of the collections, read twice
 
     answer = create(daemon, properties={"Name": "Draft"}, idempotency_key="k-lost")
 

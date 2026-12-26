@@ -448,8 +448,12 @@ def test_an_account_that_may_not_write_is_forbidden_while_the_line_is_held(
     be the same."""
     parsed: list[str] = []
     ahead = body_write.parsed_ahead
-    monkeypatch.setattr(body_write, "parsed_ahead",
-                        lambda op, args: (parsed.append(op), ahead(op, args))[1])
+
+    def told(op: str, args: dict) -> Callable[[str], Any]:
+        parsed.append(op)
+        return ahead(op, args)
+
+    monkeypatch.setattr(body_write, "parsed_ahead", told)
     _with_peer(daemon, lambda _sock: 4242)
     with _held_by_another(daemon):
         calls.start("asked", profile="editor", **asked)
