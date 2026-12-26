@@ -107,9 +107,40 @@ def left_as_it_was(path: Path, sql: str, program: str) -> str:
     return refused.stderr
 
 
+# How a `sqlite3` that cannot run the command ends, as README has it.
+REASONS = ("no such module: fts5", 'unrecognized option: "contentless_delete"')
+
+
 def told_in_readme(said: str) -> None:
-    reason = said.strip().partition("argument: ")[2]
-    assert reason and f"`{reason}`" in README.read_text(encoding="utf-8"), said
+    reasons = [reason for reason in REASONS if said.strip().endswith(reason)]
+    assert reasons, said
+    assert f"`{reasons[0]}`" in README.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("reason", REASONS)
+@pytest.mark.parametrize("before", [
+    "Error: in prepare, ", "Error: stepping, ", "Error in 2nd command line argument: "])
+def test_the_reason_of_readme_is_known_after_the_words_of_any_sqlite3(
+    before: str, reason: str
+) -> None:
+    """What comes before the reason differs from one version of `sqlite3` to another."""
+    told_in_readme(f"{before}{reason}\n")
+
+
+def test_each_sqlite3_is_found_once_in_the_order_of_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    x, y = (tmp_path / name / "sqlite3" for name in "xy")
+    for program in (x, y):
+        program.parent.mkdir()
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+    system = [one for one in ["/usr/bin/sqlite3"] if Path(one).exists()]
+
+    monkeypatch.setenv("PATH", f"{x.parent}:{y.parent}:{x.parent}")
+    assert sqlite3_programs() == [str(x), str(y), *system]
+    monkeypatch.setenv("PATH", f"/usr/bin:{y.parent}")
+    assert sqlite3_programs() == [*system, str(y)]
 
 
 @pytest.mark.parametrize("program", PROGRAMS or [

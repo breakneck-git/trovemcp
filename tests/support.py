@@ -35,7 +35,10 @@ def sqlite3_programs() -> list[str]:
     system itself."""
     named = [shutil.which("sqlite3", path=place)
              for place in (*os.get_exec_path(), "/usr/bin") if place]
-    return list({Path(one).resolve(): one for one in reversed(named) if one}.values())[::-1]
+    found: dict[Path, str] = {}
+    for one in filter(None, named):
+        found.setdefault(Path(one).resolve(), one)
+    return list(found.values())
 
 
 def aged(worker: bodies.Worker) -> bodies.Worker:
