@@ -439,12 +439,25 @@ def a_file_of_two_names(root: Path) -> tuple[Path, str]:
     """SQLite keeps a -wal by the name of the file: a sync by each does not see the other."""
     path = _made(root)
     (root / "other.db").hardlink_to(path)
-    return root / "other.db", "its file has another name too (a hard link)"
+    return root / "other.db", _leave_it(root / "other.db")
+
+
+def a_link_to_a_file_of_two_names(root: Path) -> tuple[Path, str]:
+    """The name to leave is the file's, not the link's."""
+    named, why = a_file_of_two_names(root)
+    (root / "link.db").symlink_to(named)
+    return root / "link.db", why
+
+
+def _leave_it(name: Path) -> str:
+    """By any other name than the config's the next start would make a new database."""
+    return ("its file has another name too (a hard link), and a sync by each would not see the "
+            f"other: leave it the name {name} alone, by README, \"One sync on a database\"")
 
 
 @pytest.mark.parametrize("broken", [
     a_directory, a_link_to_a_directory, a_link_to_no_file, a_link_into_no_directory,
-    a_file_of_two_names])
+    a_file_of_two_names, a_link_to_a_file_of_two_names])
 def test_a_path_that_is_no_place_for_a_database_is_said_for_what_it_is_and_nothing_is_made(
     tmp_path: Path, fake, broken
 ) -> None:

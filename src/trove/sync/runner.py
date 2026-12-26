@@ -1045,7 +1045,8 @@ def _check_place(path: Path) -> None:
     if there.st_nlink > 1:
         raise DatabaseNotOpened(
             path, "its file has another name too (a hard link), and a sync by each would not "
-                  "see the other: leave it one name; a copy is to be a file of its own")
+                  f"see the other: leave it the name {os.path.realpath(path)} alone, by "
+                  'README, "One sync on a database"')
 
 
 # What SQLite answers when it is not let at the file; any other error of its own is a

@@ -782,9 +782,19 @@ Two things the lock does not stop:
 - the `sqlite3` command line tool: stop the sync before you change the database by hand.
 
 A database whose file has another name too, a hard link, is refused by either name: the
-lock goes by the name. Leave it one, the one with `-wal` beside it if there is such a
-file. A hard link is no copy, for the sync changes the file under both names: make a copy
-with `.backup` of `sqlite3`.
+lock goes by the name. Find the names, from the top of the volume the database is on:
+
+```bash
+find /path/to/volume -samefile /path/to/trove.db
+```
+
+Stop every `trove-sync` and the clients, and copy the file and each `-wal` beside its
+names to another directory. Then leave the file the name that `db_path` gives, and delete
+the others: with only another name left the sync finds no database, and makes a new one,
+without the journal of writes. But if a `-wal` lies beside another name alone
+(`other.db-wal`), a sync that worked by that name was killed, and its last writes are in
+there: leave that name then, and put it into `db_path`. A hard link is no copy, for the sync changes the file under both names: make a
+copy with `.backup` of `sqlite3`.
 
 With `[write]` it holds a lock on a file beside the socket too, `<socket>-sync.lock`:
 a sync whose socket is taken by another, or cannot be made, does not start. Both locks

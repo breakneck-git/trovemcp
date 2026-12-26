@@ -143,8 +143,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rest still wait for the daily sweeps.
 - **Breaking:** `trove-sync` does not start on a database whose file has another name, a hard link.
   Before, a second sync by the other name was let in beside the first, and took the database for a
-  new one. Leave the file one name; for a copy use `.backup` of `sqlite3` (README, *One sync on a
-  database*).
+  new one. Leave the file the name `db_path` gives and delete the other: README, *One sync on a
+  database*, says how to find it, and what to look at first. For a copy use `.backup` of
+  `sqlite3`.
 - A `trove-sync` whose lock file was deleted as it worked ends with 2 before its next round, and
   says so; its service manager starts it again. Before, a second one could work beside it, and
   once that one had stopped, the answers said that the sync was stopped.
