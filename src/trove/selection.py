@@ -249,10 +249,7 @@ def _bodies_behind(
     titles = {item["id"]: folded(item.get(title) or "") for item in behind}
 
     def kept(holding: dict[str, frozenset[str]]) -> int:
-        # What a field may be compared with is judged by all the pages, not by these alone:
-        # the caller has put the same condition to them, with other pages for the body.
-        return len(narrow(answer, collection, behind, with_bodies(where, holding), calendar,
-                          judged=True).items)
+        return len(_narrowed_again(answer, collection, behind, where, holding, calendar))
 
     # `contains` alone is asked of a body, so a page kept without the text is kept with it.
     return (kept(dict.fromkeys(matches.found, frozenset(titles)))
@@ -270,10 +267,20 @@ def _bodies_unread(
     A page the condition keeps already (`kept`, by another alternative) is
     answered, not missed."""
     answered = {item["id"] for item in kept}
-    unread = frozenset(item["id"] for item in items
-                       if item["id"] not in matches.read and item["id"] not in answered)
+    unread = [item for item in items
+              if item["id"] not in matches.read and item["id"] not in answered]
     if not unread:
         return 0
-    widened = with_bodies(where, {text: ids | unread for text, ids in matches.found.items()})
-    widened_kept = narrow(answer, collection, items, widened, calendar).items
-    return sum(1 for item in widened_kept if item["id"] in unread)
+    holding = dict.fromkeys(matches.found, frozenset(item["id"] for item in unread))
+    return len(_narrowed_again(answer, collection, unread, where, holding, calendar))
+
+
+def _narrowed_again(
+    answer: Answer, collection: str, some: list[dict[str, Any]], where: dict[str, Any],
+    holding: dict[str, frozenset[str]], calendar: Calendar,
+) -> list[dict[str, Any]]:
+    """Which of `some` pages the condition keeps, were the body of those in `holding` to hold
+    its text. What a field may be compared with is judged by all the pages, not by these
+    alone: the caller has put the same condition to them, with other pages for the body."""
+    return narrow(answer, collection, some, with_bodies(where, holding), calendar,
+                  judged=True).items

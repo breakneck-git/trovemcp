@@ -878,6 +878,10 @@ def _behind(said: list[str]) -> list[str]:
     return [line for line in said if line.startswith("body_behind")]
 
 
+def _of_bodies(said: list[str]) -> list[str]:
+    return [line for line in said if line.startswith("body_")]
+
+
 def _says(pages: int) -> list[str]:
     return [(f"body_behind: {pages} pages edited since their body was read are searched by the "
              "text of before")] if pages else []
@@ -942,16 +946,29 @@ def of_two_types(kept: Bodies, sync_db: SyncDb, monkeypatch: pytest.MonkeyPatch)
     ({**SPARE, "Grade": {"not": "low"}}, {DRILL}, 1),
     ({**SPARE, "Grade": {"in": ["high", "low"]}}, {DRILL}, 0),
     ({**SPARE, "Grade": {"not_in": ["low"]}}, {DRILL}, 1),
-], ids=["value", "any_of", "contains", "not", "in", "not_in"])
-def test_a_field_is_judged_by_every_page_not_by_the_edited_ones_alone(
-    of_two_types: None, behind: Tools, where: dict[str, Any], found: set[str], pages: int
+    # By the name a relation goes by: the condition is run over copies that carry it.
+    ({**SPARE, "Member": {"not_in": ["Ada"]}, "Grade": {"not_in": ["low"]}}, {DRILL}, 1),
+    ({**SPARE, "Member": {"not_in": ["Ada"]}, "Grade": {"not_in": [5, "high"]}}, set(), 0),
+], ids=["value", "any_of", "contains", "not", "in", "not_in", "beside a name",
+        "beside a name, of both types"])
+@pytest.mark.parametrize("kept_with", ["the text of before", "no text"])
+def test_a_field_is_judged_by_every_page_not_by_those_counted_alone(
+    of_two_types: None, behind: Tools, sync_db: SyncDb, kept_with: str,
+    where: dict[str, Any], found: set[str], pages: int
 ) -> None:
-    """The one page edited holds a number there, and the condition is on a text."""
+    """The one page edited, or not read, holds a number there, and the condition is on a
+    text."""
+    said = _says(pages)
+    if kept_with == "no text":
+        with db.transaction(sync_db.conn):
+            sync_db.conn.execute("UPDATE bodies SET markdown = NULL WHERE page_id = ?", (SAW,))
+        said = [UNREAD.format(pages)] if pages else []
+
     answer = behind.query("loans", where)
 
-    assert ids(answer) == found and _behind(answer["degraded"]) == _says(pages)
+    assert ids(answer) == found and _of_bodies(answer["degraded"]) == said
     grouped = behind.aggregate("loans", "Name", where=where)
-    assert _behind(grouped["degraded"]) == _says(pages)
+    assert _of_bodies(grouped["degraded"]) == said
 
 
 def test_a_body_kept_at_another_edit_than_the_last_is_of_before_with_no_queuing(
