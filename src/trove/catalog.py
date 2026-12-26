@@ -691,7 +691,9 @@ class Answer:
                 _EDITS_READ, (name, refused[0]["started_at"])).fetchone()
         if since is None:
             return None
-        return _Answers(since, sure=len(refused) == 1 or first_id > refused[-1]["id"])
+        # The last by the journal, not by the starts: the clock may have been set back.
+        last_id = max(r["id"] for r in refused)
+        return _Answers(since, sure=len(refused) == 1 or first_id > last_id)
 
     def _full_period(self, name: str) -> float:
         """How often a full pass of the collection is due, in seconds: the daily sweep

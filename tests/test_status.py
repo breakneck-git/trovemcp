@@ -209,6 +209,20 @@ def test_an_edit_does_not_hide_a_full_pass_refused_time_after_time(sync_db: Sync
     assert _full_error(sync_db, "09:26") == f"loans: {failed}"
 
 
+@pytest.mark.parametrize("wrote", [True, False], ids=["edits", "no edits"])
+def test_a_refusal_that_goes_on_is_told_though_the_clock_was_set_back(
+    sync_db: SyncDb, wrote: bool
+) -> None:
+    """A pass passed between the refusals, whose starts are not in their order."""
+    failed = REFUSED_SOURCE[0]
+    _full_failed(sync_db, "10:35", failed)
+    _edits_read(sync_db, "10:36", wrote=wrote)
+    _full_failed(sync_db, "09:50", failed)
+    _edits_read(sync_db, "09:51", wrote=wrote)
+
+    assert _full_error(sync_db, "09:51") == f"loans: {failed}"
+
+
 @pytest.mark.parametrize("first", ["edits", "no edits"])
 @pytest.mark.parametrize(("refused", "back"), [
     (("09:35", "09:50"), ("10:10", "10:11", "10:12")),
