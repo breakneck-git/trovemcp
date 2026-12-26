@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only a call of `attach_file` told of it. So it names a field of `create_options` that the
   collection does not have, as Notion spells it: before, a name mistyped in the profile showed
   only as options refused.
+- `describe` gives `followed_into` beside the `target` of a relation that `[sources.relations]`
+  leads into another collection than Notion does: the one a condition on it is compared by.
 
 ### Changed
 
@@ -75,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open for it, until the system gave no more.
 - `list_views` waits for no write, and no write waits for it. Before, it stood in the line of
   the writes of properties, comments and schemas, and was refused `busy` after a minute there.
+- A condition on `archived` that no page meets, such as `{"archived": true}`, is refused, at the
+  end of a path too: a page in the trash is in no answer. Before, the answer was 0, which read as
+  an empty trash.
+- Where `[sync] timezone` is not UTC, `degraded` says of a `contains` on `created_time` or
+  `last_edited_time` that it looks in a text in UTC. Before, nothing told why it disagreed with a
+  range of the same day around midnight.
 
 ### Fixed
 
@@ -177,6 +185,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An answer that tells of an internal error names its kind alone, and so do the errors kept in the
   database. Before, the text of some of them could hold a value of a page. The log has the text,
   and the words of SQLite itself, `database or disk is full` say, are told as before.
+- A wrong `order`, `limit`, `offset`, `since` or `group_by`, and an empty `collections`, are refused
+  as `invalid_value`. Before, the refusal called each a condition: `condition on 'order'`.
+- `outside_window` no longer counts an empty text as an entry outside the window: a page not read
+  since its text column became a relation into a collection with a window gave one.
 
 ## [0.4.0] - 2026-12-25
 

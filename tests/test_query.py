@@ -5,6 +5,7 @@ import pytest
 from trove.config import Collection
 from trove.errors import BadCondition
 from trove.query import condition_fields, run_query
+from trove.write_base import Refused
 
 ITEMS: list[dict[str, Any]] = [
     {"id": "a", "Name": "Sharpen the saw", "Stage": "In progress", "Labels": ["tools"]},
@@ -234,12 +235,12 @@ def test_in_with_a_string_is_refused_rather_than_matched_as_a_substring() -> Non
 
 
 def test_a_negative_limit_is_refused_rather_than_counted_from_the_end() -> None:
-    with pytest.raises(BadCondition):
+    with pytest.raises(Refused, match="^invalid_value: limit is 0 or more, not -1$"):
         run_query([{"id": "a"}, {"id": "b"}], limit=-1)
 
 
 def test_a_negative_offset_is_refused_rather_than_counted_from_the_end() -> None:
-    with pytest.raises(BadCondition):
+    with pytest.raises(Refused, match="^invalid_value: offset is 0 or more, not -1$"):
         run_query([{"id": "a"}, {"id": "b"}], offset=-1)
 
 

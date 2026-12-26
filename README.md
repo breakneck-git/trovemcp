@@ -395,7 +395,7 @@ still read from it. Declare a role only for what the schema does not say:
   refused.
   A relation needs no line here: the schema says where it points. One declared all the same
   is compared by the titles of the collection named here, while `target` in `describe` stays
-  the one Notion gives.
+  the one Notion gives, and `followed_into` beside it names the collection compared by.
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
@@ -1511,7 +1511,10 @@ counted from today: `today`, `today+7d`, `today-30d`, `start_of_week` (Monday), 
   the numbers are compared, and a month or a day written as `2026-10` or `2026-10-10` is
   refused.
 - `created_time` and `last_edited_time` equal only a whole time, as the items give it. For a day
-  use `{"on_or_after": "2026-10-21", "on_or_before": "2026-10-21"}`.
+  use `{"on_or_after": "2026-10-21", "on_or_before": "2026-10-21"}`. `contains` looks for a part
+  of its text, which is in UTC: where `[sync] timezone` is another, `degraded` says so.
+- `archived` is `false` on every page, for one in the trash is in no answer. A test that no page
+  meets, such as `{"archived": true}`, is refused: its 0 would read as an empty trash.
 
 **A relation** is compared by the titles of its pages as well as by their ids, with every
 operator but those of dates: `{"Author": {"in": ["Ada Corran", "Hal Brierley"]}}`.

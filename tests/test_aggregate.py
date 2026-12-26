@@ -7,6 +7,7 @@ from trove.aggregate import aggregate
 from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import BadCondition
+from trove.write_base import Refused
 
 ITEMS: list[dict[str, Any]] = [
     {"id": "a", "Stage": "Done", "Branch": [["d1"]], "Weight": 30},
@@ -395,7 +396,7 @@ def test_the_bucket_cuts_the_date_field_of_the_pair_and_lists_in_calendar_order(
     ],
 )
 def test_a_list_that_is_not_one_or_two_distinct_fields_is_refused_before_any_row(group_by, match) -> None:
-    with pytest.raises(BadCondition, match=match):
+    with pytest.raises(Refused, match=f"^invalid_value: group_by .*{match}"):
         aggregate([], group_by=group_by)
 
 

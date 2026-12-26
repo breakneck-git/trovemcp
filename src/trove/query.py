@@ -42,8 +42,9 @@ from trove.write_values import (
 
 __all__ = [
     "BODY_MIN_TEXT", "BODY_TEXT_MAX", "NoKey", "QueryResult", "asked", "body_texts",
-    "compared_whole", "condition_fields", "name_in_list", "named_by", "names_no_id", "range_on",
-    "refuse_mistyped", "run_query", "shown", "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
+    "compared_whole", "condition_fields", "name_in_list", "named_by", "names_no_id", "part_of_time",
+    "range_on", "refuse_archived", "refuse_mistyped", "run_query", "shown", "undetermined_fields",
+    "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -86,13 +87,13 @@ def run_query(
     `sort_keys` is, by the id of an item, what `sort` orders it by in place of the value it
     holds: a value, a tuple of them compared one by one, or `NoKey`."""
     if order not in ("asc", "desc"):
-        raise BadCondition("order", f"expected asc or desc, got {order!r}")
+        raise Refused("invalid_value", f"order is asc or desc, not {order!r}")
     # Python would read either of these from the end of the list and answer
     # something plausible; the caller asked for something else entirely.
     if limit is not None and limit < 0:
-        raise BadCondition("limit", f"cannot be negative, got {limit}")
+        raise Refused("invalid_value", f"limit is 0 or more, not {limit}")
     if offset < 0:
-        raise BadCondition("offset", f"cannot be negative, got {offset}")
+        raise Refused("invalid_value", f"offset is 0 or more, not {offset}")
     # Every condition is looked at before any row: `all()` stops at the first one
     # that fails, so a bad one behind it — or no rows at all — would pass unseen.
     _validate(where or {}, collection, calendar)
@@ -372,6 +373,35 @@ def refuse_mistyped(where: Any, field: str, kind: str | None, reached: bool) -> 
                            f"such as {_TIME_EXAMPLE}, not {value[:40]!r}. For a day use "
                            + (f'{asked("contains", day)}, the day in UTC' if reached else
                               f'{{"on_or_after": "{day}", "on_or_before": "{day}"}}'))
+
+
+# What the page's own `archived` can be in a condition, of a page here and at the end of a
+# path: with no link there, with one, and with one to a page the database lacks.
+_ARCHIVED = (False,)
+_ARCHIVED_REACHED = (Reached(), Reached([False]), Reached([UNSEEN], lost=True),
+                     Reached([False, UNSEEN], lost=True))
+
+
+def refuse_archived(where: Any, field: str, reached: bool) -> None:
+    """BadCondition for a test of the page's own `archived`, at the end of a path where
+    `reached`, that no page meets, whatever it is: one in the trash is in no answer, and a
+    count of 0 would read as an empty trash."""
+    for test in _tests_of(where, field):
+        given = test if isinstance(test, dict) else {"eq": test}
+        if not given or not given.keys() <= _OPERATORS.keys():
+            continue  # refused by `run_query`, or as a range on no date
+        if not any(_matches_one({field: value}, field, test, None, None)
+                   for value in (_ARCHIVED_REACHED if reached else _ARCHIVED)):
+            raise BadCondition(
+                field, "archived is false on every page here, for one in the trash is in no "
+                       "answer, so this would match nothing: leave the condition out")
+
+
+def part_of_time(where: Any, field: str, kind: str | None) -> bool:
+    """Whether the condition looks for a part of the text of `field`, of the type `kind`, a
+    created or a last edited time."""
+    return kind in _TIMES and any(
+        operator == "contains" for operator, _ in _compared(where, field))
 
 
 def _is_day(text: str) -> bool:

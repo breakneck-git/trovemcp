@@ -635,7 +635,7 @@ def test_aggregate_refuses_a_second_axis_the_schema_lacks_and_a_text_average(too
         tools.aggregate("loans", ["Member", "Nope"])
     with pytest.raises(BadCondition, match="'Name'.*number"):
         tools.aggregate("loans", "Status", metric="avg", value_field="Name")
-    with pytest.raises(BadCondition, match="at most two"):
+    with pytest.raises(Refused, match="^invalid_value: .*at most two"):
         tools.aggregate("loans", ["Member", "Status", "Name"])
 
 

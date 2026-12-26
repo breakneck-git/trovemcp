@@ -251,3 +251,82 @@ def test_a_list_on_a_field_that_holds_one_value_is_refused(tools: Tools) -> None
 def test_contains_through_a_path_takes_a_value_of_the_end_fields_type(tools: Tools) -> None:
     with pytest.raises(BadCondition, match="Member.Left.*takes true or false"):
         tools.query("loans", {"Member.Left": {"contains": 1}})
+
+
+# --- archived: false on every page that an answer can have ------------------------
+
+
+@pytest.mark.parametrize("where", [
+    {"archived": True}, {"archived": {"eq": True}}, {"archived": {"in": [True]}},
+    {"archived": {"not": False}}, {"archived": {"not_in": [False]}}, {"archived": None},
+    {"archived": {"exists": False}}, {"any_of": [{"archived": True}, {"Name": "Drill"}]},
+    {"Member.archived": True}, {"Member.archived": {"contains": True}},
+    {"Member.archived": [True]},
+], ids=str)
+def test_archived_asked_for_what_no_page_here_is_is_refused(
+    tools: Tools, where: dict[str, Any]
+) -> None:
+    for call in (lambda: tools.query("loans", where),
+                 lambda: tools.aggregate("loans", "Status", where=where)):
+        with pytest.raises(BadCondition, match="archived is false on every page.*in the trash"):
+            call()
+
+
+@pytest.mark.parametrize("where, kept", [
+    ({"archived": {"not": True}}, [11, 12, 13]), ({"archived": {"in": [True, False]}}, [11, 12, 13]),
+    ({"archived": {"exists": True}}, [11, 12, 13]), ({"archived": {"not": None}}, [11, 12, 13]),
+    # At the end of a path a loan with no member has no value.
+    ({"Member.archived": False}, [12, 13]), ({"Member.archived": {"not": False}}, [11]),
+    ({"Member.archived": None}, [11]), ({"Member.archived": {"contains": False}}, [12, 13]),
+    ({"Member.archived": [False]}, [12, 13]), ({"Member.archived": {"exists": True}}, [12, 13]),
+    # Only a loan whose member the database lacks could meet it.
+    ({"Member.archived": {"exists": True, "not": False}}, []),
+], ids=str)
+def test_archived_asked_for_what_a_page_here_can_be_is_answered(
+    tools: Tools, where: dict[str, Any], kept: list[int]
+) -> None:
+    assert found(tools, where) == kept
+
+
+# --- a part of a time is looked for in its text, which is in UTC --------------------
+
+
+def _late(tmp_path: Path) -> SyncDb:
+    sync = SyncDb(tmp_path / "late.db")
+    sync.register()
+    sync.put("members", 1, Name="Greta")
+    sync.put("loans", 11, Name="late", Member=[page_id(1)])
+    sync.conn.execute("UPDATE pages SET created_time = '2026-10-01T23:30:00.000Z'")
+    sync.succeed_all()
+    return sync
+
+
+@pytest.mark.parametrize("timezone, days", [("+05:00", 0), ("Asia/Tokyo", 0), ("UTC", 1),
+                                            (None, 1)])
+def test_a_part_of_a_time_says_that_it_is_of_the_text_in_utc(
+    tmp_path: Path, timezone: str | None, days: int
+) -> None:
+    """The page was made at 23:30 of the first in UTC, which is the second to the east."""
+    sync = _late(tmp_path)
+    tools = Tools(Catalog(settings_for(sync.path, timezone=timezone), now=lambda: NOW_DT))
+    part = {"created_time": {"contains": "2026-10-01"}}
+    day = {"created_time": {"on_or_after": "2026-10-01", "on_or_before": "2026-10-01"}}
+
+    said = [tools.query("loans", part)["degraded"],
+            tools.query("loans", {"any_of": [part, {"Name": "x"}]})["degraded"],
+            tools.aggregate("loans", "Name", where=part)["degraded"]]
+
+    assert tools.query("loans", part)["count"] == 1
+    assert tools.query("loans", day)["count"] == days
+    if days:
+        assert said == [[], [], []]
+    else:
+        assert said[0] == said[1] == said[2] and len(said[0]) == 1
+        [line] = said[0]
+        for word in ("created_time", "contains", "UTC", "on_or_after", "on_or_before"):
+            assert word in line
+    # A day compared as one, a whole time, and the end of a path say nothing.
+    for where in (day, {"created_time": "2026-10-01T23:30:00.000Z"},
+                  {"Member.created_time": {"contains": "2026-10-01"}}):
+        assert tools.query("loans", where)["degraded"] == []
+    sync.close()

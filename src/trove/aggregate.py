@@ -14,8 +14,9 @@ from typing import Any
 
 from trove.config import Collection
 from trove.domain import BUCKETS, Calendar, Reached, bucket_of, date_of
-from trove.errors import BadCondition, BadGroupBy, BadValueField, TroveError
+from trove.errors import BadGroupBy, BadValueField, TroveError
 from trove.flatten import leaves
+from trove.write_base import Refused
 
 
 @dataclass(frozen=True)
@@ -72,15 +73,15 @@ def group_fields(group_by: Any) -> list[str]:
     if isinstance(group_by, str):
         return [group_by]
     if not isinstance(group_by, (list, tuple)):
-        raise BadCondition("group_by", "takes a field name or a list of field names")
+        raise Refused("invalid_value", "group_by takes a field name or a list of field names")
     if not group_by:
-        raise BadCondition("group_by", "needs at least one field")
+        raise Refused("invalid_value", "group_by needs at least one field")
     if not all(isinstance(field, str) for field in group_by):
-        raise BadCondition("group_by", "takes field names, as text")
+        raise Refused("invalid_value", "group_by takes field names, as text")
     if len(group_by) > 2:
-        raise BadCondition("group_by", f"takes at most two fields, got {len(group_by)}")
+        raise Refused("invalid_value", f"group_by takes at most two fields, got {len(group_by)}")
     if len(set(group_by)) < len(group_by):
-        raise BadCondition("group_by", f"names {group_by[0]} twice")
+        raise Refused("invalid_value", f"group_by names {group_by[0]} twice")
     return list(group_by)
 
 

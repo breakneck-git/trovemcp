@@ -95,7 +95,7 @@ from trove.notion import (
     TOKEN_REFUSED,
     token_refused,
 )
-from trove.query import condition_fields, range_on, refuse_mistyped
+from trove.query import condition_fields, range_on, refuse_archived, refuse_mistyped
 from trove.schema_map import (
     BODY,
     DATES_BY_VALUE,
@@ -112,7 +112,7 @@ from trove.schema_map import (
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
 from trove.version import schema_hash, stored_version
-from trove.write_base import CALLER_MAX, cut
+from trove.write_base import CALLER_MAX, Refused, cut
 from trove.write_values import page_id_of
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
@@ -763,14 +763,14 @@ class Answer:
         except (OverflowError, ValueError):
             bound = None
         if bound is None:
-            raise BadCondition("since", f"expected {DATE_FORMS}, got {text!r}")
+            raise Refused("invalid_value", f"since takes {DATE_FORMS}, not {text!r}")
         moment = (bound if isinstance(bound, datetime)
                   else datetime.combine(bound, time(), tzinfo=calendar.zone))
         try:
             return db.stamp(moment)
         except OverflowError:
-            raise BadCondition(
-                "since", f"{text!r} falls outside years 1 to 9999 in UTC"
+            raise Refused(
+                "invalid_value", f"since {text!r} falls outside years 1 to 9999 in UTC"
             ) from None
 
     def runs(self, limit: int) -> list[dict[str, Any]]:
@@ -998,7 +998,7 @@ class Answer:
         whatever the pages hold: it would select none, and look like no such items. On
         a text it is refused when pages of the collection hold one and none is a date. So
         is a value of another type than the field's (`refuse_mistyped`), at the end of a
-        path too.
+        path too, and what `archived` is on no page (`refuse_archived`).
         """
         cached = self._current(name)
         schema = cached.schema
@@ -1015,6 +1015,8 @@ class Answer:
             if (path := self.path(name, field_name)) is not None:
                 if is_condition and not self.by_id_alone(path.collection, path.last):
                     refuse_mistyped(where, field_name, self.kind(path.collection, path.last), True)
+                    if path.last == "archived":
+                        refuse_archived(where, field_name, True)
                 if not path_ok:
                     raise refusal(
                         field_name,
@@ -1035,6 +1037,8 @@ class Answer:
                 # One compared by id alone is refused by `narrow`, which says why.
                 if is_condition and not self.by_id_alone(name, field_name):
                     refuse_mistyped(where, field_name, kind, False)
+                    if field_name == "archived":
+                        refuse_archived(where, field_name, False)
                 operator = range_on(where, field_name) if is_condition else None
                 if operator is not None:
                     _refuse_no_date(cached, field_name, kind, operator)

@@ -52,11 +52,7 @@ from trove.db import now_utc
 from trove.describe import WINDOW_NOTE
 from trove.describe import describe as describe_database
 from trove.domain import DATE_FORMS
-from trove.errors import (
-    BadCondition,
-    CollectionUnavailable,
-    TroveError,
-)
+from trove.errors import CollectionUnavailable, TroveError
 from trove.naming import folded, spelled
 from trove.query import BODY_MIN_TEXT, BODY_TEXT_MAX, body_texts
 from trove.schema_map import BODY
@@ -151,8 +147,8 @@ class Tools:
         body_texts({BODY: {"contains": text}}, "text")  # refused as query refuses it
         answers.check_limit(limit, 1)
         if collections is not None and not collections:
-            raise BadCondition("collections", "is empty: name one or more, or leave "
-                                              "it out to search every one")
+            raise Refused("invalid_value", "collections is empty: name one or more, or leave "
+                                           "it out to search every one")
         return answers.checked(
             self._catalog, self.access.check,
             lambda answer: _searched(answer, text, collections, limit),
@@ -941,7 +937,8 @@ def build_server(tools: Tools) -> MCPServer:
             "hold, with the JSON type of the values (null where no item has one). "
             "'properties' has the Notion type of each property, the 'options' of a select, "
             "multi_select or status, and the 'target' of a relation, or of a rollup that "
-            "shows one: the collection it leads to, else a data source id. 'coverage' is "
+            "shows one: the collection it leads to, else a data source id. 'followed_into' "
+            "beside it is the collection a condition compares by instead. 'coverage' is "
             "full, or window where only the items since 'window_start' are sure to be here. "
             "'broken' is null, or says why the collection cannot be read, and then nothing "
             "else is given of it. 'data_source_id' is its id in Notion.\n"

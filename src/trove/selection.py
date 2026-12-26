@@ -30,6 +30,7 @@ from trove.query import (
     QueryResult,
     body_texts,
     condition_fields,
+    part_of_time,
     run_query,
     with_bodies,
 )
@@ -76,6 +77,8 @@ class _Selected:
     body_unread: int | None
     # Whether the index of bodies is current (`Answer.body_matches`).
     current: bool
+    # What to say of the times it looks for a part of (`_in_utc`).
+    times: list[str]
 
     def block(self, answer: Answer, collection: str, pages: list[dict[str, Any]],
               *notes: Notes, shown: Iterable[str] = (), sort: str | None = None) -> dict[str, Any]:
@@ -94,6 +97,7 @@ class _Selected:
             block["degraded"] = [*block["degraded"], (
                 f"body_unread: {self.body_unread} pages with no body text kept (not read yet, or "
                 "past read_body's limits) match no body condition")]
+        block["degraded"] = [*block["degraded"], *self.times]
         return block
 
 
@@ -119,7 +123,8 @@ def _selected(
     narrowed = narrow(answer, collection, candidates, where, calendar)
     unread = None if read is None else _bodies_unread(
         answer, collection, candidates, asked, found, read, narrowed.items, calendar)
-    return _Selected(narrowed, candidates, conditioned, unread, current)
+    return _Selected(narrowed, candidates, conditioned, unread, current,
+                     _in_utc(answer, collection, where, calendar))
 
 
 def queried(
@@ -202,6 +207,21 @@ def aggregated(
                     else (answer.load(path.collection), path.last, keys))
     block.update(people_of(held))
     return Aggregated(result, block, selected.narrowed.read + grouped.read, list(targets.values()))
+
+
+def _in_utc(
+    answer: Answer, collection: str, where: dict[str, Any], calendar: Calendar
+) -> list[str]:
+    """For each time of the page that `where` looks for a part of: that its text is in UTC,
+    where the sync timezone is another. Not of the end of a path, where no day is compared
+    otherwise."""
+    if str(calendar.zone) == "UTC":
+        return []
+    return [f"{field}: contains looks in the text of the time, which is in UTC; for a day of "
+            f"the sync timezone ({calendar.zone}) use on_or_after and on_or_before"
+            for field in condition_fields(where)
+            if answer.path(collection, field) is None
+            and part_of_time(where, field, answer.kind(collection, field))]
 
 
 def _bodies_unread(
