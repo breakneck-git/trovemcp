@@ -220,10 +220,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What Notion says of a list of files it refused is given on whole but for the links of those
   files: another link stays as it was, and so do the line ends. An id of such a link is taken out
   however Notion spells it: in capitals, without dashes, or cut. Before, it was given on then.
+  So is what signs such a link, where Notion says it without its key.
 - A file goes to Notion faster over a fast network with a long way to it: up to about 40 Mbit/s at
   100 ms, where some 10 were the most.
 - `list_writes` answers no `path_hash` and no `namesakes` of an `attach_file` or its `revert`:
-  hashes that only the same file sent again is looked for by. The journal keeps them.
+  hashes that only the same file sent again is looked for by. The journal keeps them. A long
+  `before` or `after` is left out of the list by the length of what is answered.
 - An `attach_file` or a `revert` that an error in `trove-sync` ended says "nothing was written by
   this call": an earlier one, its answer lost, may have landed. Before, it said "nothing was
   written".

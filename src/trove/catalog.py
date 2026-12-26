@@ -111,7 +111,7 @@ from trove.schema_map import (
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
-from trove.version import schema_hash, stored_version
+from trove.version import canonical_json, schema_hash, stored_version
 from trove.write_base import CALLER_MAX, cut
 from trove.write_values import page_id_of
 
@@ -724,10 +724,11 @@ class Answer:
             item = dict(row)
             for key in ("before", "after"):
                 raw = item.pop(f"{key}_json")
-                if raw is not None and value_chars is not None and len(raw) > value_chars:
-                    item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
-                else:
-                    item[key] = None if raw is None else answered_record(json.loads(raw))
+                item[key] = None if raw is None else answered_record(json.loads(raw))
+                # Counted as answered: the row may hold more.
+                if value_chars is not None and raw is not None and len(raw) > value_chars \
+                        and (chars := len(canonical_json(item[key]))) > value_chars:
+                    item.update({key: None, f"{key}_cut": True, f"{key}_chars": chars})
             out.append(item)
         return out
 

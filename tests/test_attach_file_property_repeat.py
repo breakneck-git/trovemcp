@@ -93,6 +93,22 @@ def test_the_journal_answers_nothing_a_repeat_alone_reads(
     assert rows[1]["after"]["name"] == "q3.pdf" and rows[1]["id"] == made["write_id"]
 
 
+def test_a_row_is_not_cut_for_the_length_of_what_is_not_answered(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Thirty files of its name were there: their hashes alone pass the bound of the list."""
+    _files(fake).extend(_by_hand("q3.pdf", n) for n in range(30))
+    row = _lost(daemon, fake, sender, landed=False)
+    assert len(row["after_json"]) > write_protocol.WRITE_VALUE_CHARS_MAX
+
+    async def body(s: Session) -> Any:
+        return await s.call("list_writes")
+
+    [listed] = _payload(_session(_config(daemon), body))["writes"]
+
+    assert listed["after"]["name"] == "q3.pdf" and "after_cut" not in listed
+
+
 # -- a write whose outcome is known -----------------------------------------------------------
 
 

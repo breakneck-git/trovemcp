@@ -12,7 +12,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import SplitResult, parse_qsl, unquote
 
 from trove import body as body_blocks
 from trove import db, sources
@@ -54,6 +54,8 @@ log = logging.getLogger("trove.sync.write")
 
 # The start of each key of a signature.
 _SIGNATURE = "xamz"
+# The ends of those whose values open the file; those of the others are words and dates.
+_SECRET = ("signature", "credential", "token")
 # A shorter part of a path is no id, and may be a word: so is a shorter part of an id.
 _ID_CHARS_MIN = 8
 _ID_PART = re.compile(rf"[0-9a-z]{{{_ID_CHARS_MIN},}}")
@@ -64,19 +66,29 @@ def _plain(text: str) -> str:
     return bare(unquote(text))
 
 
+def _told_by(link: SplitResult) -> Iterator[str]:
+    """What a signed link is told by, beside its host: the parts of its path but the name of
+    the file, and what signs it; of a credential the id of its key, before a date and words."""
+    yield from link.path.split("/")[:-1]
+    for key, value in parse_qsl(link.query):
+        if (key := _plain(key)).endswith(_SECRET):
+            yield value.partition("/")[0] if key.endswith("credential") else value
+
+
 def _linkless(words: str, files: Iterable[Mapping[str, Any]]) -> str:
     """Notion's `words` on a list it refused, without a link of the `files` or a part of one:
-    it may say again what it was sent, cut or spelled its own way. Every other word stays, as
-    do the name of the file, which is the last part of a path, and the line ends."""
+    it may say again what it was sent, cut or spelled its own way, or what signs it without its
+    key. Every other word stays, as do the name of the file, which is the last part of a path,
+    and the line ends."""
     links = [link for one in files if (link := signed_link(one)) is not None]
     hosts = {_plain(link.netloc) for link in links if link.netloc}
-    ids = {part for link in links for part in map(_plain, link.path.split("/")[:-1])
-           if len(part) >= _ID_CHARS_MIN}
+    parts = {part for link in links for part in map(_plain, _told_by(link))
+             if len(part) >= _ID_CHARS_MIN}
 
     def tells(word: str) -> bool:
         plain = _plain(word)
-        return (_SIGNATURE in plain or any(whole in plain for whole in (*hosts, *ids))
-                or any(cut in one for cut in _ID_PART.findall(plain) for one in ids))
+        return (_SIGNATURE in plain or any(whole in plain for whole in (*hosts, *parts))
+                or any(cut in one for cut in _ID_PART.findall(plain) for one in parts))
 
     return re.sub(r"\S+", lambda word: "<link>" if tells(word[0]) else word[0], words)
 

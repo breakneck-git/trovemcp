@@ -22,7 +22,7 @@ from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _ses
 from test_write_admin import PROFILES_4, stored_hash
 from test_write_place_repeat import _assert_failed, _wait_out
 
-from trove.flatten import strip_record
+from trove.flatten import answered_record, strip_record
 from trove.sync import rewrite, write_journal
 from trove.sync.writes_admin import LOST_PAGES_SHOWN
 
@@ -1064,6 +1064,12 @@ def test_a_scrub_stopped_half_way_goes_on_after_the_last_row_it_scrubbed(
     assert HOSTED["file"]["url"] in journal(daemon, second["write_id"])
     assert write_journal.scrub_signed_links(daemon.conn) == 1
     assert HOSTED["file"]["url"] not in journal(daemon, second["write_id"])
+
+
+def test_what_the_same_file_is_known_by_stays_in_the_row_and_is_not_answered() -> None:
+    kept = {"name": "q3.pdf", "path_hash": "0f", "namesakes": ["1e"]}
+
+    assert strip_record(kept) == kept and answered_record(kept) == {"name": "q3.pdf"}
 
 
 def test_a_scrub_that_changes_nothing_still_marks_the_last_row(
