@@ -1920,7 +1920,8 @@ time of the call is out, and name the blocks they left in `left`.
 `trove-sync` carries out 64 calls at once at most, reads through it and those kept waiting
 counted. One more is refused `busy` at once: nothing was read or written, call again.
 `read_body` answers then from the copy, where Trove keeps one, as it does while `trove-sync`
-is down.
+is down. A connection that is open and says nothing counts too, for up to 10 seconds; only the
+account that runs `trove-sync` and the group of its socket can open one.
 
 An `attach_file` uploads its file before it stands in its line, so the upload holds up no write
 but the next `attach_file`: files go one at a time. It may wait up to a minute for the file
