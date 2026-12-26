@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more. Before, an edit made in one of them went to the trash with no word of it. What is inside
   them is not looked at, and `warning` says so, and that of a linked view of a database only the
   view goes. The `revert` of a `create_page` has the key too.
+- The answer of `create_page` says in `parent` where the page was made, as its `dry_run` does in
+  the request it shows: `{"data_source_id": ...}` or `{"page_id": ...}`.
 
 ### Changed
 

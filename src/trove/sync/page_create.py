@@ -434,7 +434,7 @@ class PageCreates:
                                  dict(form.names))
         not_as_asked = after_of(earlier).get("not_as_asked")
         return {"ok": True, "write_id": earlier["id"], "id": page_id, "url": page_url(page_id),
-                "created": False, "page": shown, "version": version, "diff": {},
+                "parent": form.parent, "created": False, "page": shown, "version": version, "diff": {},
                 "db_fresh": row is not None,
                 **({"not_as_asked": not_as_asked} if not_as_asked else {})}
 
@@ -646,7 +646,7 @@ class PageCreates:
                 after["options_created"] = made
             answer = {
                 "ok": True, "write_id": journal.id, "id": page_id, "url": page_url(page_id),
-                "created": created, "page": shown, "version": version,
+                "parent": create.parent, "created": created, "page": shown, "version": version,
                 "diff": {p.name: [None, page_values.flat(live.get(p.pid))] for p in create.planned},
                 "db_fresh": fresh,
                 **page_values.made_key(made),

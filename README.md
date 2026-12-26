@@ -1944,6 +1944,10 @@ meant, each with the type and the id. It asks for the id too where the integrati
 right to read the users, or where the workspace has more than 2,000 of them. A write by ids
 alone does not read the users.
 
+The answer of `create_page` says in `parent` where the page was made, in the form Notion takes
+it: `{"data_source_id": ...}` for a collection, `{"page_id": ...}` for a page. Its `dry_run`
+shows the same in `notion_request`.
+
 `create_page` (with a collection parent) and `add_comment` take an
 `idempotency_key`: a repeat of the same request with it returns what the first
 made (`created: false`) instead of a second one, even after a lost answer — the

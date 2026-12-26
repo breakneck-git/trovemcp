@@ -263,6 +263,23 @@ def test_create_dry_run_sends_nothing_and_holds_no_key(daemon: Daemon, fake: Fak
     assert len(fake.posts()) == 1
 
 
+@pytest.mark.parametrize(("parent", "properties", "place"), [
+    (MAIN_PARENT, {"Name": "One"}, {"data_source_id": DS_MAIN}),
+    ({"page_id": P1}, {"title": "One"}, {"page_id": P1}),
+], ids=["collection", "page"])
+def test_the_answer_says_where_the_page_was_made_as_its_dry_run_does(
+    daemon: Daemon, parent: dict, properties: dict, place: dict
+) -> None:
+    daemon.profiles_path.write_text(PROFILES_3 + '\n[profiles.pager]\nwrite = ["*"]\n')
+    asked = {"profile": "pager", "parent": parent, "properties": properties}
+
+    dry = create(daemon, dry_run=True, **asked)
+    made = create(daemon, **asked)
+
+    assert made["ok"] is True, made
+    assert made["parent"] == dry["notion_request"]["body"]["parent"] == place
+
+
 def test_a_refused_post_is_failed_and_frees_its_key(daemon: Daemon, fake: FakeNotion) -> None:
     fake.fail("^/v1/pages$", 400, times=1, method="POST", code="validation_error")
     answer = create(daemon, properties={"Name": "One"}, idempotency_key="k-fail")
@@ -290,6 +307,7 @@ def test_the_same_key_again_returns_the_same_page_without_notion(
     assert second["id"] == first["id"] and second["write_id"] == first["write_id"]
     assert second["page"]["Name"] == "Report 2026-11"
     assert second["version"] == first["version"]
+    assert second["parent"] == first["parent"] == {"data_source_id": DS_MAIN}
     assert second["url"] == first["url"] and second["diff"] == {} and second["db_fresh"] is True
     assert daemon.since_mark() == []
     assert len(fake.posts()) == 1
