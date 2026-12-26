@@ -52,6 +52,7 @@ from trove import body, body_held, body_search, db, sync_mark
 from trove.config import Collection
 from trove.domain import DATE_FORMS, Calendar, instant_of, resolve_bound
 from trove.errors import (
+    NO_VERSION,
     BadCondition,
     BadGroupBy,
     BadShown,
@@ -66,6 +67,7 @@ from trove.errors import (
     TroveError,
     UnknownCollection,
     UnknownType,
+    without_values,
 )
 from trove.flatten import (
     PAGE_KEYS,
@@ -385,7 +387,7 @@ class Catalog:
         call on it. Every read goes through one, so a tool that loads items and
         reports freshness cannot take them from two selections."""
         with self._lock, self._reading() as conn:
-            found, needs = _schema_version(conn)
+            found, needs = _schema_version(conn, self._path)
             if not db.readable(found, needs):
                 raise DatabaseSchema(self._path, found, db.MIN_READ_SCHEMA, db.SCHEMA_VERSION)
             # One selection: the states, the set of collections and the schemas agree.
@@ -490,7 +492,8 @@ class Catalog:
         if code.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
             return DatabaseBusy(self._path, code)
         found = sync_mark.seen(self._path)
-        return DatabaseUnreadable(self._path, str(exc), found[0].failure() if found else None,
+        return DatabaseUnreadable(self._path, without_values(exc),
+                                  found[0].failure() if found else None,
                                   damaged=code.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")))
 
     def _reload(self, name: str, wanted: Source, leads: _Leads) -> _Cached:
@@ -1404,17 +1407,18 @@ def _flatten(
     return flatten_page(readable, meta, names)
 
 
-def _schema_version(conn: sqlite3.Connection) -> tuple[int, int | None]:
+def _schema_version(conn: sqlite3.Connection, path: Path) -> tuple[int, int | None]:
     """`db_schema` of the file, 0 for one without `sync_meta`, and the oldest
     schema its writer says a reader needs (`db_read_schema`), None from a
-    writer before it."""
+    writer before it. DatabaseUnreadable, of `path`, for one that is no number."""
     meta = db.meta_of(conn, "db_schema", "db_read_schema")
-    try:
-        found = int(meta.get("db_schema", 0))
-        needs = int(meta["db_read_schema"]) if "db_read_schema" in meta else None
-    except ValueError:
-        raise sqlite3.DatabaseError(f"sync_meta schema is {meta!r}") from None
-    return found, needs
+    versions: dict[str, int] = {}
+    for key, value in meta.items():
+        try:
+            versions[key] = int(value)
+        except (TypeError, ValueError):
+            raise DatabaseUnreadable(path, f"`{key}` {NO_VERSION}", damaged=True) from None
+    return versions.get("db_schema", 0), versions.get("db_read_schema")
 
 
 def _moment(stamp: str | None) -> datetime | None:

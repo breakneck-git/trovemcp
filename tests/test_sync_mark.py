@@ -23,14 +23,24 @@ import pytest
 from db_fixtures import NOW, NOW_DT, SyncDb, settings_for
 from support import FakeClock, client_for
 from test_catalog import _FailingConnection
-from test_second_sync import STILL, ran, started, syncing
+from test_second_sync import (
+    STILL,
+    _writing,
+    lock_of,
+    not_root,
+    ran,
+    refused,
+    refused_after_its_log,
+    started,
+    syncing,
+)
 from test_server_stdio import _call, _payload
 from test_sync_runner import DS_A, process_env, runner_fake  # noqa: F401 - fixture
 from test_sync_runner import settings_for as runner_settings
 
 from trove import db, sync_mark
 from trove.catalog import Catalog
-from trove.errors import DatabaseUnreadable
+from trove.errors import KEEP_DAMAGED, DatabaseUnreadable
 from trove.sync import write_journal
 from trove.sync.runner import Runner
 
@@ -328,23 +338,36 @@ def test_the_state_has_one_size_from_the_first(tmp_path: Path) -> None:
     assert first == state_of(path).stat().st_size == 4096
 
 
-# trove-sync whose pause, where the bodies are read, ends as {error}, the passes before it
-# made.
+# trove-sync whose pause, where the bodies are read, ends with the error of {broken}, the
+# passes before it made.
 _FAILS_IN_THE_PAUSE = """
 import sqlite3
 from trove.sync import bodies, runner
 
 def drain(*_):
-    raise {error}
+    small = sqlite3.connect(":memory:")
+    small.execute("PRAGMA max_page_count = 1")
+    {broken}
 
 bodies.Worker.drain = drain
 runner.main()
 """
-FULL = "database or disk is full"
+# Statements SQLite itself refuses, in a database of one page, and its words. An error made by
+# hand lacks the code by which its words are told from those of Python's module.
+GROWS, FULL = "small.execute('CREATE TABLE loans(id)')", "database or disk is full"
+ASKS, LACKS = "small.execute('SELECT id FROM loans')", "no such table: loans"
 
 
-def fails_in_the_pause(env: dict[str, str], error: str) -> None:
-    ended = ran(env, code=_FAILS_IN_THE_PAUSE.format(error=error))
+def refused_by_sqlite() -> sqlite3.OperationalError:
+    """What SQLite raises for `ASKS`."""
+    with closing(sqlite3.connect(":memory:")) as small:
+        with pytest.raises(sqlite3.OperationalError, match=LACKS) as caught:
+            small.execute("SELECT id FROM loans")
+        return caught.value
+
+
+def fails_in_the_pause(env: dict[str, str], broken: str) -> None:
+    ended = ran(env, code=_FAILS_IN_THE_PAUSE.format(broken=broken))
     assert ended.returncode == 1, ended.stderr
 
 
@@ -363,19 +386,18 @@ def test_a_sync_that_fails_after_its_passes_is_told_with_the_reason_until_a_whol
     the first failure."""
     path = tmp_path / "t.db"
     env = process_env(tmp_path, fake.base_url)
-    full = f"sqlite3.OperationalError({FULL!r})"
-    fails_in_the_pause(env, full)
+    fails_in_the_pause(env, GROWS)
     first = told(env)
     assert re.fullmatch(rf"the sync has failed since {STAMP}: {FULL}; it is not running",
                         first["warning"])
     assert (first["stale"], first["problems"]) == (False, [first["warning"]])
 
-    fails_in_the_pause(env, full)
+    fails_in_the_pause(env, GROWS)
     assert told(env) == first
 
-    fails_in_the_pause(env, "sqlite3.OperationalError('disk I/O error')")
+    fails_in_the_pause(env, ASKS)
     assert told(env)["warning"] == first["warning"].replace(
-        FULL, f"{FULL}; the last time: disk I/O error")
+        FULL, f"{FULL}; the last time: {LACKS}")
 
     with syncing(env, path):
         assert said_once(env, None)
@@ -384,10 +406,95 @@ def test_a_sync_that_fails_after_its_passes_is_told_with_the_reason_until_a_whol
 def test_an_error_nobody_foresaw_is_told_by_its_kind_alone(tmp_path: Path, fake) -> None:
     """Its text may quote what is in the database."""
     env = process_env(tmp_path, fake.base_url)
-    fails_in_the_pause(env, "ValueError('Example title')")
+    fails_in_the_pause(env, "raise ValueError('Example title')")
 
     assert told(env)["warning"].endswith(": internal error: ValueError; it is not running")
     assert b"Example title" not in state_of(tmp_path / "t.db").read_bytes()
+
+
+def _with_a_write_that_is_no_text(path: Path) -> None:
+    """One byte of what a write in the journal overwrote is lost, and it is read at a start."""
+    conn = db.open_writer(path)
+    with db.transaction(conn):
+        conn.execute("INSERT INTO writes(created_at, op, state, before_json) VALUES "
+                     "(?, 'update_page', 'done', CAST(? AS TEXT))",
+                     (NOW, b'{"url": "Example title \xff"}'))
+        conn.execute("DELETE FROM sync_meta WHERE key = ?", (write_journal.SCRUBBED_THROUGH,))
+    db.close_writer(conn, path)
+
+
+def test_what_the_journal_holds_is_not_quoted_in_the_reason(tmp_path: Path, fake) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path) as sync:
+        sync.terminate()
+        assert sync.wait(timeout=30) == 0
+    _with_a_write_that_is_no_text(path)
+    ended = ran(env)
+    assert ended.returncode == 1 and "Example title" in ended.stderr
+
+    said = told(env)
+
+    assert said["warning"].endswith(": internal error: OperationalError; it is not running")
+    assert said["problems"] == [said["warning"]]
+    assert b"Example title" not in state_of(path).read_bytes()
+
+
+@not_root
+def test_a_sync_refused_its_database_is_told_with_no_path_in_the_reason(
+    tmp_path: Path, fake
+) -> None:
+    """Whoever reads the answers may not know the machine; the log has the path."""
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path) as sync:
+        sync.terminate()
+        assert sync.wait(timeout=30) == 0
+    path.chmod(0o400)
+    assert f"the database {path} cannot be opened: " in refused(env)
+
+    assert re.fullmatch(
+        rf"the sync has failed since {STAMP}: the database cannot be opened: attempt to write a "
+        "readonly database; it is not running", told(env)["warning"])
+
+
+def test_a_sync_refused_a_damaged_database_is_told_with_the_whole_advice(
+    tmp_path: Path, fake
+) -> None:
+    """The longest there is: all the tables lost that may be with the file still ours."""
+    path = tmp_path / "t.db"
+    conn = db.open_writer(path)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    for table in ("data_sources", "pages", "sync_meta", "sync_runs"):
+        conn.execute(f"DROP TABLE {table}")
+    db.close_writer(conn, path)
+    assert str(path) in refused(process_env(tmp_path, fake.base_url, STILL))
+
+    found = sync_mark.seen(path)
+    assert found is not None and (failure := found[0].failure()) is not None
+
+    assert re.fullmatch(
+        rf"the sync has failed since {STAMP}: the database cannot be opened: it is damaged: "
+        r"these tables of a Trove database are not in it: `data_sources`, `pages`, `sync_meta`, "
+        rf"`sync_runs`; {re.escape(KEEP_DAMAGED)}", failure)
+
+
+@pytest.mark.parametrize(("lock", "why"), [
+    (None, "what is there is not a socket"),
+    pytest.param(0, "its lock file: Permission denied", marks=not_root)])
+def test_a_sync_refused_its_socket_is_told_with_no_path_in_the_reason(
+    tmp_path: Path, short_dir: Path, fake, lock: int | None, why: str
+) -> None:
+    place = short_dir / "w.sock"
+    if lock is None:
+        place.write_text("another's")
+    else:
+        lock_of(place).touch(lock)
+    env = process_env(tmp_path, fake.base_url, _writing(tmp_path, place))
+    assert f"the write socket {place} cannot be taken: " in refused_after_its_log(env)
+
+    found = sync_mark.seen(tmp_path / "t.db")
+    assert found is not None and found[0].why == f"the write socket cannot be taken: {why}"
 
 
 def test_a_database_another_program_keeps_locked_is_told_as_the_reason(
@@ -513,12 +620,39 @@ def test_a_database_not_read_is_refused_with_what_the_sync_failed_of(sync_db: Sy
     catalog = _catalog(sync_db)
     catalog.answer()
     _failed(sync_db, FULL).close()
-    broken = sqlite3.OperationalError("disk I/O error")
-    catalog._conn = _FailingConnection(catalog._conn, broken)  # type: ignore[arg-type,assignment]
+    catalog._conn = _FailingConnection(  # type: ignore[assignment]
+        catalog._conn, refused_by_sqlite())  # type: ignore[arg-type]
 
     with pytest.raises(DatabaseUnreadable) as caught:
         catalog.answer()
 
     assert str(caught.value) == (
-        f"sync database {sync_db.path} cannot be read: disk I/O error; the sync has failed "
+        f"sync database {sync_db.path} cannot be read: {LACKS}; the sync has failed "
         f"since {NOW}: {FULL}")
+
+
+def test_a_value_that_is_no_text_is_not_quoted_in_the_refusal(sync_db: SyncDb) -> None:
+    """Python's module quotes it, in an error of the same type as those of SQLite."""
+    sync_db.conn.execute("UPDATE sync_state SET attempt_error = CAST(? AS TEXT) "
+                         "WHERE collection = 'loans'", (b"Example title \xff",))
+    sync_db.conn.commit()
+
+    with pytest.raises(DatabaseUnreadable) as caught:
+        _catalog(sync_db).answer()
+
+    assert str(caught.value) == (f"sync database {sync_db.path} cannot be read: internal "
+                                 "error: OperationalError")
+
+
+@pytest.mark.parametrize("key", ["db_schema", "db_read_schema"])
+def test_a_schema_that_is_no_number_is_told_as_damage_and_not_quoted(
+    sync_db: SyncDb, key: str
+) -> None:
+    db.set_meta(sync_db.conn, key, "Example title", NOW)
+
+    with pytest.raises(DatabaseUnreadable) as caught:
+        _catalog(sync_db).answer()
+
+    assert str(caught.value) == (
+        f"sync database {sync_db.path} cannot be read: `{key}` in its table `sync_meta` is no "
+        f"version of a Trove database; it is damaged: {KEEP_DAMAGED}")

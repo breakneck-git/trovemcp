@@ -83,6 +83,7 @@ from trove.errors import (
     DatabaseUnfit,
     SocketNotTaken,
     TroveError,
+    without_values,
 )
 from trove.notion import (
     API_URL,
@@ -1024,11 +1025,11 @@ def main() -> None:
 
 
 def _why(exc: Exception) -> str:
-    """Why the sync ended, for the file of its state. Words of ours and of SQLite's alone:
-    those of another error may quote what is in the database."""
-    if isinstance(exc, (TroveError, sqlite3.Error)):
-        return str(exc)
-    return f"internal error: {type(exc).__name__}"
+    """Why the sync ended, for the file of its state, and so for the answers: with no path
+    of this machine, and nothing of what is in the database."""
+    if isinstance(exc, (DatabaseNotOpened, SocketNotTaken)):
+        return exc.pathless
+    return without_values(exc)
 
 
 def _check_place(path: Path) -> None:

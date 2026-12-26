@@ -26,6 +26,7 @@ from typing import Any, Self
 
 from trove.errors import (
     KEEP_DAMAGED,
+    NO_VERSION,
     DatabaseNotFound,
     DatabaseNotReadable,
     DatabaseUnfit,
@@ -552,7 +553,7 @@ def _refuse_unfit(conn: sqlite3.Connection) -> None:
         raise _damaged(f"these tables of a Trove database are not in it: {lost}")
     version = _current_version(conn)
     if version < 1:
-        raise _damaged("`db_schema` in its table `sync_meta` is no version of a Trove database")
+        raise _damaged(f"`db_schema` {NO_VERSION}")
     if version < SCHEMA_VERSION and _is_ahead_of_its_version(conn):
         raise _damaged(f"`db_schema` in its table `sync_meta` says {version}, and its tables are "
                        "of a later version")

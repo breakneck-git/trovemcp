@@ -6,6 +6,7 @@ what was wrong and, where there is a choice, what the valid choices were.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -156,16 +157,31 @@ KEEP_DAMAGED = ("do not delete it, the journal of writes is nowhere else; what t
                 'Trove\'s README, "A damaged database"')
 
 
+# Of a key of `sync_meta`, `db_schema` say, in the words of the sync and of the server alike.
+NO_VERSION = "in its table `sync_meta` is no version of a Trove database"
+
+
+def without_values(exc: Exception) -> str:
+    """What to say of a failure that none of our own errors names: the words of SQLite, and
+    of any other its kind alone, for it may quote what is in the database. So does one of
+    Python's own `sqlite3` module, of the same types: it has no code of SQLite."""
+    if isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", None) is not None:
+        return str(exc)
+    return f"internal error: {type(exc).__name__}"
+
+
 class DatabaseUnfit(TroveError):
     """The writer was given a file it does not go on with, though SQLite opens it."""
 
 
 class DatabaseNotOpened(TroveError):
-    """The sync cannot begin on its database."""
+    """The sync cannot begin on its database. `pathless`: the words for the answers, whose
+    readers may not know the machine."""
 
     def __init__(self, path: Path | str, why: str) -> None:
         super().__init__(f"the database {path} cannot be opened: {why}")
         self.path = str(path)
+        self.pathless = f"the database cannot be opened: {why}"
 
 
 class DatabaseTaken(TroveError):
@@ -188,11 +204,15 @@ class DatabaseLockGone(TroveError):
 
 
 class SocketNotTaken(TroveError):
-    """The sync cannot take writes on its socket."""
+    """The sync cannot take writes on its socket: `why`, of its file `lock` where one is
+    given. `pathless`: as of `DatabaseNotOpened`."""
 
-    def __init__(self, path: Path | str, why: str) -> None:
-        super().__init__(f"the write socket {path} cannot be taken: {why}")
+    def __init__(self, path: Path | str, why: str, *, lock: Path | None = None) -> None:
+        of_lock = "" if lock is None else f"its lock file {lock}: "
+        super().__init__(f"the write socket {path} cannot be taken: {of_lock}{why}")
         self.path = str(path)
+        self.pathless = ("the write socket cannot be taken: "
+                         f"{'' if lock is None else 'its lock file: '}{why}")
 
 
 class DatabaseSchema(TroveError):

@@ -419,7 +419,7 @@ def _lock(path: Path) -> int:
         raise SocketNotTaken(path, _TAKEN) from None
     except OSError as exc:
         why = exc.strerror or type(exc).__name__
-        raise SocketNotTaken(path, f"its lock file {db_lock.lock_path(path)}: {why}") from exc
+        raise SocketNotTaken(path, why, lock=db_lock.lock_path(path)) from exc
 
 
 def _clear_stale(path: Path) -> None:
