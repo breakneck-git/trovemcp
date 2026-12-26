@@ -267,6 +267,16 @@ def icon_as(page: dict, icon: Any) -> bool:
     return _one_emoji(strip_file(page.get("icon"))) == _one_emoji(strip_file(icon))
 
 
+def icon_as_left(page: dict, left: Any, write_id: int | None) -> None:
+    """`version_conflict` where the page's icon is not `left`, the one write `write_id` being
+    reverted put there (`KEEP`: it wrote none): someone changed it since. So is one Notion
+    hosts, whatever `left` says: no write puts one there, and no link puts it back."""
+    if left is not KEEP and (hosted(page.get("icon")) or not icon_as(page, left)):
+        raise Refused("version_conflict", f"the icon was changed after write {write_id}, and the "
+                      "revert does not write over it; nothing was written; undo the write by "
+                      "hand")
+
+
 def _one_emoji(icon: Any) -> Any:
     if not isinstance(icon, dict) or icon.get("type") != "emoji":
         return icon

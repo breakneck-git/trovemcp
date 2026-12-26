@@ -107,6 +107,7 @@ class PageWrites:
         dry_run: bool,
         refuse_lost: Callable[[list[str]], None] | None,
         back_of: int | None = None,
+        icon_left: Any = page_values.KEEP,
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
@@ -115,7 +116,8 @@ class PageWrites:
         page as `Places.allow_held` read it. `refuse_lost`: called at each look with what
         the icon written would lose (`page_values.icon_lost`), it refuses if that is anything;
         None lets it be lost. `back_of`: the write this one reverts, whose row says what the
-        page held (`kept_before`)."""
+        page held (`kept_before`). `icon_left`: the icon that write left, where it wrote one:
+        another there, at any look, is `version_conflict`, for no version covers the icon."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
@@ -147,6 +149,7 @@ class PageWrites:
             planned = planner(schema, live, page.get("icon"))
         if refuse_lost is not None:
             refuse_lost(page_values.icon_lost(icon, page.get("icon")))
+        page_values.icon_as_left(page, icon_left, back_of)
         whole = page_values.check_cut(page, planned, read)
         body: dict[str, Any] = {}
         if planned:
@@ -219,6 +222,8 @@ class PageWrites:
                                         conflict, beside)
             if refuse_lost is not None:
                 refuse_lost(page_values.icon_lost(icon, seen.get("icon")))
+            if not lost:
+                page_values.icon_as_left(seen, icon_left, back_of)
             page_values.check_cut(seen, planned, read)
             now_held = by_id(seen["properties"])
             for p in planned:

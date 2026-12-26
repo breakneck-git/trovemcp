@@ -2261,8 +2261,8 @@ the page before each time the request is sent, and write nothing if its
 properties have changed; but Notion takes no condition on a write: an edit made
 in Notion at the same moment, after the daemon's last look, to a field the call
 writes is written over. The body, the cover and comments are not compared, nor is
-the icon, except that neither an `update_page` that writes it nor the `revert` of
-one replaces an icon Notion hosts. A relation or people list of 25 or more, or a
+the icon, except that an `update_page` that writes it does not replace one Notion
+hosts, and the `revert` of one is refused where the icon is not the one it left. A relation or people list of 25 or more, or a
 title or text with 25 page or user mentions (Notion gives no more in a page), that
 cannot be read whole at that look stops only a write that sends it (`notion_error`):
 a write of other fields goes on, the list held as cut on both sides, if the call
@@ -2479,13 +2479,9 @@ signed link of an image Notion hosts. A `dry_run` shows neither key.
 ### What a revert does
 
 `revert` takes the `write_id` of one write that is done and does the reverse of it. Where
-someone changed since what the write left, it is refused `version_conflict`. These do not
-stop it:
-
-- the icon of a page that an `update_page` wrote: one put there since is written over, unless
-  Notion hosts it, and the `dry_run` does not say so;
-- a new name, schema or rows of a database that a `create_database` made or a
-  `restore_database` brought back: it goes to the trash all the same.
+someone changed since what the write left, it is refused `version_conflict`. A new name,
+schema or rows of a database that a `create_database` made or a `restore_database` brought
+back do not stop it: the database goes to the trash all the same.
 
 It does no more than the table below says, and what goes to the trash may hold the work of
 others: call it with `dry_run` first.

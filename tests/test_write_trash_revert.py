@@ -728,23 +728,77 @@ def test_revert_puts_the_icon_back(daemon: Daemon, fake: FakeNotion) -> None:
     assert fake.page(P1)["icon"] == {"type": "emoji", "emoji": "🌱"}
 
 
-def test_an_icon_put_there_since_is_written_over_by_the_revert(
-    daemon: Daemon, fake: FakeNotion
+@pytest.mark.parametrize("since", [{"type": "emoji", "emoji": "🔥"}, None],
+                         ids=["another", "taken off"])
+def test_an_icon_changed_since_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, since: dict | None
 ) -> None:
-    """As the description of `revert` and README say; the dry run says nothing of it."""
-    before = {"type": "emoji", "emoji": "🌵"}
-    fake.page(P1)["icon"] = dict(before)
+    fake.page(P1)["icon"] = {"type": "emoji", "emoji": "🌵"}
     done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                        icon="🌱")
     assert done["ok"] is True, done
+    fake.page(P1)["icon"] = since
+    sent = len(fake.patches())
+
+    for dry_run in (True, False):
+        answer = daemon.revert(done["write_id"], dry_run=dry_run)
+        assert answer["code"] == "version_conflict", answer
+        assert f"the icon was changed after write {done['write_id']}" in answer["error"], answer
+
+    assert len(fake.patches()) == sent and fake.page(P1)["icon"] == since
+
+
+def test_an_icon_uploaded_as_the_write_was_read_back_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row holds it as the icon after the write; no link puts it back."""
+    theirs = {"type": "file", "file": {"url": "https://files.example.com/a.png",
+                                       "expiry_time": "2026-01-01T00:00:00.000Z"}}
+    real = daemon.client.patch_page
+
+    def then_uploaded(page_id: str, body: dict) -> dict:
+        answer = real(page_id, body)
+        fake.page(P1)["icon"] = theirs
+        return answer
+
+    monkeypatch.setattr(daemon.client, "patch_page", then_uploaded)
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+    monkeypatch.undo()
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["code"] == "version_conflict", answer
+    assert fake.page(P1)["icon"] == theirs
+
+
+def test_an_icon_the_write_did_not_set_does_not_stop_its_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       properties={"Amount": 5})
     fake.page(P1)["icon"] = {"type": "emoji", "emoji": "🔥"}
-    dry = daemon.revert(done["write_id"], dry_run=True)
-    assert dry["ok"] is True and "🔥" not in json.dumps(dry, ensure_ascii=False), dry
 
     answer = daemon.revert(done["write_id"])
 
     assert answer["ok"] is True, answer
-    assert fake.page(P1)["icon"] == before
+    assert fake.page(P1)["icon"] == {"type": "emoji", "emoji": "🔥"}
+
+
+def test_an_icon_changed_before_the_revert_is_sent_again_stops_it(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    theirs = {"type": "emoji", "emoji": "🔥"}
+    fake.fail(f"/v1/pages/{P1}", 429, 1, method="PATCH",
+              then=lambda: fake.page(P1).update(icon=theirs))
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["code"] == "version_conflict" and "the icon" in answer["error"], answer
+    assert fake.page(P1)["icon"] == theirs
 
 
 def test_revert_of_an_icon_set_on_a_page_without_one_clears_it(

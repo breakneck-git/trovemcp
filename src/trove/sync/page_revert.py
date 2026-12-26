@@ -526,8 +526,8 @@ class PageReverts:
             u.journal, u.page_id, u.source, u.stored, u.live, u.row["version_after"],
             lambda schema, live, icon_now: _planned_before(before, schema, live),
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
-            refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
-            back_of=write_id,
+            refuse_lost=None, back_of=write_id,
+            icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
         )
 
     def _undo_flip(self, u: _Undo) -> dict:
@@ -673,18 +673,6 @@ def _refuse_by_op(row: sqlite3.Row, done: str) -> None:
             f"write {write_id} erased the body of the page: Notion cannot bring it back "
             "through its API — the row holds the body before as markdown "
             "(`before`), to write again with append_body or by hand from page history",
-        )
-
-
-def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:
-    """`version_conflict` if the revert of write `write_id` loses the icon
-    (`page_values.icon_lost`): no write leaves one Notion hosts, so it was put there after."""
-    if lost:
-        raise Refused(
-            "version_conflict",
-            f"the icon was changed after write {write_id}: Notion hosts the one there "
-            "now, which no link puts back, so the revert does not replace it; undo the "
-            "write by hand",
         )
 
 
