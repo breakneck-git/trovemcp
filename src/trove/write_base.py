@@ -40,9 +40,9 @@ def cut(text: str, most: int) -> str:
 
 
 class Refused(TroveError):
-    """A write refused before it reached Notion: `code` names the reason. `withheld`, of a
-    live read of a body that Notion failed: whether it refused the page itself
-    (`notion.REFUSED`); None where the daemon did not say."""
+    """A call refused: `code` names the reason. A write refused so did not reach Notion.
+    `withheld`, of a live read of a body that Notion failed: whether it refused the page or
+    a block in it (`notion.REFUSED`); None where the daemon did not say."""
 
     def __init__(self, code: str, message: str, *, withheld: bool | None = None) -> None:
         super().__init__(f"{code}: {message}")

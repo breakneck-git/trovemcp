@@ -503,7 +503,7 @@ def test_a_read_that_notion_fails_with_no_copy_kept_is_refused_in_its_words(
     assert (refused.value.code, refused.value.message) == ("notion_error", "HTTP 5xx")
 
 
-@pytest.mark.parametrize("said", [{}, {"withheld": None}, {"withheld": "no"}],
+@pytest.mark.parametrize("said", [{}, {"withheld": None}, {"withheld": ""}],
                          ids=["no key", "null", "a text"])
 @pytest.mark.parametrize(("key", "age"), [(None, OLD), (600, YOUNG)])
 def test_a_live_read_refused_by_a_daemon_that_does_not_say_of_what_is_refused(

@@ -234,10 +234,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this call": an earlier one, its answer lost, may have landed. Before, it said "nothing was
   written".
 - `read_body` gives the copy the sync keeps, with `body_stale: true` and the reason in `warning`,
-  where Notion fails the live read: it does not answer, asks to wait or does not accept the token.
-  Before, it was refused `notion_error`, though with `trove-sync` stopped the same copy was given.
-  A page Notion refuses itself (403 or 404) is refused as before, and now also where the age of
-  the data could not be checked. Both the server and `trove-sync` are to be updated for it.
+  where Notion fails the live read, however it does. Before, it was refused `notion_error`, though
+  with `trove-sync` stopped the same copy was given. Where Notion refuses the page or a block in
+  it (403 or 404), the call is refused as before, and now also where the age of the data could not
+  be checked. Both the server and `trove-sync` are to be updated for it.
 
 ## [0.4.0] - 2026-12-25
 

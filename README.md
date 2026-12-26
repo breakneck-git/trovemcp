@@ -479,8 +479,8 @@ full pass of a collection is under way, the last check of it failed or Notion as
 fewer requests a moment ago, the question is of more than three collections, `search`
 names none, or it is of the pages outside databases, which no check reads. `read_body`
 reads the page in Notion instead, and gives its copy, with `body_stale: true` and the
-reason in `warning`, where that fails too, unless Notion refuses the page itself (403 or
-404).
+reason in `warning`, where that fails too, unless Notion refuses the page or a block in it
+(403 or 404).
 
 After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
 wait for `quiet_interval_s`: it comes as without the key, until one goes through. So does
@@ -2598,13 +2598,15 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   little more behind; read live (a page edited since, or `with_ids`), it is current.
   `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
-  reads live otherwise; with the daemon down, with no `[write]`, or where Notion does
-  not answer, asks to wait or does not accept the token, a copy that may be behind comes
-  marked `body_stale`, with the reason in `warning`. Where Notion refuses the page itself
-  (403 or 404), the call is refused `notion_error`, for the page may be deleted, or closed
-  to the integration. The requests spent on the bodies of a collection, and
-  how many bodies they read, add up in its `sync_runs` row of kind `bodies`,
-  one an hour.
+  reads live otherwise; with the daemon down, with no `[write]`, or where Notion fails
+  the live read, however it does, a copy that may be behind comes marked `body_stale`,
+  with the reason in `warning`. Where Notion asks to wait, that copy may take up to three
+  minutes to come: the wait is waited out first, and the page read again. Only where Notion
+  refuses the page or a block in it (403 or 404) is the call refused `notion_error`, for
+  the page may be deleted for good, or closed to the integration; for one in the trash the
+  copy answers. The requests spent on the bodies of
+  a collection, and how many bodies they read, add up in its `sync_runs` row of kind
+  `bodies`, one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
   the pages whose title or body holds the text (3 characters or more, case
   aside), found by a full-text index of the text as it is read, without the
