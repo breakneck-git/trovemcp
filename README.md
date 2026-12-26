@@ -2600,13 +2600,15 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   little more behind; read live (a page edited since, or `with_ids`), it is current.
   `read_body` then answers from that copy
   while the page has not been edited since, the sync is not behind and its last read of
-  the body did not fail, and reads live otherwise; with the daemon down, with no `[write]`, or where Notion fails
-  the live read, however it does, a copy that may be behind comes marked `body_stale`,
-  with the reason in `warning`. Where Notion asks to wait, that copy may take up to three
-  minutes to come: the wait is waited out first, and the page read again. Only where Notion
-  refuses the page or a block in it (403 or 404) is the call refused `notion_error`, for
-  the page may be deleted for good, or closed to the integration; for one in the trash the
-  copy answers. The requests spent on the bodies of
+  the body did not fail, and reads live otherwise; with the daemon down, with no
+  `[write]`, or where Notion fails the live read, however it does, a copy that may be
+  behind comes marked `body_stale`, with the reason in `warning`. Where Notion asks to
+  wait, that copy may take up to three minutes to come: the wait is waited out first, and
+  the page read again. Where Notion refuses the page or a block in it (403 or 404), the
+  copy is not given and the call is refused `notion_error`, for the page may be deleted
+  for good, or closed to the integration; for one in the trash the copy answers. A page
+  with no copy, and a read `with_ids`, whose ids no copy holds, have nothing to fall back
+  on: any failure of the live read refuses the call. The requests spent on the bodies of
   a collection, and how many bodies they read, add up in its `sync_runs` row of kind
   `bodies`, one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:

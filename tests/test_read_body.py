@@ -763,3 +763,19 @@ def test_a_page_in_the_trash_under_one_gone_is_the_one_to_restore(
 
     assert (answer["ok"], answer["code"]) == (False, "body_not_kept"), answer
     assert f"restore {CHILD} from the trash" in answer["error"], answer
+
+
+@pytest.mark.parametrize("status", [403, 503])
+def test_a_page_above_one_in_the_trash_that_could_not_be_read_is_a_failed_read(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    """Whether it is in the trash too is not known, so neither is which page to restore."""
+    _family(fake)
+    _put(fake, CHILD, [])
+    fake.trash(CHILD)
+    fake.fail(rf"^/v1/pages/{TOP}$", status, times=99, method="GET")
+
+    answer = _read(daemon, CHILD)
+
+    assert (answer["ok"], answer["code"]) == (False, "notion_error"), answer
+    assert f"HTTP {status}" in answer["error"] and "restore" not in answer["error"], answer

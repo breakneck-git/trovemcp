@@ -8,6 +8,7 @@ Notion is the fake on 127.0.0.1; every id and text is invented.
 from __future__ import annotations
 
 import json
+from functools import partial
 
 import pytest
 from daemon import P1, P2, Daemon
@@ -304,6 +305,30 @@ def test_where_the_blocks_stood_is_in_the_journal_before_the_first_goes_to_the_t
     assert done["ok"] is True, done
     assert rows[0]["state"] == "pending", rows[0]
     assert "siblings" in json.loads(rows[0]["after_json"] or "{}"), rows[0]
+
+
+def test_a_delete_says_that_no_request_of_it_went_up_to_the_first_and_not_as_it_goes(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Killed on its first DELETE, it must not pass for one that sent nothing."""
+    _inner, blocks = _body(fake)
+    version = daemon.read_ok()["body_version"]
+    said: list[tuple[str, bool]] = []
+
+    def look(method: str) -> None:
+        # The page is read once before the row is opened.
+        said.extend((method, "unsent" in json.loads(row["after_json"]))
+                    for row in daemon.writes())
+
+    for method in ("GET", "DELETE"):
+        fake.slow(method, partial(look, method))
+
+    done = _delete(daemon, [b["id"] for b in blocks[3:]], expected_body_version=version)
+
+    assert done["ok"] is True, done
+    first = said.index(("DELETE", False))
+    assert first > 0 and set(said[:first]) == {("GET", True)}, said
+    assert not any(unsent for _method, unsent in said[first:]), said
 
 
 def test_the_revert_of_a_refused_delete_does_not_say_that_it_trashed(

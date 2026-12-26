@@ -519,8 +519,8 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
 
 def _copy_serves(exc: Refused, unchecked: bool) -> bool:
     """Whether the sync's copy answers for a live read refused so. Not where Notion refuses
-    the page itself: it may be deleted, or closed to the integration, and its text is not
-    given then. Any other failure of Notion says nothing of the page. A daemon of an older
+    the page or a block in it: the page may be deleted, or closed to the integration, and its
+    text is not given then. Any other failure of Notion says nothing of it. A daemon of an older
     version does not tell the two apart: of its `notion_error` the copy answers only where
     the read was made for want of a check (`unchecked`), which costs nobody the copy."""
     if exc.withheld is not None:
