@@ -75,6 +75,7 @@ from trove.flatten import (
     Person,
     flatten_page,
     flatten_value,
+    ids_in,
     page_url,
     person_of,
     persons,
@@ -1007,7 +1008,7 @@ class Answer:
         if target is not None:
             return self.title_resolver(target)
         if self.unfollowed(name, field_name):
-            return lambda value: list(dict.fromkeys(_leaf_strings(value)))
+            return lambda value: list(dict.fromkeys(ids_in(value)))
         return None
 
     def titles(self, name: str, value: Any) -> list[str]:
@@ -1027,7 +1028,7 @@ class Answer:
                 known["field"] = cached.schema.title_name()
                 known["by_id"] = {item["id"]: item for item in cached.loaded.items}
             found: list[str] = []
-            for item_id in _leaf_strings(value):
+            for item_id in ids_in(value):
                 item = known["by_id"].get(item_id)
                 if item is None:
                     continue
@@ -1545,12 +1546,3 @@ def _freshness(
         full_error=full_error,
         stopped_at=stopped_at,
     )
-
-
-def _leaf_strings(value: Any) -> list[str]:
-    """A relation value of any nesting depth flattened into the ids it holds."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, list):
-        return [leaf for element in value for leaf in _leaf_strings(element)]
-    return []

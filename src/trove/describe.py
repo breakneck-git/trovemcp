@@ -11,7 +11,7 @@ from trove.catalog import Answer, Loaded
 from trove.db import PAGES
 from trove.domain import outside_entry
 from trove.errors import CollectionUnavailable
-from trove.flatten import CAP, Person
+from trove.flatten import CAP, Person, leaves
 from trove.schema_map import relation_target
 from trove.settings import bare
 from trove.write_base import OPTION_KINDS
@@ -176,7 +176,7 @@ def outside_window(
             continue
         found: dict[str, None] = {}
         for item in (rests or {}).get(field, items):
-            for leaf in _leaves(item.get(field)):
+            for leaf in leaves(item.get(field)):
                 if isinstance(leaf, str) and leaf not in held:
                     found[leaf] = None
         ids = list(found)
@@ -193,7 +193,7 @@ def people_of(held: Iterable[tuple[Loaded, str, Iterable[Any]]]) -> dict[str, An
         if field not in loaded.people_fields:
             continue
         for value in values:
-            for leaf in _leaves(value):
+            for leaf in leaves(value):
                 if isinstance(leaf, str) and (person := loaded.people.get(leaf)) is not None:
                     found[leaf] = person.over(found.get(leaf))
     if not found:
@@ -206,12 +206,6 @@ def people_in(loaded: Loaded, items: list[dict[str, Any]]) -> dict[str, Any]:
     """`people_of` the items of one collection, as the answer lists them."""
     return people_of((loaded, field, (item.get(field) for item in items))
                      for field in sorted(loaded.people_fields))
-
-
-def _leaves(value: Any) -> list[Any]:
-    if isinstance(value, list):
-        return [leaf for element in value for leaf in _leaves(element)]
-    return [value]
 
 
 def _fields(items: list[dict[str, Any]]) -> dict[str, str]:

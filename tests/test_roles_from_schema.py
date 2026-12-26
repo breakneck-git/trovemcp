@@ -1089,6 +1089,22 @@ def test_a_rollup_of_unknown_pages_is_compared_and_grouped_by_id(unled: Tools) -
         "Borrower": greta, "Visit": "Both back"}
 
 
+def test_an_empty_text_left_in_a_relation_not_followed_is_no_group(
+    unled: Tools, sync_db: SyncDb
+) -> None:
+    """A page not read since its rollup came to show pages still holds the texts it showed."""
+    left = {"id": BORROWER[0], "type": "rollup", "rollup": {
+        "type": "array", "function": "show_original",
+        "array": [{"type": "rich_text", "rich_text": []}]}}
+    sync_db.put("checkins", 43, Visit="Nothing back", raw={BORROWER[0]: left})
+
+    grouped = unled.aggregate("checkins", "Borrower", include_empty=True)
+
+    assert grouped["groups"] == [
+        {"key": page_id(1), "value": 2}, {"key": None, "value": 1}, {"key": page_id(2), "value": 1}]
+    assert (grouped["without_value"], grouped["unresolved"]) == (1, 0)
+
+
 def test_describe_gives_no_target_to_a_rollup_of_unknown_pages(unled: Tools) -> None:
     assert _borrower(unled) == {"type": "rollup"}
 

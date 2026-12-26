@@ -101,6 +101,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wiki database: that view is in `unread` by its id, with the reason, and the others come as
   they do elsewhere (#165).
 
+### Fixed
+
+- `aggregate` by a relation Trove does not follow no longer has a group `""`: an empty text left
+  by a page not read since the field came to hold pages is no value, as everywhere else, and its
+  page is counted in `without_value`.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added

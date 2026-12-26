@@ -36,6 +36,10 @@ def test_the_keys_a_page_owns_are_one_set() -> None:
     assert _spelled(r'"last_edited_time", "archived", "version"') == ["flatten.py"]
 
 
+def test_a_list_of_any_depth_is_unfolded_in_one_place() -> None:
+    assert _spelled(r"for \w+ in value for \w+ in \w+\(") == ["flatten.py"]
+
+
 def test_the_least_text_the_body_index_finds_is_one_constant() -> None:
     assert _spelled(r"^\s*\w*MIN_TEXT\s*=") == ["query.py"]
 

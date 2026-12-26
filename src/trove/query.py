@@ -29,6 +29,7 @@ from trove.domain import (
     resolve_bound,
 )
 from trove.errors import BadCondition
+from trove.flatten import leaves
 from trove.naming import all_spelled, spelled, spelled_in
 from trove.schema_map import BODY
 from trove.settings import canonical_id, canonical_or_same
@@ -355,7 +356,7 @@ def refuse_mistyped(where: Any, field: str, kind: str | None, reached: bool) -> 
                 field, f"{field} is of type {kind}, and contains looks for a part of a text; "
                        f"compare it with {takes}")
         values = _alternatives(operator, operand)
-        for value in _leaves(values) if reached or kind in _UNORDERED else values:
+        for value in leaves(values) if reached or kind in _UNORDERED else values:
             if value is None or value == "" and kind in _TIMES:  # both ask of no value
                 continue
             if not fits(value):
@@ -429,7 +430,7 @@ def name_in_list(where: Any, field: str) -> str | None:
     for operator, operand in _compared(where, field):
         for given in _alternatives(operator, operand):
             if isinstance(given, list):
-                for leaf in _leaves(given):
+                for leaf in leaves(given):
                     if isinstance(leaf, str) and not canonical_id(leaf):
                         return leaf
     return None
@@ -446,7 +447,7 @@ def names_no_id(where: Any, field: str) -> bool:
             or (operator in ("in", "not_in") and isinstance(operand, list))
         ]
         if any(leaf is not None and not (isinstance(leaf, str) and canonical_id(leaf))
-               for leaf in _leaves(operands)):
+               for leaf in leaves(operands)):
             return True
     return False
 
@@ -618,7 +619,7 @@ def _held(items: list[dict[str, Any]], field: str, kind: str | None) -> _Held:
     for value in values:
         held.parts = held.parts or bool(
             value.texts if isinstance(value, (Reading, Reached)) else isinstance(shown(value), str))
-        for leaf in _leaves(value.stored if isinstance(value, Reached) else value):
+        for leaf in leaves(value.stored if isinstance(value, Reached) else value):
             if leaf is UNSEEN or _is_empty(leaf):
                 continue
             seen = shown(leaf)
@@ -645,7 +646,7 @@ def _refuse_unlike(field: str, test: Any, held: _Held) -> None:
                 raise BadCondition(
                     field, f"{field} holds no list on any page, so {repr(given)[:60]} equals "
                            f"nothing there: compare it with {_in_words(held)}")
-            for value in _leaves(given):
+            for value in leaves(given):
                 if value is not None and value != "":
                     _refuse_value(field, operator, value, held)
 
@@ -770,10 +771,10 @@ def _as_named(value: Any) -> Any:
         if seen is value:
             return value
         return Reached(named_by(value), texts=[seen] if seen else [], stored=value, shown=seen)
-    if type(value) is list and any(isinstance(leaf, dict) for leaf in _leaves(value)):
-        leaves = _leaves(value)
-        return Reached([name for leaf in leaves for name in named_by(leaf)],
-                       stored=value, shown=[shown(leaf) for leaf in leaves])
+    if type(value) is list and any(isinstance(leaf, dict) for leaf in leaves(value)):
+        held = leaves(value)
+        return Reached([name for leaf in held for name in named_by(leaf)],
+                       stored=value, shown=[shown(leaf) for leaf in held])
     return value
 
 
@@ -878,7 +879,7 @@ def _could_be(value: Any, operand: Any) -> bool:
         return False
     if operand is None:
         # It could have no value, where none of the pages held gives it one.
-        return all(leaf is UNSEEN or _is_empty(leaf) for leaf in _leaves(value))
+        return all(leaf is UNSEEN or _is_empty(leaf) for leaf in leaves(value))
     if operand == "" and isinstance(value, Reached):
         return value.blank
     if value.ids_known:
@@ -904,7 +905,7 @@ def _named(field: str, collection: Collection | None) -> bool:
 
 def _same(value: Any, operand: Any, named: bool) -> bool:
     if named and isinstance(value, list) and not isinstance(operand, list):
-        return _is_empty(value) if operand is None else operand in _leaves(value)
+        return _is_empty(value) if operand is None else operand in leaves(value)
     return _whole(value, operand)
 
 
@@ -1006,7 +1007,7 @@ def _contains(field: str, value: Any, operand: Any) -> bool:
         folded = operand.folded if isinstance(operand, _Folded) else operand.casefold()
         return folded in value.casefold()
     if isinstance(value, list):
-        if operand in _leaves(value):
+        if operand in leaves(value):
             return True
         return any(_contains(field, text, operand) for text in getattr(value, "texts", ()))
     return False
@@ -1048,12 +1049,6 @@ def _folded_test(test: Any) -> Any:
     }
 
 
-def _leaves(value: Any) -> list[Any]:
-    if isinstance(value, list):
-        return [leaf for element in value for leaf in _leaves(element)]
-    return [value]
-
-
 def _is_empty(value: Any) -> bool:
     """What `exists` and `sort` both call "no value", as `aggregate` does: a list whose
     every element is null or an empty text too, such as a rollup of empty fields. At the
@@ -1085,7 +1080,7 @@ def _not(field: str, value: Any, operand: Any) -> bool:
     if operand is None:
         return not _whole(value, operand)
     if isinstance(value, list) and not isinstance(operand, list):
-        return operand not in _leaves(value)
+        return operand not in leaves(value)
     return not _whole(value, operand)
 
 
@@ -1119,7 +1114,7 @@ def _in(field: str, value: Any, operand: Any) -> bool:
         return True
     if isinstance(value, list):
         return _whole_among(value, operand) or any(
-            leaf is not None and leaf in operand for leaf in _leaves(value)
+            leaf is not None and leaf in operand for leaf in leaves(value)
         )
     return value in operand
 

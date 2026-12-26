@@ -46,7 +46,7 @@ from trove.domain import (
     outside_entry,
 )
 from trove.errors import BadCondition, CollectionUnavailable
-from trove.flatten import CAP
+from trove.flatten import CAP, ids_in, leaves
 from trove.naming import spelled_in
 from trove.query import (
     NoKey,
@@ -197,7 +197,7 @@ def _unnamed(answer: Answer, name: str, field_name: str) -> bool:
     known = answer.people(name)
     hidden = False
     for item in answer.load(name).items:
-        for each in _ids(item.get(field_name)):
+        for each in ids_in(item.get(field_name)):
             if (person := known.get(each)) is not None:
                 if person.name is None:
                     hidden = True
@@ -354,7 +354,7 @@ def narrow(
         copy = dict(item)
         for each in names:
             stored = item.get(each)
-            ids = _ids(stored)
+            ids = ids_in(stored)
             # The ids do not tell how a rollup holds them, a list for each page it shows, nor
             # a lone id from a list of one: the first is not shared, the second is by itself.
             same = tuple(ids) if stored == ids else stored if isinstance(stored, str) else None
@@ -369,7 +369,7 @@ def narrow(
             if isinstance(held := item.get(each), list):
                 copy[each] = sorted(spelled_in(held), key=str)
         for each in alone_here:
-            ids = _ids(item.get(each))
+            ids = ids_in(item.get(each))
             copy[each] = _as_relation(ids, [], item.get(each), spelled.get(each))
         for text, path in paths.items():
             linked = (text, _first(path, item))
@@ -400,7 +400,7 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
     keys: dict[str, Any] = {}
     for item in narrowed.items:
         value = item.get(field_name)
-        if ids := _ids(value):
+        if ids := ids_in(value):
             held[item["id"]] = ids
         elif isinstance(value, list):
             keys[item["id"]] = None
@@ -577,7 +577,7 @@ class _Index:
             reached: dict[str, dict[str, Any]] = {}
             lost: dict[str, None] = {}
             for page in pages:
-                for page_id in _ids(page.get(step.field)):
+                for page_id in ids_in(page.get(step.field)):
                     if page_id in by_id:
                         reached[page_id] = by_id[page_id]
                     else:
@@ -588,7 +588,7 @@ class _Index:
         unseen = any(missing)
         if _by_name(self._answer, path.collection, path.last):
             ids = list(dict.fromkeys(
-                each for page in pages for each in _ids(page.get(path.last))
+                each for page in pages for each in ids_in(page.get(path.last))
             ))
             names, untitled = self.names_of(path.collection, path.last, ids)
             if self._answer.holds_people(path.collection, path.last):
@@ -620,7 +620,7 @@ class _Index:
             stored = date_of(page, path.last, spec)
             return ([] if stored is None else [stored]), []
         raw = page.get(path.last)
-        values = [value for value in _flat(raw) if value not in ("", None)]
+        values = [value for value in leaves(raw) if value not in ("", None)]
         text = shown(raw)
         return values, [text] if isinstance(text, str) and text else []
 
@@ -659,7 +659,7 @@ class _Index:
         ids = {item["id"] for item in held}
         found = {
             leaf: None for page in reached.values()
-            for leaf in _ids(page.get(name)) if leaf not in ids
+            for leaf in ids_in(page.get(name)) if leaf not in ids
         }
         return outside_entry(list(found))
 
@@ -723,20 +723,4 @@ def _by_name(answer: Answer, name: str, field_name: str) -> bool:
 def _first(path: Path, item: dict[str, Any]) -> tuple[str, ...]:
     """The ids the first relation of `path` holds on `item`: all a reading of the
     path from it depends on."""
-    return tuple(_ids(item.get(path.steps[0].field)))
-
-
-def _ids(value: Any) -> list[str]:
-    """A value of ids, of any nesting depth, as the ids it holds. An empty text, left by a
-    page not read since the field became one of ids, is none."""
-    if isinstance(value, str):
-        return [value] if value else []
-    if isinstance(value, list):
-        return [leaf for element in value for leaf in _ids(element)]
-    return []
-
-
-def _flat(value: Any) -> list[Any]:
-    if isinstance(value, list):
-        return [leaf for element in value for leaf in _flat(element)]
-    return [value]
+    return tuple(ids_in(item.get(path.steps[0].field)))

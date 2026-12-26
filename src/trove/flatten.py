@@ -283,6 +283,19 @@ def flatten_value(prop: Mapping[str, Any]) -> Any:
     return extractor(prop)
 
 
+def leaves(value: Any) -> list[Any]:
+    """All that a list of any depth holds, in its order; a value that is no list is its own."""
+    if isinstance(value, list):
+        return [leaf for element in value for leaf in leaves(element)]
+    return [value]
+
+
+def ids_in(value: Any) -> list[str]:
+    """The ids a value of any depth holds. An empty text, left by a page not read since the
+    field became one of ids, is none."""
+    return [leaf for leaf in leaves(value) if isinstance(leaf, str) and leaf]
+
+
 def page_url(page_id: str) -> str:
     """The page's address, made from its id: the database does not keep the API's
     `url` (`https://app.notion.com/<title slug>-<id hex>`).

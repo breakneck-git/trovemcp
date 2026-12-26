@@ -15,6 +15,7 @@ from typing import Any
 from trove.config import Collection
 from trove.domain import BUCKETS, Calendar, Reached, bucket_of, date_of
 from trove.errors import BadCondition, BadGroupBy, BadValueField, TroveError
+from trove.flatten import leaves
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,7 @@ def aggregate(
             keys = _keys(raw, resolver)
             if keys == [None]:
                 # A path that met a link to a page the database lacks says so itself.
-                if (resolver is not None and _leaves(raw)) or getattr(raw, "lost", False):
+                if (resolver is not None and _held(raw)) or getattr(raw, "lost", False):
                     lost = True
                 else:
                     missing = True
@@ -275,8 +276,13 @@ def _loses_a_link(raw: Any, resolve: Callable[[Any], list[str]] | None) -> bool:
         return True
     if resolve is None:
         return False
-    leaves = list(dict.fromkeys(_leaves(raw)))
-    return len(leaves) > 1 and any(not resolve(leaf) for leaf in leaves)
+    held = list(dict.fromkeys(_held(raw)))
+    return len(held) > 1 and any(not resolve(leaf) for leaf in held)
+
+
+def _held(value: Any) -> list[Any]:
+    """The references a field holds, however deeply nested; none for one left empty."""
+    return [leaf for leaf in leaves(value) if leaf not in ("", None)]
 
 
 def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
@@ -328,10 +334,3 @@ def _rank(value: Any) -> float:
 
 def _label(key: Any) -> str:
     return "" if key is None else str(key)
-
-
-def _leaves(value: Any) -> list[Any]:
-    """Whether the field held a reference at all, however deeply nested."""
-    if isinstance(value, list):
-        return [leaf for element in value for leaf in _leaves(element)]
-    return [] if value in ("", None) else [value]
