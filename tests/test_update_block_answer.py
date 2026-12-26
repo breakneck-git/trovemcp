@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from daemon import P1, P2, Daemon
 from fake_notion import FakeNotion
+from support import warned_beside_cuts
 from test_append_body import _append
 from test_body import block, other, text
 from test_body_after_write import WARNING
@@ -94,7 +95,7 @@ def test_the_version_is_that_of_the_next_read_with_no_read_after(
 
     done = _update(daemon, target["id"], markdown, expected_body_version=before["body_version"])
 
-    assert done["ok"] is True and "warning" not in done, done
+    assert done["ok"] is True and warned_beside_cuts(done) == "", done
     # The answer lost, the block alone is read; its children are not.
     assert _after_the_patch(fake, mark) == (
         [("GET", f"/v1/blocks/{target['id']}")] if lost else [])

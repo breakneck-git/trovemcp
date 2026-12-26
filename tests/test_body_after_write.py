@@ -15,6 +15,7 @@ from collections.abc import Callable
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
+from support import warned_beside_cuts
 from test_body import block, text
 from test_read_body import _put
 from test_server_write import CALLER, _config, _session
@@ -69,7 +70,7 @@ def _written(daemon: Daemon, fake: FakeNotion, op: str, markdown: str,
 def _assert_own(daemon: Daemon, answer: dict) -> None:
     """The version is that of the body, and the revert goes through."""
     assert answer["body_version"] == daemon.read_ok()["body_version"], answer
-    assert "warning" not in answer
+    assert warned_beside_cuts(answer) == ""
     assert daemon.writes()[-1]["version_after"] == answer["body_version"]
     reverted = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
     assert reverted["ok"] is True, reverted
@@ -79,7 +80,7 @@ def _assert_own(daemon: Daemon, answer: dict) -> None:
 def _assert_edited(daemon: Daemon, fake: FakeNotion, answer: dict) -> None:
     """No version, the warning, and a revert that sends nothing."""
     assert answer["body_version"] is None, answer
-    assert answer["warning"] == WARNING
+    assert warned_beside_cuts(answer) == WARNING
     assert daemon.writes()[-1]["version_after"] == "unknown"
     held = daemon.read_ok()["body_version"]
     daemon.mark = len(fake.requests)
@@ -404,8 +405,8 @@ def test_an_edit_of_a_block_of_code_is_seen(
     _assert_edited(daemon, fake, answer)
 
 
-# Every character Notion leaves out of a text, as the fake does. (A NUL and a "\r" of a
-# body go to it as U+FFFD and "\n": CommonMark reads them so.)
+# Every character Notion leaves out of a text, as the fake does. (A "\r" of a body goes to
+# it as "\n": CommonMark reads it so.)
 CUT = ["\x00", "\x07", "\x0b", "\x0c", "\r", "\x1b", ZWSP, "\u2028"]
 SHAPES = {
     "in a word": "wo{}rd",
@@ -418,10 +419,9 @@ SHAPES = {
     "in a list item": "- wo{}rd {}",
 }
 # Every character inside a text; in the other places one CommonMark takes for a letter
-# and one it takes for a space, which alone is no text to write.
+# and one it takes for a space.
 PUT = [*((shape, sign) for shape in ("in a word", "in code") for sign in CUT),
-       *((shape, sign) for shape in list(SHAPES)[2:] for sign in ("\x07", "\u2028")
-         if (shape, sign) != ("alone", "\u2028"))]
+       *((shape, sign) for shape in list(SHAPES)[2:] for sign in ("\x07", "\u2028"))]
 
 
 def _over(shape: str) -> dict:

@@ -91,7 +91,7 @@ SUBSET = frozenset({"paragraph", *HEADINGS, *LIST_ITEMS, "quote", "code", "divid
 NESTING = frozenset({*LIST_ITEMS, "quote"})
 EMPTY_PARAGRAPH = "<empty-block/>"
 # Blocks out of the subset read as a link to their file or page.
-_MEDIA = frozenset({"image", "file", "pdf", "video", "audio", "bookmark", "embed"})
+MEDIA = frozenset({"image", "file", "pdf", "video", "audio", "bookmark", "embed"})
 # Code without a language (Notion's "plain text") is a fence with no info string.
 PLAIN_CODE = "plain text"
 # The levels of blocks Notion holds, one of the top level being 1, a block of
@@ -112,6 +112,8 @@ NOT_CARRIED = (
     f"than {DEPTH_MAX} levels")
 
 _SPACE = " \t"
+# What markdown takes off the edges of a text, and no other blank.
+_BLANK = _SPACE + "\n"
 # Signs CommonMark reads anywhere in text; a backslash makes each a sign (all
 # are ASCII punctuation).
 _INLINE_SIGNS = frozenset("\\`*_[]<>~|&")
@@ -460,7 +462,7 @@ class _Out:
             return ["> " + line if line else ">" for line in _then(text, self.blocks(under))]
         if kind == "table":
             return self.table(payload, under)
-        if kind in _MEDIA:
+        if kind in MEDIA:
             return self.media(block)
         return None
 
@@ -1094,7 +1096,7 @@ def row(markdown: str, width: int) -> tuple[list[list[dict[str, Any]]], tuple[st
     cut: list[str] = []
     for cell in cells:
         # Read whole: a `<br>` inside a code span is the span's text.
-        tokens = _reader().parseInline(cell.strip(), {})
+        tokens = _reader().parseInline(cell.strip(_SPACE), {})
         parser = _Parser(tokens, _CELL)
         out.append(rich_text("cell", parser.inline(tokens[0]) if tokens else []))
         cut += parser.cut
@@ -1116,15 +1118,37 @@ def _cells(line: str) -> list[str]:
     return pieces
 
 
-# The characters `_entities` writes at the edge of a line that the reader takes for no
-# character: it gives U+FFFD for a reference to one.
-_TAKEN_FOR_NONE = frozenset({0x1C, 0x1D, 0x1E, 0x1F, 0x85})
-
-
 def _reader() -> Any:
     from markdown_it import MarkdownIt
-    from markdown_it.rules_block import reference
+    from markdown_it.rules_block import heading, lheading, paragraph, reference
     from markdown_it.rules_inline import entity
+
+    def newlines(state: Any) -> None:
+        # The reader's own rule, but for U+0000, which it makes U+FFFD with no word: Notion
+        # leaves it out of a text, and a write says so.
+        state.src = re.sub(r"\r\n?", "\n", state.src)
+
+    def lines(rule: Any) -> Any:
+        """The rule, its text less the spaces and tabs at its edges alone: the reader's own
+        takes U+00A0, U+3000 and other blanks for them, and drops them with no word."""
+        def kept(state: Any, start: int, end: int, silent: bool) -> bool:
+            found: bool = rule(state, start, end, silent)
+            if found:
+                text = state.tokens[-2]
+                text.content = state.getLines(*text.map, state.blkIndent, False).strip(_BLANK)
+            return found
+        return kept
+
+    def title(state: Any, start: int, end: int, silent: bool) -> bool:
+        # The same for a line of `#`, less the ones that close it.
+        found: bool = heading(state, start, end, silent)
+        if found and not silent:
+            opened, text, _ = state.tokens[-3:]
+            begins = state.bMarks[start] + state.tShift[start] + len(opened.markup)
+            said = state.src[begins:state.eMarks[start]].rstrip(_SPACE)
+            unclosed = said.rstrip("#")
+            text.content = (unclosed if unclosed.endswith((" ", "\t")) else said).strip(_SPACE)
+        return found
 
     def definition(state: Any, start: int, end: int, silent: bool) -> bool:
         # Noted, not taken: its text goes on to be read as a paragraph, and
@@ -1134,12 +1158,13 @@ def _reader() -> Any:
         return False
 
     def character(state: Any, silent: bool) -> bool:
-        # The reader's own rule, but for the characters it holds for none.
+        # The reader's own rule, but for the characters it holds for none, the controls among
+        # them: CommonMark has U+FFFD for U+0000 and for what is no character alone.
         found: bool = entity(state, silent)
         if found and not silent and (said := state.tokens[-1].markup).startswith("&#"):
             number = said[2:-1].lower()
             code = int(number[1:], 16) if number.startswith("x") else int(number)
-            if code in _TAKEN_FOR_NONE:
+            if 0 < code <= sys.maxunicode and not 0xD800 <= code <= 0xDFFF:
                 state.tokens[-1].content = chr(code)
         return found
 
@@ -1154,7 +1179,11 @@ def _reader() -> Any:
     # Past this the reader drops what stands deeper, with no word; a list and its
     # item are two of its levels. `_Parser.block` refuses well before.
     reader.options["maxNesting"] = 2 * READER_DEPTH + 1
+    reader.core.ruler.at("normalize", newlines)
     reader.block.ruler.at("reference", definition)
+    reader.block.ruler.at("heading", title, {"alt": ["paragraph", "reference", "blockquote"]})
+    reader.block.ruler.at("lheading", lines(lheading))
+    reader.block.ruler.at("paragraph", lines(paragraph))
     reader.inline.ruler.at("entity", character)
     return reader
 
@@ -1252,9 +1281,9 @@ class _Parser:
         if kind in ("fence", "code_block"):
             return [self.code(tok)], i + 1
         if kind == "html_block":
-            if tok.content.strip() == EMPTY_PARAGRAPH:
+            if (html := tok.content.strip(_BLANK)) == EMPTY_PARAGRAPH:
                 return [_block("paragraph", [])], i + 1
-            raise self.refused(tok, f"HTML {tok.content.strip()[:40]!r}"
+            raise self.refused(tok, f"HTML {html[:40]!r}"
                            + (": a block markdown does not carry cannot be written back"
                               if tok.content.lstrip().startswith("<!-- notion:") else ""))
         if kind == "blockquote_open":

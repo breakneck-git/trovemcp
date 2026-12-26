@@ -17,10 +17,12 @@ says it between two rounds as the last one left it.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Iterable
 
-from trove import body_held, body_search
+from trove import body, body_held, body_search
+from trove.write_base import LINK_MAX, TEXT_OBJECTS_MAX
 
 # The indexes of `ensure`: the name, the column, and which rows of the queue it holds.
 _INDEXES = (
@@ -219,18 +221,77 @@ def count(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) ->
     )
 
 
+# What stands in a markdown of version 4 of `body.render` that 5 may write, or tell, otherwise;
+# more than that is no error, and costs a read. Each with a sign it holds, looked for first:
+# a start looks at every body kept. In any body: a numbered item, whose version and
+# `lossless` hold where its list starts; a block with nothing to read, which may hold such an
+# item out of sight (those named hold no blocks, or none that are read); a line of `:-:`,
+# which 5 escapes.
+_ANYWHERE = (
+    ("1.", re.compile(r"1\.(?: |$)", re.MULTILINE)),
+    ("<!-- notion:", re.compile(
+        rf"<!-- notion:(?!(?:{'|'.join(sorted(body.MEDIA | {'child_page', 'child_database'}))}) )"
+    )),
+    (":-", re.compile(r"(?:^|(?<=[\s>\[*~])):-+:?(?=[\s<\]*~]|$)", re.MULTILINE)),
+)
+# In one that is not lossless: a sign that may stand for no mark; a quote that begins with a
+# block, which 0.3 held for not carried.
+_NOT_LOSSLESS = (
+    ("*", re.compile(r"\*")),
+    ("~~", re.compile("~~")),
+    (">\n", re.compile(r"^([ >]*>)\n\1$", re.MULTILINE)),
+)
+# In a lossless one, what 0.3 held for carried: a link Notion does not take, by its scheme or
+# its length; a block deeper than `DEPTH_MAX`, two signs a level.
+_LOSSLESS = (
+    ("](", re.compile(
+        r"\]\((?:<?(?i:file|javascript|vbscript|data):"
+        rf"|<(?:[^<>\n\\]|\\.){{{LINK_MAX // 2}}}|[^\s()<>]{{{LINK_MAX // 2}}})")),
+    (" ", re.compile(rf"^[ >]{{{2 * body.DEPTH_MAX}}}", re.MULTILINE)),
+)
+_FENCE = re.compile(r"^[ >]*`{3,}([^`\n]+)$", re.MULTILINE)
+# Where one text of a block may end and the next begin, and the signs of a body none of whose
+# blocks takes the bytes of a write, each six of them at the most.
+_SEAM = re.compile(r"\*+|~~|`+|\[|\]\(")
+_SEAMS = ("*", "~~", "`", "[", "](")
+_SMALL = 75_000
+
+
+def _may_move(markdown: str | None, lossless: int | None) -> bool:
+    """Whether version 5 of `body.render` may write a body version 4 wrote so otherwise, or
+    give it another version or `lossless`: this version, 0.4.0 and 0.3 are looked at."""
+    if markdown is None:
+        return False
+    if any(sign in markdown and said.search(markdown)
+           for sign, said in _ANYWHERE + (_LOSSLESS if lossless else _NOT_LOSSLESS)):
+        return True
+    if not lossless:
+        return False
+    return (len(markdown) > _SMALL
+            or ("```" in markdown
+                and any(named not in body.LANGUAGES for named in _FENCE.findall(markdown)))
+            or _many_texts(markdown))
+
+
+def _many_texts(markdown: str) -> bool:
+    """Whether a block of it may be of more texts than a write takes, one of them 2000 signs
+    at the most."""
+    most = TEXT_OBJECTS_MAX - 10
+    return (sum(map(markdown.count, _SEAMS)) + len(markdown) // 1000 > most
+            and any(len(_SEAM.findall(block)) + len(block) // 1000 > most
+                    for block in markdown.split("\n\n")))
+
+
 def unmoved(conn: sqlite3.Connection) -> None:
     """Mark as made by version 5 of `body.render` the bodies of version 4 that it writes the
-    same, so that `render`, run next, does not have them read from Notion again: those with
-    no numbered item, whose version and `lossless` hold where its list starts, and, of
-    those not lossless, with no sign of a mark. An item is `1.` before a space or at the end
-    of a line, wherever it stands. Inside the caller's transaction; run again, it changes
-    none. A body it marks keeps its text, and SQLite writes only the page of the file that
-    holds the number, not the text."""
-    conn.execute(
-        "UPDATE bodies SET render_rev = 5 WHERE render_rev = 4 AND (markdown IS NULL OR NOT ("
-        "instr(markdown, '1. ') OR instr(markdown, '1.' || char(10)) "
-        "OR (lossless = 0 AND (instr(markdown, '*') OR instr(markdown, '~~')))))")
+    same (`_may_move`), so that `render`, run next, does not have them read from Notion
+    again. Inside the caller's transaction; run again, it changes none. A body it marks
+    keeps its text, and SQLite writes only the page of the file that holds the number, not
+    the text."""
+    same = [(page_id,) for page_id, markdown, lossless in conn.execute(
+        "SELECT page_id, markdown, lossless FROM bodies WHERE render_rev = 4")
+        if not _may_move(markdown, lossless)]
+    conn.executemany("UPDATE bodies SET render_rev = 5 WHERE page_id = ?", same)
 
 
 def render(conn: sqlite3.Connection, render_rev: int, now: str) -> None:

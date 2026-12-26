@@ -1,11 +1,13 @@
 """What test modules share beside the daemon: the API version, a client of the fake
 Notion, an empty fake, a port nobody listens on, a clock a test moves, a reader of
-bodies already under way, what a file is known by and the `sqlite3` programs there are."""
+bodies already under way, the warning of a write less one kind of it, what a file is known
+by and the `sqlite3` programs there are."""
 
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import threading
 import time
@@ -28,6 +30,13 @@ NOTION_VERSION = SyncSettings().notion_version
 # may be another test's by the time it is called. One held and not listened on will not do:
 # macOS leaves the connection unanswered.
 REFUSED_PORT = 1
+
+
+def warned_beside_cuts(answer: dict[str, Any]) -> str:
+    """The warning of the answer to a write, less what it says of a character Notion leaves
+    out of a text, which it says of any write that sends one (`test_write_body_warning`)."""
+    return re.sub(r"(^|; | )((body|cell) line \d+: U\+[^;]*: not kept, [^;]* out of a text"
+                  r"|and \d+ more such changes)", "", answer.get("warning", ""))
 
 
 def sqlite3_programs() -> list[str]:

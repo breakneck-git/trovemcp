@@ -27,10 +27,12 @@ from trove.body import (
     parse,
     parsed,
     render,
+    row,
     size,
 )
 from trove.write_base import (
     Refused,
+    kept_text,
 )
 
 
@@ -273,6 +275,60 @@ def test_a_character_notion_leaves_out_is_said_by_its_line_and_code(
         f"{one}: not kept, for Notion leaves such a character out of a text" for one in said)
 
 
+# What Python or a reader of markdown takes for a space, but for those of markdown itself.
+BLANKS = [c for c in map(chr, range(0x10000)) if c.isspace() and c not in " \t\n\r"]
+
+
+def _said(blocks: list[dict[str, Any]]) -> str:
+    """The text of the last block, the deepest under it."""
+    while under := blocks[-1].get("children"):
+        blocks = under
+    last = blocks[-1]
+    return "".join(r["text"]["content"] for r in last[last["type"]]["rich_text"])
+
+
+@pytest.mark.parametrize("sign", [*BLANKS, "\x00"], ids=ascii)
+@pytest.mark.parametrize(("markdown", "said"), [
+    ("{}a{}\n", "{}a{}"),
+    ("  {} a {}  \n", "{} a {}"),
+    ("{}a\nb{}\n", "{}a\nb{}"),
+    ("{}\n", "{}"),
+    ("# {}a{}\n", "{}a{}"),
+    ("## {}a{} ##\n", "{}a{}"),
+    ("# {}\n", "{}"),
+    ("{}a{}\n===\n", "{}a{}"),
+    ("- {}a{}\n", "{}a{}"),
+    ("1. {}a{}\n", "{}a{}"),
+    ("- [ ] {}a{}\n", "{}a{}"),
+    ("> {}a{}\n", "{}a{}"),
+    ("- a\n\n  > b\n  >\n  > {}c{}\n", "{}c{}"),
+    ("```\n{}a{}\n```\n", "{}a{}"),
+])
+def test_a_space_of_another_kind_at_an_edge_is_kept_and_said_where_notion_does_not_keep_it(
+    markdown: str, said: str, sign: str
+) -> None:
+    made = parsed(markdown.replace("{}", sign))
+    assert _said(made.blocks) == said.replace("{}", sign)
+    assert len(made.changed) == (kept_text(sign) == "")
+    assert all(f"U+{ord(sign):04X}: not kept" in one for one in made.changed)
+
+
+@pytest.mark.parametrize("sign", [*BLANKS, "\x00"], ids=ascii)
+@pytest.mark.parametrize("cell", ["{}a{}", "{}", "a<br>{}"])
+def test_a_space_of_another_kind_at_the_edge_of_a_cell_is_kept_and_said_the_same(
+    cell: str, sign: str
+) -> None:
+    (first, _), cut = row(f"| {cell} | b |".replace("{}", sign), 2)
+    assert "".join(r["text"]["content"] for r in first) == (
+        cell.replace("{}", sign).replace("<br>", "\n"))
+    assert len(cut) == (kept_text(sign) == "")
+
+
+def test_a_space_of_another_kind_beside_an_empty_paragraph_is_not_dropped() -> None:
+    with pytest.raises(Refused, match="body line 1: HTML"):
+        parse("<empty-block/>\u00a0\n")
+
+
 @pytest.mark.parametrize("sign", ["\x85", "\x1c", "\x1d", "\x1e", "\x1f"])
 @pytest.mark.parametrize("words", ["{}", "{}a", "a{}", "a\n{}\nb"])
 def test_a_control_character_at_the_edge_of_a_line_comes_back(sign: str, words: str) -> None:
@@ -286,14 +342,24 @@ def test_a_control_character_at_the_edge_of_a_line_comes_back(sign: str, words: 
 
 @pytest.mark.parametrize(("reference", "read"), [
     ("&#x85;", "\x85"), ("&#X1f;", "\x1f"), ("&#133;", "\x85"), ("&#0031;", "\x1f"),
-    ("&#x1B;", "\ufffd"), ("&#x86;", "\ufffd"), ("&#x110000;", "\ufffd"), ("&#9999999;", "\ufffd"),
+    ("&#x1;", "\x01"), ("&#x7F;", "\x7f"), ("&#x86;", "\x86"), ("&#xFFFE;", "\ufffe"),
+    ("&#0;", "\ufffd"), ("&#xD800;", "\ufffd"), ("&#x110000;", "\ufffd"), ("&#9999999;", "\ufffd"),
     ("&#x41;", "A"), ("&amp;", "&"), ("&nothing;", "&nothing;"),
 ])
-def test_a_character_reference_is_read_as_commonmark_reads_it_but_for_the_five(
+def test_a_character_reference_is_read_as_commonmark_reads_it(
     reference: str, read: str
 ) -> None:
     (back,) = parse(f"a{reference}b\n")
     assert back["paragraph"]["rich_text"][0]["text"]["content"] == f"a{read}b"
+
+
+@pytest.mark.parametrize("sign", [
+    *map(chr, [*range(1, 9), *range(0x0E, 0x20), *range(0x7F, 0xA0)]), "\ufdd0", "\ufffe"], ids=ascii)
+def test_a_control_character_beside_a_mark_comes_back(sign: str) -> None:
+    for runs in ((text("a" + sign), text("(", bold=True)), (text("(", bold=True), text(sign + "a"))):
+        blocks = [block("paragraph", *runs)]
+        assert _back(blocks) == (True, True)
+        assert _said(parse(render(blocks).markdown)) == "".join(r["text"]["content"] for r in runs)
 
 
 def test_long_text_is_cut_into_objects_of_two_thousand() -> None:
@@ -468,6 +534,11 @@ def test_an_item_with_no_text_keeps_its_children() -> None:
     assert _back(blocks) == (True, True)
     under_paragraph = [block("bulleted_list_item", children=[block("paragraph", "p")])]
     assert _back(under_paragraph) == (False, False)
+
+
+def test_a_heading_right_after_a_line_of_text_is_a_heading() -> None:
+    made = parse("a\n# b\n\n> c\n# d\n")
+    assert [b["type"] for b in made] == ["paragraph", "heading_1", "quote", "heading_1"]
 
 
 def test_a_heading_ending_in_signs_of_its_close_keeps_them() -> None:

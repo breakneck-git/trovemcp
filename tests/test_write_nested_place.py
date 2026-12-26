@@ -17,6 +17,7 @@ from collections.abc import Callable
 import pytest
 from daemon import DS_OTHER, NOW, O21, P2, Daemon, page_id, text
 from fake_notion import FakeNotion
+from support import warned_beside_cuts
 from test_body import block
 from test_read_body import _put
 from test_write_live_place import _body_version
@@ -308,7 +309,7 @@ def test_every_block_trove_writes_gets_its_children(
     answer = send()
 
     assert answer["ok"] is True and answer["body_version"] is not None, answer
-    assert "warning" not in answer
+    assert warned_beside_cuts(answer) == ""
     assert answer["written"] == 6 * (len(BESIDE) + 1)
     assert _under_new(daemon) >= 1
 

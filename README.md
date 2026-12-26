@@ -2415,8 +2415,8 @@ someone may have edited such a block. An edit that only rewrites a web address i
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a character Notion leaves out of a text, is not seen as an edit: `revert` takes it away with
 the write. Those characters are U+0000, U+0007, U+000B, U+000C, U+000D, U+001B, U+200B (a
-zero-width space) and U+2028 (a line separator). Trove sends them as asked, but a U+0000 of
-markdown as U+FFFD and a U+000D as a line break; Notion takes them with no word and puts nothing in
+zero-width space) and U+2028 (a line separator). Trove sends them as asked, but a U+000D of
+markdown as a line break; Notion takes them with no word and puts nothing in
 their place, so two words with only a U+2028 or a U+000B between them become one. Nor is the same text cut into other pieces, nor an edit of what
 `body_version` does not hold: spaces and tabs at the ends of a line of a list item, a
 quote, or a paragraph or a heading with no children (with children they are seen, and
