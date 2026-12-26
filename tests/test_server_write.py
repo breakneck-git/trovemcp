@@ -275,6 +275,29 @@ def test_an_edit_of_the_profile_file_is_announced_as_list_changed(daemon: Daemon
     assert "update_page" in widened
 
 
+def test_a_server_with_no_write_table_announces_no_change_at_its_first_call(
+    daemon: Daemon,
+) -> None:
+    async def body(s: Session) -> bool:
+        for _ in range(2):  # what the first had sent before its answer is here by the second's
+            _payload(await s.call("inspect_sync"))
+        return s.changed.is_set()
+
+    assert _session(_config(daemon, write=False), body) is False
+
+
+def test_the_tools_offered_at_the_start_are_those_found_then(daemon: Daemon) -> None:
+    """The file edited since is a change to announce, not what the server started with."""
+    catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
+    access = Access.from_env(load_settings(_config(daemon)), {"TROVE_PROFILE": "editor"},
+                             lambda: catalog.names)
+    daemon.profiles_path.write_text(PROFILES.replace(
+        '[profiles.editor]\nwrite = ["example_db"]', "[profiles.editor]"))
+
+    assert "update_page" in access.offered_at_start()
+    assert "update_page" not in access.tools()
+
+
 def test_the_server_says_it_announces_tool_changes(daemon: Daemon) -> None:
     async def body(s: Session) -> Any:
         return s.client.initialize_result

@@ -520,6 +520,7 @@ def test_a_profile_narrowed_in_place_with_its_mtime_put_back_is_read_again(
     ('[profiles.x]\nwrite = "example_db"\n', "list"),
     ('[profiles.x]\nwrite = ["page:"]\n', "page:"),
     ('[other]\n', "other"),
+    ('[profiles]\nx = 3\n', "[profiles.x] must be a table"),
 ])
 def test_profile_file_mistakes_are_config_invalid(
     daemon: Daemon, fake: FakeNotion, text: str, said: str
@@ -529,6 +530,15 @@ def test_profile_file_mistakes_are_config_invalid(
                          properties={"Done": True})
     assert answer["code"] == "config_invalid", answer
     assert said in answer["error"]
+    assert fake.patches() == []
+
+
+def test_profiles_that_are_no_table_are_config_invalid(daemon: Daemon, fake: FakeNotion) -> None:
+    daemon.profiles_path.write_text("profiles = 3\n")
+    answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                         properties={"Done": True})
+    assert answer["code"] == "config_invalid", answer
+    assert "must be written as [profiles.<name>]" in answer["error"], answer
     assert fake.patches() == []
 
 
@@ -731,7 +741,8 @@ def test_the_socket_is_never_open_to_others_even_before_its_chmod(
     (b"{nope\n", "not one line of JSON"),
     (b'{"op": "update_page", "properties": ' + b"[" * 200_000 + b"]" * 200_000 + b"}\n",
      "nested too deep"),
-], ids=["not JSON", "nested deep"])
+    (b"[1]\n", "must be a JSON object"),
+], ids=["not JSON", "nested deep", "not an object"])
 def test_a_line_that_cannot_be_read_is_answered_not_dropped(
     daemon: Daemon, line: bytes, said: str
 ) -> None:
@@ -748,6 +759,27 @@ def test_a_line_that_cannot_be_read_is_answered_not_dropped(
     # The server goes on.
     assert daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                        properties={"Done": True})["ok"] is True
+
+
+def test_a_line_ended_by_closing_and_not_by_a_line_break_is_answered(daemon: Daemon) -> None:
+    request = {"op": "update_page", "profile": "editor", "caller": "test-caller", "page_id": P1,
+               "expected_version": daemon.version(P1), "properties": {"Done": True}}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(2 * write_socket.READ_TIMEOUT_S)
+        sock.connect(str(daemon.socket_path))
+        sock.sendall(json.dumps(request).encode())
+        sock.shutdown(socket.SHUT_WR)
+        answer = _told(sock)
+
+    assert answer["ok"] is True, answer
+    assert [row["state"] for row in daemon.writes()] == ["done"]
+
+
+def test_a_connection_is_waited_for_no_more_once_its_line_came(daemon: Daemon) -> None:
+    """The daemon runs for months: a connection it kept of each call would add up."""
+    assert daemon.read_ok(P1)["ok"] is True
+
+    assert daemon.server._server.receiving == set()
 
 
 @pytest.mark.parametrize("depth", [960, 992, 1000, 9_998, 70_000, 110_000])
@@ -917,6 +949,24 @@ def test_a_daemon_that_stops_waits_for_the_write_under_way(
     assert answers[P1]["ok"] is True and not daemon.socket_path.exists()
 
 
+def test_a_closed_server_leaves_no_thread_that_takes_connections(
+    short_dir: Path, fake: FakeNotion
+) -> None:
+    before = set(threading.enumerate())
+
+    def taking() -> list[threading.Thread]:
+        return [t for t in threading.enumerate()
+                if t not in before and t.name == "trove-sync-write"]
+
+    daemon = Daemon(short_dir, fake)
+    try:
+        assert len(taking()) == 1
+    finally:
+        daemon.close()
+
+    assert taking() == []
+
+
 def test_the_threads_of_calls_that_ended_are_not_kept(daemon: Daemon) -> None:
     """The daemon runs for months."""
     def under_way() -> list[threading.Thread]:
@@ -1015,6 +1065,45 @@ def test_a_line_one_byte_too_long_is_said_to_be_too_long(daemon: Daemon) -> None
     assert f"longer than one line of {MAX_REQUEST} bytes" in answer["error"], answer
 
 
+def test_a_line_as_long_as_the_daemon_takes_is_waited_for_to_its_line_break(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line break comes once the daemon has read all before it, so in a read of its own."""
+    taken, setup = threading.Event(), write_socket._Handler.setup
+
+    class Counted:
+        """What the handler reads the line from, and how much it read."""
+
+        def __init__(self, rfile: Any) -> None:
+            self._rfile, self._read = rfile, 0
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._rfile, name)
+
+        def read(self, size: int) -> bytes:
+            data = self._rfile.read(size)
+            self._read += len(data)
+            if self._read == MAX_REQUEST:
+                taken.set()
+            return data
+
+    def counted(self: Any) -> None:
+        setup(self)
+        self.rfile = Counted(self.rfile)
+
+    monkeypatch.setattr(write_socket._Handler, "setup", counted)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(2 * write_socket.READ_TIMEOUT_S)
+        sock.connect(str(daemon.socket_path))
+        sock.sendall(b"x" * MAX_REQUEST)
+        assert taken.wait(write_socket.READ_TIMEOUT_S)
+        with suppress(OSError):  # a daemon that did not wait for it has answered and left
+            sock.sendall(b"\n")
+        answer = _told(sock)
+
+    assert answer["code"] == "invalid_value" and "longer than one line" in answer["error"], answer
+
+
 @pytest.mark.parametrize("why", ["it stops", "the time is over"])
 def test_a_caller_in_the_middle_of_its_line_hears_why_the_daemon_takes_no_more(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch, why: str
@@ -1083,10 +1172,14 @@ def test_a_request_longer_than_the_daemon_takes_is_refused_before_it_is_sent(
 
 
 def test_a_request_of_the_whole_length_the_daemon_takes_goes(daemon: Daemon) -> None:
-    answer = write_access.ask(daemon.socket_path, _sized(MAX_REQUEST), reading=False,
-                              op="append_body")
+    """It is refused for the length of its text alone, which was read to its end."""
+    request = _sized(MAX_REQUEST)
 
-    assert "longer than" not in str(answer.get("error")), answer
+    answer = write_access.ask(daemon.socket_path, request, reading=False, op="append_body")
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"{len(request['markdown'])} characters" in answer["error"], answer
+    assert [row["op"] for row in daemon.writes()] == ["append_body"]
 
 
 @pytest.mark.parametrize(("dry_run", "code", "said"), [

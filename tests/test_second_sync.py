@@ -913,6 +913,18 @@ def test_a_socket_a_dead_sync_left_is_taken(short_dir: Path) -> None:
     assert not path.exists()
 
 
+def test_a_socket_removed_by_hand_does_not_stop_the_close(short_dir: Path) -> None:
+    """The database is closed after it, and the place is free for the next."""
+    path = short_dir / "w.sock"
+    service = type("S", (), {"handle": None})()
+    server = WriteServer(path, service)
+    path.unlink()
+
+    server.close()
+
+    WriteServer(path, service).close()
+
+
 def _at_the_unlink(monkeypatch: pytest.MonkeyPatch, path: Path, other: Callable[[], None]
                    ) -> None:
     """`other` right before the socket at `path` is removed, the first time it is."""
