@@ -215,7 +215,7 @@ def _move_effects(
             missing = _options_missing(prop, there)
             if missing and kind == "status":
                 lost.append({"name": name, "reason": "option_replaced", "options": missing,
-                             "becomes": _default_option(there)})
+                             "becomes": page_values.default_option(there)})
             elif missing:
                 lost.append({"name": name, "reason": "option_missing", "options": missing})
         elif not add:
@@ -252,13 +252,6 @@ def _one_way_pair(left: dict | None, entered: dict | None) -> bool:
             or writes_admin.two_way(a) or writes_admin.two_way(b):
         return False
     return bare(str(a.get("data_source_id"))) == bare(str(b.get("data_source_id")))
-
-
-def _default_option(there: dict) -> str | None:
-    """The name of the option a status gives a page that has none of its own:
-    its `default_option`; None where the schema read names none."""
-    default = (there.get("status") or {}).get("default_option")
-    return default if isinstance(default, str) else None
 
 
 def _options_missing(prop: dict, there: dict) -> list[str]:

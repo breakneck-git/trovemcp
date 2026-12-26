@@ -4,6 +4,8 @@ integration lost access to).
 
 - A revert that puts values back, or takes the page out of the trash, goes on: the write
   did not touch that property, nor does the revert.
+- One that sends the page to the trash goes on only past a property that came empty: any
+  other would go with what the write never saw.
 - An edit in a property that was there and is there stops both, as it always did.
 
 Notion is the fake on 127.0.0.1; every id and value is invented.
@@ -19,7 +21,7 @@ from typing import Any
 import pytest
 from daemon import DS_MAIN, MAIN, NOW, P1, P4, Daemon, main_schema, page_id, text
 from fake_notion import FakeNotion
-from test_write_cut_synced import _start
+from test_write_cut_synced import MANY, _start
 
 from trove.catalog import Catalog
 from trove.sync import passes
@@ -27,6 +29,13 @@ from trove.sync import passes
 TARGET = page_id(77)
 GONE = (" is not among the properties of the page now: it was deleted, or it links to a "
         "database the integration has no access to; nothing was written")
+STAGES: dict[str, Any] = {
+    "options": [{"id": "st-b", "name": "Doing", "color": "blue"},
+                {"id": "st-a", "name": "Waiting", "color": "gray"},
+                {"id": "st-c", "name": "Idea", "color": "gray"}],
+    "groups": [{"id": "g2", "name": "In progress", "color": "blue", "option_ids": ["st-b"]},
+               {"id": "g1", "name": "To-do", "color": "gray", "option_ids": ["st-a", "st-c"]}],
+}
 
 
 def _props(fake: FakeNotion, pid: str = P1) -> dict[str, Any]:
@@ -68,6 +77,9 @@ def _brought_back(daemon: Daemon) -> tuple[str, int]:
     done = daemon.revert(write, profile="wide")
     assert done["ok"] is True, done
     return P1, done["write_id"]
+
+
+TRASHES = pytest.mark.parametrize("made", [_created, _restored, _brought_back])
 
 
 def _reverted(daemon: Daemon, fake: FakeNotion, write: int, profile: str = "editor") -> dict:
@@ -273,6 +285,102 @@ def test_an_edit_in_the_trash_beside_a_property_that_left_stops_the_way_back(
 
     _refused(_reverted(daemon, fake, write, "wide"), "changed after it was read: Done; ")
     assert fake.page(P1)["in_trash"] is True
+
+
+# -- a revert that sends the page to the trash --
+
+
+@pytest.mark.parametrize("kind, value", [
+    ("number", None), ("select", None), ("url", None), ("rich_text", []), ("relation", []),
+    ("multi_select", []), ("files", []), ("people", []), ("checkbox", False), ("status", None),
+    ("status", {"id": "st-a", "name": "Waiting", "color": "gray"}),
+])
+def test_a_page_goes_to_the_trash_past_a_property_that_came_empty(
+    daemon: Daemon, fake: FakeNotion, kind: str, value: Any
+) -> None:
+    """A status with the first option of its group "To-do" is one nobody set: Notion
+    gives it to every page. Trove did not read the schema with that status yet."""
+    pid, write = _created(daemon)
+    fake.set_schema(DS_MAIN, main_schema() | {
+        "New": {"id": "enew", "name": "New", "type": kind,
+                kind: STAGES if kind == "status" else {}}})
+    _props(fake, pid)["New"] = {"id": "enew", "type": kind, kind: value}
+
+    answer = _reverted(daemon, fake, write, "wide")
+
+    assert answer["ok"] is True, answer
+    assert fake.page(pid)["in_trash"] is True
+
+
+def test_a_page_made_with_a_long_list_goes_to_the_trash_past_a_property_that_came_empty(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row marks the whole list, not the 25 members a page shows."""
+    fake.cut_long_lists()
+    done = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                       properties={"Name": "Made", "Owner": MANY})
+    assert done["ok"] is True, done
+    _props(fake, done["id"])["New"] = {"id": "enew", "type": "number", "number": None}
+
+    assert _reverted(daemon, fake, done["write_id"], "wide")["ok"] is True
+
+
+def test_a_status_that_came_with_the_default_its_schema_names_is_empty(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    pid, write = _created(daemon)
+    fake.set_schema(DS_MAIN, main_schema() | {
+        "New": {"id": "enew", "name": "New", "type": "status",
+                "status": {**STAGES, "default_option": "Idea"}}})
+    _props(fake, pid)["New"] = {"id": "enew", "type": "status", "status": STAGES["options"][1]}
+    _refused(_reverted(daemon, fake, write, "wide"), "New")
+
+    _props(fake, pid)["New"]["status"] = STAGES["options"][2]
+    assert _reverted(daemon, fake, write, "wide")["ok"] is True
+
+
+@pytest.mark.parametrize("kind, value", [
+    ("number", 0), ("number", 7), ("checkbox", True), ("rich_text", text("by hand")),
+    ("relation", [{"id": TARGET}]), ("place", {"lat": 1}),
+    ("status", {"id": "st-c", "name": "Idea", "color": "gray"}),
+    ("status", {"id": "st-b", "name": "Doing", "color": "blue"}),
+])
+def test_a_page_does_not_go_to_the_trash_with_a_value_that_came_since(
+    daemon: Daemon, fake: FakeNotion, kind: str, value: Any
+) -> None:
+    pid, write = _created(daemon)
+    fake.set_schema(DS_MAIN, main_schema() | {
+        "New": {"id": "enew", "name": "New", "type": kind,
+                kind: STAGES if kind == "status" else {}}})
+    _props(fake, pid)["New"] = {"id": "enew", "type": kind, kind: value}
+
+    _refused(_reverted(daemon, fake, write, "wide"), "changed after it was read: New; ")
+    assert not fake.page(pid).get("in_trash")
+
+
+@TRASHES
+def test_each_write_whose_revert_trashes_goes_by_what_came_since(
+    daemon: Daemon, fake: FakeNotion, made: Callable[[Daemon], tuple[str, int]]
+) -> None:
+    pid, write = made(daemon)
+    new: dict[str, Any] = {"id": "enew", "type": "number", "number": 7}
+    _props(fake, pid)["New"] = new
+    _refused(_reverted(daemon, fake, write, "wide"), "changed after it was read: New; ")
+
+    new["number"] = None
+    assert _reverted(daemon, fake, write, "wide")["ok"] is True
+    assert fake.page(pid)["in_trash"] is True
+
+
+@TRASHES
+def test_a_page_does_not_go_to_the_trash_once_a_property_left(
+    daemon: Daemon, fake: FakeNotion, made: Callable[[Daemon], tuple[str, int]]
+) -> None:
+    pid, write = made(daemon)
+    del _props(fake, pid)["Owner"]
+
+    _refused(_reverted(daemon, fake, write, "wide"), "changed after it was read: Owner; ")
+    assert not fake.page(pid).get("in_trash")
 
 
 # -- the journal as answered --

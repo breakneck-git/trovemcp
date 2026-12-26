@@ -546,7 +546,7 @@ class PageReverts:
             reverts=(write_id, u.progress.get("properties") or {}),
             then=_trash_all_the_same(u.page_id) if trash
             else "to bring it back all the same, restore_page it",
-            left=None if trash else page_values.Left(u.progress.get("fields")))
+            left=page_values.Left(u.progress.get("fields"), trash))
 
     def _file_unknown(self, row: sqlite3.Row) -> None:
         """Refused where the row, its outcome not known, is of an attach_file or of the revert

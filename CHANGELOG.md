@@ -247,6 +247,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of an `update_page` that wrote the icon is refused `version_conflict`, its `dry_run`
   too, where someone changed the icon since. Before, only an icon Notion hosts stopped it, and
   any other was written over, which the `dry_run` did not say.
+- The `revert` of an `update_page` or a `trash_page` goes on where a property was added to the
+  collection since, or left it, and that of a `create_page` or a `restore_page` where one was added
+  and is empty. Before, each was refused `version_conflict` though nobody edited the page. The
+  refusal names the property that stops it, one the write did not set too. The `revert` of a write
+  made by 0.4.0 or older is still refused.
+- The `revert` of an `update_page` is refused `version_conflict` where a property it would put back
+  is not on the page now, or is of another type, and names it.
 - The `revert` of a `replace_body` that wrote the body before back and could not read it goes on
   when called again: it trashes what is left. Before, it was refused `invalid_value`, both bodies
   left on the page.

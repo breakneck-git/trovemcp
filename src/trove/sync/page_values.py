@@ -138,25 +138,50 @@ def fields_of(read: Read) -> dict[str, str]:
 @dataclass(frozen=True)
 class Left:
     """The page as the write being reverted left it: `fields`, those its row keeps
-    (`fields_of`), None for a row of an older version."""
+    (`fields_of`), None for a row of an older version. `trash`: the revert sends the page to
+    the trash, and what came to it since with it."""
 
     fields: Mapping[str, str] | None
+    trash: bool = False
 
-    def stopping(self, read: Read) -> set[str]:
+    def came(self, read: Read) -> dict[str, Any]:
+        """The properties of the page as `read` that came to it since."""
+        return {} if self.fields is None else {
+            pid: read[0][pid] for pid in fields_of(read) if pid not in self.fields}
+
+    def stopping(self, read: Read, schema: Mapping[str, Any]) -> set[str]:
         """The ids of the properties that stop the revert, the page as `read`: one of another
         value than the write left. One that came or left since stops none that puts values
-        back or takes the page out of the trash: neither the write nor the revert touches it."""
+        back or takes the page out of the trash: neither the write nor the revert touches it.
+        One that sends the page there takes along what the write did not see: only a property
+        that came empty lets it."""
         if self.fields is None:
             return set()
         now = fields_of(read)
-        return {pid for pid in now if pid in self.fields and now[pid] != self.fields[pid]}
+        stopping = {pid for pid in now if pid in self.fields and now[pid] != self.fields[pid]}
+        if self.trash:
+            stopping |= set(self.fields) - set(now)
+            stopping |= {pid for pid, prop in self.came(read).items()
+                         if not _empty(prop, _by_id(schema).get(pid) or {})}
+        return stopping
 
-    def held_to(self, read: Read, expected: str) -> str:
+    def held_to(self, read: Read, expected: str, schema: Mapping[str, Any]) -> str:
         """The version the revert holds the page to, the page as `read` now: `expected`, the
         one the write left, or where nothing stops it (`stopping`) the one it is at."""
-        if self.fields is None or self.stopping(read):
+        if self.fields is None or self.stopping(read, schema):
             return expected
         return version_of(read)
+
+
+def _by_id(schema: Mapping[str, Any]) -> dict[str, Any]:
+    return by_id(schema.get("properties") or {})
+
+
+def status_unknown(props: Mapping[str, Mapping[str, Any]], schema: Mapping[str, Any]) -> bool:
+    """Whether one of `props`, by id, is a status `schema` lacks: which of its options Notion
+    gives by itself is told by the schema alone."""
+    known = _by_id(schema)
+    return any(prop.get("type") == "status" and pid not in known for pid, prop in props.items())
 
 
 def named(pids: Iterable[str], names: Mapping[str, str], page: dict) -> list[str]:
@@ -164,6 +189,31 @@ def named(pids: Iterable[str], names: Mapping[str, str], page: dict) -> list[str
     `names` is of may lack one that came since."""
     called = {**names, **names_by_id(page)}
     return sorted(called.get(pid, pid) for pid in pids)
+
+
+def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
+    """Whether a page property holds what Notion gives one nobody filled in; `known`: the
+    property in the schema. A status is given an option then: the one its schema names as the
+    default, else the first of its group "To-do"."""
+    kind = prop.get("type")
+    value = prop.get(kind) if isinstance(kind, str) else None
+    if value is None or value is False or value in ("", []):
+        return True
+    if kind != "status":
+        return False
+    default = default_option(known)
+    if default is not None:
+        return bool(value.get("name") == default)
+    first = [group["option_ids"][0] for group in (known.get("status") or {}).get("groups") or []
+             if group.get("name") == "To-do" and group.get("option_ids")]
+    return value.get("id") in first
+
+
+def default_option(known: Mapping[str, Any]) -> str | None:
+    """The name of the option a status gives a page that has none of its own:
+    its `default_option`; None where the schema read names none."""
+    default = (known.get("status") or {}).get("default_option")
+    return default if isinstance(default, str) else None
 
 
 def over_limit(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:

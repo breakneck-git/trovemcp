@@ -2258,7 +2258,8 @@ Nor does `trash_page` name the pages inside the page.
 
 `expected_version` is not a lock. `update_page`, and the `revert` of one, look at
 the page before each time the request is sent, and write nothing if its
-properties have changed; but Notion takes no condition on a write: an edit made
+properties have changed (for a `revert`, [but for one that came or
+left](#what-a-revert-does)); but Notion takes no condition on a write: an edit made
 in Notion at the same moment, after the daemon's last look, to a field the call
 writes is written over. The body, the cover and comments are not compared, nor is
 the icon, except that an `update_page` that writes it does not replace one Notion
@@ -2519,6 +2520,15 @@ Such an edit does not stop the revert; a page or a database put into the page, r
 out since the write does, as a change of its body. The icon, the cover and comments are not
 compared and not named. `restore_page` brings all of it back while Notion keeps it. Comments on a
 block go with the block.
+
+**A property that came or left since.** A property added to the collection after the write, or
+gone from it, does not stop a revert that puts values back or takes a page out of the trash: it
+is left as it is. A revert that sends the page to the trash goes on past a new property only
+where that is empty (a status, where it is the option Notion gives by itself), and is refused
+`version_conflict` once one left. A relation to a database the integration lost access to leaves
+the page. The `revert` of a write that did not touch it goes on; one that would put that relation
+back is refused until the access is given again. The `revert` of a write made by 0.4.0 or older
+is refused once a property was added to the collection or left it: undo it by hand.
 
 **What stays.** An option that `create_page` or `update_page` made (`options_created`) stays in
 the schema: remove it by hand in Notion. So does a property that `move_page` added to the

@@ -130,7 +130,7 @@ class PageWrites:
 
         def conflict(now: page_values.Read) -> str:
             """The words of a version_conflict, for the page as read `now`."""
-            stopping = left.stopping(now) if left is not None else set()
+            stopping = left.stopping(now, schema) if left is not None else set()
             return page_values.conflict(
                 page_values.named(stopping, names, page)
                 or page_values.changed(now, stored_props, page_values.held_cut(stored), names),
@@ -140,7 +140,7 @@ class PageWrites:
                                     stored_version(stored_props, stored["incomplete_json"],
                                                    stored["version"]))
         if left is not None:
-            expected = left.held_to(read, expected)
+            expected = left.held_to(read, expected, schema)
         page_values.at_version(page, read, expected, lambda: conflict(read), Refused, beside)
         version = expected
 
@@ -389,7 +389,11 @@ class PageWrites:
             raise Refused("version_conflict", "cannot tell whether the body changed since "
                           f"write {body_since[0]}; {then}")
         if left is not None and expected is not None:
-            expected = left.held_to(read, expected)
+            if trash and page_values.status_unknown(left.came(read), schema) \
+                    and passes.schema_read_again(self._conn, self._client, source):
+                schema = write.stored_schema(self._conn, source)
+                names = names_by_id(schema)
+            expected = left.held_to(read, expected, schema)
         moved = expected is not None and page_values.moved(page, read, expected)
 
         # What goes to the trash with the page, for the answer. The version of a body holds
@@ -419,7 +423,7 @@ class PageWrites:
         def conflict(read: page_values.Read, moved: bool, edited: bool) -> str:
             changed = page_values.changed(read, json.loads(stored["props_json"]),
                                           page_values.held_cut(stored), names) if moved else []
-            stopping = left.stopping(read) if moved and left is not None else set()
+            stopping = left.stopping(read, schema) if moved and left is not None else set()
             if stopping:
                 changed = page_values.named(stopping, names, page)
             elif moved and reverts is not None:
