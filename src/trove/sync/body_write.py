@@ -204,7 +204,7 @@ def update_block(
     writer.updated = block_id
     return guarded(conn, journal, page_id, writer, partial(
         _update_open, conn, client, journal, page_id, block_id, markdown, expected, writer,
-        dry_run=bool(request.get("dry_run")), arrived=arrived, back_of=back_of))
+        dry_run=request["dry_run"], arrived=arrived, back_of=back_of))
 
 
 def _update_open(
@@ -263,7 +263,7 @@ def delete_blocks(
     writer.until = arrived + write_protocol.CALL_SECONDS_MAX
     return guarded(conn, journal, page_id, writer, partial(
         _delete_open, conn, client, journal, page_id, block_ids, expected, writer,
-        admit=admit, dry_run=bool(request.get("dry_run")), arrived=arrived))
+        admit=admit, dry_run=request["dry_run"], arrived=arrived))
 
 
 def _delete_open(
@@ -788,7 +788,7 @@ def after_read(
     writer.there = {bare(b["id"]) for b in live}
     if replace:
         writer.old = [b["id"] for b in live]
-    if request.get("dry_run"):
+    if request["dry_run"]:
         first = body.next_request(blocks)
         return journal.dry_run(blocks=writer.of, **({"trash": len(writer.old)} if replace else {}),
                                notion_request={"method": "PATCH",

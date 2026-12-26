@@ -112,7 +112,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from trove import body as body_blocks
@@ -273,7 +273,8 @@ WRITE_WAIT_S = 60.0
 @dataclass(frozen=True)
 class Call:
     """A request off the socket, read once (`of`): what its row and its rights are
-    told by. `args` is the request as it came, for `only` and the values."""
+    told by. `args` is the request as it came, for `only` and the values; a write goes
+    on with its flags in it, each true or false (`_journaled`)."""
 
     op: str
     # The profile as its row keeps it: None when none is named, text as it is,
@@ -619,9 +620,12 @@ class WriteService:
                               f"it, the last of them {kept_by}; nothing was "
                               f"{'read' if op in READ_OPS else 'written'}: call again")
             only(op, request, KEYS[op])
+            # Below each is there, and true or false.
+            request = {"dry_run": False, "allow_flatten": False, **request}
             for flag in ("dry_run", "allow_flatten"):
-                if not isinstance(request.get(flag, False), bool):
+                if not isinstance(request[flag], bool):
                     raise Refused("invalid_value", f"{flag} must be true or false")
+            call = replace(call, args=request)
             if op == "revert":
                 return self._page_reverts.revert(journal, profile, request, arrived)
             if op == "create_page":
@@ -681,7 +685,7 @@ class WriteService:
                 return self._page_writes.flip(
                     journal, page_id, source, stored, live, profile=profile, level=LEVEL[op],
                     trash=op == "trash_page", expected=expected,
-                    dry_run=bool(request.get("dry_run")),
+                    dry_run=request["dry_run"],
                 )
         except (Refused, _Failed) as exc:
             if op in READ_OPS:
@@ -779,7 +783,7 @@ class WriteService:
                 option_fields=profile.option_fields(source.name), destructive=destructive),
             profile=profile, level=LEVEL["update_page"],
             icon=page_values.KEEP if icon_object is None else icon_object,
-            dry_run=bool(request.get("dry_run")),
+            dry_run=request["dry_run"],
             refuse_lost=None if destructive else page_values.refuse_lost,
         )
 
@@ -810,7 +814,7 @@ class WriteService:
             body_write.read_before(self._conn, self._client, journal, page_id, expected,
                                    erased_by=("apply_template_destructive", "apply_template"))
         notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": api}
-        if request.get("dry_run"):
+        if request["dry_run"]:
             return journal.dry_run(notion_request=notion_request)
         try:
             if expected is None:
@@ -845,4 +849,4 @@ class WriteService:
             raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
         return self._page_moves.move(journal, profile, page_id, request.get("parent"),
                                      missing=missing, expected=None,
-                                     dry_run=bool(request.get("dry_run")))
+                                     dry_run=request["dry_run"])

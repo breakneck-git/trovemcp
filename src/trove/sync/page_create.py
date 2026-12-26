@@ -172,7 +172,7 @@ class PageCreates:
         journal.note(request_hash=form.request_hash())
         earlier = None if key is None else self._conn.execute(
             "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
-        if request.get("dry_run"):
+        if request["dry_run"]:
             return body_write.warned(self._dry_run(journal, profile, form, earlier), form.changed)
         if earlier is not None:
             answer = self._create_again(journal, profile, earlier, form)

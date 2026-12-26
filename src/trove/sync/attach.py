@@ -247,7 +247,7 @@ class Attachments:
             kept["property"] = field.pid
             journal.note(after_json=canonical_json(kept), request_hash=asked.request_hash())
         before = self._earlier.of(asked, live, arrived)
-        dry_run = bool(request.get("dry_run"))
+        dry_run: bool = request["dry_run"]
         if isinstance(before, Unclear):
             if dry_run:
                 raise Failed("outcome_unknown", f"{before.why}; nothing was written")
