@@ -106,6 +106,8 @@ def told(found: tuple[Mark, bool] | None, meta: dict[str, str]) -> str | None:
     # A process that did not record its start left the stop of the one before it there.
     stopped_at = meta.get("process_stopped_at") if mark.recorded else None
     if failure := mark.failure():
+        if (mark.failed_at or "") >= mark.process:
+            stopped_at = None  # it failed as it stopped, and no other was started since
         return (f"{failure}; " + (
             "it was started again and has not gone through a round yet" if running
             else f"it was started again, and was stopped at {stopped_at}" if stopped_at

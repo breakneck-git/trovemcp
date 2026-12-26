@@ -802,6 +802,13 @@ def meta_of(conn: sqlite3.Connection, *keys: str) -> dict[str, str]:
         f"SELECT key, value FROM sync_meta WHERE key IN ({marks})", keys).fetchall())
 
 
+def last_start(conn: sqlite3.Connection) -> str | None:
+    """When the last process of the sync began on this database; None where none did."""
+    row = conn.execute(
+        "SELECT value FROM sync_meta WHERE key = 'process_started_at'").fetchone()
+    return None if row is None else row[0]
+
+
 def _current_version(conn: sqlite3.Connection) -> int:
     """`db_schema` of the file, 0 for one that has none, or one that is no number, which
     `_refuse_unfit` lets by in an empty file alone."""

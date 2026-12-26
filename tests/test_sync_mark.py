@@ -36,7 +36,12 @@ from test_second_sync import (
     syncing,
 )
 from test_server_stdio import _call, _payload
-from test_sync_runner import DS_A, process_env, runner_fake  # noqa: F401 - fixture
+from test_sync_runner import (  # noqa: F401 - fixture
+    DS_A,
+    process_env,
+    runner_fake,
+    wait_for_runs,
+)
 from test_sync_runner import settings_for as runner_settings
 
 from trove import db, sync_mark
@@ -337,9 +342,11 @@ def test_the_state_is_never_written_through_a_link(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("other_is", ["a file of another name", "a pipe"])
 def test_what_is_no_file_of_the_state_alone_is_left_as_it_is(
-    tmp_path: Path, other_is: str
+    tmp_path: Path, other_is: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A hard link put there leads to a file as a symbolic one does."""
+    """A hard link put there leads to a file as a symbolic one does. macOS refuses a lock on
+    a pipe, Linux gives it: here every system does."""
+    monkeypatch.setattr(fcntl, "flock", lambda *_: None)
     path, other = tmp_path / "t.db", tmp_path / "other"
     path.touch(0o600)
     if other_is == "a pipe":
@@ -670,6 +677,40 @@ def test_a_sync_that_failed_and_was_then_asked_to_stop_is_told_with_both(
         rf"the sync has failed since {STAMP}: {FULL}; it was started again, and was stopped at "
         f"{re.escape(stopped)}", said["warning"])
     assert said["problems"] == [said["warning"]]
+
+
+# trove-sync that fails once its database is closed, its stop on record.
+_FAILS_AT_THE_CLOSE = f"""
+import sqlite3
+from trove import db
+from trove.sync import runner
+
+close_writer = db.close_writer
+
+def closed(conn, path):
+    close_writer(conn, path)
+    small = sqlite3.connect(":memory:")
+    small.execute("PRAGMA max_page_count = 1")
+    {GROWS}
+
+db.close_writer = closed
+runner.main()
+"""
+
+
+def test_a_sync_that_fails_as_it_stops_is_not_said_to_have_been_started_again(
+    tmp_path: Path, fake
+) -> None:
+    """The stop on record is of the process that failed."""
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    ended = ran(env, until=lambda: "full" in wait_for_runs(path, {"full"}),
+                code=_FAILS_AT_THE_CLOSE)
+    assert ended.returncode == 1, ended.stderr
+    assert {key: value for key, value, _ in meta(path)}["process_stopped_at"]
+
+    said, = told(env)["problems"]
+    assert re.fullmatch(rf"the sync has failed since {STAMP}: {FULL}; it is not running", said)
 
 
 def test_a_failure_after_a_stop_is_not_said_to_have_been_stopped(sync_db: SyncDb) -> None:

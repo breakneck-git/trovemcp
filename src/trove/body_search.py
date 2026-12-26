@@ -123,7 +123,7 @@ def ensure(conn: sqlite3.Connection, now: str) -> None:
         return
     _forget(conn)
     _create(conn)
-    process = _process(conn)
+    process = db.last_start(conn)
     _write_state(conn, process, 0, now)
     if conn.execute(f"SELECT 1 {_INDEXED} LIMIT 1").fetchone() is None:
         _finish(conn, process, now)
@@ -249,12 +249,6 @@ def _tables(conn: sqlite3.Connection, rowid: int) -> list[str]:
     return tables
 
 
-def _process(conn: sqlite3.Connection) -> str | None:
-    """The start of the sync that started last."""
-    row = conn.execute("SELECT value FROM sync_meta WHERE key = 'process_started_at'").fetchone()
-    return None if row is None else row[0]
-
-
 def _state(conn: sqlite3.Connection) -> dict[str, Any] | None:
     row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (KEY,)).fetchone()
     return None if row is None else json.loads(row[0])
@@ -268,7 +262,7 @@ def _write_state(conn: sqlite3.Connection, process: str | None, upto: int | None
 
 def _kept(conn: sqlite3.Connection, state: dict[str, Any]) -> bool:
     """Whether the state is of the text this code takes and of the sync started last."""
-    return state["rev"] == body.TEXT_REV and state["process"] == _process(conn)
+    return state["rev"] == body.TEXT_REV and state["process"] == db.last_start(conn)
 
 
 def _usable(conn: sqlite3.Connection, state: dict[str, Any]) -> bool:
