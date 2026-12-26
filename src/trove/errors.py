@@ -151,6 +151,11 @@ class DatabaseNotReadable(TroveError):
         self.path = str(path)
 
 
+# What to do about a damaged database, in the words of the sync and of the server alike.
+KEEP_DAMAGED = ("do not delete it, the journal of writes is nowhere else; what to do is in "
+                'Trove\'s README, "A damaged database"')
+
+
 class DatabaseUnfit(TroveError):
     """The writer was given a file it does not go on with, though SQLite opens it."""
 
@@ -220,10 +225,13 @@ class DatabaseBusy(TroveError):
 
 class DatabaseUnreadable(TroveError):
     """SQLite refused a read for a reason other than the sync not holding the file.
-    `sync`: that the sync failed, and why, where it left word: the cause may be there."""
+    `sync`: that the sync failed, and why, where it left word: the cause may be there.
+    `damaged`: what SQLite read is no page of a database, or no database at all."""
 
-    def __init__(self, path: Path | str, detail: str, sync: str | None = None) -> None:
+    def __init__(self, path: Path | str, detail: str, sync: str | None = None, *,
+                 damaged: bool = False) -> None:
         super().__init__(f"sync database {path} cannot be read: {detail}"
+                         + (f"; it is damaged: {KEEP_DAMAGED}" if damaged else "")
                          + (f"; {sync}" if sync else ""))
         self.path = str(path)
         self.detail = detail

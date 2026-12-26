@@ -24,7 +24,12 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Self
 
-from trove.errors import DatabaseNotFound, DatabaseNotReadable, DatabaseUnfit
+from trove.errors import (
+    KEEP_DAMAGED,
+    DatabaseNotFound,
+    DatabaseNotReadable,
+    DatabaseUnfit,
+)
 
 log = logging.getLogger("trove.db")
 
@@ -576,9 +581,7 @@ def _columns(conn: sqlite3.Connection) -> set[tuple[str, str]]:
 
 
 def _damaged(how: str) -> DatabaseUnfit:
-    return DatabaseUnfit(f"it is damaged: {how}; do not delete it, the journal of writes is "
-                         "nowhere else; what to do is in Trove's README, "
-                         '"A damaged database"')
+    return DatabaseUnfit(f"it is damaged: {how}; {KEEP_DAMAGED}")
 
 
 def _refuse_unfit_unopened(path: Path) -> None:

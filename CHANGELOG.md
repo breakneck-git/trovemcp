@@ -154,6 +154,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   locked. Before, the answers called the data fresh until it was older than
   `stale_after_minutes`. The reason is kept in a new file beside the database,
   `<database>-sync.state`.
+- A server with `TROVE_PROFILE` starts on a damaged database, or one a full disk keeps it from
+  reading, and each call says what is wrong. Before, the client said only `Connection closed`.
+  With a profile or without, the refusal over a damaged database says to keep the file, for the
+  journal of writes is nowhere else, and names the part of README to follow.
 
 ## [0.4.0] - 2026-12-25
 

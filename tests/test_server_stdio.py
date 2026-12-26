@@ -624,13 +624,41 @@ def _no_right_to_the_directory(sync_db: SyncDb) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def _damaged_pages(sync_db: SyncDb) -> Iterator[None]:
+    """Bytes of no meaning over the first page of the table every answer begins with."""
+    root = sync_db.conn.execute(
+        "SELECT rootpage FROM sqlite_master WHERE name = 'data_sources'").fetchone()[0]
+    db.close_writer(sync_db.conn, sync_db.path)
+    raw = bytearray(sync_db.path.read_bytes())
+    size = int.from_bytes(raw[16:18], "big")
+    raw[(root - 1) * size:root * size] = b"\xa5" * size
+    sync_db.path.write_bytes(raw)
+    yield
+
+
+@contextmanager
+def _no_database(sync_db: SyncDb) -> Iterator[None]:
+    db.close_writer(sync_db.conn, sync_db.path)
+    sync_db.path.write_bytes(b"not a database " * 100)
+    yield
+
+
+def _damaged(why: str) -> str:
+    return (f"cannot be read: {why}; it is damaged: do not delete it, the journal of writes is "
+            "nowhere else; what to do is in Trove's README, \"A damaged database\"")
+
+
 @pytest.mark.parametrize("profile", [{}, {"TROVE_PROFILE": "editor"}], ids=["none", "named"])
 @pytest.mark.parametrize(
     ("state", "said"),
     [(_not_held, "does not hold it open"), (_busy, "is busy (SQLITE_"),
      (_no_right_to_the_file, "this account has no right to read it"),
-     (_no_right_to_the_directory, "this account has no right to read it")],
-    ids=["not_held", "busy", "no_right_to_file", "no_right_to_directory"],
+     (_no_right_to_the_directory, "this account has no right to read it"),
+     (_damaged_pages, _damaged("database disk image is malformed")),
+     (_no_database, _damaged("file is not a database"))],
+    ids=["not_held", "busy", "no_right_to_file", "no_right_to_directory", "damaged_pages",
+         "no_database"],
 )
 def test_a_database_not_read_now_is_every_calls_refusal_with_or_without_a_profile(
     sync_db: SyncDb,
@@ -753,16 +781,6 @@ def test_a_missing_profile_file_stops_a_server_with_a_profile(
 
     assert done.returncode == 2
     assert "profiles.toml is not usable" in done.stderr
-
-
-def test_a_file_that_is_no_database_stops_a_server_with_a_profile(short_dir: Path) -> None:
-    other = short_dir / "other.db"
-    other.write_bytes(b"not a database " * 100)
-
-    done = _start(_writing_config(other, short_dir), {"TROVE_PROFILE": "editor"})
-
-    assert done.returncode == 2
-    assert "cannot be read" in done.stderr
 
 
 def test_no_database_stops_the_server_at_start(tmp_path: Path) -> None:

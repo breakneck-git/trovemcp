@@ -487,7 +487,8 @@ class Catalog:
         if code.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
             return DatabaseBusy(self._path, code)
         found = sync_mark.seen(self._path)
-        return DatabaseUnreadable(self._path, str(exc), found[0].failure() if found else None)
+        return DatabaseUnreadable(self._path, str(exc), found[0].failure() if found else None,
+                                  damaged=code.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")))
 
     def _reload(self, name: str, wanted: Source, leads: _Leads) -> _Cached:
         with self._reading() as conn, _snapshot(conn):

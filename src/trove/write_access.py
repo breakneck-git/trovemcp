@@ -41,6 +41,7 @@ from trove.errors import (
     DatabaseNotHeld,
     DatabaseNotReadable,
     DatabaseSchema,
+    DatabaseUnreadable,
     TroveError,
 )
 from trove.profiles import (
@@ -89,9 +90,10 @@ LEVEL_TOOLS: Mapping[str, tuple[str, ...]] = {
 }
 WRITE_TOOLS = frozenset(name for names in LEVEL_TOOLS.values() for name in names)
 # A database the server starts on and answers each call with: its schema is not
-# one read here, the sync does not hold the file, this account has no right to it, or
-# it is busy. No file, and a damaged one, stop a server with a profile at start.
-_NOT_READ_NOW = (DatabaseSchema, DatabaseNotHeld, DatabaseNotReadable, DatabaseBusy)
+# one read here, the sync does not hold the file, this account has no right to it, it is
+# busy, or SQLite cannot read it: damage, a full disk. No file stops the server at start.
+_NOT_READ_NOW = (DatabaseSchema, DatabaseNotHeld, DatabaseNotReadable, DatabaseBusy,
+                 DatabaseUnreadable)
 
 
 

@@ -772,8 +772,9 @@ up, and is not to be deleted while a sync runs. A sync whose lock file was delet
 with 2 before its next round, for another may have begun: started again, it takes the
 lock, or says who has it.
 Clients and the server never meet it. Beside it lies `trove.db-sync.state`, by which the
-answers tell whether the sync runs and why it last failed. It has the mode and the group of the database, but is
-never open to all, and is always 4,096 bytes, so that a full disk takes it.
+answers tell whether the sync runs and why it last failed. It has the mode and the group
+of the database, but is never open to all, and is always 4,096 bytes, so that a full
+disk takes it.
 
 Two things the lock does not stop:
 
@@ -826,8 +827,7 @@ The log of `trove-sync` ends with `database disk image is malformed` or `file is
 not a database`, it ends with 1 at every start, and calls of the server are
 refused with `cannot be read` and the same words once they read a damaged place. Or it
 ends with 2 and says `it is damaged`, where the version of the schema or a whole table
-is lost. With `TROVE_PROFILE` set the server may not start at all: the client says
-`Connection closed`, and the reason is in the server's stderr.
+is lost.
 
 The pages and their bodies are a copy of what is in Notion, and the sync reads them
 anew. The journal of writes is nowhere else: without it `revert` cannot undo an
