@@ -107,8 +107,9 @@ RETRY_CAP_S = 6 * 3600
 # an outage of bodies alone, which the passes do not tell, and that ends.
 UNSERVED_CAP_S = 30 * 60
 # The longest a page that failed so many times (the index) may be put off, a little over:
-# from the last on it is the cap. `Worker._due` compares with these times, reckoned once a
-# query: reckoned for each row they were most of its time.
+# from the last on it is the cap. By `RETRY_CAP_S`, also where Notion did not serve the read:
+# the queue does not say by which cap a page waits. `Worker._due` compares with these times,
+# reckoned once a query: reckoned for each row they were most of its time.
 _PUT_OFF_S = [min(RETRY_CAP_S, RETRY_BASE_S << n) + RETRY_BASE_S
               for n in range((RETRY_CAP_S // RETRY_BASE_S).bit_length() + 1)]
 _PUT_OFF_TO = (f"CASE min(q.attempts, {len(_PUT_OFF_S) - 1}) "
@@ -570,7 +571,8 @@ class Worker:
         """The queued pages of these data sources that may be read now, those `rest` of
         the query leaves, in its order. One put off for longer than any wait of a page with
         as many failures (`_PUT_OFF_S`), was put off by a clock since set back: it may be
-        read now too."""
+        read now too. One such a clock put off for less waits its time out: `RETRY_CAP_S`
+        and a minute at most, one with `UNSERVED_CAP_S` too."""
         now = self._clock()
         return [((row[0], row[1], row[2], row[3]), row[4]) for row in self._conn.execute(
             "SELECT q.page_id, q.queued_at, p.last_edited_time, q.attempts, d.collection "
