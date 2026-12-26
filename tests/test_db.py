@@ -967,6 +967,54 @@ def test_a_damaged_database_of_ours_is_not_said_to_be_of_another_program(
     assert _files_beside(db_path) == before
 
 
+def _left_by_the_schema_before(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as older:
+        older.setattr(db, "SCHEMA_VERSION", db.SCHEMA_VERSION - 1)
+        db.close_writer(db.open_writer(path), path)
+
+
+def test_a_database_another_writer_migrates_at_that_moment_is_not_damaged(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its columns are looked at, and only then its version: the other way round, those of
+    the new version would be found under the old one."""
+    _left_by_the_schema_before(db_path, monkeypatch)
+    look, looks = db._columns, []
+
+    def as_another_migrates(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+        looks.append(conn)
+        if len(looks) == 1:
+            db.close_writer(db.open_writer(db_path), db_path)
+        return look(conn)
+
+    monkeypatch.setattr(db, "_columns", as_another_migrates)
+
+    conn = db.open_writer(db_path)
+
+    assert looks and db._current_version(conn) == db.SCHEMA_VERSION
+    conn.close()
+
+
+def test_a_virtual_table_of_a_module_sqlite_lacks_does_not_keep_the_database_from_migrating(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index of the bodies is one, and the sync may run on a SQLite without it."""
+    _left_by_the_schema_before(db_path, monkeypatch)
+    raw = sqlite3.connect(db_path)
+    raw.execute("PRAGMA writable_schema = ON")
+    raw.execute("INSERT INTO sqlite_master(type, name, tbl_name, rootpage, sql) VALUES "
+                "('table', 'words', 'words', 0, 'CREATE VIRTUAL TABLE words USING lacking(text)')")
+    raw.commit()
+    raw.close()
+
+    conn = db.open_writer(db_path)
+
+    assert db._current_version(conn) == db.SCHEMA_VERSION
+    with pytest.raises(sqlite3.OperationalError, match="no such module: lacking"):
+        conn.execute("SELECT * FROM words")
+    conn.close()
+
+
 def _a_text(path: Path) -> None:
     path.write_text("a list of invented contacts\n" * 100)
 

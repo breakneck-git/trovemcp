@@ -787,19 +787,41 @@ Two things the lock does not stop:
 - the `sqlite3` command line tool: stop the sync before you change the database by hand.
 
 A database whose file has another name too, a hard link, is refused by either name: the
-lock goes by the name. Find the names, from the top of the volume the database is on:
+lock goes by the name. Find the names, from the top of the volume the database is on, by
+the path the refusal gives: `find` may not follow a `db_path` that is a symbolic link.
 
 ```bash
 find /path/to/volume -samefile /path/to/trove.db
 ```
 
 Stop every `trove-sync` and the clients, and copy the file and each `-wal` beside its
-names to another directory. Then leave the file the name that `db_path` gives, and delete
-the others: with only another name left the sync finds no database, and makes a new one,
-without the journal of writes. But if a `-wal` lies beside another name alone
-(`other.db-wal`), a sync that worked by that name was killed, and its last writes are in
-there: leave that name then, and put it into `db_path`. A hard link is no copy, for the
-sync changes the file under both names: make a copy with `.backup` of `sqlite3`.
+names to another directory. Then see which `-wal` holds anything. One of 0 bytes counts
+for nothing: a client that only reads leaves it.
+
+```bash
+ls -l /path/to/trove.db-wal /path/to/other.db-wal
+```
+
+- **None does, or the one beside the name in `db_path` alone:** leave the file that name,
+  and delete the others. With only another name left the sync finds no database, and makes
+  a new one, without the journal of writes.
+- **One beside another name alone** (`other.db-wal`): a sync that worked by that name was
+  killed, and its last writes are in there. Leave the file that name, with its `-wal`, put
+  it into `db_path`, and delete the others.
+- **More than one:** each has the last writes of a sync of its own, and they cannot be put
+  together. For each such name put a copy of the file and of that `-wal` into a directory
+  of their own, under that name, and ask it:
+
+  ```bash
+  sqlite3 /path/to/copy/other.db "PRAGMA integrity_check; SELECT count(*), max(created_at) FROM writes;"
+  ```
+
+  Leave the file the name whose copy says `ok` and has the later writes, with its `-wal`,
+  as above; keep the copies, for the last writes of the other are there alone. If none says
+  `ok`, go by [A damaged database](#a-damaged-database).
+
+A hard link is no copy, for the sync changes the file under both names: make a copy with
+`.backup` of `sqlite3`.
 
 With `[write]` it holds a lock on a file beside the socket too, `<socket>-sync.lock`:
 a sync whose socket is taken by another, or cannot be made, does not start. Both locks
