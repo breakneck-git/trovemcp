@@ -173,6 +173,15 @@ class DatabaseTaken(TroveError):
         self.pid = pid
 
 
+class DatabaseLockGone(TroveError):
+    """The file of the sync's lock is there no more, or is another's: it holds nobody off."""
+
+    def __init__(self, path: Path | str, lock: Path) -> None:
+        super().__init__(f"its lock file {lock} is gone, and another trove-sync may be at work "
+                         f"on {path}: start this one again, and it takes the lock or says so")
+        self.path = str(path)
+
+
 class SocketNotTaken(TroveError):
     """The sync cannot take writes on its socket."""
 

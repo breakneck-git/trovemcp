@@ -5,7 +5,8 @@ Not on the database itself: on macOS SQLite's own locks meet an `flock` there, a
 every reader would be told that the database is locked. The system drops the lock with
 the process that took it, a `kill -9` included, so what matters is who holds it and
 never that the file is there. The file stays: a sync that removed it could leave two
-holding locks on two files of one name.
+holding locks on two files of one name. Where someone else removed it, the sync that held
+it finds so before its next round and ends (`held`).
 
 The file names its holder by pid, for the words of a refusal alone: nothing is decided
 by it, and one that cannot be written or read stops nobody.
@@ -15,11 +16,11 @@ from __future__ import annotations
 
 import fcntl
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from trove.errors import DatabaseNotOpened, DatabaseTaken
+from trove.errors import DatabaseLockGone, DatabaseNotOpened, DatabaseTaken
 
 
 class Taken(Exception):
@@ -38,9 +39,13 @@ def lock_path(held: Path) -> Path:
 def take(what: Path) -> int:
     """The lock of `what`, held until `give_back` of the number returned. `Taken` when
     another holds it, OSError when it cannot be had at all."""
+    return _take(lock_path(what))
+
+
+def _take(path: Path) -> int:
     # The owner's alone: a lock can be taken on a file merely readable, so
     # whoever reads it could keep the sync from starting.
-    fd = os.open(lock_path(what), os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -59,21 +64,36 @@ def give_back(lock: int) -> None:
 
 
 @contextmanager
-def held(database: Path) -> Iterator[None]:
-    """Hold `database` against any other `trove-sync` until the block ends.
+def held(database: Path) -> Iterator[Callable[[], None]]:
+    """Hold `database` against any other `trove-sync` until the block ends. What it gives
+    is to be called now and then: DatabaseLockGone once the file locked is not the one in
+    its place any more. The lock is not taken anew then: another sync may have come and
+    gone, and what it wrote of itself is put right by a start alone.
 
     DatabaseTaken when one holds it; DatabaseNotOpened when the lock cannot be had
     at all (no directory, no right to the file, a file system with no locks).
     """
+    path = lock_path(database)  # once: a link may be set to another file meanwhile
     try:
-        lock = take(database)
+        lock = _take(path)
     except Taken as exc:
         raise DatabaseTaken(database, exc.pid) from None
     except OSError as exc:
         why = exc.strerror or type(exc).__name__
-        raise DatabaseNotOpened(database, f"its lock file {lock_path(database)}: {why}") from exc
+        raise DatabaseNotOpened(database, f"its lock file {path}: {why}") from exc
+
+    def still_held() -> None:
+        try:
+            if os.path.samestat(os.stat(path), os.fstat(lock)):
+                return
+        except FileNotFoundError:
+            pass
+        except OSError:  # nothing is known of the file
+            return
+        raise DatabaseLockGone(database, path)
+
     try:
-        yield
+        yield still_held
     finally:
         give_back(lock)
 

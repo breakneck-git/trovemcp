@@ -38,7 +38,7 @@ from test_sync_runner import (  # noqa: F401 - fixture
 )
 
 from trove import body_search, db
-from trove.errors import SocketNotTaken
+from trove.errors import DatabaseLockGone, SocketNotTaken
 from trove.notion import NotionClient
 from trove.settings import load_settings
 from trove.sync import (
@@ -90,10 +90,11 @@ def not_read_whole(path: Path) -> set[str]:
 
 
 @contextmanager
-def syncing(env: dict[str, str], path: Path) -> Iterator[subprocess.Popen]:
+def syncing(env: dict[str, str], path: Path, stderr: Any = subprocess.DEVNULL
+            ) -> Iterator[subprocess.Popen]:
     """A `trove-sync` at work on `path`, the first full pass of every collection made;
     killed at the end."""
-    proc = subprocess.Popen([trove_sync()], env=env, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen([trove_sync()], env=env, stderr=stderr)
     try:
         assert wait_for_runs(path, {"full"}) >= {"full"}
         deadline = time.monotonic() + 30
@@ -214,6 +215,67 @@ def test_a_sync_asked_to_stop_is_followed_at_once(tmp_path: Path, fake) -> None:
         following = ran(env, until=lambda: bool(pid_in(path)))
 
     assert following.returncode == 0, following.stderr
+
+
+def started(path: Path, *, after: str = "") -> str:
+    """When the last sync on `path` began, once that is not `after`."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        at = {key: value for key, value, _ in meta(path)}["process_started_at"]
+        if at != after:
+            return at
+        time.sleep(0.05)
+    raise AssertionError("no other sync has begun")
+
+
+@pytest.mark.parametrize("second_is", ["at work", "stopped"])
+def test_a_sync_whose_lock_file_was_deleted_ends_before_its_next_round(
+    tmp_path: Path, fake, second_is: str
+) -> None:
+    """Nothing keeps another out by then: it goes on alone, and when it has stopped, the
+    first, started again, is not said to be."""
+    path, log = tmp_path / "t.db", tmp_path / "first.log"
+    env = process_env(tmp_path, fake.base_url, CONFIG.replace("_s = 1\n", "_s = 3\n"))
+    with log.open("w") as said, syncing(env, path, said) as first:
+        mine = started(path)
+        lock_of(path).unlink()
+        with syncing(env, path) as second:
+            its = started(path, after=mine)
+            if second_is == "stopped":
+                second.terminate()
+                assert second.wait(timeout=30) == 0
+            assert first.wait(timeout=30) == 2
+            if second_is == "at work":
+                assert pid_in(path) == str(second.pid) and second.poll() is None
+                assert f"another trove-sync (pid {second.pid}) is at work" in refused(env)
+    last = log.read_text().splitlines()[-1]
+    assert last.startswith("trove-sync: ") and f"lock file {lock_of(path)} is gone" in last
+    assert "Traceback" not in log.read_text()
+    if second_is == "stopped":
+        with syncing(env, path):
+            started(path, after=its)
+            assert status(env)["stopped_at"] is None
+
+
+def test_a_lock_is_lost_only_with_its_file(tmp_path: Path) -> None:
+    """Not with a link set to another database since, nor by a look that fails."""
+    link = tmp_path / "link.db"
+    link.symlink_to(tmp_path / "t.db")
+    with db_lock.held(link) as still_held:
+        link.unlink()
+        link.symlink_to(tmp_path / "other.db")
+        still_held()
+        if os.geteuid():
+            tmp_path.chmod(0)
+            try:
+                still_held()
+            finally:
+                tmp_path.chmod(0o700)
+        lock_of(tmp_path / "t.db").rename(tmp_path / "aside")
+        for _ in range(2):
+            with pytest.raises(DatabaseLockGone):
+                still_held()
+            lock_of(tmp_path / "t.db").touch()  # another's
 
 
 def test_the_lock_is_its_owners_alone_and_a_reader_does_not_meet_it(tmp_path: Path, fake) -> None:

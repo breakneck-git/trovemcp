@@ -77,6 +77,7 @@ from trove.cli import answer_flags
 from trove.config import find_config
 from trove.errors import (
     ConfigInvalid,
+    DatabaseLockGone,
     DatabaseNotOpened,
     DatabaseTaken,
     DatabaseUnfit,
@@ -788,12 +789,14 @@ class Runner:
 
     # -- the loop -----------------------------------------------------------
 
-    def run(self, stop: threading.Event) -> None:
+    def run(self, stop: threading.Event, still_held: Callable[[], None] = lambda: None) -> None:
         """Tick until `stop` is set, pausing between ticks as the backoff says;
         then mark the stop (`process_stopped_at`). An exception ends it unmarked:
-        that is no stop on purpose."""
+        that is no stop on purpose. So does one of `still_held`, asked before each
+        round whether the database is still this sync's alone (`db_lock.held`)."""
         self._stop = stop
         while not stop.is_set():
+            still_held()
             self._round, self._slowed = self._client.seq, False
             began = self._clock()
             if self._due(began):
@@ -940,9 +943,10 @@ def main() -> None:
     writer is closed well inside launchd's ExitTimeOut.
 
     It ends with 2, and one line of why, when its config, its database or its write
-    socket does not let it begin, another `trove-sync` on either included, or when its
-    SQLite cannot build the index of bodies that `[bodies]` asks for; with 1 and a
-    traceback when SQLite fails (damage, a full disk), at the start too.
+    socket does not let it begin, another `trove-sync` on either included, when its
+    SQLite cannot build the index of bodies that `[bodies]` asks for, or when its lock
+    file was deleted as it worked; with 1 and a traceback when SQLite fails (damage, a
+    full disk), at the start too.
 
     TROVE_NOTION_URL is for tests only: it points the process at a fake Notion
     on loopback instead of the API.
@@ -989,9 +993,9 @@ def main() -> None:
     )
     try:
         _check_place(settings.host.db_path)
-        with db_lock.held(settings.host.db_path):
-            _sync(settings, client, stop, writers, peer, asks)
-    except (DatabaseTaken, DatabaseNotOpened, SocketNotTaken) as exc:
+        with db_lock.held(settings.host.db_path) as still_held:
+            _sync(settings, client, stop, writers, peer, asks, still_held)
+    except (DatabaseTaken, DatabaseNotOpened, DatabaseLockGone, SocketNotTaken) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
 
@@ -1044,7 +1048,8 @@ def _open(path: Path) -> db.WriterConnection:
 
 
 def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
-          writers: accounts.Accounts, peer: Peer | None, asks: Asks | None = None) -> None:
+          writers: accounts.Accounts, peer: Peer | None, asks: Asks | None = None,
+          still_held: Callable[[], None] = lambda: None) -> None:
     """Open the database and run the sync on it, with the socket for writes where
     there is a [write], until `stop`; the database closed at the end, however it ends."""
     # The place of the socket before anything is written: an older daemon, which takes no
@@ -1078,7 +1083,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
                 place=place,
             )
             server.start()
-        runner.run(stop)
+        runner.run(stop, still_held)
     finally:
         # Nobody answers the questions any more, however the runner ended.
         if asks is not None:

@@ -763,7 +763,9 @@ trove-sync: another trove-sync (pid 4242) is at work on /path/to/trove.db; stop 
 
 The first goes on. The lock is on a file beside the database, `trove.db-sync.lock`, and
 ends with the process that took it, a `kill -9` included: the file stays, holds nobody
-up, and is not to be deleted while a sync runs.
+up, and is not to be deleted while a sync runs. A sync whose lock file was deleted ends
+with 2 before its next round, for another may have begun: started again, it takes the
+lock, or says who has it.
 Clients and the server never meet it. Two things it does not stop:
 
 - a `trove-sync` of 0.3.2 or older, which knows no lock: stop it before you start
@@ -786,7 +788,7 @@ run as another account, stop it, then give that account both, or delete them.
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
 | 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
-| 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, a directory or a symbolic link to no file in its place, a database file with a hard link, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a damaged version of the schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43) | one line, after what it logged before |
+| 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, a directory or a symbolic link to no file in its place, a database file with a hard link, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a damaged version of the schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43); or the lock file of the database was deleted as it worked | one line, after what it logged before |
 
 Asked to stop, it gives up the request to Notion it waits for, but for a write it has
 sent: that one has 10 s more for its answer, and may have landed if none comes
