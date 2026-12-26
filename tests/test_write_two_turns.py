@@ -556,6 +556,9 @@ def test_a_write_that_takes_both_turns_waits_for_them_together_no_longer_than_fo
         def monotonic(self) -> float:
             return self.now
 
+        def thread_time(self) -> float:
+            return self.now
+
     clock = Clock()
     monkeypatch.setattr(writes, "time", clock)
     waited: list[tuple[str, float]] = []
