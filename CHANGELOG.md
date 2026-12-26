@@ -176,10 +176,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `attach_file` no longer takes another file, put by a person in the block of an earlier one, for
   its own where a `delete_blocks` of Trove and its `revert` were the last to touch that block: the
   call is refused `version_conflict`. Before, it answered `created: false`, and the file was not
-  on the page. Where the answer of the earlier call was lost, the call again answers
-  `outcome_unknown` after any later `delete_blocks` of Trove on that page that may have taken
-  something out. Before, it could take such a file for its own, and a `revert` then took the file
-  of the person off.
+  on the page. Where the answer of the earlier call was lost and Notion says that its file was
+  attached, the call again answers `outcome_unknown` after any later `delete_blocks` of Trove on
+  that page that may have taken something out. Before, it could take such a file for its own, and
+  a `revert` then took the file of the person off.
 - `attach_file` called again after a lost answer reads the hour an upload lives by the clock of
   Notion. Before, with the clock of the computer ahead, it sent the file anew, and the page could
   have it twice.

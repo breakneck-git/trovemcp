@@ -1559,6 +1559,7 @@ def test_a_later_write_of_ours_does_not_make_the_file_in_the_block_of_a_lost_ans
     assert (answer.get("code"), answer["write_id"], asked) == (
         "outcome_unknown", row["id"], False), answer
     assert block_id in answer["error"] and "under another name" in answer["error"]
+    assert "or a later delete_blocks on the page hides whether it was" in answer["error"]
     assert daemon.sent() == [] and daemon.writes()[0] == row
     assert daemon.revert(row["id"], profile="sender")["ok"] is False
     assert fake.block_ids(P1) == [block_id]

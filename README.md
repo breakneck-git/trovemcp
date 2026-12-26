@@ -1831,11 +1831,11 @@ changed it meanwhile.
 **After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
 Where it cannot tell, the answer is `outcome_unknown` again and says why. A block that someone
 moved into another block is not looked for, and one that appeared more than two minutes after the
-answer was lost is not taken for the file: the answer stays `outcome_unknown`. So it does in a body
-after a later `delete_blocks` on the page, whose `revert` would hide that a person had changed the
-block; one refused `version_conflict` with nothing taken out hides nothing. Look at the page; to
-send the file again, give it another name. Look at the page whatever the second answer was, for the
-first request may still land:
+answer was lost is not taken for the file: the answer stays `outcome_unknown`. So it does in a
+body, where Notion says that the file was attached, after a later `delete_blocks` on the page,
+whose `revert` would hide that a person had changed the block; one refused `version_conflict` with
+nothing taken out hides nothing. Look at the page; to send the file again, give it another name.
+Look at the page whatever the second answer was, for the first request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for
@@ -2063,28 +2063,26 @@ comment with `input_differed: true`; none, it did not land, and the key goes to 
 new request. A row that keeps no request, and a comment on another page than the
 earlier one, are refused `idempotency_mismatch`.
 
-**How long the journal keeps what was written.** A row of `writes` holds what
-the write overwrote and what it wrote (`before`, `after`): property values, or
-the markdown of a whole body for a body write. By default the journal keeps
-every row whole for ever, and the database grows by each write; a row of two
-1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days`
-limits it: once a tick that reads the collections whole, `trove-sync` takes
-`before` and `after` out of every row whose write began and ended more than that
-many days ago (a repeat may end one left without an outcome long before), and that row keeps its
-metadata (id, op, profile, caller, `peer_uid`, target, state, times, `reverts`
-and `reverted_by`) and the ids a repeat with its `idempotency_key` answers, with `after` saying `{"past_writes_keep_days":
-"<when>"}`. A `revert` of such a row is refused `invalid_value`: what it
-overwrote is no longer kept. So is the `revert` of a revert that went in several
-calls, once the first of them is such a row: that one held the body to bring
-back. One that had written that body back before then still goes on, called again: it
-only trashes what is left. The key is how far back a revert reaches. A row
-left `pending` or `unknown` keeps everything, however old, and so does a row
-with an `idempotency_key` that is not `done`: a repeat with its key takes it up
-again. The row of an `attach_file` keeps past its days what the same file is known by when it is
-sent again: its name, its `upload_id`, the block or the property it is in, `path_hash`, a
-hash of the path of its link, and one hash of the page, the place on it, the name of the file and
-its content. `list_writes` answers `path_hash` in no row, nor `namesakes`, the hashes of the files
-of the same name that a row holds while its outcome is not known: a repeat alone reads them.
+**How long the journal keeps what was written.** A row of `writes` holds what the write overwrote
+and what it wrote (`before`, `after`): property values, or the markdown of a whole body for a body
+write. By default the journal keeps every row whole for ever, and the database grows by each write;
+a row of two 1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days` limits
+it: once a tick that reads the collections whole, `trove-sync` takes `before` and `after` out of
+every row whose write began and ended more than that many days ago (a repeat may end one left
+without an outcome long before), and that row keeps its metadata (id, op, profile, caller,
+`peer_uid`, target, state, times, `reverts` and `reverted_by`) and the ids a repeat with its
+`idempotency_key` answers, with `after` saying `{"past_writes_keep_days": "<when>"}`. A `revert` of
+such a row is refused `invalid_value`: what it overwrote is no longer kept. So is the `revert` of a
+revert that went in several calls, once the first of them is such a row: that one held the body to
+bring back. One that had written that body back before then still goes on, called again: it only
+trashes what is left. The key is how far back a revert reaches. A row left `pending` or `unknown`
+keeps everything, however old, and so does a row with an `idempotency_key` that is not `done`: a
+repeat with its key takes it up again. The row of an `attach_file` keeps past its days what the
+same file is known by when it is sent again: its name, its `upload_id`, the block or the property
+it is in, `path_hash`, a hash of the path of its link, and one hash of the page, the place on it,
+the name of the file and its content. `list_writes` answers `path_hash` in no row, nor `namesakes`,
+the hashes of the files of the same name that a row holds while its outcome is not known: a repeat
+alone reads them.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A row shorter than a page of SQLite (4 KB) lies inside a page of the table;
@@ -2094,8 +2092,7 @@ lies partly in the table and partly in pages of its own; taken out, those go to 
 file's free list and new values reuse them, but the part in the table stays, and the
 file grows on by up to a page (4 KB) a row: little beside a whole body.
 Measured: 300,000 rows of two 1,000-character values made a file of 1,203 MB, the same
-after `writes_keep_days`
-took them out, and 1,323 MB after 30,000 rows more; 60,000 rows of two
+after `writes_keep_days` took them out, and 1,323 MB after 30,000 rows more; 60,000 rows of two
 8,000-character values made 989 MB, the same after they were taken out, and 1,241 MB
 after as many were written again.
 

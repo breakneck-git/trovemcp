@@ -399,7 +399,8 @@ TRIM_BATCH = 500
 _CLOSED = f"state NOT IN ('pending', '{UNKNOWN}')"
 # Closed rows created and ended before the cut that still hold a body, after the row
 # (`created_at`, `id`) the last batch ended on: a write begun long ago may have been ended
-# by a later call (`Journal.take`). A row with a key that is not done
+# by a later call (`Journal.take`). `created_at < ?` says nothing more, but where the clock was
+# set back since: it bounds the part of the index that is read. A row with a key that is not done
 # is left whole: a call with its key takes it up again (`retry_keyed`).
 # `after_json` is read only where it is JSON: a row that is not never stops the
 # trim.
