@@ -960,7 +960,6 @@ def test_a_call_whose_thread_runs_is_answered_by_it_though_its_starter_had_no_me
 
     assert answers[P1].get("ok") is True, answers
     assert waited and [row["state"] for row in daemon.writes()] == ["done"]
-    assert daemon.server._server._calls == 0
 
 
 def test_a_call_refused_a_thread_is_not_carried_out_by_one_that_runs_after_all(
@@ -987,7 +986,30 @@ def test_a_call_refused_a_thread_is_not_carried_out_by_one_that_runs_after_all(
 
     assert answer["code"] == "busy" and "nothing was read or written" in answer["error"]
     assert daemon.writes() == [] and daemon.sent() == []
-    assert daemon.server._server._calls == 0
+    monkeypatch.setattr(write_socket, "CALLS_MAX", 1)
+    assert daemon.read_ok(P1)["ok"] is True
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_call_whose_thread_runs_out_of_memory_leaves_its_place_to_the_next(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before it comes to the call."""
+    out = threading.Event()
+
+    def take(*_: object) -> None:
+        out.set()
+        raise MemoryError
+
+    monkeypatch.setattr(write_socket, "CALLS_MAX", 1)
+    with monkeypatch.context() as patch, socket.socket(socket.AF_UNIX) as caller:
+        patch.setattr(write_socket._Server, "_take", take)
+        caller.connect(str(daemon.socket_path))
+        assert out.wait(10)
+
+    asked = {"op": "read_body", "page_id": P1}
+    _until(lambda: write_access.ask(daemon.socket_path, asked, reading=True, op="read_body")["ok"],
+           "room for a call")
 
 
 def test_the_threads_of_calls_that_ended_are_not_kept(daemon: Daemon) -> None:

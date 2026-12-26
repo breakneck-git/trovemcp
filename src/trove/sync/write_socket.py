@@ -235,11 +235,10 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.stopping = False
         # The connections a line or a file is waited for by.
         self.receiving: set[socket.socket] = set()
-        # The threads of the calls, those that ended left out as another starts.
+        # The threads of the calls, those that ended left out as another starts: a call is
+        # under way as long as its thread is alive, however that ends.
         self._started: list[threading.Thread] = []
-        self._calls = 0  # those under way, under `_counted`
         self._full = False  # whether the last connection was one too many
-        self._counted = threading.Lock()
         super().__init__(path, _Handler)
 
     def stop_receiving(self) -> None:
@@ -256,30 +255,28 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         # Whoever holds it answers the call: its thread, or this one to refuse it. An error of
         # the start does not tell whether the thread runs.
         taken = threading.Lock()
-        with self._counted:
-            told, self._full = self._full, self._calls >= CALLS_MAX
-            if not self._full:
-                self._calls += 1
-        if self._full:
-            if not told:
-                log.warning("%d calls at once are under way: no other is taken until one ends",
-                            CALLS_MAX)
-            self._turn_away(request, f"trove-sync carries out {CALLS_MAX} calls at once and as "
-                                     "many are under way")
-            return
         try:
-            # No daemon, as the thread that starts it is: the process ends after it.
-            thread = threading.Thread(target=self._take, name=CALL_THREAD,
-                                      args=(taken, request, client_address), daemon=False)
-            # Before the start: past it nothing may fail, for the call may be under way.
-            self._started = [t for t in self._started if t.is_alive()] + [thread]
-            thread.start()
+            under_way = [t for t in self._started if t.is_alive()]
+            told, self._full = self._full, len(under_way) >= CALLS_MAX
+            if not self._full:
+                # No daemon, as the thread that starts it is: the process ends after it.
+                thread = threading.Thread(target=self._take, name=CALL_THREAD,
+                                          args=(taken, request, client_address), daemon=False)
+                # Before the start: past it nothing may fail, for the call may be under way.
+                self._started = [*under_way, thread]
+                thread.start()
+                return
         except (RuntimeError, MemoryError) as exc:
             if not taken.acquire(blocking=False):
                 return  # the thread runs: the memory ran out as its start was waited for
-            self._ended()  # no thread will count the call off
             log.error("a call is refused: no thread could be started for it: %r", exc)
             self._turn_away(request, "the system gives trove-sync no thread for the call")
+            return
+        if not told:
+            log.warning("%d calls at once are under way: no other is taken until one ends",
+                        CALLS_MAX)
+        self._turn_away(request, f"trove-sync carries out {CALLS_MAX} calls at once and as "
+                                 "many are under way")
 
     def _take(self, taken: threading.Lock, request: Any, client_address: Any) -> None:
         """The thread of a call: nothing, where the call was refused before it came to run."""
@@ -302,16 +299,6 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         for thread in self._started:
             if thread.is_alive():  # one that never started cannot be joined
                 thread.join()
-
-    def _ended(self) -> None:
-        with self._counted:
-            self._calls -= 1
-
-    def process_request_thread(self, request: Any, client_address: Any) -> None:
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._ended()
 
     def answer(self, line: bytes, peer_uid: int | None, receive: Receive) -> dict[str, Any]:
         if len(line) > MAX_REQUEST:
