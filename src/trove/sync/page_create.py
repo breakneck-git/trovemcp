@@ -434,8 +434,8 @@ class PageCreates:
                                  dict(form.names))
         not_as_asked = after_of(earlier).get("not_as_asked")
         return {"ok": True, "write_id": earlier["id"], "id": page_id, "url": page_url(page_id),
-                "parent": form.parent, "created": False, "page": shown, "version": version, "diff": {},
-                "db_fresh": row is not None,
+                "parent": form.parent, "created": False, "page": shown, "version": version,
+                "diff": {}, "db_fresh": row is not None,
                 **({"not_as_asked": not_as_asked} if not_as_asked else {})}
 
     def _post(self, journal: Journal, profile: Profile, create: _Create) -> dict:
