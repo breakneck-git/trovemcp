@@ -27,7 +27,6 @@ from test_write_stopped import _row, _stopped
 from trove import db, sources, write_protocol
 from trove.flatten import page_parent
 from trove.sync import body_queue, outside, page_values
-from trove.sync.write_area import MAX_DEPTH
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import canonical_json
 
@@ -346,12 +345,15 @@ def test_a_row_ends_with_the_bodies_above_queued_or_not_at_all(
 
 # -- a page in a block of the body above ------------------------------------------------
 
+# How many blocks up the page is looked for, as the README says: a number here, not the
+# constant of the code, so that a change of it is seen.
+BLOCKS_MAX = 16
 # Not create_page: a page is made under a page alone.
 IN_BLOCKS = OPS[:3]
 
 
 # A toggle; a column, which stands in the list of its columns.
-@pytest.mark.parametrize("depth", [1, 2, MAX_DEPTH])
+@pytest.mark.parametrize("depth", [1, 2, BLOCKS_MAX])
 @pytest.mark.parametrize("op", IN_BLOCKS)
 def test_a_write_of_a_page_in_a_block_queues_the_body_the_block_is_in(
     daemon: Daemon, fake: FakeNotion, op: str, depth: int
@@ -464,14 +466,14 @@ def test_a_write_goes_on_where_the_block_does_not_tell_its_page(
 def test_a_page_deeper_in_blocks_than_is_followed_queues_no_body(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    _nested(daemon, fake, MAX_DEPTH + 1)
+    _nested(daemon, fake, BLOCKS_MAX + 1)
     _kept(daemon, fake, "trash_page")
     daemon.mark = len(fake.requests)
 
     assert _call(daemon, "trash_page")["ok"] is True
 
     assert _refreshed(daemon) == set()
-    assert len(_blocks_read(daemon)) == MAX_DEPTH
+    assert len(_blocks_read(daemon)) == BLOCKS_MAX
 
 
 @pytest.mark.parametrize("op", IN_BLOCKS)

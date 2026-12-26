@@ -17,6 +17,7 @@ import pytest
 from daemon import DS_OTHER, P1, Daemon
 from fake_notion import FakeNotion, database_of
 from test_body_above_page import (  # noqa: F401 - two of them fixtures
+    BLOCKS_MAX,
     UNDER,
     _blocks_read,
     _killed,
@@ -30,8 +31,6 @@ from test_body_above_page import (  # noqa: F401 - two of them fixtures
 from test_conflict_body_copy import _keep, _queue
 from test_server_write import CALLER, Session, _config, _payload, _session
 from test_write_stopped import _row
-
-from trove.sync.write_area import MAX_DEPTH
 
 BASE = database_of(DS_OTHER)  # the database of `other_db`, under P1 here
 RENAMES = ("update_page", "update_database")
@@ -103,7 +102,7 @@ def test_a_write_at_the_version_read_after_a_write_under_the_page_goes_through(
 
 
 @pytest.mark.parametrize(("op", "depth"), [
-    *((op, 0) for op in OPS), *((op, n) for op in IN_BLOCKS for n in (1, 2, MAX_DEPTH))])
+    *((op, 0) for op in OPS), *((op, n) for op in IN_BLOCKS for n in (1, 2, BLOCKS_MAX))])
 def test_a_write_queues_the_body_of_the_page_above(
     daemon: Daemon, fake: FakeNotion, op: str, depth: int  # noqa: F811
 ) -> None:
