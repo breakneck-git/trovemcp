@@ -1350,15 +1350,8 @@ def _flatten(
 def _schema_version(conn: sqlite3.Connection) -> tuple[int, int | None]:
     """`db_schema` of the file, 0 for one without `sync_meta`, and the oldest
     schema its writer says a reader needs (`db_read_schema`), None from a
-    writer before it; read with fetchall, as every read here, so no statement is
-    left holding a snapshot."""
-    if not conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_meta'"
-    ).fetchall():
-        return 0, None
-    meta = dict(conn.execute(
-        "SELECT key, value FROM sync_meta WHERE key IN ('db_schema', 'db_read_schema')"
-    ).fetchall())
+    writer before it."""
+    meta = db.meta_of(conn, "db_schema", "db_read_schema")
     try:
         found = int(meta.get("db_schema", 0))
         needs = int(meta["db_read_schema"]) if "db_read_schema" in meta else None

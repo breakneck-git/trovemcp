@@ -63,6 +63,14 @@ def test_the_clock_is_read_in_one_place() -> None:
     assert _spelled(r"datetime\.now\(") == ["db.py"]
 
 
+def test_the_wait_for_a_busy_database_is_one_constant() -> None:
+    assert _spelled(r"busy_timeout=\d*[1-9]") == []
+
+
+def test_whether_the_file_has_the_table_of_the_syncs_own_marks_is_asked_in_one_place() -> None:
+    assert _spelled(r"name\s*=\s*'sync_meta'") == ["db.py"]
+
+
 def test_the_requests_of_a_pass_are_charged_in_one_place() -> None:
     # Either counter, between any two readings of the client's `stats`: one line
     # each in `RunCounters.charge`.

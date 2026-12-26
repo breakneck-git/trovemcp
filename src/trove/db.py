@@ -38,6 +38,9 @@ MIN_READ_SCHEMA: int = 13
 # the id of its `data_sources` row, which no Notion id can be.
 PAGES = "pages"
 
+# How long a connection waits for one that holds the file locked, seconds.
+BUSY_S = 5
+
 # How often the pseudo-collection `pages` is swept whole (`sync/outside.py`): once a
 # day, not every full pass, for a sweep reads every page shared with the integration.
 SWEEP_S = 86400
@@ -575,7 +578,7 @@ def _connect_writer(path: Path) -> WriterConnection:
     )
     try:
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(f"PRAGMA busy_timeout={BUSY_S * 1000}")
         _refuse_foreign(conn)
     except BaseException:
         conn.close()
@@ -588,11 +591,11 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
 
     The switch needs a lock the other writer holds while it creates the file,
     and SQLite reports it busy at once instead of running the busy handler, so
-    busy_timeout does not cover it; retry here until the same 5 s deadline.
+    busy_timeout does not cover it; retry here until the same deadline.
     A file system without shared memory leaves the old mode in place and says
     so only in the answer: refuse then, readers rely on WAL.
     """
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + BUSY_S
     while True:
         try:
             mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
@@ -704,21 +707,27 @@ def open_reader(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
     # The MCP server reads from worker threads; the caller serialises the use.
     conn = sqlite3.connect(uri, uri=True, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(f"PRAGMA busy_timeout={BUSY_S * 1000}")
     return conn
+
+
+def meta_of(conn: sqlite3.Connection, *keys: str) -> dict[str, str]:
+    """What `sync_meta` holds under `keys`, those it has; {} for a file without the table.
+    Read with fetchall, so no statement is left holding a snapshot."""
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
+    ).fetchall():
+        return {}
+    marks = ", ".join("?" * len(keys))
+    return dict(conn.execute(
+        f"SELECT key, value FROM sync_meta WHERE key IN ({marks})", keys).fetchall())
 
 
 def _current_version(conn: sqlite3.Connection) -> int:
     """`db_schema` of the file, 0 for one that has none, or one that is no number: of
     another program, which `_refuse_foreign` tells."""
-    has_meta = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta'"
-    ).fetchone()
-    if not has_meta:
-        return 0
-    row = conn.execute("SELECT value FROM sync_meta WHERE key='db_schema'").fetchone()
     try:
-        return int(row[0]) if row else 0
+        return int(meta_of(conn, "db_schema").get("db_schema", 0))
     except (TypeError, ValueError, OverflowError):
         return 0
 
