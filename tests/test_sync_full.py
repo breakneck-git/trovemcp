@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from db_fixtures import host_settings, upsert_one
+from db_fixtures import host_settings, page_id, upsert_one
 from fake_notion import FakeNotion, database_of
 from interrupting import Interrupting
 from support import NOTION_VERSION, client_for
@@ -42,10 +42,6 @@ T0 = "2026-10-17T07:00:00.000Z"
 T1 = "2026-10-17T07:15:00.000Z"
 T2 = "2026-10-17T07:30:00.000Z"
 T3 = "2026-10-17T07:45:00.000Z"
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def make_page(n: int, title: str = "Loan", edited: str = "2026-10-16T10:00:00.000Z") -> dict:

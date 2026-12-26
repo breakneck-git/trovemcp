@@ -20,6 +20,7 @@ from email.message import Message
 from typing import Any, Self
 
 import pytest
+from db_fixtures import page_id
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
@@ -53,10 +54,6 @@ class FakeTime:
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def stamp(n: int) -> str:

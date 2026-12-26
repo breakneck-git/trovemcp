@@ -12,7 +12,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
-from db_fixtures import host_settings
+from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
@@ -31,11 +31,6 @@ DS_OTHER = "00000000-0000-4000-8000-0000000000e3"
 TOKEN = "synthetic-token-0000"
 EDITED = "2026-10-16T10:00:00.000Z"
 NOW = "2026-10-17T07:00:00.000Z"
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
-
 
 P1, P2, P3, P4 = page_id(1), page_id(2), page_id(3), page_id(4)
 T11, T12 = page_id(11), page_id(12)

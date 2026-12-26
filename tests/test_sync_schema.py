@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from interrupting import Interrupting
 from support import client_for
@@ -48,10 +48,6 @@ START_DATE = {"id": START, "name": "Start", "type": "date", "date": {}}
 LOG_SCHEMA = {"Name": TITLE, "Start": START_DATE}
 LOAN_SCHEMA = {"Name": TITLE, "Fee": {"id": "pts", "name": "Fee", "type": "number",
                                          "number": {"format": "number"}}}
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def title(n: int) -> dict:

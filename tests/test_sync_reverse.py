@@ -16,7 +16,7 @@ import sqlite3
 import threading
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from support import NOTION_VERSION, client_for
 
@@ -68,10 +68,6 @@ OTHER_SCHEMA = {
                           "dual_property": {"synced_property_id": REL,
                                             "synced_property_name": "Rel"}}},
 }
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def b_id(n: int) -> str:

@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import replace
 
 import pytest
-from db_fixtures import host_settings, upsert_one
+from db_fixtures import host_settings, page_id, upsert_one
 from fake_notion import FakeNotion
 from interrupting import Interrupting
 from support import client_for
@@ -51,10 +51,6 @@ SETTINGS = host_settings(
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}
 LOG_SCHEMA = {"Name": TITLE, "Start": {"id": START, "name": "Start", "type": "date", "date": {}}}
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def target_id(n: int) -> str:

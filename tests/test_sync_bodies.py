@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from db_fixtures import host_settings, upsert_one
+from db_fixtures import host_settings, page_id, upsert_one
 from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION, FakeClock, aged, client_for
 from test_body import block
@@ -41,10 +41,6 @@ T0 = datetime(2026, 10, 17, 7, 0, tzinfo=UTC)
 
 LOANS = Source(name="loans", data_source_id=DS_A)
 NOTICES = Source(name="notices", data_source_id=DS_B)
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def loan(n: int, edited: str = OLD_EDIT) -> dict:

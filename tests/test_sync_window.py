@@ -14,7 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-from db_fixtures import host_settings, upsert_one
+from db_fixtures import host_settings, page_id, upsert_one
 from fake_notion import FakeNotion
 from support import client_for
 
@@ -34,10 +34,6 @@ EARLIER = "2026-10-10T07:00:00.000Z"
 
 ENTRIES = Source(name="checkins", data_source_id=DS, window_field=START, window_days=7)
 SETTINGS = host_settings(ENTRIES, sync=SyncSettings(timezone="+02:00"))
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def make_entry(n: int, start: str | None) -> dict:

@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from support import NOTION_VERSION, FakeClock
 from test_server_stdio import TOOLS, _calls, _payload
@@ -67,10 +67,6 @@ def settings_for(
         sync=replace(sync, exclude=sync.exclude + left_out),
         interval=interval,
     )
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def loan(n: int, edited: str = OLD_EDIT) -> dict:

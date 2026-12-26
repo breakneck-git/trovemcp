@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion, database_of
 from support import FakeClock, client_for
 from test_body import block
@@ -49,10 +49,6 @@ def title(text: str) -> list[dict]:
 def schema(name: str) -> dict:
     return {"title": title(name), "properties": {
         "Name": {"id": "title", "name": "Name", "type": "title", "title": {}}}}
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def page(n: int) -> dict:

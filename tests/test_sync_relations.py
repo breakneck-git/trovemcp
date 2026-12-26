@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from support import client_for
 
@@ -24,17 +24,9 @@ DS = "00000000-0000-4000-8000-0000000000d1"
 T0 = "2026-10-17T07:00:00.000Z"
 
 
-def nid(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
-
-
-def page_id(n: int) -> str:
-    return nid(n)
-
-
 def target_id(n: int) -> str:
     # Pages and users the fields point to: a range apart from the listed pages.
-    return nid(500_000 + n)
+    return page_id(500_000 + n)
 
 
 def user(n: int) -> dict:

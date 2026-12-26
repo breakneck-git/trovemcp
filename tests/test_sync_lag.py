@@ -10,7 +10,7 @@ and the database a fresh file per test. Every id and value is invented.
 from __future__ import annotations
 
 import pytest
-from db_fixtures import host_settings
+from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from support import client_for
 
@@ -30,10 +30,6 @@ SETTINGS = host_settings(LOANS, sync=SyncSettings(overlap_s=120))
 
 TITLE = {"id": "title", "name": "Name", "type": "title", "title": {}}
 SCHEMA = {"Name": TITLE, "Fee": {"id": "pts", "name": "Fee", "type": "number", "number": {}}}
-
-
-def page_id(n: int) -> str:
-    return f"00000000-0000-4000-8000-{n:012d}"
 
 
 def loan(n: int, edited: str = OLD_EDIT, points: int | None = None) -> dict:
