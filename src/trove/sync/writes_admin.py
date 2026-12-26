@@ -791,7 +791,8 @@ class AdminWrites:
         None go of a database in the trash already, which is not asked. Null where the
         number is not known. The write waits for the count to end, and goes on without it
         where it failed; a 429 is not waited out for it, nor is it gone on with past
-        `COUNT_S`."""
+        `COUNT_S`. The database was looked at before the count: a look is due after it
+        (`NotionClient.look_due`)."""
         def unknown(why: str) -> dict[str, Any]:
             return {"rows": None, "warning": "how many rows go to the trash with the database "
                     f"is not known: {why}"}
@@ -803,6 +804,8 @@ class AdminWrites:
             return unknown(f"it holds {len(held)} data sources, and those of more than "
                            f"{COUNTED_SOURCES_MAX} are not counted")
         rows, more = 0, False
+        if held:
+            self._client.look_due()
         until = time.monotonic() + COUNT_S
         for nth, source in enumerate(held):
             left = until - time.monotonic()

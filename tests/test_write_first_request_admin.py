@@ -20,6 +20,7 @@ from test_create_database import make
 from test_read_body import _put
 from test_write_admin import schema_call
 from test_write_admin_repeat import (
+    COUNTING,
     DATABASES,
     DB_OTHER,
     REVERTED_DATABASES,
@@ -72,8 +73,6 @@ def _losing(change: dict) -> Write:
 
 WITH_FILES = {f"{op} of files": _losing(change) for op, change in LOSING.items()}
 WRITES = UNDER_PAGE | WITH_FILES | ADMIN_WRITES
-# The reverts that trash a database: its rows are counted for the answer, once.
-COUNTING = ("revert of a create_database", "revert of a restore_database")
 
 
 def _ready(d: Daemon, fake: FakeNotion, what: str, profile: str | None = None) -> Ready:
@@ -198,7 +197,30 @@ def test_a_revert_waiting_to_be_sent_again_reads_the_database_by_its_id_again(
     assert STRANGER in error
     reads = [p.rpartition("/")[2] for m, p, _b, _h in daemon.requests()
              if m == "GET"]
-    assert reads == [ready.target, ready.target], reads
+    # Before the count of the rows and after it, and after the wait.
+    assert reads == [ready.target] * (3 if what in COUNTING else 2), reads
+
+
+@pytest.mark.parametrize("what", COUNTING)
+def test_a_database_changed_while_its_rows_are_counted_is_not_trashed(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """The rights are checked again after the count."""
+    ready = _ready(daemon, fake, what)
+    _stranger(fake)
+    held: list[object] = []
+
+    def come_in() -> None:
+        if fake.requests[-1][1].endswith("/query") and not held:
+            _put_into(fake, STRANGER, ready.target)
+            held.append(_state(fake))
+
+    fake.slow("POST", come_in)
+
+    answer = _refused(daemon, fake, ready, "forbidden")
+
+    assert STRANGER in answer["error"]
+    assert [_state(fake)] == held
 
 
 def _stranger(fake: FakeNotion) -> None:
@@ -266,7 +288,8 @@ def test_with_no_wait_the_requests_are_those_there_were(
 
     _done(ready.send())
 
-    assert _asked(daemon, fake) == [*look, *count]
+    # After the count the look is taken again.
+    assert _asked(daemon, fake) == [*look, *count, *(look if count else [])]
     assert len(_writes(daemon, fake)) == 1
 
 

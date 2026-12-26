@@ -126,6 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read once more after those above it, one request more a look. `delete_blocks` of such a block
   reads the page and its body again, and is refused `body_too_large` or `busy` where the call has
   no time for that.
+- The `revert` of a `create_database` or a `restore_database` counts the rows that go to the
+  trash before it sends the request: the rights are checked again after the count.
 - The sync reads a body that Notion fills from a template of `apply_template` once it had the
   minute for it, also where the body is written again before that, or a page under it is. Before,
   such a write had the body read at once: the text of the template could be missing from
