@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import re
 import shlex
-import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from support import sqlite3_programs
 from test_body_index import PAGES, Host, host, numbered  # noqa: F401 - fixtures
 
 README = Path(__file__).resolve().parents[1] / "README.md"
@@ -62,25 +63,94 @@ def test_after_the_command_of_readme_the_index_is_built_again(
     built_again(numbered)
 
 
-@pytest.mark.skipif(shutil.which("sqlite3") is None, reason="no sqlite3 on this system")
-def test_the_sqlite3_of_the_system_runs_the_command_of_readme(
-    numbered: Host, tmp_path: Path  # noqa: F811
-) -> None:
-    """The index is of FTS5: a `sqlite3` built without it could not drop it."""
-    built(numbered)
-    path = tmp_path / "trove.db"
+PROGRAMS = sqlite3_programs()
+
+
+def ran(program: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([program, *arguments], check=False, capture_output=True, text=True,
+                          timeout=60)
+
+
+def takes_the_index(program: str) -> bool:
+    """Whether this `sqlite3` can make a table like the index, and so drop it."""
+    return ran(program, ":memory:", "CREATE VIRTUAL TABLE t USING fts5("
+                                    "text, content='', contentless_delete=1)").returncode == 0
+
+
+def copied(host: Host, path: Path) -> Path:  # noqa: F811
+    built(host)
     with sqlite3.connect(path) as copy:
-        numbered.conn.backup(copy)
+        host.conn.backup(copy)
     copy.close()
-    program, sql = command()
+    return path
 
-    ran = subprocess.run([program, str(path), sql], check=False, capture_output=True, text=True,
-                         timeout=60)
 
-    assert (ran.returncode, ran.stderr) == (0, "")
+def held(path: Path) -> tuple[set[str], int]:
+    """The names in the database and how many pages it has."""
     with sqlite3.connect(path) as conn:
-        left = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
         pages = conn.execute("SELECT count(*) FROM pages").fetchone()[0]
     conn.close()
-    assert not {name for name in left if name.startswith("body_search")}
-    assert pages == numbered.conn.execute("SELECT count(*) FROM pages").fetchone()[0]
+    return names, pages
+
+
+def left_as_it_was(path: Path, sql: str, program: str) -> str:
+    """The command refused by `program`, the database not touched; what it said."""
+    before, whole = held(path), path.read_bytes()
+
+    refused = ran(program, str(path), sql)
+
+    assert refused.returncode != 0
+    assert path.read_bytes() == whole
+    assert held(path) == before
+    assert INDEX <= before[0]
+    return refused.stderr
+
+
+def told_in_readme(said: str) -> None:
+    reason = said.strip().partition("argument: ")[2]
+    assert reason and f"`{reason}`" in README.read_text(encoding="utf-8"), said
+
+
+@pytest.mark.parametrize("program", PROGRAMS or [
+    pytest.param("", marks=pytest.mark.skip(reason="no sqlite3 on this system"))])
+def test_each_sqlite3_of_the_system_does_as_readme_says(
+    numbered: Host, tmp_path: Path, program: str  # noqa: F811
+) -> None:
+    path = copied(numbered, tmp_path / "trove.db")
+    sql = command()[1]
+    if not takes_the_index(program):
+        assert (sys.platform, program) != ("darwin", "/usr/bin/sqlite3")  # README sends there
+        told_in_readme(left_as_it_was(path, sql, program))
+        return
+    names, pages = held(path)
+
+    done = ran(program, str(path), sql)
+
+    assert (done.returncode, done.stderr) == (0, "")
+    assert held(path) == ({name for name in names if not name.startswith("body_search")}, pages)
+
+
+@pytest.mark.parametrize(("known", "unknown"), [
+    ("fts5", "no_fts5"), ("contentless_delete", "no_such_option")])
+def test_a_sqlite3_that_does_not_know_the_index_leaves_the_database_as_it_was(
+    numbered: Host, tmp_path: Path, known: str, unknown: str  # noqa: F811
+) -> None:
+    """A `sqlite3` without FTS5, and one older than `contentless_delete`, are on few systems:
+    the index is of a module, and with an option, that no `sqlite3` knows."""
+    program = next(filter(takes_the_index, PROGRAMS), None)
+    if program is None:
+        pytest.skip(f"no sqlite3 with FTS5 on this system: {PROGRAMS}")
+    path = copied(numbered, tmp_path / "trove.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA writable_schema = ON")
+        changed = conn.execute(
+            "UPDATE sqlite_master SET sql = replace(sql, ?, ?) "
+            "WHERE name IN ('body_search', 'body_search_next')", (known, unknown)).rowcount
+    conn.close()
+    assert changed == 2
+
+    said = left_as_it_was(path, command()[1], program)
+
+    assert unknown in said
+    told_in_readme(said.replace(unknown, known))

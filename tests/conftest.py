@@ -38,9 +38,15 @@ from daemon import (
 )
 from db_fixtures import NOW_DT, SyncDb, build, settings_for, settings_toml
 from fake_notion import FakeNotion
+from support import sqlite3_programs
 
 from trove import db
 from trove.catalog import Catalog
+
+
+def pytest_report_header() -> str:
+    """Which `sqlite3` programs `test_readme_vacuum.py` runs: the log of CI names them."""
+    return f"sqlite3 programs: {', '.join(sqlite3_programs()) or 'none'}"
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

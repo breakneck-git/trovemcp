@@ -2005,6 +2005,12 @@ the database, up to twice that:
    no request to Notion; until it is whole there is no search by the text of a body.
    With `[bodies]` off nothing reads it.
 
+   To drop that index, `sqlite3` must be 3.43 or newer and have FTS5. One that is not
+   ends with `no such module: fts5` or `unrecognized option: "contentless_delete"` and
+   leaves the database as it was, `VACUUM` not run. Run the command by the full path of
+   another: `which -a sqlite3` lists those in your `PATH`. The one in Android SDK
+   Platform-Tools has no FTS5; the one of macOS, `/usr/bin/sqlite3`, has it.
+
 3. Start `trove-sync` again.
 
 **What is kept of a person.** Where Notion gives a person or a bot (a people

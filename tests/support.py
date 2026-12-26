@@ -1,14 +1,17 @@
 """What test modules share beside the daemon: the API version, a client of the fake
 Notion, an empty fake, a port nobody listens on, a clock a test moves, a reader of
-bodies already under way and what a file is known by."""
+bodies already under way, what a file is known by and the `sqlite3` programs there are."""
 
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -25,6 +28,14 @@ NOTION_VERSION = SyncSettings().notion_version
 # may be another test's by the time it is called. One held and not listened on will not do:
 # macOS leaves the connection unanswered.
 REFUSED_PORT = 1
+
+
+def sqlite3_programs() -> list[str]:
+    """Each `sqlite3` of this system, once: those in `PATH`, in its order, and that of the
+    system itself."""
+    named = [shutil.which("sqlite3", path=place)
+             for place in (*os.get_exec_path(), "/usr/bin") if place]
+    return list({Path(one).resolve(): one for one in reversed(named) if one}.values())[::-1]
 
 
 def aged(worker: bodies.Worker) -> bodies.Worker:
