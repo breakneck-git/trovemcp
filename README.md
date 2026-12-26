@@ -770,6 +770,11 @@ Clients and the server never meet it. Two things it does not stop:
   another;
 - the `sqlite3` command line tool: stop the sync before you change the database by hand.
 
+A database whose file has another name too, a hard link, is refused by either name: the
+lock goes by the name. Leave it one, the one with `-wal` beside it if there is such a
+file. A hard link is no copy, for the sync changes the file under both names: make a copy
+with `.backup` of `sqlite3`.
+
 With `[write]` it holds a lock on a file beside the socket too, `<socket>-sync.lock`:
 a sync whose socket is taken by another, or cannot be made, does not start. Both files
 are the account's that first ran the sync, and no other's to open: when the sync is to
@@ -781,7 +786,7 @@ run as another account, stop it, then give that account both, or delete them.
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
 | 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
-| 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, a directory or a symbolic link to no file in its place, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a damaged version of the schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43) | one line, after what it logged before |
+| 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, a directory or a symbolic link to no file in its place, a database file with a hard link, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a damaged version of the schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43) | one line, after what it logged before |
 
 Asked to stop, it gives up the request to Notion it waits for, but for a write it has
 sent: that one has 10 s more for its answer, and may have landed if none comes

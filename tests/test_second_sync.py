@@ -368,21 +368,34 @@ def a_link_into_no_directory(root: Path) -> tuple[Path, str]:
     return root / "link.db", f"it is a symbolic link, and there is no file at {target}"
 
 
+def a_file_of_two_names(root: Path) -> tuple[Path, str]:
+    """SQLite keeps a -wal by the name of the file: a sync by each does not see the other."""
+    path = _made(root)
+    (root / "other.db").hardlink_to(path)
+    return root / "other.db", "its file has another name too (a hard link)"
+
+
 @pytest.mark.parametrize("broken", [
-    a_directory, a_link_to_a_directory, a_link_to_no_file, a_link_into_no_directory])
-def test_a_path_that_is_no_file_is_said_for_what_it_is_and_nothing_is_made(
+    a_directory, a_link_to_a_directory, a_link_to_no_file, a_link_into_no_directory,
+    a_file_of_two_names])
+def test_a_path_that_is_no_place_for_a_database_is_said_for_what_it_is_and_nothing_is_made(
     tmp_path: Path, fake, broken
 ) -> None:
     root = Path(os.path.realpath(tmp_path))
     env = process_env(root, fake.base_url)
     path, why = broken(root)
     env["TROVE_DB"] = str(path)
-    before = {file: file.lstat().st_mode for file in root.rglob("*")}
+
+    def found() -> dict[Path, tuple[int, bytes | None]]:
+        return {file: (file.lstat().st_mode, file.read_bytes() if file.is_file() else None)
+                for file in root.rglob("*")}
+
+    before = found()
 
     line = refused(env)
 
     assert f"the database {path} cannot be opened: {why}" in line
-    assert {file: file.lstat().st_mode for file in root.rglob("*")} == before
+    assert found() == before
     assert fake.requests == []
 
 

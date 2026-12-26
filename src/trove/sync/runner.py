@@ -998,10 +998,12 @@ def main() -> None:
 
 def _check_place(path: Path) -> None:
     """DatabaseNotOpened for a directory at `path`, and for a symbolic link to no file: the
-    system and SQLite name neither. Before the lock, whose file would be left beside them.
+    system and SQLite name neither. So for a file of two names, whose lock and -wal, each
+    beside the name it was opened by, do not keep two syncs apart: the second takes the
+    file for a new one. Before the lock, whose file would be left beside them.
     What else is wrong with the path is said by what meets it."""
     try:
-        mode = os.stat(path).st_mode
+        there = os.stat(path)
     except FileNotFoundError:
         if path.is_symlink():
             raise DatabaseNotOpened(
@@ -1010,8 +1012,12 @@ def _check_place(path: Path) -> None:
         return
     except OSError:
         return
-    if stat.S_ISDIR(mode):
+    if stat.S_ISDIR(there.st_mode):
         raise DatabaseNotOpened(path, "it is a directory: name a file in it")
+    if there.st_nlink > 1:
+        raise DatabaseNotOpened(
+            path, "its file has another name too (a hard link), and a sync by each would not "
+                  "see the other: leave it one name; a copy is to be a file of its own")
 
 
 # What SQLite answers when it is not let at the file; any other error of its own is a

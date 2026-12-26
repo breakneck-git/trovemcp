@@ -137,6 +137,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Notion was lost, or `trove-sync` was restarted in between. Before, they were answered as live,
   or were missing, for up to a day. Of more than `gone_check_max` pages that went at once, the
   rest still wait for the daily sweeps.
+- **Breaking:** `trove-sync` does not start on a database whose file has another name, a hard link.
+  Before, a second sync by the other name was let in beside the first, and took the database for a
+  new one. Leave the file one name; for a copy use `.backup` of `sqlite3` (README, *One sync on a
+  database*).
 
 ## [0.4.0] - 2026-12-25
 
