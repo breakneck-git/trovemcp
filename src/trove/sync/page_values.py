@@ -28,7 +28,7 @@ from trove.flatten import (
     strip_volatile,
 )
 from trove.settings import bare
-from trove.sync.pages import by_id, flagged_gone, props_as_read
+from trove.sync.pages import by_id, flagged_gone, names_by_id, props_as_read
 from trove.sync.write_journal import Failed, before_of
 from trove.version import (
     CAPPED,
@@ -133,6 +133,37 @@ def fields_of(read: Read) -> dict[str, str]:
             canonical_json(normalize_whole(pid, prop, incomplete)).encode()).hexdigest()[:16]
         for pid, prop in strip_volatile(whole).items() if prop.get("type") not in READ_ONLY_TYPES
     }
+
+
+@dataclass(frozen=True)
+class Left:
+    """The page as the write being reverted left it: `fields`, those its row keeps
+    (`fields_of`), None for a row of an older version."""
+
+    fields: Mapping[str, str] | None
+
+    def stopping(self, read: Read) -> set[str]:
+        """The ids of the properties that stop the revert, the page as `read`: one of another
+        value than the write left. One that came or left since stops none that puts values
+        back or takes the page out of the trash: neither the write nor the revert touches it."""
+        if self.fields is None:
+            return set()
+        now = fields_of(read)
+        return {pid for pid in now if pid in self.fields and now[pid] != self.fields[pid]}
+
+    def held_to(self, read: Read, expected: str) -> str:
+        """The version the revert holds the page to, the page as `read` now: `expected`, the
+        one the write left, or where nothing stops it (`stopping`) the one it is at."""
+        if self.fields is None or self.stopping(read):
+            return expected
+        return version_of(read)
+
+
+def named(pids: Iterable[str], names: Mapping[str, str], page: dict) -> list[str]:
+    """The names of properties by id, for a refusal: as the `page` calls them, for the schema
+    `names` is of may lack one that came since."""
+    called = {**names, **names_by_id(page)}
+    return sorted(called.get(pid, pid) for pid in pids)
 
 
 def over_limit(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:

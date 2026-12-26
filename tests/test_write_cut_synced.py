@@ -656,11 +656,14 @@ def test_a_revert_of_a_row_with_a_version_of_the_page_cut_is_a_version_conflict(
     made = daemon.call(profile="editor", page_id=P4, expected_version=version,
                        properties={"Done": True})
     assert made["ok"] is True, made
-    # The version an earlier Trove kept: the lists of the page as it answers, cut.
+    # The row an earlier Trove kept: a version of the lists of the page as it answers, cut,
+    # and nothing of the properties the write did not set.
     cut = page_version(strip_volatile(by_id(daemon.client.get_page(P4)["properties"])))
     with daemon.conn:
-        daemon.conn.execute("UPDATE writes SET version_after = ? WHERE id = ?",
-                            (cut, made["write_id"]))
+        daemon.conn.execute(
+            "UPDATE writes SET version_after = ?, "
+            "after_json = json_remove(after_json, '$.fields') WHERE id = ?",
+            (cut, made["write_id"]))
     sent = len(fake.patches())
 
     answer = daemon.call(op="revert", profile="editor", write_id=made["write_id"])

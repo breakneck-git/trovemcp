@@ -528,6 +528,7 @@ class PageReverts:
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
             refuse_lost=None, back_of=write_id,
             icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
+            left=page_values.Left(u.progress.get("fields")),
         )
 
     def _undo_flip(self, u: _Undo) -> dict:
@@ -544,7 +545,8 @@ class PageReverts:
             body_since=(write_id, u.progress.get("body_version")) if trash else None,
             reverts=(write_id, u.progress.get("properties") or {}),
             then=_trash_all_the_same(u.page_id) if trash
-            else "to bring it back all the same, restore_page it")
+            else "to bring it back all the same, restore_page it",
+            left=None if trash else page_values.Left(u.progress.get("fields")))
 
     def _file_unknown(self, row: sqlite3.Row) -> None:
         """Refused where the row, its outcome not known, is of an attach_file or of the revert
@@ -678,13 +680,21 @@ def _refuse_by_op(row: sqlite3.Row, done: str) -> None:
 
 def _planned_before(before: Mapping[str, Any], schema: dict, live: dict) -> list[Planned]:
     """The values a revert writes: the raw objects a row holds from before its write, each
-    in its type's write form, the files Notion hosts as the page holds them now (`live`)."""
+    in its type's write form, the files Notion hosts as the page holds them now (`live`).
+    `version_conflict` where the page has no such property now, or one of another type."""
     names = names_by_id(schema)
     planned = []
     for pid, raw in before.items():
         if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):
             raise Refused("invalid_value", f"the journal holds no value of {pid} to put back")
-        name, now = names.get(pid, pid), live.get(pid)
+        name, now = names.get(pid, f"property {pid}"), live.get(pid)
+        if now is None:
+            raise Refused("version_conflict", f"{name} is not among the properties of the page "
+                          "now: it was deleted, or it links to a database the integration has no "
+                          "access to; nothing was written")
+        if now["type"] != raw["type"]:
+            raise Refused("version_conflict", f"{name} was of type {raw['type']} and is of type "
+                          f"{now['type']} now; nothing was written")
         # The version a write left is of the page read after it: a file put there as the
         # write landed is in it, and does not stop the revert by that.
         if came := list((Counter(hosted_names(now)) - Counter(hosted_names(raw))).elements()):
