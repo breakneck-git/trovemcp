@@ -86,8 +86,9 @@ def _until(true: Callable[[], object], what: str, within: float = 10) -> None:
 
 @contextmanager
 def _held_by_another(daemon: Daemon) -> Iterator[None]:
-    """Both turns held by another write: a call that waits for one waits past the test."""
-    turns = daemon.client.body_turn, daemon.client.write_turn
+    """Every turn held by another write: a call that waits for one waits past the test."""
+    turns = (daemon.client.body_turn, daemon.client.write_turn,
+             daemon.service._attachments.turn)
     for turn in turns:
         assert turn.acquire(0, holder="update_page")
     try:
@@ -105,7 +106,7 @@ class Calls:
         self._daemon = daemon
         self._threads: dict[str, threading.Thread] = {}
 
-    def start(self, name: str, **request: Any) -> None:
+    def start(self, name: str, /, **request: Any) -> None:
         def send() -> None:
             self.answers[name] = self._daemon.call(**{"profile": "wide", **request})
 
@@ -437,12 +438,14 @@ def test_a_list_of_views_under_way_holds_up_no_write(
 @pytest.mark.parametrize("asked", [
     {"page_id": P1, "properties": {}},
     {"op": "append_body", "page_id": P1, "markdown": "text"},
+    {"op": "attach_file", "page_id": P1, "name": "q3.pdf", "size": 3, "sha256": "0" * 64},
     {"op": "list_views", "collection": "example_db"},
-], ids=["write", "body", "list_views"])
+], ids=["write", "body", "file", "list_views"])
 def test_an_account_that_may_not_write_is_forbidden_while_the_line_is_held(
     daemon: Daemon, calls: Calls, monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any]
 ) -> None:
-    """It waits for no turn, nor is its body parsed: the answer would be the same."""
+    """It waits for no turn, nor is its body parsed or its file asked for: the answer would
+    be the same."""
     parsed: list[str] = []
     ahead = body_write.parsed_ahead
     monkeypatch.setattr(body_write, "parsed_ahead",
@@ -472,8 +475,12 @@ def test_a_broken_profile_file_is_config_invalid_while_the_line_is_held(
     assert row["profiles_sha"] == sha(daemon.profiles_path)
 
 
-def test_a_profile_taken_away_while_the_write_waited_is_refused(
-    daemon: Daemon, calls: Calls
+@pytest.mark.parametrize(("now", "code", "said"), [
+    ('[profiles.wide]\nwrite = ["*"]\n', "config_invalid", "'editor'"),
+    ('[profiles.editor]\nwrite = ["other_db"]\n', "forbidden", "example_db"),
+], ids=["the profile", "the right"])
+def test_what_is_taken_away_while_the_write_waits_refuses_it(
+    daemon: Daemon, calls: Calls, now: str, code: str, said: str
 ) -> None:
     turn = _turn(daemon, OTHERS)
     asked = _done(daemon, P1)
@@ -481,13 +488,13 @@ def test_a_profile_taken_away_while_the_write_waited_is_refused(
     with _held_by_another(daemon):
         calls.start("asked", **{**asked, "profile": "editor"})
         _until(lambda: writes_waiting(turn) == 1, "the call waits")
-        daemon.profiles_path.write_text('[profiles.wide]\nwrite = ["*"]\n')
+        daemon.profiles_path.write_text(now)
     answer = calls.done("asked")
 
-    assert answer["code"] == "config_invalid" and "'editor'" in answer["error"], answer
-    assert daemon.since_mark() == []
+    assert answer["code"] == code and said in answer["error"], answer
+    assert daemon.sent() == []
     (row,) = daemon.writes()
-    assert (row["state"], row["reason"]) == ("refused", "config_invalid")
+    assert (row["state"], row["reason"]) == ("refused", code)
     assert row["profiles_sha"] == sha(daemon.profiles_path)
 
 
