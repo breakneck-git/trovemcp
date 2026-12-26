@@ -71,6 +71,11 @@ def test_the_wait_for_a_busy_database_is_one_constant() -> None:
     assert _spelled(r"busy_timeout=\d*[1-9]") == []
 
 
+def test_an_answer_reads_the_database_in_one_place() -> None:
+    """There it is refused where the file was opened anew since the answer was begun."""
+    assert _spelled(r"_catalog\._(reading|connection|conn)\b") == ["catalog.py"]
+
+
 def test_whether_the_file_has_the_table_of_the_syncs_own_marks_is_asked_in_one_place() -> None:
     assert _spelled(r"name\s*=\s*'sync_meta'") == ["db.py"]
 

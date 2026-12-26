@@ -10,7 +10,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,7 +20,7 @@ from support import FakeClock
 
 from trove import catalog as catalog_module
 from trove import db
-from trove.catalog import Catalog, Freshness
+from trove.catalog import Answer, Catalog, Freshness
 from trove.errors import (
     CollectionUnavailable,
     DatabaseBusy,
@@ -557,30 +557,72 @@ def test_a_database_put_in_the_place_of_another_is_read_anew(
     assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "After"
 
 
-@pytest.mark.parametrize("held", [True, False], ids=["read before", "not read"])
-def test_an_answer_begun_before_another_database_is_in_place_is_of_one_file(
-    cat: Catalog, sync: SyncDb, tmp_path: Path, held: bool
+READS = {
+    "pages": lambda answer: answer.load("loans"),
+    "stamps": lambda answer: answer.freshness(["loans"]),
+    "problems": lambda answer: answer.problems(),
+    "marks": lambda answer: answer.meta(),
+    "passes": lambda answer: answer.runs(5),
+    "search": lambda answer: answer.search_failure(),
+    "journal": lambda answer: answer.writes(None, None, None, 5),
+}
+
+
+@pytest.mark.parametrize("read", READS.values(), ids=READS)
+def test_an_answer_begun_before_another_database_is_in_place_reads_none_of_it(
+    cat: Catalog, sync: SyncDb, tmp_path: Path, read: Callable[[Answer], object]
 ) -> None:
-    """The pages it gives and the stamps beside them: another call may have opened the new
-    file, and read the collection from it, meanwhile."""
+    """What it holds is of the file before: another call may have opened the new one, or it
+    would be the first itself. Asked again, the call is of the new file."""
     sync.put("loans", 11, Name="Before")
     whole = build(tmp_path / "whole.db")
     whole.put("loans", 11, Name="After")
-    whole.full("loans", "2026-10-18T07:00:00.000Z")
     assert whole.data_rev("loans") == sync.data_rev("loans")
-    if held:
-        cat.answer().load("loans")
+    begun, other = cat.answer(), cat.answer()
+
+    cat.close()
+    put_in_place(whole, sync)
+
+    for late in (begun, other):
+        with pytest.raises(DatabaseBusy, match=r"is busy \(opened anew\); ask again in a moment"):
+            read(late)
+    read(cat.answer())
+    assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "After"
+
+
+def test_an_answer_that_read_its_pages_gives_no_stamps_of_another_database(
+    cat: Catalog, sync: SyncDb, tmp_path: Path
+) -> None:
+    sync.put("loans", 11, Name="Before")
+    whole = build(tmp_path / "whole.db")
+    whole.put("loans", 11, Name="After")
+    cat.answer().load("loans")
     begun = cat.answer()
 
     cat.close()
     put_in_place(whole, sync)
     cat.answer().load("loans")
 
-    name = by_id(begun.load("loans").items)[page_id(11)]["Name"]
-    read_whole = begun.freshness(["loans"]).full_success_at
-    assert (name, read_whole) == (
-        ("Before", NOW) if held else ("After", "2026-10-18T07:00:00.000Z"))
-    assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "After"
+    assert by_id(begun.load("loans").items)[page_id(11)]["Name"] == "Before"
+    with pytest.raises(DatabaseBusy, match="opened anew"):
+        begun.freshness(["loans"])
+
+
+def test_an_answer_begun_before_the_same_database_is_opened_anew_is_refused_and_the_next_is_not(
+    cat: Catalog
+) -> None:
+    """A read SQLite refused lets go of the file, whatever is there after."""
+    begun = cat.answer()
+    reader = cat._conn
+    assert reader is not None
+    reader.set_authorizer(lambda *_: sqlite3.SQLITE_DENY)
+    with pytest.raises(DatabaseUnreadable):
+        cat.answer()
+
+    with pytest.raises(DatabaseBusy, match="opened anew"):
+        begun.load("loans")
+    answer = cat.answer()
+    assert answer.load("loans").items and answer.freshness(["loans"]).full_success_at == NOW
 
 
 def test_every_read_goes_through_an_answer() -> None:

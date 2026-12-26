@@ -20,10 +20,21 @@ import sys
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
-from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, page_id, settings_for, upsert_one
+from db_fixtures import (
+    NOW,
+    NOW_DT,
+    SCHEMAS,
+    SyncDb,
+    build,
+    page_id,
+    put_in_place,
+    settings_for,
+    upsert_one,
+)
 from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -38,7 +49,7 @@ from test_server_write import _env, _text
 
 from trove import body_search, db
 from trove.catalog import Catalog
-from trove.errors import BadCondition
+from trove.errors import BadCondition, DatabaseBusy
 from trove.notion import NotionClient
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
@@ -101,6 +112,32 @@ def ids(answer: dict[str, Any]) -> set[str]:
 
 
 # -- found -------------------------------------------------------------------------
+
+
+def test_an_answer_begun_before_another_database_is_in_place_gives_no_body_of_it(
+    kept: Bodies, sync_db: SyncDb, tmp_path: Path
+) -> None:
+    """Its pages are of the file before: a search or a body beside them would be of another."""
+    whole = build(tmp_path / "whole.db")
+    whole.succeed_all()
+    for bodies_of, said in ((kept, "old hinge"), (Bodies(whole, kept.fake), "new blade")):
+        bodies_of.put(DRILL, said)
+        bodies_of.read()
+        bodies_of.sync_db.conn.execute("UPDATE sync_state SET data_rev = 7")
+    cat = Catalog(kept_settings(sync_db), now=lambda: NOW_DT)
+    begun = cat.answer()
+    begun.load("loans")
+
+    cat.close()
+    put_in_place(whole, sync_db)
+
+    for read in (lambda: begun.body_matches("loans", ["blade"]), lambda: begun.kept_body(DRILL),
+                 lambda: begun.body(DRILL)):
+        with pytest.raises(DatabaseBusy, match="opened anew"):
+            read()
+    answer = cat.answer()
+    assert answer.body_matches("loans", ["blade"])[0] == {"blade": {DRILL}}
+    assert answer.kept_body(DRILL).markdown == "new blade\n"
 
 
 def test_a_body_is_found_by_part_of_a_word_whatever_its_case(kept: Bodies, sync_db) -> None:

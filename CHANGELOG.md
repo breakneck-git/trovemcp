@@ -159,6 +159,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in its place. Any other, one that was only told `is busy` too, holds the damaged file and
   answers from it until it is restarted, so stop the clients before you move the file, as README
   says.
+- A call that was at work as the server opened its database anew, after a `cannot be read` or a
+  `does not hold it open`, is refused with `is busy (opened anew)`: another file may be in the
+  place of the one it began on. Asked again, it is answered. Before, its answer could be of two
+  files, the pages of one beside the stamps or the bodies of the other.
 - `inspect_sync` says in `problems`, for seven days, that the database was made anew, and the
   journal of writes with it, where the one before was gone or empty. Before, only the log of
   `trove-sync` said so.

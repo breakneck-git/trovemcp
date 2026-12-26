@@ -32,8 +32,10 @@ the connection is dropped and the next call tries again. A file of a
 than `MIN_READ_SCHEMA`, the sync migrates it on start and the next answer reads
 it; newer, its writer's `db_read_schema` says whether a reader of this version
 reads it still (a migration that only adds). A busy or locked file is
-`DatabaseBusy`, to ask again. Any other refusal of SQLite is `DatabaseUnreadable`: a TroveError, so the client reads the sentence rather
-than the SDK's bare "Error executing tool <name>".
+`DatabaseBusy`, to ask again; so is one opened anew, after a refusal that let go
+of it, to an answer begun before: another file may be there by then. Any other
+refusal of SQLite is `DatabaseUnreadable`: a TroveError, so the client reads the
+sentence rather than the SDK's bare "Error executing tool <name>".
 """
 
 from __future__ import annotations
@@ -515,8 +517,9 @@ class Catalog:
                                   found[0].failure() if found else None,
                                   damaged=code.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")))
 
-    def _reload(self, name: str, wanted: Source, leads: _Leads) -> _Cached:
-        with self._reading() as conn, _snapshot(conn):
+    @staticmethod
+    def _reload(conn: sqlite3.Connection, name: str, wanted: Source, leads: _Leads) -> _Cached:
+        with _snapshot(conn):
             state = conn.execute(_STATES + " WHERE collection = ?", (name,)).fetchall()
             source = conn.execute(
                 "SELECT id, schema_json, schema_prev_json FROM data_sources "
@@ -566,11 +569,22 @@ class Answer:
         leads: dict[str, _Leads], cache: dict[str, _Cached],
     ) -> None:
         self._catalog = catalog
-        # The pages held of the file `states` is of: another may be opened meanwhile.
+        # The pages held of the file `states` is of, and the mark of that file: each one
+        # opened has a dict of its own (`_reading`).
         self._cache = cache
         self._states = states
         self._known = known
         self._leads = leads
+
+    @contextmanager
+    def _reading(self) -> Iterator[sqlite3.Connection]:
+        """The connection for one read of this answer, the only way it reads the database.
+        DatabaseBusy where the file was opened anew since the answer was begun: another may
+        be there by now, and an answer is of one. Asked again, the call is of the new one."""
+        with self._catalog._lock, self._catalog._reading() as conn:
+            if self._cache is not self._catalog._cache:
+                raise DatabaseBusy(self._catalog._path, "opened anew")
+            yield conn
 
     @property
     def names(self) -> list[str]:
@@ -648,7 +662,7 @@ class Answer:
         databases."""
         if TOKEN_REFUSED not in said:
             return said
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             accepted = db.gone_well_since(conn, TOKEN_REFUSED)
         if accepted:
             return f"{said}; Notion has accepted the integration token since"
@@ -682,7 +696,7 @@ class Answer:
         state = self._state(name)
         if not _source_refused(state["full_error"]) or state["attempt_http"] is not None:
             return None
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             failures = conn.execute(_FULL_FAILURES, (name, state["full_success_at"] or ""))
             refused = [r for r in failures.fetchall() if _source_refused(r["error"])]
             if not refused:
@@ -744,7 +758,7 @@ class Answer:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = (f"SELECT {', '.join(_WRITE_COLUMNS)} FROM writes {where} "
                "ORDER BY id DESC LIMIT ?")
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             rows = conn.execute(sql, (*args, limit)).fetchall()
         out = []
         for row in rows:
@@ -782,13 +796,13 @@ class Answer:
 
     def runs(self, limit: int) -> list[dict[str, Any]]:
         """The latest `sync_runs` rows, newest first."""
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             return [dict(row) for row in conn.execute(_RUNS, (limit,)).fetchall()]
 
     def search_failure(self) -> str | None:
         """The failure of the last search for databases, with its time; None when it
         went through, or none has ended yet."""
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             rows = conn.execute(_SEARCH, (STOPPED,)).fetchall()
         if not rows or rows[0]["ok"]:
             return None
@@ -797,7 +811,7 @@ class Answer:
 
     def meta(self) -> dict[str, str]:
         """`sync_meta` as key -> value; it holds no secret (`db.META_KEYS`)."""
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             rows = conn.execute("SELECT key, value FROM sync_meta ORDER BY key").fetchall()
         return {row["key"]: row["value"] for row in rows}
 
@@ -1142,7 +1156,7 @@ class Answer:
         if not self.keeps_bodies(name):
             raise BadCondition(BODY, _no_bodies_of(name))
         source_id = self._current(name).source_id
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             if not body_search.exists(conn):
                 raise BadCondition(BODY, "the index of page bodies is not built on this "
                                          "host: the sync builds it once it has started "
@@ -1173,7 +1187,7 @@ class Answer:
         key = canonical_id(page_id)
         if key is None:
             raise NotKept(f"{page_id!r} is not a page id")
-        with self._catalog._lock, self._catalog._reading() as conn:
+        with self._reading() as conn:
             rows = conn.execute(_KEPT, (*_BEHIND, body_held.HELD, key)).fetchall()
         source_id = rows[0][0] if rows else None
         source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
@@ -1224,7 +1238,8 @@ class Answer:
             cached = cache.get(name)
             wanted, leads = self.source(name), self._leads[name]
             if cached is None or cached.data_rev != state["data_rev"] or cached.source != wanted:
-                cached = self._catalog._reload(name, wanted, leads)
+                with self._reading() as conn:
+                    cached = self._catalog._reload(conn, name, wanted, leads)
                 cache[name] = cached
                 # The reread is newer than the selection: this answer reports its stamps.
                 self._states[name] = cached.state
