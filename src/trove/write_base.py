@@ -81,15 +81,22 @@ def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str,
 
 
 # The characters Notion takes in a text and leaves out of it, nothing in their place, with
-# no word of it: those seen to go live, and no other by likeness. It keeps U+0009, U+007F
-# and U+0085.
-_LEFT_OUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
+# no word of it: those seen to go live, and no other by likeness. It keeps U+0009, U+000A,
+# U+007F and U+0085. The tag characters go only outside a flag, which is a black flag with
+# tags after it to their end, U+E007F: the group, kept whole. One flag was seen live, that
+# of England. A `url`, an `email` and a `phone_number` were seen to lose U+0007, U+200B and
+# U+2029; that they lose the others too is taken from a text, not seen. The name of a
+# property, of an option or of a view, and the description of an option, keep them: only
+# U+0000 is refused there.
+_LEFT_OUT = re.compile(
+    "(\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f)"
+    "|[\x00-\x08\x0b-\x1f\u200b\u2028\u2029\U000e0001\U000e0020-\U000e007f]")
 
 
 def kept_text(text: str) -> str:
     """The text without the characters Notion leaves out of one: what was sent and what is
     read back are compared so. It is sent as asked."""
-    return _LEFT_OUT.sub("", text)
+    return _LEFT_OUT.sub(lambda found: found[1] or "", text)
 
 
 def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
@@ -101,7 +108,7 @@ def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
 
 def left_out(where: str, text: str) -> list[str]:
     """`told_codes` of the characters Notion leaves out of the text (`kept_text`)."""
-    return told_codes(where, set(text) - set(kept_text(text)),
+    return told_codes(where, (one[0] for one in _LEFT_OUT.finditer(text) if not one[1]),
                       "Notion leaves such a character out of a text")
 
 

@@ -405,9 +405,11 @@ def test_an_edit_of_a_block_of_code_is_seen(
     _assert_edited(daemon, fake, answer)
 
 
-# Every character Notion leaves out of a text, as the fake does. (A "\r" of a body goes to
-# it as "\n": CommonMark reads it so.)
-CUT = ["\x00", "\x07", "\x0b", "\x0c", "\r", "\x1b", ZWSP, "\u2028"]
+# Characters Notion leaves out of a text, as the fake does: of each kind CommonMark, Python
+# and Unicode tell apart. All of them are in `test_write_cut_characters`. (A "\r" of a body
+# goes to it as "\n": CommonMark reads it so.)
+CUT = ["\x00", "\x07", "\x0b", "\x0c", "\r", "\x1b", "\x1f", ZWSP, "\u2028", "\u2029",
+       "\U000e0020"]
 SHAPES = {
     "in a word": "wo{}rd",
     "in code": CODE.format("x{} = 1 {}"),
@@ -421,7 +423,7 @@ SHAPES = {
 # Every character inside a text; in the other places one CommonMark takes for a letter
 # and one it takes for a space.
 PUT = [*((shape, sign) for shape in ("in a word", "in code") for sign in CUT),
-       *((shape, sign) for shape in list(SHAPES)[2:] for sign in ("\x07", "\u2028"))]
+       *((shape, sign) for shape in list(SHAPES)[2:] for sign in ("\x07", "\x1f", "\u2028", "\u2029"))]
 
 
 def _over(shape: str) -> dict:

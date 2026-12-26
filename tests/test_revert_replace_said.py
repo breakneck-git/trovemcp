@@ -102,7 +102,10 @@ def _in_words(message: str) -> bytes:
 @pytest.mark.parametrize("words", [
     "body failed validation: body.children[0].paragraph.rich_text.length should be \u2264 `100`.",
     "Nested block depth exceeded.",
-    "Invalid URL for link.",
+    "Content creation Failed. Fix the following: \nInvalid URL for link.",
+    "Content creation Failed. Fix the following: \nInvalid image url.",
+    ("Content creation Failed. Fix the following: \nNumber of cells in table row must match the "
+     "table width of the parent table"),
 ])
 @pytest.mark.parametrize("landed", [0, 1])
 def test_a_body_before_notion_does_not_take_is_left_to_the_page_history(

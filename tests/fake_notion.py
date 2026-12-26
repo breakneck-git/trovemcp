@@ -28,6 +28,8 @@ from typing import Any, Self
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
+from trove.write_base import kept_text
+
 MAX_PAGE_SIZE = 100
 # A property item list comes in pages of 100 when no page_size is asked for
 # (live Notion 2026-03-11, measured).
@@ -1295,7 +1297,7 @@ class FakeNotion:
                 now = {"type": "file", "file": by_path[urlsplit(item["file"]["url"]).path]}
             else:
                 now = {"type": "external", "external": {"url": item["external"]["url"]}}
-            one = {"name": _name_kept(item["name"]), **now}
+            one = {"name": kept_text(item["name"]), **now}  # as a text (seen live)
             if item["type"] != "file" or one not in out:
                 out.append(one)
         return out
@@ -2268,21 +2270,16 @@ def _as_database_read(rich: list[dict]) -> list[dict]:
             if (part.get("mention") or {}).get("user") else part for part in rich]
 
 
-# The characters live Notion takes in a text and leaves out of it, nothing in their place:
-# each was sent to it and read back. It keeps U+0009, U+007F and U+0085.
-_CUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
-
-
 def _name_kept(name: str) -> str:
-    """The name of a file as Notion keeps it: without U+200B, the one character asked of it
-    in a name, at each place of it, of an upload in the answer that makes it already."""
+    """The name of an upload as Notion keeps it, in the answer that makes it already:
+    without U+200B, at each place of it."""
     return name.replace("\u200b", "")
 
 
 def _rich_text(value: Any, name: str) -> list[dict]:
     """A rich text array as sent in a write, as a page object carries it back:
-    text objects with their annotations, each "\r\n" as "\n" and no other sign of
-    `_CUT`, and mentions as they are."""
+    text objects with their annotations, each "\r\n" as "\n" and without the characters
+    live Notion leaves out (`kept_text`), and mentions as they are."""
     if not isinstance(value, list):
         raise _invalid(f"{name} should be an array")
     if len(value) > 100:
@@ -2306,7 +2303,7 @@ def _rich_text(value: Any, name: str) -> list[dict]:
         if len(((text.get("link") or {}).get("url") or "").encode("utf-16-le")) // 2 > 2000:
             raise _invalid(f"{name}: text.link.url.length should be <= 2000")
         # Notion keeps a "\r\n" of a rich text as "\n" (seen live).
-        content = _CUT.sub("", text["content"].replace("\r\n", "\n"))
+        content = kept_text(text["content"].replace("\r\n", "\n"))
         if not content:  # Seen live on 2026-12-25: an object nothing is left of is not kept.
             continue
         out.append({
@@ -2334,7 +2331,8 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
     if kind in ("url", "email", "phone_number"):
         if value is not None and not isinstance(value, str):
             raise _invalid(f"{name} is expected to be {kind}")
-        return value
+        # Seen live of U+0007, U+200B and U+2029; of the others, not asked.
+        return value and kept_text(value)
     if kind in ("select", "status"):
         if value is None:
             return None
@@ -2374,6 +2372,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
                 raise _invalid(f"{name}: verification dates require timestamps")
             date = {"start": date["start"], "end": date.get("end"),
                     "time_zone": date.get("time_zone")}
+        elif state == "verified":  # Seen live: with no date asked, since when it is so.
+            date = {"start": _whole_minute(_stamp(fake._now())), "end": None,
+                    "time_zone": None}
         by = {"object": "user", "id": BOT_ID} if state == "verified" else None
         end = (date or {}).get("end")
         if (state == "verified" and end and fake.expires_before is not None

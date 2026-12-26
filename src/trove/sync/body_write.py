@@ -1296,7 +1296,10 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
 # The words of a 400 to blocks Notion does not take, as seen live: it names the place in
 # what was sent, or says what of them it does not take. And those to an edit of a page in the
 # trash, which pass once it is back.
-_OF_BLOCKS = re.compile(r"\bbody\.children\b|Nested block depth exceeded|Invalid URL for link")
+# The last three were seen after "Content creation Failed. Fix the following:"; whether
+# Notion begins so of nothing but the blocks sent is not known, and it is not gone by.
+_OF_BLOCKS = re.compile(r"\bbody\.children\b|Nested block depth exceeded|Invalid URL for link"
+                        r"|Invalid image url|Number of cells in table row must match")
 _OF_THE_TRASH = re.compile(r"Can't edit block that is archived")
 
 

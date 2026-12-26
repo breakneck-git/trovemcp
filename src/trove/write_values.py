@@ -42,6 +42,8 @@ from trove.write_base import (
 # The kinds whose options a page write makes (page-property-values: "A new option
 # name adds an option to the schema"); a status option it never makes.
 MADE_BY_A_WRITE = ("select", "multi_select")
+# The kinds whose value is one string, which Notion keeps without some characters.
+LINES = ("url", "email", "phone_number")
 # The options one property holds at most.
 OPTIONS_MAX = 100
 # The keys not taken that one refusal names at most.
@@ -298,7 +300,14 @@ def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
         return sorted(bare(i) for i in now) == sorted(bare(i) for i in planned.flat)
     if planned.kind == "files":
         return _names_kept(now) == _names_kept(planned.flat)
+    if planned.kind in LINES:
+        return _line_kept(now) == _line_kept(planned.flat)
     return now == planned.flat
+
+
+def _line_kept(value: str | None) -> str | None:
+    """A value of one of `LINES` without what Notion leaves out of it (`kept_text`)."""
+    return value and kept_text(value)
 
 
 def _names_kept(files: list[dict[str, Any]]) -> list[dict[str, Any]]:

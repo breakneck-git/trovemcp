@@ -281,9 +281,8 @@ class AdminWrites:
             if op == "delete_view":
                 return self._delete_view(journal, look, None,
                                          dry_run=request["dry_run"])
-            return warned(self._write_view(journal, look, _view_body(request), None,
-                                           dry_run=request["dry_run"]),
-                          left_out("name", request.get("name", "")))
+            return self._write_view(journal, look, _view_body(request), None,
+                                    dry_run=request["dry_run"])
         raise Refused("invalid_value", f"no admin operation {op!r}")
 
     # -- the schema ---------------------------------------------------------
@@ -566,11 +565,7 @@ class AdminWrites:
             "initial_data_source": {"properties": properties},
         }
         check_size("the database asked for", body)
-        cut = [*_texts_cut(request), *(
-            said for name, config in properties.items()
-            for said in schema_plan.names_cut(f"property {name!r}", name, {**config, **{
-                key: value for held in config.values() if isinstance(held, dict)
-                for key, value in held.items()}}))]
+        cut = _texts_cut(request)
         journal.open("pending", before_json=canonical_json({}))
         if request["dry_run"]:
             return warned(journal.dry_run(
@@ -889,17 +884,16 @@ class AdminWrites:
             body["position"] = position if not isinstance(follows, str) else {
                 **position, "view_id": hyphenated(follows)}
         check_size("the view asked for", body)
-        cut = left_out("name", name)
         if request["dry_run"]:
-            return warned(journal.dry_run(
-                notion_request={"method": "POST", "path": "/v1/views", "body": body}), cut)
+            return journal.dry_run(
+                notion_request={"method": "POST", "path": "/v1/views", "body": body})
         made = _send(self._client, lambda: self._client.create_view(body),
                      lambda: self._database_id(source, db_id), since, None,
                      "the views; see list_views for whether the view was made").target
         with journal.failed_once_sent():
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
             journal.end("done", target_id=made["id"], after_json=canonical_json(made))
-            return warned(answer, cut)
+            return answer
 
     def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> _Look:
         """The look at the view, its first one taken: the level of `op` on the

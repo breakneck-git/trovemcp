@@ -69,9 +69,10 @@ def test_a_database_longer_than_one_request_is_refused_unsent(d: Daemon) -> None
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
-def test_a_character_notion_leaves_out_of_a_name_in_a_new_database_is_said(
+def test_a_character_notion_leaves_out_of_the_title_of_a_new_database_alone_is_said(
     d: Daemon, dry_run: bool
 ) -> None:
+    """The names and the descriptions in its schema Notion keeps as sent."""
     answer = d.call(
         op="create_database", profile="star_admin", parent={"page_id": ROOT}, dry_run=dry_run,
         title="Rea\u200bding", properties={
@@ -79,11 +80,9 @@ def test_a_character_notion_leaves_out_of_a_name_in_a_new_database_is_said(
             "Au\u200bthor": {"rich_text": {}},
             "State": {"type": "select", "select": {"options": [{"name": "Re\u200bad"}]}}})
 
-    cut = "U+200B: not kept, for Notion leaves such a character out of a text"
     assert answer["ok"] is True, answer
     assert answer["warning"] == (
-        rf"title: {cut}; property 'Title': {cut}; property 'Au\u200bthor': {cut}; "
-        f"property 'State': {cut}")
+        "title: U+200B: not kept, for Notion leaves such a character out of a text")
 
 
 def test_a_database_is_made_under_a_page_and_taken_into_trove(d: Daemon) -> None:

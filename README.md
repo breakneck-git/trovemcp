@@ -2350,11 +2350,10 @@ opens the code (`title="a.py"`, say) are not written, and the same tools say so.
 put them in the caption: a caption shows on the page, and a body with one reads as
 `lossless: false`. A character Notion does not keep is left out, and the same tools say so;
 `add_comment` says it of the comment by its first line; `create_page`, `update_page` and
-`update_page_destructive` say it of a title, a text, the name of a link in a files property
-or of an option the write makes, by the name of the property; `attach_file` says it of the
-name of the file. So it is with the names and the descriptions a schema is given, which
-`update_schema` and `update_schema_destructive` name by the change and `create_database` by
-the property, with the title and the description of a database, and with the name of a view.
+`update_page_destructive` say it of a title, a text, a `url`, an `email`, a `phone_number` or
+the name of a link in a files property, by the name of the property; `attach_file` says it of the
+name of the file. So it is with the title and the description of a database. The name of a
+property, of an option and of a view Notion keeps as sent.
 A comment with nothing else in it is refused as empty, unless its `idempotency_key` finds
 the one an earlier version made of it. A blank outside the first and the
 last `|` of the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
@@ -2430,8 +2429,9 @@ the next write by it is no `version_conflict` and may erase the edit: `read_body
 someone may have edited such a block. An edit that only rewrites a web address in another form of the
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a character Notion leaves out of a text, is not seen as an edit: `revert` takes it away with
-the write. Those characters are U+0000, U+0007, U+000B, U+000C, U+000D, U+001B, U+200B (a
-zero-width space) and U+2028 (a line separator). Trove sends them as asked, but a U+000D of
+the write. Those characters are U+0000 to U+0008, U+000B to U+001F, U+200B (a
+zero-width space), U+2028 and U+2029 (a line and a paragraph separator), and U+E0001 and
+U+E0020 to U+E007F, the tags, but for those of a flag such as England's. Trove sends them as asked, but a U+000D of
 markdown as a line break; Notion takes them with no word and puts nothing in
 their place, so two words with only a U+2028 or a U+000B between them become one. Nor is the same text cut into other pieces, nor an edit of what
 `body_version` does not hold: spaces and tabs at the ends of a line of a list item, a

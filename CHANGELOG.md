@@ -211,13 +211,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `append_body` says the first of a list it puts right after a numbered item of the page too,
   and says where the numbers of the page's own list after what it puts change.
 - The same characters are named in the `warning` of `add_comment`, and in that of `create_page`,
-  `update_page` and `update_page_destructive` for a title or a text, by the name of the property.
+  `update_page` and `update_page_destructive` for a title, a text, a `url`, an `email` or a
+  `phone_number`, by the name of the property.
   Before, they went with no word. A comment of such characters alone is refused as an empty one;
   where an earlier version sent it, a call with its `idempotency_key` still answers that comment.
-- So they are in the name of a file of `attach_file`, of a link in a files property and of an
-  option a write makes, and in what `update_schema`, `update_schema_destructive`,
-  `create_database`, `update_database`, `create_view` and `update_view` give a name, a title or
-  a description. Before, they went with no word there too.
+- So they are in the name of a file of `attach_file` and of a link in a files property, and in
+  the title and the description `update_schema`, `create_database` and `update_database` give a
+  database. Before, they went with no word there too.
+- More of the characters Notion leaves out of a text are known: U+0000 to U+0008, U+000B to
+  U+001F, U+200B, U+2028, U+2029, U+E0001 and, outside a flag such as England's, U+E0020 to
+  U+E007F. A write of a body with one not known
+  before, U+2029 say, answered `body_version` null with "someone edited it meanwhile", and its
+  `revert` was refused `version_conflict`.
+- An `update_page` of a `url`, an `email` or a `phone_number` with such a character, whose answer
+  was lost, knows its own write, and so does a `create_page`. Before, the update was
+  `outcome_unknown`, and the page made was said to be `not_as_asked`.
 - An `update_block` of the row of a table says that a U+00A0, or another blank of Unicode, outside
   its first and last `|` is not kept. Before, it was dropped with no word.
 - A write of a body is refused `busy`, to be called again, only where a call with no wait before it

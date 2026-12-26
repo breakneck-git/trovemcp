@@ -80,7 +80,7 @@ class Plan:
     losing: list[tuple[str, dict]] = field(default_factory=list)
     # Why update_schema does not make these changes, once they are found sound.
     refusal: Refused | None = None
-    # What Notion leaves out of the names and the texts the changes give (`left_out`).
+    # What Notion leaves out of the title the changes give (`left_out`).
     cut: list[str] = field(default_factory=list)
 
     def props(self) -> dict[str, Any]:
@@ -136,8 +136,6 @@ def plan_changes(changes: list[dict], live: dict, *, destructive: bool) -> Plan:
         if op == "add_property":
             check_new_key(change, props)
             _plan_add(plan, change, names)
-            plan.cut += names_cut(f"{op} {change['name']!r}", change["name"],
-                                  change.get("config"))
             continue
         name, prop = _resolve(props, change.get("property"))
         if prop["id"] in touched:
@@ -162,27 +160,7 @@ def plan_changes(changes: list[dict], live: dict, *, destructive: bool) -> Plan:
             plan.checks.append(_gone(prop["id"]))
         else:  # change_type
             _plan_type(plan, name, prop, change)
-        given = change.get("config") or {"options": change.get("options")}
-        if op == "update_options":  # by its name an option is found, not given one
-            given = {"options": [{**one, "name": None} for one in given["options"]]}
-        plan.cut += names_cut(f"{op} of {name}", change.get("name"), given)
     return plan
-
-
-def names_cut(where: str, name: Any, config: Mapping[str, Any] | None) -> list[str]:
-    """`left_out` of the `name` given to a property and of what its `config` holds for a
-    person to read: its description, its options with theirs, the name of the other side of
-    a relation. ASSUMPTION: Notion leaves out of the name of a property, of an option or of
-    a view what it leaves out of a text; not checked live."""
-    config = config or {}
-    options, other = config.get("options"), config.get("dual_property")
-    said = [name, config.get("description")]
-    for one in options if isinstance(options, list) else ():
-        if isinstance(one, dict):
-            said += [one.get("name"), one.get("description")]
-    if isinstance(other, dict):
-        said.append(other.get("synced_property_name"))
-    return left_out(where, "".join(text for text in said if isinstance(text, str)))
 
 
 def _resolve(props: Mapping[str, dict], key: Any) -> tuple[str, dict]:
