@@ -247,8 +247,9 @@ def test_a_destructive_change_shows_an_empty_collection_diff(daemon: Daemon) -> 
 def test_update_database_shows_its_title_and_icon_in_its_diff_as_before(
     daemon: Daemon,
 ) -> None:
+    """Notion calls a database of an empty title `New database`."""
     answer = done(daemon.call(op="update_database", profile="owner",
                               collection="example_db", title="Examples", icon="🗂"))
 
-    assert answer["diff"] == {"title": ["", "Examples"], "icon": [None, "🗂"]}
+    assert answer["diff"] == {"title": ["New database", "Examples"], "icon": [None, "🗂"]}
     assert "collection_diff" not in answer
