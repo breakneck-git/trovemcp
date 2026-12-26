@@ -30,7 +30,7 @@ from trove.domain import (
 )
 from trove.errors import BadCondition
 from trove.flatten import leaves
-from trove.naming import all_spelled, spelled, spelled_in
+from trove.naming import all_spelled, caseless, spelled, spelled_in
 from trove.schema_map import BODY
 from trove.settings import canonical_id, canonical_or_same
 from trove.write_base import (
@@ -1034,8 +1034,8 @@ def _contains(field: str, value: Any, operand: Any) -> bool:
     """Substring for text, membership for a list — including a nested one. A list read
     through a relation (join.py) also names the texts a part of which is enough."""
     if isinstance(value, str) and isinstance(operand, str):
-        folded = operand.folded if isinstance(operand, _Folded) else operand.casefold()
-        return folded in value.casefold()
+        folded = operand.folded if isinstance(operand, _Folded) else caseless(operand)
+        return folded in caseless(value)
     if isinstance(value, list):
         if operand in leaves(value):
             return True
@@ -1044,14 +1044,14 @@ def _contains(field: str, value: Any, operand: Any) -> bool:
 
 
 class _Folded(str):
-    """A `contains` operand with its casefold, made once for the query: it is
+    """A `contains` operand with its case aside, made once for the query: it is
     equal to the text it was made from, and travels in the condition beside it."""
 
     folded: str
 
     def __new__(cls, text: str) -> Self:
         made = super().__new__(cls, text)
-        made.folded = text.casefold()
+        made.folded = caseless(text)
         return made
 
 

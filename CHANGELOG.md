@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only as options refused.
 - `describe` gives `followed_into` beside the `target` of a relation that `[sources.relations]`
   leads into another collection than Notion does: the one a condition on it is compared by.
+- `degraded` of `query` and `aggregate` with a condition on `body` counts in `body_behind` the pages
+  edited since their body was read, where the text of before decides the answer, and `search` gives
+  `body_behind`, their number by collection. Before, such a page was missed, or found by a text it
+  no longer has, with no word of it.
 
 ### Changed
 
@@ -83,6 +87,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Where `[sync] timezone` is not UTC, `degraded` says of a `contains` on `created_time` or
   `last_edited_time` that it looks in a text in UTC. Before, nothing told why it disagreed with a
   range of the same day around midnight.
+- With `[bodies]` on, the sync builds the index of bodies again by itself after the update, once,
+  with no request to Notion, for the Greek letters under *Fixed*. Until it is done the index before
+  answers, and `degraded` says so. The database file may grow by that, and does not shrink after it.
+- README and the descriptions of `read_body` and `search` say that an edit deep inside a body may
+  not mark its page edited: until the weekly reading the copy of before answers with nothing to
+  say so, and `body_synced_at` tells when it was read.
 
 ### Fixed
 
@@ -189,6 +199,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `invalid_value`. Before, the refusal called each a condition: `condition on 'order'`.
 - `outside_window` no longer counts an empty text as an entry outside the window: a page not read
   since its text column became a relation into a collection with a window gave one.
+- A search with case aside finds the nine Greek letters of two marks, such as `ΐ`, by their
+  capitals, which Unicode has as two characters, and the capitals by them, in a field and in a body.
 
 ## [0.4.0] - 2026-12-25
 

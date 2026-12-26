@@ -1551,7 +1551,9 @@ case, where the sync keeps bodies (`[bodies]`) and their index is built; elsewhe
 refused. No other operator is taken. The body is searched as it is read: give the words as they
 are seen, not with the marks and backslashes of `read_body`. A page whose body the sync has not
 read yet is not found, not even by its title, and `degraded` counts it (`body_unread`);
-`contains` on the title finds it. `body` is always the body: a property of that name stays in
+`contains` on the title finds it. A page edited since its body was read is searched by the text of
+before, and `degraded` counts those the condition may judge otherwise by the new one
+(`body_behind`). `body` is always the body: a property of that name stays in
 the items, and `degraded` names it.
 
 **`undetermined`**, there only when it is needed, names the items kept in doubt. A negation, or
@@ -2587,6 +2589,8 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   of an edit (Notion stamps edits to the minute), and in any case a week after
   its last read, or up to an hour later (those due are looked for once an hour):
   an edit deep inside a body may not mark the page edited.
+  Until that week's reading `read_body` answers the copy of before with nothing to
+  say so; `body_synced_at` tells when it was read, and `with_ids` reads the body live.
   So too a copy of a synced block: an edit of its original marks only the
   original's page edited, so the copy in another page's body, as `read_body`
   answers it from the database and as `search` finds it, may be that week or a

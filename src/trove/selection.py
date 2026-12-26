@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.aggregate import AggregateResult, aggregate, group_fields
-from trove.catalog import BODY_REBUILT, Answer, Loaded
+from trove.catalog import BODY_REBUILT, Answer, BodyMatches, Loaded
 from trove.describe import about, people_of
 from trove.domain import Calendar
 from trove.join import (
@@ -26,6 +26,7 @@ from trove.join import (
     narrow,
     ordering,
 )
+from trove.naming import folded
 from trove.query import (
     QueryResult,
     body_texts,
@@ -41,7 +42,7 @@ class Queried:
     """The items of a query, the collection's block, the collections read
     beyond it, the fields asked that are of a type nobody reads, and how many
     pages a condition on the body could not look into (None: no such
-    condition). `loaded` is the collection the items are of: it names their people
+    condition) or judged by the text of before an edit. `loaded` is the collection the items are of: it names their people
     once it is known which of them the answer lists (`answers.listed`)."""
 
     result: QueryResult
@@ -49,6 +50,7 @@ class Queried:
     read: list[str]
     left_out: dict[str, str | None]
     body_unread: int | None
+    body_behind: int
     loaded: Loaded
 
 
@@ -75,6 +77,7 @@ class _Selected:
     conditioned: list[str]
     # None without a condition on the body (`Queried.body_unread`).
     body_unread: int | None
+    body_behind: int
     # Whether the index of bodies is current (`Answer.body_matches`).
     current: bool
     # What to say of the times it looks for a part of (`_in_utc`).
@@ -97,6 +100,10 @@ class _Selected:
             block["degraded"] = [*block["degraded"], (
                 f"body_unread: {self.body_unread} pages with no body text kept (not read yet, or "
                 "past read_body's limits) match no body condition")]
+        if self.body_behind:
+            block["degraded"] = [*block["degraded"], (
+                f"body_behind: {self.body_behind} pages edited since their body was read are "
+                "searched by the text of before")]
         block["degraded"] = [*block["degraded"], *self.times]
         return block
 
@@ -111,19 +118,19 @@ def _selected(
     # holds the text; a page whose body is not read matches none, and is counted.
     asked = where
     texts = body_texts(where)
-    found: dict[str, frozenset[str]] = {}
-    read: frozenset[str] | None = None
-    current = True
-    if texts:
-        found, read, current = answer.body_matches(collection, texts)
-        where = with_bodies(where, found)
+    matches = answer.body_matches(collection, texts) if texts else None
+    if matches is not None:
+        where = with_bodies(where, matches.found)
     answer.check_condition(collection, where, fields, **checked)
     conditioned = cut_fields(answer, collection, condition_fields(where))
     candidates = answer.load(collection).comparable(where, conditioned)
     narrowed = narrow(answer, collection, candidates, where, calendar)
-    unread = None if read is None else _bodies_unread(
-        answer, collection, candidates, asked, found, read, narrowed.items, calendar)
-    return _Selected(narrowed, candidates, conditioned, unread, current,
+    unread = None if matches is None else _bodies_unread(
+        answer, collection, candidates, asked, matches, narrowed.items, calendar)
+    behind = 0 if matches is None else _bodies_behind(
+        answer, collection, candidates, asked, matches, calendar)
+    return _Selected(narrowed, candidates, conditioned, unread, behind,
+                     matches is None or matches.current,
                      _in_utc(answer, collection, where, calendar))
 
 
@@ -162,7 +169,8 @@ def queried(
         item.update({key: held[key] for key in keys if key in held})
     block = selected.block(
         answer, collection, pages, by_name.notes, shown=shown or (), sort=sort)
-    return Queried(result, block, narrowed.read, left_out, selected.body_unread, loaded)
+    return Queried(result, block, narrowed.read, left_out, selected.body_unread,
+                   selected.body_behind, loaded)
 
 
 def aggregated(
@@ -224,10 +232,32 @@ def _in_utc(
             and part_of_time(where, field, answer.kind(collection, field))]
 
 
+def _bodies_behind(
+    answer: Answer, collection: str, items: list[dict[str, Any]], where: dict[str, Any],
+    matches: BodyMatches, calendar: Calendar,
+) -> int:
+    """For a condition on the body (`body_behind`): of how many pages kept with the text of
+    before an edit that text decides whether the condition keeps them. One it keeps, or
+    leaves out, whatever the body holds is not counted: for another field, or by its title,
+    which the database has as it is now."""
+    behind = [item for item in items if item["id"] in matches.behind]
+    if not behind:
+        return 0
+    title = answer.collection(collection).title_field
+    titles = {item["id"]: folded(item.get(title) or "") for item in behind}
+
+    def kept(holding: dict[str, frozenset[str]]) -> int:
+        return len(narrow(answer, collection, behind, with_bodies(where, holding), calendar).items)
+
+    # `contains` alone is asked of a body, so a page kept without the text is kept with it.
+    return (kept(dict.fromkeys(matches.found, frozenset(titles)))
+            - kept({text: frozenset(page for page, held in titles.items() if folded(text) in held)
+                    for text in matches.found}))
+
+
 def _bodies_unread(
     answer: Answer, collection: str, items: list[dict[str, Any]], where: dict[str, Any],
-    found: dict[str, frozenset[str]], read: frozenset[str], kept: list[dict[str, Any]],
-    calendar: Calendar,
+    matches: BodyMatches, kept: list[dict[str, Any]], calendar: Calendar,
 ) -> int:
     """For a condition on the body (`body_unread`): how many pages with no
     body text kept would the condition keep if their body held the text — the
@@ -236,9 +266,9 @@ def _bodies_unread(
     answered, not missed."""
     answered = {item["id"] for item in kept}
     unread = frozenset(item["id"] for item in items
-                       if item["id"] not in read and item["id"] not in answered)
+                       if item["id"] not in matches.read and item["id"] not in answered)
     if not unread:
         return 0
-    widened = with_bodies(where, {text: ids | unread for text, ids in found.items()})
+    widened = with_bodies(where, {text: ids | unread for text, ids in matches.found.items()})
     widened_kept = narrow(answer, collection, items, widened, calendar).items
     return sum(1 for item in widened_kept if item["id"] in unread)

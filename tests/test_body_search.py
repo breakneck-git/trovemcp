@@ -868,3 +868,91 @@ def test_without_a_property_named_body_nothing_is_said_of_one(kept: Bodies, sync
 
     assert ids(answer) == {DRILL}
     assert not any(line.startswith("field body") for line in answer["degraded"])
+
+
+# -- a body that waits to be read anew ----------------------------------------------
+
+
+def _behind(said: list[str]) -> list[str]:
+    return [line for line in said if line.startswith("body_behind")]
+
+
+def _says(pages: int) -> list[str]:
+    return [(f"body_behind: {pages} pages edited since their body was read are searched by the "
+             "text of before")] if pages else []
+
+
+@pytest.fixture
+def behind(kept: Bodies, sync_db: SyncDb) -> Tools:
+    """The saw is edited in Notion, and its body not read again yet."""
+    kept.put(DRILL, "spare bits")
+    kept.put(SAW, "blade guard")
+    kept.put(LADDER, "rungs")
+    kept.read()
+    with db.transaction(sync_db.conn):
+        sync_db.conn.execute("DELETE FROM body_queue")
+        body_queue.edited(sync_db.conn, SAW, NOW)
+    return tools_for(sync_db)
+
+
+SPARE, BLADE = {"body": {"contains": "spare"}}, {"body": {"contains": "blade"}}
+
+
+@pytest.mark.parametrize("where, found, pages", [
+    (SPARE, {DRILL}, 1),            # its new text may hold what the old one does not
+    (BLADE, {SAW}, 1),              # and lack what the old one holds
+    ({**SPARE, "Name": "Bench saw"}, set(), 1),
+    ({"any_of": [SPARE, BLADE]}, {DRILL, SAW}, 1),
+    # Whatever its body holds, the saw is left out, or kept.
+    ({**SPARE, "Name": "Drill"}, {DRILL}, 0),
+    ({"any_of": [SPARE, {"Name": "Bench saw"}]}, {DRILL, SAW}, 0),
+    ({"body": {"contains": "SAW"}}, {SAW}, 0),  # its title holds the text
+    ({"Name": "Bench saw"}, {SAW}, 0),
+], ids=["found or not", "found by the old", "with its name", "any of two", "of another name",
+        "by its name anyway", "by its title", "no text"])
+def test_the_pages_judged_by_the_text_of_before_an_edit_are_counted(
+    behind: Tools, where: dict[str, Any], found: set[str], pages: int
+) -> None:
+    answer = behind.query("loans", where)
+
+    assert ids(answer) == found and _behind(answer["degraded"]) == _says(pages)
+    grouped = behind.aggregate("loans", "Name", where=where)
+    assert _behind(grouped["degraded"]) == _says(pages)
+
+
+def test_a_body_kept_at_another_edit_than_the_last_is_of_before_with_no_queuing(
+    behind: Tools, sync_db: SyncDb
+) -> None:
+    """As `read_body` tells one (`KeptBody.current`)."""
+    with db.transaction(sync_db.conn):
+        sync_db.conn.execute("DELETE FROM body_queue")
+    assert _behind(behind.query("loans", SPARE)["degraded"]) == []
+    with db.transaction(sync_db.conn):
+        sync_db.conn.execute("UPDATE bodies SET page_edited_at = '2026-10-01T00:00:00.000Z' "
+                             "WHERE page_id = ?", (LADDER,))
+
+    assert _behind(behind.query("loans", SPARE)["degraded"]) == _says(1)
+    assert behind.search("spare", ["loans"])["body_behind"] == {"loans": 1}
+
+
+@pytest.mark.parametrize("reason", ["sweep", "first", "render"])
+def test_a_body_that_is_only_checked_is_not_of_before(
+    behind: Tools, sync_db: SyncDb, reason: str
+) -> None:
+    assert behind.search("spare", ["loans"])["body_behind"] == {"loans": 1}
+    with db.transaction(sync_db.conn):
+        sync_db.conn.execute("UPDATE body_queue SET reason = ?", (reason,))
+
+    assert "body_behind" not in behind.search("spare", ["loans"])
+    assert _behind(behind.query("loans", SPARE)["degraded"]) == []
+
+
+def test_a_body_not_kept_with_text_is_unread_and_not_of_before(
+    behind: Tools, sync_db: SyncDb
+) -> None:
+    with db.transaction(sync_db.conn):
+        sync_db.conn.execute("UPDATE bodies SET markdown = NULL WHERE page_id = ?", (SAW,))
+
+    answer = behind.search("spare", ["loans"])
+
+    assert answer["body_unread"] == {"loans": 1} and "body_behind" not in answer

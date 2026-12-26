@@ -132,7 +132,7 @@ def query_one(
         "returned": found.result.returned,
         "items": found.result.items,
         **({"fields_not_returned": found.left_out} if found.left_out else {}),
-    }, found.body_unread, found.loaded)
+    }, found.body_unread, found.body_behind, found.loaded)
 
 
 def registered(answer: Answer) -> list[str]:
@@ -173,11 +173,13 @@ def touched(answer: Answer, block: dict[str, Any]) -> list[str]:
 class Queried:
     """`query` of one collection: the collections it read, its answer before
     the envelope, how many pages a condition on the body could not look
-    into (None: no such condition), and the collection as it was read."""
+    into (None: no such condition), how many it judged by the text of before an
+    edit, and the collection as it was read."""
 
     touched: list[str]
     payload: dict[str, Any]
     body_unread: int | None
+    body_behind: int
     loaded: Loaded
 
 

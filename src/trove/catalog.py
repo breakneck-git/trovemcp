@@ -212,16 +212,20 @@ _EDITS_READ = ("SELECT min(finished_at) AS since, "
 # current either (`KeptBody.current`, set in `Answer.kept_body`): its version is
 # not the one a write meets.
 _BEHIND = ("edited", "same_minute", "refresh")
+# Whether the body `b` kept of the page `p` is the one of before its last edit; it takes
+# `_BEHIND`.
+_OF_BEFORE = ("(b.page_edited_at IS NOT p.last_edited_time OR EXISTS(SELECT 1 FROM body_queue q "
+              f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})))")
 _KEPT = (
-    "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, p.last_edited_time, "
-    "b.markdown, b.body_version, b.lossless, b.page_edited_at, b.synced_at, b.too_large, "
-    "b.render_rev, "
-    "EXISTS(SELECT 1 FROM body_queue q "
-    f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})), "
+    "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, "
+    "b.markdown, b.body_version, b.lossless, b.synced_at, b.too_large, b.render_rev, "
+    f"{_OF_BEFORE}, "
     "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id "
     "AND instr(q.last_error, ?) > 0) "
     "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
 )
+_SEARCHED_BEHIND = ("SELECT p.id FROM pages p JOIN bodies b ON b.page_id = p.id "
+                    f"WHERE p.data_source_id = ? AND b.markdown IS NOT NULL AND {_OF_BEFORE}")
 
 
 # How long `inspect_sync` says that the database was made anew.
@@ -259,6 +263,19 @@ class KeptBody:
     # The error of a queuing that holds the body (`body_held.held`): a page
     # above is in the trash, and Notion gives the body empty. None otherwise.
     held: str | None = None
+
+
+class BodyMatches(NamedTuple):
+    """What the index of bodies answers of a collection (`Answer.body_matches`)."""
+
+    # The ids of the pages whose title or body holds each text asked for.
+    found: dict[str, frozenset[str]]
+    # Those whose body is kept with text, the only ones a body can match, and those of
+    # them kept with the text of before the last edit of the page.
+    read: frozenset[str]
+    behind: frozenset[str]
+    # Whether the index is current: one that is not may miss some (`BODY_REBUILT`).
+    current: bool
 
 
 @dataclass(frozen=True)
@@ -1125,14 +1142,10 @@ class Answer:
         """Whether this host keeps the bodies of the collection's pages."""
         return self._catalog._settings.keeps_bodies(self.source(name))
 
-    def body_matches(
-        self, name: str, texts: Iterable[str]
-    ) -> tuple[dict[str, frozenset[str]], frozenset[str], bool]:
-        """The ids of the collection's pages whose title or body holds each text,
-        the ids of those whose body is kept with text, the only ones a body
-        can match, and whether the index is current: one that is not may miss
-        some (`BODY_REBUILT`). BadCondition when this host keeps no bodies of the collection
-        or the sync has not built their index yet."""
+    def body_matches(self, name: str, texts: Iterable[str]) -> BodyMatches:
+        """The pages of the collection whose title or body holds each text. BadCondition
+        when this host keeps no bodies of the collection or the sync has not built their
+        index yet."""
         settings = self._catalog._settings
         if not settings.bodies.enabled:
             raise BadCondition(BODY, _NO_BODIES)
@@ -1147,10 +1160,12 @@ class Answer:
             # One snapshot: a body the sync reads between the searches and the list
             # of bodies kept would be a page looked into that matches nothing.
             with _snapshot(conn):
-                found = {text: body_search.matching(conn, source_id, text) for text in texts}
-                read = body_search.read(conn, source_id)
-                current = body_search.current(conn)
-            return found, read, current
+                return BodyMatches(
+                    {text: body_search.matching(conn, source_id, text) for text in texts},
+                    body_search.read(conn, source_id),
+                    frozenset(page_id for (page_id,) in conn.execute(
+                        _SEARCHED_BEHIND, (source_id, *_BEHIND))),
+                    body_search.current(conn))
 
     def body(self, page_id: str) -> KeptBody | None:
         """The body the sync keeps of the page; None where `kept_body` says why
@@ -1177,8 +1192,8 @@ class Answer:
         if source is None:
             raise NotKept("the page is not in Trove's database: it is in no collection "
                           "the sync reads, or out of its collection's window")
-        (_, gone_at, read, edited_at, markdown, version, lossless, read_at, synced_at,
-         too_large, render_rev, queued, held) = tuple(rows[0])
+        (_, gone_at, read, markdown, version, lossless, synced_at, too_large, render_rev,
+         behind, held) = tuple(rows[0])
         if gone_at is not None:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
                           "trashed, archived or deleted in Notion, or moved where the "
@@ -1196,7 +1211,7 @@ class Answer:
             lossless=None if lossless is None else bool(lossless),
             synced_at=synced_at,
             too_large=None if too_large is None else json.loads(too_large),
-            current=read_at == edited_at and not queued and render_rev == body.RENDER_REV,
+            current=not behind and render_rev == body.RENDER_REV,
             held=held,
         )
 

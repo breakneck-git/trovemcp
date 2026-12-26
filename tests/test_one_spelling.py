@@ -18,7 +18,7 @@ from test_body_index import Host, host  # noqa: F401 - fixture
 from test_body_search import DRILL, LADDER, SAW, Bodies, kept, tools_for  # noqa: F401 - fixture
 from test_people_answers import ADA, BEN_H, person
 
-from trove import body
+from trove import body, naming, query, server
 from trove.server import Tools
 from trove.write_base import Refused
 
@@ -174,3 +174,39 @@ def test_an_index_of_0_4_0_is_built_again_and_finds_both(
 
     assert not host.rebuilding()
     assert host.found(asked) == {page}
+
+
+# -- Greek letters of two marks whose capital is two characters -----------------------
+
+# Each with its capital: Unicode has none of one character.
+GREEK = {
+    "\u0390": "\u03aa\u0301", "\u03b0": "\u03ab\u0301", "\u1fb7": "\u1fbc\u0342",
+    "\u1fc7": "\u1fcc\u0342", "\u1fd2": "\u03aa\u0300", "\u1fd7": "\u03aa\u0342",
+    "\u1fe2": "\u03ab\u0300", "\u1fe7": "\u03ab\u0342", "\u1ff7": "\u1ffc\u0342",
+}
+
+
+@pytest.mark.parametrize("letter, capital", GREEK.items(), ids=ascii)
+def test_a_greek_letter_and_its_capital_of_two_characters_are_one_text(
+    letter: str, capital: str
+) -> None:
+    marks = unicodedata.normalize("NFD", letter)
+    assert len({naming.folded(each) for each in (
+        letter, capital, marks, unicodedata.normalize("NFD", capital))}) == 1
+    items = [{"id": "low", "T": f"a{letter}b"}, {"id": "up", "T": f"A{capital}B"}]
+    for sought in (letter, capital, marks, f"a{letter}", f"{capital}B"):
+        found = query.run_query(items, {"T": {"contains": sought}}).items
+        assert [item["id"] for item in found] == ["low", "up"], ascii(sought)
+
+
+@pytest.mark.parametrize("held", [
+    "\u03aa\u0301", "TA\u03aa\u0301", "\u03aa\u0301ZO", "TA\u03aa\u0301ZO"], ids=ascii)
+def test_the_fragment_is_around_a_letter_whose_capital_is_two_characters(held: str) -> None:
+    """Eighty characters on each side of it, whether it begins or ends with that letter."""
+    seen = "x" * 200 + "TA\u03aa\u0301ZO" + "y" * 200
+    at = seen.index(held)
+    stop = at + len(held)
+
+    said = server.fragment(seen, held.replace("\u03aa\u0301", "\u0390").lower())
+
+    assert said == f"…{seen[at - 80:stop + 80]}…"

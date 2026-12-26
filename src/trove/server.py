@@ -53,7 +53,7 @@ from trove.describe import WINDOW_NOTE
 from trove.describe import describe as describe_database
 from trove.domain import DATE_FORMS
 from trove.errors import CollectionUnavailable, TroveError
-from trove.naming import folded, spelled
+from trove.naming import LETTER, caseless, folded, spelled
 from trove.query import BODY_MIN_TEXT, BODY_TEXT_MAX, body_texts
 from trove.schema_map import BODY
 from trove.selection import aggregated
@@ -404,14 +404,17 @@ def fragment(markdown: str | None, text: str) -> str | None:
     if not markdown:
         return None
     seen = spelled(visible(markdown))
-    # casefold may lengthen a character (ß → ss): find the match in the
-    # casefolded text, then where it starts and ends in the body.
+    # A letter may be longer with its case aside (ß → ss): find the match in the
+    # caseless text, then where it starts and ends in the body.
+    letters = LETTER.findall(seen)
+    lowered = [caseless(letter) for letter in letters]
     ends: list[int] = []
-    lowered, wanted = "", folded(text)
-    for char in seen:
-        lowered += char.casefold()
-        ends.append(len(lowered))
-    at = lowered.find(wanted)
+    end, wanted = 0, folded(text)
+    for letter, low in zip(letters, lowered):
+        end += len(low)
+        # Each of its characters has an end of its own, the last one that of the letter.
+        ends += range(end - len(letter) + 1, end + 1)
+    at = "".join(lowered).find(wanted)
     if at < 0:
         return None
     start = bisect_right(ends, at)
@@ -479,6 +482,7 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
     touched: list[str] = []
     hits: list[dict[str, Any]] = []
     unread: dict[str, int] = {}
+    behind: dict[str, int] = {}
     broken: dict[str, CollectionUnavailable] = {}
     rebuilt = False
     windows: dict[str, str] = {}
@@ -496,6 +500,8 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
             windows[name] = found.payload["window_start"]
         if found.body_unread:
             unread[name] = found.body_unread
+        if found.body_behind:
+            behind[name] = found.body_behind
         hits += [{"id": item["id"], "collection": name, "title": item.get(title),
                   "version": item.get("version")} for item in found.payload["items"]]
     if broken and not touched:
@@ -510,6 +516,7 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
         "items": returned,
         **({"degraded": [BODY_REBUILT]} if rebuilt else {}),
         **({"body_unread": unread} if unread else {}),
+        **({"body_behind": behind} if behind else {}),
         **({"window_start": windows, "window_note": WINDOW_NOTE} if windows else {}),
         **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
     }
@@ -1002,11 +1009,13 @@ def build_server(tools: Tools) -> MCPServer:
                 "only the title holds it, or when 'degraded' says the body index is being "
                 "rebuilt and the text was found by its markdown). A copy of a synced block is found by what it held "
                 "when the body was last read, which may be behind its original until the "
-                "weekly sweep, as in read_body. 'count' is how many pages matched, 'returned' how "
+                "weekly sweep, as in read_body; so may a body edited deep inside, which may not "
+                "mark its page edited. 'count' is how many pages matched, 'returned' how "
                 f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}).\n"
                 "\n"
                 "A page whose body the sync has not read yet matches nothing: 'body_unread' "
-                "counts them by collection. "
+                "counts them by collection. 'body_behind' counts those edited since their body was "
+                "read, where that may change the answer: they are searched by the text of before. "
                 "Of a collection kept only from a date on, older pages may be missing from the "
                 "search: 'window_start' gives that date by collection (absent when all "
                 "searched are kept whole). "
@@ -1139,11 +1148,12 @@ def build_server(tools: Tools) -> MCPServer:
                 "The body of one page as markdown. Where the sync keeps bodies "
                 "([bodies] in trove.toml), a copy that is current comes from Trove's "
                 "database with no request to Notion: 'source': 'db' and "
-                "'body_synced_at'. A copy of a synced block in it holds what its original "
-                "held when the body was last read: an edit of the original marks no edit "
-                "of this page, so it may be behind until the weekly sweep reads the body "
+                "'body_synced_at', when it was read. An edit deep inside the body, or of the "
+                "original of a synced block copied in it, may not mark the page edited: "
+                "the copy may be behind it until the weekly sweep reads the body "
                 f"again ('bodies_sweep_at' in {INSPECT_SYNC}); read live, 'with_ids' too, it is "
-                "current. Where trove.toml has a [write] table naming the sync "
+                "current. "
+                "Where trove.toml has a [write] table naming the sync "
                 "daemon's socket (no profile is needed), any page Notion lets the "
                 "sync's token read — a row of a collection or a page outside "
                 "databases — is otherwise read from Notion now ('source': 'live'); "
