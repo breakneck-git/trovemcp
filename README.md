@@ -2624,9 +2624,10 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   of an edit (Notion stamps edits to the minute), and in any case a week after
   its last read, or up to an hour later (those due are looked for once an hour):
   Notion does not mark a page edited when another program deletes a block of it, or
-  brings one back, through the API.
-  Such a block may stay in `read_body` answered from the database, in `search` and in a
-  condition of `query` on `body` for that week or a little more.
+  brings one back, through the API (seen of blocks of the top level; a nested one was not
+  asked).
+  Such a block may stay in, or be missing from, `read_body` answered from the database,
+  `search` and a condition of `query` on `body` for that week or a little more.
   So too a copy of a synced block: an edit of its original, one made through Trove
   too, marks only the original's page edited, so the copy in another page's body may be as
   far behind. Read live (a page edited since, or `with_ids`), a body is current.

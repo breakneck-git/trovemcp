@@ -104,8 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes one and calls the database `New database`: with its answer lost, a write that had landed
   was `outcome_unknown`. A title of nothing but characters Notion leaves out is refused by both.
 - `read_body`, `search` and `query` say how long a block that another program deleted through the
-  API may stay in what the sync keeps: Notion does not mark the page edited, so until the weekly
-  sweep.
+  API may stay in what the sync keeps, and one it brought back be missing from it: Notion does
+  not mark the page edited (seen of blocks of the top level; a nested one was not asked), so
+  until the weekly sweep.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed
