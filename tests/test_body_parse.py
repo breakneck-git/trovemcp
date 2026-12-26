@@ -324,6 +324,18 @@ def test_a_space_of_another_kind_at_the_edge_of_a_cell_is_kept_and_said_the_same
     assert len(cut) == (kept_text(sign) == "")
 
 
+@pytest.mark.parametrize("sign", BLANKS, ids=ascii)
+@pytest.mark.parametrize("line", ["{}| a | b |", "| a | b |{}", " {} | a | b | {}\n"])
+def test_a_space_of_another_kind_outside_the_cells_of_a_row_is_said(line: str, sign: str) -> None:
+    cells, cut = row(line.replace("{}", sign), 2)
+    assert ["".join(r["text"]["content"] for r in cell) for cell in cells] == ["a", "b"]
+    assert cut == (f"cell line 1: U+{ord(sign):04X}: not kept, for it stands outside the cells",)
+
+
+def test_the_blanks_of_markdown_outside_the_cells_of_a_row_are_not_said() -> None:
+    assert row(" \t| a |\t \r\n", 1)[1] == ()
+
+
 def test_a_space_of_another_kind_beside_an_empty_paragraph_is_not_dropped() -> None:
     with pytest.raises(Refused, match="body line 1: HTML"):
         parse("<empty-block/>\u00a0\n")
@@ -545,6 +557,22 @@ def test_a_heading_ending_in_signs_of_its_close_keeps_them() -> None:
     blocks = [block("heading_2", "C #", is_toggleable=False)]
     assert render(blocks).markdown == "## C \\#\n"
     assert _back(blocks) == (True, True)
+
+
+@pytest.mark.parametrize(("markdown", "said"), [
+    ("# a\t#\n", "a"), ("# a \t##\t\n", "a"), ("# a\u00a0#\n", "a\u00a0#"), ("# a#\n", "a#"),
+], ids=ascii)
+def test_the_signs_that_close_a_heading_stand_after_a_space_or_a_tab(
+    markdown: str, said: str
+) -> None:
+    assert _said(parse(markdown)) == said
+
+
+def test_a_lone_carriage_return_ends_a_line() -> None:
+    made = parse("# a\rb\r\r- c\r\n- d\r")
+    assert [b["type"] for b in made] == [
+        "heading_1", "paragraph", "bulleted_list_item", "bulleted_list_item"]
+    assert [_said([b]) for b in made] == ["a", "b", "c", "d"]
 
 
 def test_an_empty_line_inside_a_paragraph_is_not_lossless() -> None:

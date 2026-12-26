@@ -189,6 +189,7 @@ from trove.write_protocol import (
     READ_OPS,
 )
 from trove.write_values import (
+    Planned,
     emoji_icon,
     only,
 )
@@ -798,16 +799,21 @@ class WriteService:
             page = self._places.at_place(profile, LEVEL[call.op], page_id, source)
         properties = people_ids.put_in(properties, schema, people)
         journal.open("pending")
-        return self._page_writes.carry_out(
-            journal, page_id, source, stored, page, expected,
-            lambda schema, live, icon_now: page_values.plan_values(
+        cut: list[str] = []
+
+        def planner(schema: dict, live: dict, icon_now: Any) -> list[Planned]:
+            cut[:] = page_values.cut_signs(properties, schema)
+            return page_values.plan_values(
                 properties, schema, live, request, icon_now,
-                option_fields=profile.option_fields(source.name), destructive=destructive),
+                option_fields=profile.option_fields(source.name), destructive=destructive)
+
+        return body_write.warned(self._page_writes.carry_out(
+            journal, page_id, source, stored, page, expected, planner,
             profile=profile, level=LEVEL["update_page"],
             icon=page_values.KEEP if icon_object is None else icon_object,
             dry_run=request["dry_run"],
             refuse_lost=None if destructive else page_values.refuse_lost,
-        )
+        ), cut)
 
     # -- apply_template ---------------------------------------------------
 

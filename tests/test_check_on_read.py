@@ -850,10 +850,11 @@ def source_of(ds_id: str) -> str:
     return f"/v1/data_sources/{ds_id}"
 
 
-def add_field(fake: FakeNotion, name: str) -> None:
-    """A person gives the first database a number."""
+def add_field(fake: FakeNotion, name: str, kind: str = "number") -> None:
+    """A person gives the first database a number, or a field of another `kind`."""
     fake.source(DS_MAIN)["properties"][name] = {
-        "id": "enew", "name": name, "type": "number", "number": {"format": "number"}}
+        "id": "enew", "name": name, "type": kind,
+        kind: {"format": "number"} if kind == "number" else {}}
 
 
 def knows(sync: Sync, name: str) -> bool:

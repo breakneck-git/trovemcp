@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -90,6 +90,19 @@ def kept_text(text: str) -> str:
     """The text without the characters Notion leaves out of one: what was sent and what is
     read back are compared so. It is sent as asked."""
     return _LEFT_OUT.sub("", text)
+
+
+def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
+    """What the `warning` of a write says of the `signs` of its text that are not kept, by
+    their codes, after `where` they stand; nothing where there are none."""
+    codes = ", ".join(f"U+{ord(sign):04X}" for sign in sorted(set(signs)))
+    return [f"{where}: {codes}: not kept, for {why}"] if codes else []
+
+
+def left_out(where: str, text: str) -> list[str]:
+    """`told_codes` of the characters Notion leaves out of the text (`kept_text`)."""
+    return told_codes(where, set(text) - set(kept_text(text)),
+                      "Notion leaves such a character out of a text")
 
 
 def as_compared(text: str) -> str:

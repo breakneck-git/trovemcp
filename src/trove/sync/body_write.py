@@ -1340,8 +1340,7 @@ def parsed_ahead(op: str, request: Mapping[str, Any]) -> Callable[[str], body.Pa
 def asked_of(request: dict, *, replace: bool,
            parse: Callable[[str], body.Parsed]) -> tuple[body.Parsed, Any, str]:
     markdown = request.get("markdown")
-    # A paragraph of U+00A0 alone, say, is a text.
-    if not isinstance(markdown, str) or not (markdown.strip(" \t\r\n") or replace):
+    if not isinstance(markdown, str) or not (markdown.strip(body.BLANK) or replace):
         raise Refused("invalid_value", "markdown must be the text to append, not empty"
                       if not replace else "markdown must be the new body, a text")
     expected = expected_version(request)

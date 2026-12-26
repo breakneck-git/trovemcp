@@ -35,7 +35,7 @@ from trove.version import (
     normalize_writable,
     page_version,
 )
-from trove.write_base import Refused, kept_text, option_key
+from trove.write_base import Refused, kept_text, left_out, line_breaks, option_key
 from trove.write_values import Planned, landed, plain, plan, resolve, with_kept
 
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
@@ -383,6 +383,16 @@ def plan_values(
             "update_page_destructive",
         )
     return planned
+
+
+def cut_signs(properties: Mapping[str, Any], schema: Mapping[str, Any]) -> list[str]:
+    """What the `warning` of a write of `properties`, as asked, says of the characters Notion
+    leaves out of its texts, each by the name of its property. Nothing is refused here:
+    a create done before is answered whatever became of the schema since."""
+    return [said for name, prop in (schema.get("properties") or {}).items()
+            if prop.get("type") in ("title", "rich_text")
+            for key in (name, prop.get("id")) if isinstance(text := properties.get(key), str)
+            for said in left_out(name, line_breaks(text))]
 
 
 def to_make(planned: list[Planned]) -> dict[str, list[str]]:

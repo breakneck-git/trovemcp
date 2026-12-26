@@ -205,6 +205,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   numbered list goes on with its count, and names the characters Notion does not keep, U+200B
   say, by the line of their block. Before, the answer was `ok` with no word of either. An
   `append_body` says the first of a list it puts right after a numbered item of the page too.
+- The same characters are named in the `warning` of `add_comment`, and in that of `create_page`,
+  `update_page` and `update_page_destructive` for a title or a text, by the name of the property.
+  Before, they went with no word. A comment of such characters alone is refused as an empty one.
+- An `update_block` of the row of a table says that a U+00A0, or another blank of Unicode, outside
+  its first and last `|` is not kept. Before, it was dropped with no word.
 - A write of a body is refused `busy`, to be called again, only where a call with no wait before it
   has the time, and `body_too_large` elsewhere. The reads of the pages above are counted: on a page
   with nested blocks or deep below the root of the profile, a write near the bound could be

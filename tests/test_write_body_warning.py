@@ -1,7 +1,8 @@
 """What a write of a body changes in the markdown it is given, and writes all the
 same, is said in the `warning` of its answer, by line: code in a language Notion
 does not have goes as plain text, words after the language are not written, the start
-of a numbered list is not kept, a character Notion leaves out is gone.
+of a numbered list is not kept, a character Notion leaves out is gone. Such a character
+is said of a comment too, and of a text of a page's properties, by its name.
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
@@ -12,11 +13,12 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append
 from test_body import block, other, text
-from test_body_after_write import WARNING, _before_the_read_after
+from test_body_after_write import CUT, WARNING, _before_the_read_after
+from test_comments import _comment
 from test_read_body import _put
 from test_replace_body import _replace
 from test_update_block import _update
-from test_write_create import _lands_with_its_answer_lost, create
+from test_write_create import _lands_with_its_answer_lost, age, create
 
 MARKDOWN = "ok\n\n```brainfudge\n+\n```\n\n5. five\n6. six\n"
 LANGUAGE = ("body line 3: code in 'brainfudge' is written as plain text: Notion has no such "
@@ -165,6 +167,65 @@ def test_a_character_notion_leaves_out_of_a_cell_is_said(
 
     assert answer["ok"] is True, answer
     assert answer.get("warning") == LEFT_OUT.format("cell"), answer
+
+
+def test_a_character_notion_leaves_out_of_a_comment_is_said(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    said = LEFT_OUT.format("text")
+    dry = _comment(daemon, "a\u200bb", dry_run=True)
+    made = _comment(daemon, "a\u200bb", idempotency_key="note")
+    again = _comment(daemon, "a\u200bb", idempotency_key="note")
+
+    assert dry["warning"] == made["warning"] == again["warning"] == said, (dry, made, again)
+    assert again["created"] is False and len(fake.comments()) == 1
+    assert "warning" not in _comment(daemon, "ab")
+
+
+def test_another_comment_with_the_key_says_nothing_of_a_text_not_written(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    lost = _comment(daemon, "ab", idempotency_key="note")
+    assert lost["code"] == "outcome_unknown", lost
+    age(daemon, lost["write_id"], 61)
+
+    again = _comment(daemon, "c\u200bd", idempotency_key="note")
+
+    assert again["ok"] is True and again["input_differed"] is True, again
+    assert "warning" not in again, again
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("sign", [sign for sign in CUT if sign != "\r"], ids=ascii)
+@pytest.mark.parametrize("op", ["create_page", "update_page"])
+def test_a_character_notion_leaves_out_of_a_text_of_a_page_is_said_by_its_name(
+    daemon: Daemon, op: str, sign: str, dry_run: bool
+) -> None:
+    asked: dict = {"properties": {"Name": f"wo{sign}rd", "Notes": sign}, "dry_run": dry_run}
+
+    if op == "create_page":
+        answer = create(daemon, **asked)
+    else:
+        answer = daemon.call(op=op, profile="editor", page_id=P1,
+                             expected_version=daemon.version(P1), **asked)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == "; ".join(
+        f"{name}: U+{ord(sign):04X}: not kept, for Notion leaves such a character out of a text"
+        for name in ("Name", "Notes"))
+
+
+def test_a_create_says_what_of_its_name_and_then_what_of_its_body(daemon: Daemon) -> None:
+    asked: dict = {"properties": {"Name": "a\x00b"}, "body": "a\u200bb\n",
+                   "idempotency_key": "k:2"}
+    said = f"{LEFT_OUT.format('body').replace('body line 1: U+200B', 'Name: U+0000')}; " \
+           f"{LEFT_OUT.format('body')}"
+
+    first, again = create(daemon, **asked), create(daemon, **asked)
+
+    assert (first["created"], again["created"]) == (True, False), again
+    assert first["warning"] == again["warning"] == said
 
 
 def test_the_warning_of_an_edit_met_after_the_write_is_kept_beside_it(

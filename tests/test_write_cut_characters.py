@@ -75,5 +75,8 @@ def test_an_update_of_a_text_whose_answer_was_lost_is_done(
                          expected_version=daemon.version(made["id"]),
                          properties={"Notes": f"wo{sign}rd"})
 
-    assert answer["ok"] is True and "warning" not in answer, answer
+    assert answer["ok"] is True, answer
+    # A lone U+000D is sent as a line break, which is kept.
+    assert answer.get("warning") == (None if sign == "\r" else (
+        f"Notes: U+{ord(sign):04X}: not kept, for Notion leaves such a character out of a text"))
     assert len([r for r in fake.requests if r[0] == "PATCH"]) == 1

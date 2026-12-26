@@ -67,7 +67,9 @@ from trove.write_base import (
     Refused,
     Span,
     kept_text,
+    left_out,
     rich_text,
+    told_codes,
     units,
 )
 
@@ -112,8 +114,9 @@ NOT_CARRIED = (
     f"than {DEPTH_MAX} levels")
 
 _SPACE = " \t"
-# What markdown takes off the edges of a text, and no other blank.
-_BLANK = _SPACE + "\n"
+# What markdown takes off the edges of a text, and no other blank: one of U+00A0 alone, say,
+# is a text.
+BLANK = _SPACE + "\r\n"
 # Signs CommonMark reads anywhere in text; a backslash makes each a sign (all
 # are ASCII punctuation).
 _INLINE_SIGNS = frozenset("\\`*_[]<>~|&")
@@ -1059,10 +1062,12 @@ def parse(markdown: str) -> list[dict[str, Any]]:
     return parsed(markdown).blocks
 
 
-def inline(text: str) -> list[dict[str, Any]]:
-    """The `rich_text` of a comment: markdown of one paragraph,
+def inline(text: str) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    """The `rich_text` of a comment, and what Notion leaves out of it (`Parsed.cut`):
+    markdown of one paragraph,
     the marks and links `parse` reads inside one; a block, a second paragraph
-    or what the subset lacks is `invalid_value` naming its line."""
+    or what the subset lacks is `invalid_value` naming its line, and so is a text
+    Notion would leave nothing of but blanks."""
     tokens = _tokens(text, _COMMENT)
     parser = _Parser(tokens, _COMMENT)
     if tokens and tokens[0].type != "paragraph_open":
@@ -1072,9 +1077,9 @@ def inline(text: str) -> list[dict[str, Any]]:
         raise parser.refused(extra, "a second paragraph" if extra.type == "paragraph_open"
                              else f"a {_kind(extra)}")
     spans = parser.inline(tokens[1]) if tokens else []
-    if not spans:
+    if not kept_text("".join(span.text for span in spans)).strip(BLANK):
         raise Refused("invalid_value", "text must be the comment, not empty")
-    return rich_text("the comment", spans)
+    return rich_text("the comment", spans), tuple(parser.cut)
 
 
 class _Where(NamedTuple):
@@ -1097,8 +1102,8 @@ _CELL_BREAK = "<br>"
 
 
 def row(markdown: str, width: int) -> tuple[list[list[dict[str, Any]]], tuple[str, ...]]:
-    """The `cells` of a row of a table `width` cells wide, and what Notion leaves out of
-    them (`Parsed.cut`), from one line of a
+    """The `cells` of a row of a table `width` cells wide, and what is not kept of the
+    line (`Parsed.cut`), from one line of a
     GFM table, `| a | b |`, as `render` writes it: in a cell `\\|` is a `|`,
     `<br>` a line break, the rest the marks and links of `inline`, a sign that
     would start a block only text. Anything else is `invalid_value`."""
@@ -1112,7 +1117,9 @@ def row(markdown: str, width: int) -> tuple[list[list[dict[str, Any]]], tuple[st
         raise Refused("invalid_value", f"the table is {width} cells wide; the row has "
                       f"{len(cells)} cells")
     out = []
-    cut: list[str] = []
+    before, _, after = markdown.partition(line)
+    cut = told_codes("cell line 1", set(before + after) - set(BLANK),
+                     "it stands outside the cells")
     for cell in cells:
         # Read whole: a `<br>` inside a code span is the span's text.
         tokens = _reader().parseInline(cell.strip(_SPACE), {})
@@ -1154,7 +1161,7 @@ def _reader() -> Any:
             found: bool = rule(state, start, end, silent)
             if found:
                 text = state.tokens[-2]
-                text.content = state.getLines(*text.map, state.blkIndent, False).strip(_BLANK)
+                text.content = state.getLines(*text.map, state.blkIndent, False).strip(BLANK)
             return found
         return kept
 
@@ -1252,8 +1259,11 @@ class _Parser:
         self.cut: list[str] = []
         self.goes_on: str | None = None
 
+    def at(self, tok: Any) -> str:
+        return f"{self.where.name} line {tok.map[0] + 1}" if tok.map else self.where.name
+
     def line(self, tok: Any) -> str:
-        return f"{self.where.name} line {tok.map[0] + 1}: " if tok.map else f"{self.where.name}: "
+        return f"{self.at(tok)}: "
 
     def refused(self, tok: Any, what: str) -> Refused:
         return Refused("invalid_value", f"{self.line(tok)}{what}; {self.where.subset}")
@@ -1304,7 +1314,7 @@ class _Parser:
         if kind in ("fence", "code_block"):
             return [self.code(tok)], i + 1
         if kind == "html_block":
-            if (html := tok.content.strip(_BLANK)) == EMPTY_PARAGRAPH:
+            if (html := tok.content.strip(BLANK)) == EMPTY_PARAGRAPH:
                 return [_block("paragraph", [])], i + 1
             raise self.refused(tok, f"HTML {html[:40]!r}"
                            + (": a block markdown does not carry cannot be written back"
@@ -1429,9 +1439,7 @@ class _Parser:
         return [Span(s.text, {m: True for m in s.marks}, s.href) for s in spans if s.text]
 
     def leaves_out(self, tok: Any, text: str) -> None:
-        if gone := sorted(set(text) - set(kept_text(text))):
-            self.cut.append(f"{self.line(tok)}{', '.join(f'U+{ord(c):04X}' for c in gone)}: not "
-                            "kept, for Notion leaves such a character out of a text")
+        self.cut += left_out(self.at(tok), text)
 
 
 def _without_task(tok: Any) -> Any:

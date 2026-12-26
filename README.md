@@ -2347,7 +2347,11 @@ is written as plain text: `append_body`, `replace_body`, `create_page`, `update_
 and a `revert` that writes markdown back say so. Words after the language on the line that
 opens the code (`title="a.py"`, say) are not written, and the same tools say so. Trove does not
 put them in the caption: a caption shows on the page, and a body with one reads as
-`lossless: false`. A character Notion does not keep is left out, and the same tools say so.
+`lossless: false`. A character Notion does not keep is left out, and the same tools say so;
+`add_comment` says it of the comment by its line; `create_page`, `update_page` and
+`update_page_destructive` say it of a title or a text by the name of the property. A comment
+with nothing else in it is refused as empty. A blank outside the first and the last `|` of
+the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
 A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. A list that starts at 1 right after another

@@ -84,8 +84,8 @@ class _Form:
     body: str | None
     # The blocks the body makes, parsed once.
     tree: list[dict]
-    # What of the body they hold otherwise than it says (`body_write.warned`).
-    changed: tuple[str, ...]
+    # What of the body they hold otherwise than it says.
+    body_changed: tuple[str, ...]
     # The template Notion applies after it answers, as the POST names it.
     template: dict | None
     # The request as asked, but its body: what its request_hash and a retry
@@ -93,6 +93,12 @@ class _Form:
     asked: dict
     # The client's count of pauses before its place was first looked at.
     since: int
+
+    @property
+    def changed(self) -> tuple[str, ...]:
+        """What the page holds otherwise than asked (`body_write.warned`)."""
+        return (*page_values.cut_signs(self.asked["properties"], self.schema),
+                *self.body_changed)
 
     def request_hash(self) -> str:
         return hashlib.sha256(canonical_json({
@@ -173,7 +179,7 @@ class PageCreates:
         earlier = None if key is None else self._conn.execute(
             "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
         if request["dry_run"]:
-            return body_write.warned(self._dry_run(journal, profile, form, earlier), form.changed)
+            return self._dry_run(journal, profile, form, earlier)
         if earlier is not None:
             answer = self._create_again(journal, profile, earlier, form)
             # The page of another request does not hold this one's body.
@@ -187,21 +193,22 @@ class PageCreates:
                  earlier: sqlite3.Row | None) -> dict:
         """What `create` would do, `earlier` the row that holds its key (`dry_run_keyed`)."""
         people = None if earlier is None else _people_found(earlier, form)
+        told = form
 
         def shown() -> dict:
-            create = self._valued(profile, form, people)
+            nonlocal told
+            told = create = self._valued(profile, form, people)
             self._places.of_collection(create.source, create.template)
             return journal.dry_run(
                 notion_request={"method": "POST", "path": "/v1/pages", "body": create.api},
                 diff={p.name: [None, p.flat] for p in create.planned},
                 **page_values.made_key(page_values.to_make(create.planned)))
 
-        if earlier is None:
-            return shown()
-        return dry_run_keyed(
+        answer = shown() if earlier is None else dry_run_keyed(
             journal, earlier, form.request_hash(), op="create_page", made="page",
             done=lambda: self._made_before(earlier, form),
             other=lambda: _kept_request(earlier), shown=shown)
+        return body_write.warned(answer, told.changed)
 
     def _open_create(self, journal: Journal, create: _Create, key: str | None) -> None:
         """The pending row of a create that makes a page; with a key it keeps what was
@@ -261,7 +268,7 @@ class PageCreates:
             source=source, schema=schema,
             names=names_by_id(schema),
             parent=api_parent, icon=icon_object, body=body, tree=made.blocks,
-            changed=made.changed,
+            body_changed=made.changed,
             template=template,
             asked={"parent": parent, "properties": properties, "icon": icon,
                    **({"template": template.get("template_id", "default")}

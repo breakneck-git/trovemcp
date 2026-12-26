@@ -61,6 +61,7 @@ from trove.notion import (
 )
 from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
+from trove.sync.body_write import warned
 from trove.sync.write_journal import (
     WITHOUT_OUTCOME,
     Failed,
@@ -100,7 +101,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     text = request.get("text")
     if not isinstance(text, str):
         raise Refused("invalid_value", "text must be the comment, a text")
-    rich = body.inline(text)
+    rich, cut = body.inline(text)
     discussion = request.get("discussion_id")
     if discussion is not None and (not isinstance(discussion, str) or not discussion):
         raise Refused("invalid_value", "discussion_id must be the id of a discussion of the "
@@ -127,14 +128,16 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     earlier = None if key is None else conn.execute(
         "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
     if request["dry_run"]:
-        return post.dry_run() if earlier is None else dry_run_keyed(
+        return warned(post.dry_run() if earlier is None else dry_run_keyed(
             journal, earlier, request_hash, op="add_comment", made="comment",
             done=partial(_done, earlier), other=partial(_kept_request, earlier, page_id),
-            shown=post.dry_run)
+            shown=post.dry_run), cut)
     if earlier is not None:
-        return _again(conn, client, earlier, request_hash, on, bot, post)
+        answer = _again(conn, client, earlier, request_hash, on, bot, post)
+        # The comment of another request does not hold this one's text.
+        return answer if answer.get("input_differed") else warned(answer, cut)
     journal.open("pending", after_json=canonical_json(post.asked()), idempotency_key=key)
-    return post.send()
+    return warned(post.send(), cut)
 
 
 class _Post(NamedTuple):
@@ -321,7 +324,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     if found is None:
         return None
     differs = [] if as_compared(body.plain_of(found.get("rich_text") or [])) \
-        == as_compared(body.plain_of(body.inline(text))) else ["text"]
+        == as_compared(body.plain_of(body.inline(text)[0])) else ["text"]
     return found, held_to_asked(found, differs, journal.lost_at, "comment")
 
 

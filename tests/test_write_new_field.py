@@ -53,6 +53,21 @@ def test_a_property_added_in_notion_is_written(
 
 
 @BOTH
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_character_notion_leaves_out_of_a_text_added_in_notion_is_said(
+    daemon: Daemon, fake: FakeNotion, write: Write, dry_run: bool
+) -> None:
+    """The property named by its id."""
+    add_field(fake, "Term", kind="rich_text")
+
+    answer = write(daemon, {"enew": "a\u200bb"}, dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == ("Term: U+200B: not kept, for Notion leaves such a character "
+                                 "out of a text")
+
+
+@BOTH
 def test_an_option_added_in_notion_is_written_as_one_it_has(
     daemon: Daemon, fake: FakeNotion, write: Write
 ) -> None:
