@@ -617,41 +617,48 @@ def test_a_page_under_the_root_of_the_profile_is_read_once(daemon: Daemon) -> No
     assert before.count(("GET", f"/v1/pages/{CHILD}")) == 1, asked
 
 
-FEWER = "call again, with fewer blocks if it is refused so again"
-
-
-@pytest.mark.parametrize(("op", "kind", "sent", "wait", "advice"), [
-    ("delete_blocks", "child_page", 2, 0, FEWER),
-    ("delete_blocks", "child_page", 1, 0, "call again"),   # there are no fewer
-    ("delete_blocks", "child_page", 2, 60, FEWER),
-    ("delete_blocks", "paragraph", 2, 0, FEWER),   # the pages above are read for its place alone
-    ("replace_body", "paragraph", 2, 0, "call again"),     # it names no blocks
-], ids=["two pages", "one page", "a long wait", "two paragraphs", "a replace"])
-def test_a_delete_the_time_before_it_leaves_no_room_for_is_told_to_name_fewer_blocks(
+@pytest.mark.parametrize(("op", "kind", "sent", "wait", "holds"), [
+    ("delete_blocks", "child_page", 2, 0, 12),
+    ("delete_blocks", "child_page", 1, 0, 12),
+    ("delete_blocks", "child_page", 2, 60, 12),
+    # Room for the pages above read for its place, not for the level of its blocks too.
+    ("delete_blocks", "child_page", 2, 0, 25),
+    ("delete_blocks", "paragraph", 2, 0, 12),   # they are read for its place alone
+    ("replace_body", "paragraph", 2, 0, 12),
+    ("append_body", "paragraph", 0, 0, 12),
+    ("update_block", "paragraph", 1, 0, 12),
+], ids=["two pages", "one page", "a long wait", "read twice", "two paragraphs", "a replace",
+        "an append", "an update"])
+def test_a_write_the_pages_above_leave_no_room_for_is_refused_for_good(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch, op: str, kind: str, sent: int, wait: int,
-    advice: str
+    holds: int
 ) -> None:
-    """The pages above are read in every call: made again as it is, it may be refused so again."""
+    """The pages above are read in every call: made again with nothing before it, the write
+    is refused so again, and it is not told to be."""
     page = _id(115)
     held = [block("paragraph", f"p{n}") if kind == "paragraph" else
             {"object": "block", "id": _id(900 + n), "type": "child_page",
              "child_page": {"title": "Sub"}, "has_children": False} for n in range(2)]
     daemon.fake.put_children(page, [*held, block("paragraph", "kept")])
     version = daemon.read_ok(page)["body_version"]
-    clock = priced(monkeypatch, 12)
+    clock = priced(monkeypatch, holds)
     waits = [wait]
 
     def takes() -> None:
         clock.now += 1 + (waits.pop() if waits else 0)
 
     daemon.fake.slow("GET", takes)
-    what = ({"markdown": "new"} if op == "replace_body"
-            else {"block_ids": [each["id"] for each in held[:sent]]})
+    what: dict = ({"block_ids": [each["id"] for each in held[:sent]]} if op == "delete_blocks"
+                  else {"markdown": "new"})
+    if op == "update_block":
+        what["block_id"] = held[0]["id"]
 
-    answer = daemon.call(op=op, profile="root_delete", page_id=page,
-                         expected_body_version=version, **what)
+    for _again in range(2):
+        answer = daemon.call(op=op, profile="root_delete", page_id=page,
+                             expected_body_version=version, **what)
 
-    assert answer.get("code") == "busy", answer
-    assert ("reading the pages above it" in answer["error"]) is (kind == "child_page"), answer
-    assert answer["error"].endswith(f"; nothing was written: {advice}"), answer
+        assert answer.get("code") == "body_too_large", answer
+        assert "to read where the page is, the pages above it with it" in answer["error"], answer
+        assert "call again" not in answer["error"], answer
     assert daemon.fake.deletes() == [] and daemon.fake.appends() == []
+    assert daemon.fake.patches() == []

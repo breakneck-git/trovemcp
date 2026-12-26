@@ -1889,8 +1889,8 @@ the files put in another order, with the files Notion hosts left there.
 | `ambiguous_retry` | a repeat with an `idempotency_key` found a page or comment that may be someone else's; nothing was made |
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
-| `body_too_large` | the body takes more blocks, requests or time than one call has, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, on what is read before the write or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again, with fewer blocks where the refusal says so. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
+| `body_too_large` | the body takes more blocks, requests or time than one call has, the reads of where the page is and of the pages above it among them, or one block of it more bytes than one request: made again, the call is refused again |
+| `busy` | the call's time went on waiting for another write, on reads before the write that took longer than they do, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -2351,7 +2351,8 @@ put them in the caption: a caption shows on the page, and a body with one reads 
 A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. A list that starts at 1 right after another
-numbered list goes on with its count too. Both are told by the same tools, but for
+numbered list goes on with its count too, and so does one that `append_body` puts right
+after a numbered item of the page. Both are told by the same tools, but for
 `update_block`, which writes one item where it stands and leaves its number alone. Of
 more than ten such changes the first ten are named and the rest counted. A body with
 code in a language the API does not take reads as `lossless: false`, and `replace_body`
@@ -2362,13 +2363,15 @@ or to count in letters or roman numerals: `read_body` gives each of its items as
 no write puts the start or the format back. Setting either in Notion is an edit like that of
 the text: `body_version` moves, and a write by the one read before, or the `revert` of an
 earlier write, is refused `version_conflict`. `replace_body` and `apply_template_destructive`
-refuse such a body, and a `revert` refuses to erase such a list, before any request that
+refuse such a body, as any with `lossless: false`, and name the first block of it markdown
+does not carry; a `revert` refuses to erase such a list. All do so before any request that
 writes. `append_body`, `update_block` and `delete_blocks` go on beside it; `delete_blocks`
 of an item takes it away, as asked.
 
 The `revert` of an `append_body`, an `update_block` or a `delete_blocks` made by 0.3.2 or older
 beside such a list is refused `version_conflict` at every call, though nobody edited the body:
-those versions did not hold the start and the format in `body_version`. Set the list to start at
+those versions did not hold the start and the format in `body_version`. The refusal says that
+the body is as it was but for these. Set the list to start at
 1 in numbers in Notion, `revert`, and set it back.
 
 The `revert` of an `append_body` or a `replace_body` goes in parts where one call does
@@ -2385,8 +2388,7 @@ empty. Between the calls the page holds both bodies. A `revert` that does not go
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it; where `append_body` refuses even the
-smallest piece of it with `body_too_large` (a call no longer reads the body before the
-write and after it), only the page history in Notion brings it back. An
+smallest piece of it with `body_too_large`, only the page history in Notion brings it back. An
 `append_body` refused `body_too_large` says itself
 what is next: to append less in one call while a smaller piece still fits (a piece is
 blocks of the top level, each whole with what is under it), or that it refuses even the

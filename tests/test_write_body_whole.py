@@ -343,6 +343,21 @@ def test_a_list_counted_otherwise_is_not_lossless_and_not_erased(
     assert daemon.sent() == []
 
 
+def test_the_block_that_keeps_a_body_from_being_replaced_is_named(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    odd, later = block("callout", "note"), block("paragraph", "red", color="red")
+    _put(fake, P1, [block("paragraph", "kept"),
+                    block("bulleted_list_item", "top", children=[odd]), later])
+
+    answer = _replace(daemon, "new")
+
+    assert answer["code"] == "invalid_value", answer
+    assert f"the first such is block {odd['id']}, of type callout: replace_body would take it " \
+        "away" in answer["error"], answer
+    assert later["id"] not in answer["error"] and daemon.sent() == [], answer
+
+
 def test_a_list_from_1_in_numbers_is_lossless_and_replaced(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

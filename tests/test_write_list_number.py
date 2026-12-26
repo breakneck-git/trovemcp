@@ -52,6 +52,15 @@ def test_the_start_and_the_format_of_a_list_move_the_version(first: dict, nested
     assert version(**SET) not in (version(**first), version())
 
 
+@pytest.mark.parametrize("nested", [False, True], ids=["top", "nested"])
+def test_a_body_tells_its_version_were_its_lists_usual(nested: bool) -> None:
+    def made(**fields: Any) -> list[dict]:
+        return [block("quote", "q", children=items(**fields))] if nested else items(**fields)
+
+    assert render(made(**SET)).uncounted == render(made()).version
+    assert render(made()).uncounted is None
+
+
 def test_the_version_of_a_body_with_no_such_list_is_what_it_was() -> None:
     """Versions are kept by callers and in the journal: this one was reckoned before the
     number of a list was in any."""
@@ -100,6 +109,7 @@ def test_a_write_by_the_version_read_before_the_number_was_set_is_refused(
     answer = write(daemon, op, version, dry_run=dry_run, **named(op, asked, stood))
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
+    assert "the body is as it was" in answer["error"], answer
     assert daemon.sent() == []
     assert SET.items() <= held(fake, stood[1]["id"]).items()
 
@@ -247,6 +257,10 @@ def test_the_revert_of_a_write_an_earlier_version_made_waits_for_the_list_from_1
     back = daemon.revert(done["write_id"])
 
     assert back["ok"] is False and back["code"] == "version_conflict", back
+    assert "but for where a numbered list starts or what it is counted in, the body is as it " \
+        "was" in back["error"], back
+    assert "set the list to start at 1 in numbers in Notion, call again, and set it back" \
+        in back["error"], back
     assert daemon.sent() == []
     held(fake, stood[1]["id"]).update(list_start_index=1, list_format="numbers")
     assert daemon.revert(done["write_id"])["ok"] is True

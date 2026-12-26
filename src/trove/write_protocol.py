@@ -59,16 +59,18 @@ def trashes_max() -> int:
     return int(CALL_SECONDS_MAX // DELETE_COST_S)
 
 
-def over_budget(seconds: float, waited: float) -> Literal["body_too_large", "busy"] | None:
+def over_budget(
+    seconds: float, waited: float, again: float,
+) -> Literal["body_too_large", "busy"] | None:
     """None when requests of `seconds` fit in one call that spent `waited`
     seconds before its first (its turn behind another write, the checks before
     it); otherwise the refusal: `busy` when the wait took what they need, and
-    `body_too_large` when they pass a call that waits for nothing too. That one
-    still reads where the page is before them, a GET at the least: made again,
-    the call would be refused again."""
+    `body_too_large` when they pass a call that waits for nothing too. `again`: what of
+    `waited` that one spends as well, reading where the page is and what is above it:
+    made again, the call would be refused again."""
     if seconds + waited <= CALL_SECONDS_MAX:
         return None
-    return "body_too_large" if seconds + GET_COST_S > CALL_SECONDS_MAX else "busy"
+    return "busy" if seconds + again <= CALL_SECONDS_MAX else "body_too_large"
 
 
 def past_answer(spent: float, left: float, slowed: float) -> bool:

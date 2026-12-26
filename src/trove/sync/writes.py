@@ -551,7 +551,8 @@ class WriteService:
             # Before the turns: a large body takes seconds to parse, no other write waits.
             parse = body_write.parsed_ahead(call.op, call.args)
             with self._in_turn(call) as kept_by, journal.by_this_call(self._client):
-                return self._journaled(call, journal, kept_by=kept_by, arrived=arrived,
+                return self._journaled(call, journal, kept_by=kept_by,
+                                       since=body_write.Came.now(self._client, arrived),
                                        parse=parse, receive=receive)
         except Exception as exc:  # noqa: BLE001 - logged and answered there
             if call.op in READ_OPS:
@@ -600,10 +601,12 @@ class WriteService:
             return (bodies,)
         return (bodies, others) if op is None or op in _BODY_AND_MORE else (others,)
 
-    def _journaled(self, call: Call, journal: _Journal, *, kept_by: str | None, arrived: float,
-                   parse: Callable[[str], body_blocks.Parsed], receive: Receive) -> dict:
+    def _journaled(self, call: Call, journal: _Journal, *, kept_by: str | None,
+                   since: body_write.Came, parse: Callable[[str], body_blocks.Parsed],
+                   receive: Receive) -> dict:
         """One call, from the profile to its row's last state (`journal`); `busy` where a turn it
-        takes did not come, `kept_by` another (`_in_turn`). `parse`: the markdown of a
+        takes did not come, `kept_by` another (`_in_turn`). `since`: the call from when
+        its client's wait began, and its turn. `parse`: the markdown of a
         body, parsed before the turns (`body_write.parsed_ahead`); `receive`: the bytes of
         a file, taken off the caller."""
         op, request = call.op, call.args
@@ -641,7 +644,7 @@ class WriteService:
                     raise Refused("invalid_value", f"{flag} must be true or false")
             call = replace(call, args=request)
             if op == "revert":
-                return self._page_reverts.revert(journal, profile, request, arrived)
+                return self._page_reverts.revert(journal, profile, request, since)
             if op == "create_page":
                 return self._page_creates.create(journal, profile, request, parse)
             if op == "create_database":
@@ -656,7 +659,7 @@ class WriteService:
             if op == "attach_file":
                 return self._attachments.attach(journal, profile, call.page(), request,
                                                 allowed=allowed, receive=receive,
-                                                arrived=arrived,
+                                                arrived=since.at,
                                                 wait_s=self._write_wait_s)
             page_id = call.page()
             source, stored = self._places.stored(
@@ -672,20 +675,20 @@ class WriteService:
                                              live)
                 if op == "append_body":
                     return body_write.append_body(self._conn, self._client, journal, page_id,
-                                                  request, arrived=arrived, parse=parse)
+                                                  request, since=since, parse=parse)
                 if op == "replace_body":
                     return body_write.replace_body(self._conn, self._client, journal, page_id,
-                                                   request, admit=admit, arrived=arrived,
+                                                   request, admit=admit, since=since,
                                                    parse=parse)
                 if op == "update_block":
                     return body_write.update_block(self._conn, self._client, journal, page_id,
                                                    write_place.asked_block_id(
                                                        request.get("block_id")),
-                                                   request, arrived=arrived)
+                                                   request, since=since, parse=parse)
                 if op == "delete_blocks":
                     return body_write.delete_blocks(self._conn, self._client, journal, page_id,
                                                     _block_ids(request.get("block_ids")), request,
-                                                    admit=admit, arrived=arrived)
+                                                    admit=admit, since=since)
                 if op == "add_comment":
                     return comments.add_comment(self._conn, self._client, journal, page_id,
                                                 request, self._page_creates.bot)

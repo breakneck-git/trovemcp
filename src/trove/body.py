@@ -141,6 +141,10 @@ class Body:
     # The first block that made `lossless` false, by its id and type: the block itself, not
     # one it is under.
     lost: tuple[str, str] | None = None
+    # Of a body with a numbered list that starts elsewhere than 1 or is counted otherwise
+    # than in numbers: its version were each such list a usual one, which is the one 0.3.2
+    # and older gave it.
+    uncounted: str | None = None
 
 
 @dataclass(frozen=True)
@@ -181,11 +185,22 @@ def render(blocks: Sequence[Mapping[str, Any]], *, with_ids: bool = False) -> Bo
     out = _Out(with_ids)
     lines = out.blocks(blocks)
     tree = [_normal(b) for b in blocks]
-    digest = hashlib.sha256(canonical_json(tree).encode()).hexdigest()
-    return Body("".join(line + "\n" for line in lines), digest, out.lossless, out.lost)
+    digest, usual = _digest(tree), _uncounted(tree)
+    return Body("".join(line + "\n" for line in lines), digest, out.lossless, out.lost,
+                None if usual == tree else _digest(usual))
+
+
+def _digest(tree: list[dict[str, Any]]) -> str:
+    return hashlib.sha256(canonical_json(tree).encode()).hexdigest()
 
 
 # -- the normalized text --------------------------------------------------------
+
+
+def _uncounted(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The blocks as `_normal` gives them, less the start and the format of each list."""
+    return [{**{key: held for key, held in node.items() if key != "counted"},
+             "children": _uncounted(node["children"])} for node in tree]
 
 
 def _runs(rich: Sequence[Mapping[str, Any]]) -> list[_Run]:
@@ -1012,6 +1027,9 @@ class Parsed(NamedTuple):
     fences: tuple[str, ...] = ()
     starts: tuple[str, ...] = ()
     cut: tuple[str, ...] = ()
+    # What is to be said of the list it begins with, one from 1, where a numbered item
+    # stands right before what is written; None where it begins with another block.
+    goes_on: str | None = None
 
     @property
     def of_text(self) -> tuple[str, ...]:
@@ -1032,7 +1050,8 @@ def parsed(markdown: str) -> Parsed:
     tokens = _tokens(markdown, _BODY)
     parser = _Parser(tokens, _BODY)
     blocks = parser.blocks(0, len(tokens))[0]
-    return Parsed(blocks, tuple(parser.fences), tuple(parser.starts), tuple(parser.cut))
+    return Parsed(blocks, tuple(parser.fences), tuple(parser.starts), tuple(parser.cut),
+                  parser.goes_on)
 
 
 def parse(markdown: str) -> list[dict[str, Any]]:
@@ -1231,6 +1250,7 @@ class _Parser:
         self.fences: list[str] = []
         self.starts: list[str] = []
         self.cut: list[str] = []
+        self.goes_on: str | None = None
 
     def line(self, tok: Any) -> str:
         return f"{self.where.name} line {tok.map[0] + 1}: " if tok.map else f"{self.where.name}: "
@@ -1243,10 +1263,13 @@ class _Parser:
         self.depth += 1
         while i < stop:
             tok = self.t[i]
-            if (tok.type == "ordered_list_open" and tok.attrGet("start") is None
-                    and out and out[-1]["type"] == "numbered_list_item"):
-                self.starts.append(f"{self.line(tok)}the list goes on with the count of the "
-                                   "numbered items right before it, not from 1")
+            if tok.type == "ordered_list_open" and tok.attrGet("start") is None:
+                said = (f"{self.line(tok)}the list goes on with the count of the numbered "
+                        "items right before it, not from 1")
+                if out and out[-1]["type"] == "numbered_list_item":
+                    self.starts.append(said)
+                elif self.depth == 1 and not out:
+                    self.goes_on = said
             block, i = self.block(i)
             out += block
         self.depth -= 1

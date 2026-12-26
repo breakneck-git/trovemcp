@@ -21,7 +21,7 @@ from test_read_body import _put
 from test_replace_body import _replace
 from test_update_block import _update
 
-from trove.sync import body_revert, body_write, writes
+from trove.sync import body_write, writes
 from trove.write_protocol import (
     ANSWER_MARGIN_S,
     ANSWER_TIMEOUT_S,
@@ -41,7 +41,7 @@ def _timed(monkeypatch: pytest.MonkeyPatch, fake: FakeNotion, *, more: float = 0
            first: float = 0.0, times: float = 1.0) -> Clock:
     """Each request takes `times` its price and `more`, the first of all `first` besides."""
     clock = Clock()
-    for module in (writes, body_write, body_revert):
+    for module in (writes, body_write):
         monkeypatch.setattr(module, "time", clock)
     late = [first]
 
@@ -443,6 +443,20 @@ def test_a_delete_beside_others_leaves_what_the_call_does_not_hold(
     assert answer["trashed"] > 0 and answer["left"], answer
     assert answer["trashed"] + len(answer["left"]) == 100
     assert clock.now < CALL_SECONDS_MAX + 5
+
+
+def test_an_update_out_of_the_seconds_of_its_call_is_told_to_call_again() -> None:
+    """It leaves no block for a call again, as a delete does: it says so itself."""
+    writer = body_write.Writer(None, 1)  # type: ignore[arg-type]
+    writer.until = 0.0
+    with pytest.raises(body_write.OutOfTime) as of_many:
+        writer.repeat_in_time(1.0)
+    writer.updated = "a block"
+    with pytest.raises(body_write.OutOfTime) as of_one:
+        writer.repeat_in_time(1.0)
+
+    assert "call again" not in of_many.value.message
+    assert of_one.value.message.endswith("nothing was written: call again")
 
 
 @pytest.mark.parametrize(("spent", "left", "slowed", "past"), [

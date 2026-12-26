@@ -153,6 +153,8 @@ def test_a_body_before_that_append_body_stops_writing_is_left_to_the_page_histor
         "where append_body refuses even the smallest piece of it with body_too_large")
     assert way.index("append_body it at the end") < said, answer
     assert way.endswith("from the page history in Notion"), answer
+    # Why it does, that refusal says: a block may be more than a request carries as well.
+    assert "no longer reads" not in way, answer
     # And append_body says there, in the same words, that no piece goes any more.
     assert "append_body refuses even the smallest piece of this markdown" in refusal["error"]
 

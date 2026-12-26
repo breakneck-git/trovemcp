@@ -81,7 +81,7 @@ def test_a_revert_refused_among_its_appends_says_to_revert_again(
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
-    fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
+    fake.fail(APPENDS, 403, 1, method="PATCH", after=1)
 
     stopped = daemon.revert(done["write_id"])
 
@@ -92,6 +92,26 @@ def test_a_revert_refused_among_its_appends_says_to_revert_again(
     assert "append_body" not in stopped["error"], stopped
     # The step it names is taken: a revert again brings the body before back.
     assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
+
+
+@pytest.mark.parametrize("landed", [0, 1])
+def test_a_body_before_notion_does_not_take_is_left_to_the_page_history(
+    daemon: Daemon, fake: FakeNotion, landed: int
+) -> None:
+    """Its answer is the same however often it is asked."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    done = _replace(daemon, "new\n")
+    assert done["ok"] is True, done
+    fake.fail(APPENDS, 400, 2, method="PATCH", after=landed, code="validation_error")
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["code"] == ("partial_write" if landed else "notion_error"), answer
+    assert "HTTP 400" in answer["error"], answer
+    assert f"{100 * landed} of 102 blocks were written: Notion does not take the body before, " \
+        "and a revert again would be refused so too; put the body back by hand from the page " \
+        "history in Notion" in answer["error"], answer
+    assert "revert write" not in answer["error"], answer
 
 
 def test_an_append_of_the_body_before_lost_and_not_landed_says_to_revert_again(

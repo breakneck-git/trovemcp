@@ -20,7 +20,7 @@ from test_read_body import _put
 from test_write_daemon import _wait_for_request
 
 from trove import body, write_protocol
-from trove.sync import body_read, body_revert, body_write, writes
+from trove.sync import body_read, body_write, writes
 from trove.sync.write_journal import LANDED_THEN_FAILED, STOPPED
 
 
@@ -49,7 +49,6 @@ def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
     clock = Clock()
     monkeypatch.setattr(writes, "time", clock)
     monkeypatch.setattr(body_write, "time", clock)
-    monkeypatch.setattr(body_revert, "time", clock)
     return clock
 
 
@@ -1751,7 +1750,7 @@ def test_the_wait_for_the_write_under_way_comes_off_the_call(
 # -- the markdown is parsed before the write takes its turn ---------------------
 
 
-@pytest.mark.parametrize("op", ["append_body", "replace_body", "create_page"])
+@pytest.mark.parametrize("op", ["append_body", "replace_body", "create_page", "update_block"])
 def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
@@ -1773,8 +1772,11 @@ def test_the_markdown_of_a_body_is_parsed_while_other_writes_may_go(
         request: dict = {"parent": {"collection": "example_db"},
                          "properties": {"Name": "New"}, "body": "New text"}
     else:
+        line = block("paragraph", "line")
+        _put(fake, P1, [line])
         request = {"page_id": P1, "markdown": "New text",
-                   "expected_body_version": daemon.read_ok()["body_version"]}
+                   "expected_body_version": daemon.read_ok()["body_version"],
+                   **({"block_id": line["id"]} if op == "update_block" else {})}
     monkeypatch.setattr(body, "parsed", watched)
     answer = daemon.call(op=op, profile="editor", **request)
 

@@ -47,6 +47,48 @@ def test_a_write_says_what_of_the_markdown_it_changed(
     assert "warning" not in write("```python\nx\n```\n\n1. one\n")
 
 
+GOES_ON = ("body line {}: the list goes on with the count of the numbered items right before it, "
+           "not from 1")
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(("markdown", "position", "said"), [
+    ("1. next\n", "end", [GOES_ON.format(1)]),
+    ("\n\n1. next\n\n```brainfudge\n+\n```\n", "end",
+     [GOES_ON.format(3), LANGUAGE.replace("line 3", "line 5")]),
+    ("1. next\n", "after", [GOES_ON.format(1)]),
+    ("1. next\n", "after the head", []),
+    ("1. next\n", "start", []),
+    ("5. next\n", "end", [START.replace("line 7", "line 1")]),
+    ("- next\n\n1. one\n", "end", []),
+    ("- next\n  1. one\n", "end", []),
+], ids=["end", "below", "after", "after-text", "start", "from-5", "not-first", "nested"])
+def test_a_list_appended_after_a_numbered_item_is_said_to_go_on_with_its_count(
+    daemon: Daemon, fake: FakeNotion, markdown: str, position: str, said: list[str],
+    dry_run: bool
+) -> None:
+    head, one, two = (block("paragraph", "head"), block("numbered_list_item", "one"),
+                      block("numbered_list_item", "two"))
+    _put(fake, P1, [head, one, two])
+    at = {"after": one, "after the head": head}.get(position)
+
+    answer = _append(daemon, markdown, dry_run=dry_run,
+                     position={"after_block": at["id"]} if at else position)
+
+    assert answer["ok"] is True, answer
+    assert answer.get("warning", "") == "; ".join(said), answer
+
+
+def test_a_replace_by_a_list_says_nothing_of_the_numbered_items_it_erases(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("numbered_list_item", "one")])
+
+    answer = _replace(daemon, "1. next\n")
+
+    assert answer["ok"] is True and "warning" not in answer, answer
+
+
 WORDS = "body line {}: the words after the language of code, {!r}, are not written: Notion keeps none"
 LONG = "a " * 40
 

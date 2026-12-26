@@ -203,7 +203,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write to it was refused `version_conflict`.
 - The `warning` of a write of a body says that a list which starts at 1 right after another
   numbered list goes on with its count, and names the characters Notion does not keep, U+200B
-  say, by the line of their block. Before, the answer was `ok` with no word of either.
+  say, by the line of their block. Before, the answer was `ok` with no word of either. An
+  `append_body` says the first of a list it puts right after a numbered item of the page too.
+- A write of a body is refused `busy`, to be called again, only where a call with no wait before it
+  has the time, and `body_too_large` elsewhere. The reads of the pages above are counted: on a page
+  with nested blocks or deep below the root of the profile, a write near the bound could be
+  refused `busy` for ever. Where those reads are fast, it could be `body_too_large` though made
+  again it went through.
+- Other writes do not wait while the markdown of an `update_block` is parsed.
+- `replace_body` and a `revert` refused for what markdown does not carry name the first such block
+  by its id and type.
+- A write refused `version_conflict` for the start or the count of a numbered list alone says so,
+  and what to do. Before, the `revert` of a write made by 0.3.2 or older beside such a list said
+  that the body had changed, though nobody edited it.
+- The `revert` of a `replace_body` whose body before Notion refuses for what it holds says to put
+  it back from the page history. Before, it said to revert again, which was refused so too.
+- An `update_block` that Notion refused has no `version_after` in the journal. Before, it held the
+  version from before the edit.
 
 ## [0.4.0] - 2026-12-25
 

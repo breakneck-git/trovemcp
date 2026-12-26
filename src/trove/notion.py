@@ -1152,6 +1152,11 @@ class NotionClient:
         meanwhile."""
         return getattr(self._mine, "lost_s", 0.0)
 
+    def asked(self) -> int:
+        """How many requests this thread has made, never zeroed: each once, however many
+        times it was sent."""
+        return getattr(self._mine, "asked", 0)
+
     def received_at(self) -> str | None:
         """When the answer to this thread's last request came, in the database's
         time format; None before any."""
@@ -1278,6 +1283,7 @@ class NotionClient:
         a 429, and only with a look declared (`before_repeat`), taken before each
         repeat, so no write goes again without a look at what it writes to. One declared
         with `since` is taken before the first request too, where it is due."""
+        self._mine.asked = self.asked() + 1
         attempts = self._attempts
         if write and getattr(self._mine, "look", None) is None:
             attempts = min(attempts, 1)

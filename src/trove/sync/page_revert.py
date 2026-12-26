@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from functools import partial
 from typing import Any
 
+from trove import body
 from trove.flatten import flatten_value, hosted, strip_file
 from trove.notion import NotionClient
 from trove.profiles import OP_LEVEL, TRASH_LEVEL, Profile, trash_level
@@ -134,7 +135,7 @@ class PageReverts:
     # -- revert --------------------------------------------------------------
 
     def revert(self, journal: Journal, profile: Profile, request: dict,
-               arrived: float) -> dict:
+               since: body_write.Came) -> dict:
         """The reverse of a done write, by its row."""
         write_id = request.get("write_id")
         if isinstance(write_id, bool) or not isinstance(write_id, int):
@@ -149,7 +150,7 @@ class PageReverts:
             # A revert of a delete_blocks that stopped part way: the delete's
             # revert again, which takes up what it left in the trash.
             return self.revert(journal, profile, {**request, "write_id": row["reverts"]},
-                               arrived)
+                               since)
         if row["state"] == UNKNOWN and row["reason"] == STOPPED \
                 and self._done_op(row) in _BEFORE_SENT:
             self._stopped(profile, row)
@@ -276,7 +277,7 @@ class PageReverts:
             if reverse == TAKE_OFF:
                 return attach_revert.take_off(self._conn, self._client, self._files, journal,
                                               Row(self._page_writes, page_id, source, stored),
-                                              row, live, arrived=arrived, dry_run=dry_run,
+                                              row, live, arrived=since.at, dry_run=dry_run,
                                               again=partial(self._places.at_place, profile,
                                                             REVERSE_LEVEL[reverse], page_id,
                                                             source))
@@ -304,7 +305,7 @@ class PageReverts:
                     partial(body_revert.left_by_hand, "append"), in_body=True)
                 return body_revert.unappend(self._conn, self._client, journal, page_id, left,
                                            version, admit=admit, dry_run=dry_run,
-                                           arrived=arrived, gone=gone)
+                                           since=since, gone=gone)
             if done == "delete_blocks":
                 if row["op"] == "revert":
                     raise Refused("invalid_value", f"write {write_id} took blocks out of the trash "
@@ -342,7 +343,7 @@ class PageReverts:
                 left = body_revert.as_they_stood(left, siblings)
                 return body_revert.undelete(self._conn, self._client, journal, page_id, left,
                                            siblings, version, progress.get("reads"),
-                                           dry_run=dry_run, arrived=arrived)
+                                           dry_run=dry_run, since=since)
             if reverse == "update_block":
                 # The block's markdown before, at the version the update left.
                 return body_write.update_block(
@@ -350,7 +351,7 @@ class PageReverts:
                     write_place.asked_block_id(progress.get("block_id")),
                     {"markdown": before_of(row),
                      "expected_body_version": row["version_after"], "dry_run": dry_run},
-                    arrived=arrived, back_of=write_id)
+                    since=since, parse=body.parsed, back_of=write_id)
             if reverse == "replace_body":
                 whose = done.removesuffix("_body")
                 # The body to bring back is the one before the write: where the row
@@ -367,7 +368,7 @@ class PageReverts:
                 if rest is not None:
                     return body_revert.unappend(self._conn, self._client, journal, page_id, rest,
                                                version, admit=admit, dry_run=dry_run,
-                                               arrived=arrived, gone=gone, whose=whose,
+                                               since=since, gone=gone, whose=whose,
                                                written=0)
                 # The last revert of it, broken off with a part of the body before
                 # written: that part stands at the end, at the version it left. All of
@@ -404,7 +405,7 @@ class PageReverts:
                 try:
                     return body_revert.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,
-                        arrived=arrived, began=began["id"], whose=whose, part_by=part_by,
+                        since=since, began=began["id"], whose=whose, part_by=part_by,
                         row_out=began["version_before"] if self._reverts.took_a_row(row, progress)
                         else None)
                 except Refused as exc:

@@ -261,6 +261,7 @@ def test_a_body_changed_since_it_was_read_is_a_version_conflict(
     answer = _update(daemon, para["id"], "new", expected_body_version=version)
 
     assert answer["code"] == "version_conflict", answer
+    assert "the body has changed since it was read" in answer["error"], answer
     assert fake.block_updates() == []
 
 
@@ -557,7 +558,9 @@ def test_a_refused_update_is_failed_and_not_sent_again(
 
     assert answer["code"] == "notion_error" and "HTTP 400" in answer["error"], answer
     assert len(fake.block_updates()) == 1
-    assert _rows(daemon, "update_block")[0]["state"] == "failed"
+    (row,) = _rows(daemon, "update_block")
+    assert row["state"] == "failed"
+    assert row["version_after"] is None  # it left none: the body is as it was before it
 
 
 # -- (i) the version holds what any block holds -----------------------------------

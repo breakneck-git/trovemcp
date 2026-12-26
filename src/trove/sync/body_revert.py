@@ -54,7 +54,6 @@ again refuses, `delete_blocks` (`left_by_hand`).
 from __future__ import annotations
 
 import sqlite3
-import time
 from collections.abc import Callable, Container, Iterator
 from functools import partial
 from typing import Any, overload
@@ -66,7 +65,9 @@ from trove.sync import body_read, body_write
 from trove.sync.body_write import (
     FROM_HISTORY,
     BodyChanged,
+    Came,
     Pace,
+    Spent,
     Writer,
     admit_trash,
     after_read,
@@ -129,7 +130,7 @@ def as_they_stood(block_ids: list[str], siblings: dict[str, list[str]]) -> list[
 def undelete(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     trashed: list[str], siblings: dict[str, list[str]], expected: str,
-    reads: dict[str, int] | None, *, dry_run: bool, arrived: float,
+    reads: dict[str, int] | None, *, dry_run: bool, since: Came,
 ) -> dict:
     """The revert of a delete_blocks: the blocks of it still in the trash
     (`trashed`, `as_they_stood`) out of the trash (`PATCH /v1/blocks/{id}
@@ -141,18 +142,18 @@ def undelete(
     writer = Writer(client, 0)
     writer.unsent = journal
     writer.mode = "restore"
-    writer.until = arrived + write_protocol.CALL_SECONDS_MAX
+    writer.until = since.at + write_protocol.CALL_SECONDS_MAX
     return guarded(conn, journal, page_id, writer, partial(
         _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
-        reads or {}, writer, dry_run=dry_run, arrived=arrived))
+        reads or {}, writer, dry_run=dry_run, since=since))
 
 
 def _undelete_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     trashed: list[str], siblings: dict[str, list[str]], expected: str,
-    reads: dict[str, int], writer: Writer, *, dry_run: bool, arrived: float,
+    reads: dict[str, int], writer: Writer, *, dry_run: bool, since: Came,
 ) -> dict:
-    waited = time.monotonic() - arrived
+    waited = since.spent(client)
     live = read_before(conn, client, journal, page_id, expected)
     # Blocks that stood in a copy of a synced block are brought back on the page of
     # the original, not here.
@@ -189,7 +190,7 @@ def _undelete_open(
 def unappend(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     left: list[str], expected: str, *, admit: Callable[[str], None], dry_run: bool,
-    arrived: float, gone: int = 0, whose: str = "append", written: int | None = None,
+    since: Came, gone: int = 0, whose: str = "append", written: int | None = None,
 ) -> dict:
     """The revert of an append, and of a replace once its blocks are known: the
     blocks the write (`whose`) made at the top level that are still to trash
@@ -202,7 +203,7 @@ def unappend(
     run of it says (`_trash_some`)."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unappend_open, conn, client, journal, page_id, left, expected,
-        admit=admit, dry_run=dry_run, arrived=arrived, gone=gone, written=written))
+        admit=admit, dry_run=dry_run, since=since, gone=gone, written=written))
 
 
 def left_by_hand(whose: str, left: list[str]) -> str:
@@ -234,7 +235,7 @@ def left_at_the_end(write_id: int, by: int, whole: bool) -> str:
 def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, *, admit: Callable[[str], None],
-    arrived: float, began: int, whose: str = "replace",
+    since: Came, began: int, whose: str = "replace",
     part_by: tuple[int, bool] | None = None, row_out: str | None = None,
 ) -> dict:
     """The revert of a write by the body before it: a replace, an append
@@ -270,7 +271,7 @@ def unreplace(
     trashes those. Not so, it goes the way above."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unreplace_open, conn, client, journal, page_id, request, stood,
-        admit=admit, arrived=arrived, began=began, part_by=part_by, row_out=row_out))
+        admit=admit, since=since, began=began, part_by=part_by, row_out=row_out))
 
 
 def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
@@ -287,9 +288,9 @@ def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
 def _unappend_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     left: list[str], expected: str, writer: Writer, *, admit: Callable[[str], None],
-    dry_run: bool, arrived: float, gone: int, written: int | None,
+    dry_run: bool, since: Came, gone: int, written: int | None,
 ) -> dict:
-    waited = time.monotonic() - arrived
+    waited = since.spent(client)
     try:
         with or_else(FROM_HISTORY):
             live = read_before(conn, client, journal, page_id, expected)
@@ -299,22 +300,22 @@ def _unappend_open(
             raise
         raise Failed(exc.code, f"{exc.message}; {left_by_hand(writer.whose, left)}") from None
     return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
-                       admit=admit, dry_run=dry_run, arrived=arrived, waited=waited,
+                       admit=admit, dry_run=dry_run, since=since, waited=waited,
                        written=written)
 
 
 def _unreplace_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, writer: Writer, *,
-    admit: Callable[[str], None], arrived: float, began: int,
+    admit: Callable[[str], None], since: Came, began: int,
     part_by: tuple[int, bool] | None, row_out: str | None,
 ) -> dict:
-    waited = time.monotonic() - arrived
+    waited = since.spent(client)
     expected = expected_version(request)
     dry_run: bool = request["dry_run"]
     try:
         with or_else(FROM_HISTORY):
-            live, pace = read_paced(conn, client, journal, page_id, expected, arrived=arrived)
+            live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
     except Failed as exc:
         if exc.code != "version_conflict" or part_by is None:
             raise
@@ -336,7 +337,7 @@ def _unreplace_open(
     if stood is not None and body.render(live[:found]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
                            [b["id"] for b in live[found:]], expected, writer, admit=admit,
-                           dry_run=dry_run, arrived=arrived, waited=waited, written=0)
+                           dry_run=dry_run, since=since, waited=waited, written=0)
     with kept_before(began):
         made, _position, expected = asked_of(request, replace=True, parse=body.parsed)
     blocks = made.blocks
@@ -346,7 +347,7 @@ def _unreplace_open(
     carries_all(body.render(live), "the revert", by_hand(began))
     return warned(_copy_then_trash(
         conn, client, journal, page_id, live, blocks, expected, writer, admit=admit,
-        dry_run=dry_run, arrived=arrived, waited=waited, pace=pace, began=began), made.changed)
+        dry_run=dry_run, since=since, waited=waited, pace=pace, began=began), made.changed)
 
 
 def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
@@ -399,8 +400,8 @@ def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
 def _copy_then_trash(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     live: list[dict[str, Any]], blocks: list[dict[str, Any]], expected: str,
-    writer: Writer, *, admit: Callable[[str], None], dry_run: bool, arrived: float,
-    waited: float, pace: Pace, began: int,
+    writer: Writer, *, admit: Callable[[str], None], dry_run: bool, since: Came,
+    waited: Spent, pace: Pace, began: int,
 ) -> dict:
     """`blocks`, the body before a write, written at the end of the body `live`,
     read at `expected` at `pace`, then the blocks of the top level of `live` to the trash,
@@ -424,7 +425,7 @@ def _copy_then_trash(
     With the body it left read as that, a revert again comes here anew, that part
     among the blocks of `live`; else none takes it up
     (`Reverts.left_by_reverts`)."""
-    above = admit_trash(live, admit, journal)
+    above = admit_trash(live, admit, journal, client)
     after = [*live, *blocks]
     known = {b["id"]: b["children"] for b in live if "children" in b}
     with or_else(by_hand(began)):
@@ -461,7 +462,7 @@ def _copy_then_trash(
     writer.old, writer.rest = ours[:taken], ours[taken:]
     writer.copied = True
     journal.update(after_json=canonical_json(writer.progress()), version_after=version)
-    return _trash_taken(conn, client, journal, page_id, now, version, writer, arrived)
+    return _trash_taken(conn, client, journal, page_id, now, version, writer, since)
 
 
 def _to_trash(live: list[dict[str, Any]], left: list[str], gone: int, *,
@@ -492,7 +493,7 @@ def _to_trash(live: list[dict[str, Any]], left: list[str], gone: int, *,
 def _trash_some(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     live: list[dict[str, Any]], ours: list[str], expected: str, writer: Writer, *,
-    admit: Callable[[str], None], dry_run: bool, arrived: float, waited: float,
+    admit: Callable[[str], None], dry_run: bool, since: Came, waited: Spent,
     written: int | None = None,
 ) -> dict:
     """`ours`, blocks of the top level of the body `live` read at `expected`, to
@@ -501,14 +502,14 @@ def _trash_some(
     a revert that may write (`unreplace`); None: it says nothing of it."""
     there = {bare(b["id"]): b for b in live}
     targets = [there[bare(block_id)] for block_id in ours]
-    above = admit_trash(targets, admit, journal)
+    above = admit_trash(targets, admit, journal, client)
     # Not one fits: the read of the body alone takes the call.
     with or_else(FROM_HISTORY):
         taken = _trashes_in_one_call(live, ours, waited, above)
     writer.old, writer.rest = ours[:taken], ours[taken:]
     if dry_run:
         return _dry_trashing(journal, written, taken, len(writer.rest))
-    return _trash_taken(conn, client, journal, page_id, live, expected, writer, arrived)
+    return _trash_taken(conn, client, journal, page_id, live, expected, writer, since)
 
 
 def _dry_trashing(journal: Journal, written: int | None, taken: int, left: int) -> dict:
@@ -521,18 +522,18 @@ def _dry_trashing(journal: Journal, written: int | None, taken: int, left: int) 
 
 def _trash_taken(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
-    kept: list[dict[str, Any]], expected: str, writer: Writer, arrived: float,
+    kept: list[dict[str, Any]], expected: str, writer: Writer, since: Came,
 ) -> dict:
     """The blocks a revert took for this call (`writer.old`) to the trash, while
     the call has time for each, out of the body `kept`, which stands at
     `expected`; the answer of the revert, with those it left."""
-    writer.until = arrived + write_protocol.CALL_SECONDS_MAX
+    writer.until = since.at + write_protocol.CALL_SECONDS_MAX
     with body_kept(conn, client, page_id, expected, writer, kept):
         return carried_out(conn, client, journal, page_id, [], None, writer, kept=kept)
 
 
-def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: float,
-                         above: float, *, after: list[dict[str, Any]] | None = None,
+def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: Spent,
+                         above: Spent, *, after: list[dict[str, Any]] | None = None,
                          patches: int = 0, more: int = 0, long: int = 0,
                          known: Container[str] = ()) -> int:
     """How many of `blocks` of the top level of `live`, from the first, one
@@ -542,7 +543,7 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     `patches`, `more`, `long`, `known`: its requests, which the caller found to fit)
     none may fit: the trashes are left for a call again."""
     for count in range(min(len(blocks), write_protocol.trashes_max()), 0, -1):
-        if fits_one_call(live, after, patches, count, waited + above, more=more,
+        if fits_one_call(live, after, patches, count, (waited + above).seconds, more=more,
                           long=long, known=known):
             return count
     if blocks and after is None:

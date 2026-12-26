@@ -8,6 +8,7 @@ Every id and text is invented.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from daemon import P1, Daemon
@@ -17,6 +18,7 @@ from test_body import block
 from test_read_body import _put
 
 from trove import write_protocol
+from trove.sync import body_write, write_place
 
 
 def _chains(many: int, *, levels: int = 4) -> str:
@@ -200,6 +202,107 @@ def test_a_call_is_busy_only_where_made_again_it_may_go_through(
     assert held_up.get("code") == "busy" and "call again" in held_up["error"], held_up
     assert daemon.sent() == []
     assert answer(needs + 1)["ok"] is True
+
+
+@pytest.mark.parametrize(("seconds", "waited", "again", "code"), [
+    (99.0, 1.0, 1.0, None),
+    (99.0, 1.5, 1.0, "busy"),               # the rest of the wait was for others
+    (99.0, 1.5, 1.5, "body_too_large"),
+    (99.6, 5.0, 0.4, "busy"),               # read faster than its price
+    (100.5, 0.0, 0.0, "body_too_large"),
+])
+def test_a_write_is_busy_where_a_call_with_no_wait_holds_it(
+    monkeypatch: pytest.MonkeyPatch, seconds: float, waited: float, again: float,
+    code: str | None
+) -> None:
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 100.0)
+    assert write_protocol.over_budget(seconds, waited, again) == code
+
+
+class Asking:
+    """What a call asks of the client for its time."""
+
+    def __init__(self) -> None:
+        self.count, self.lost = 7, 3.0
+
+    def asked(self) -> int:
+        return self.count
+
+    def lost_s(self) -> float:
+        return self.lost
+
+
+def test_a_request_sent_again_is_not_of_what_a_call_made_again_spends(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two reads of 0.4 s after a wait of 5 s, one of them sent again after 2 s."""
+    clock, client = priced(monkeypatch, 100), Asking()
+    arrived = clock.now
+    clock.now += 5
+    since = body_write.Came.now(client, arrived)  # type: ignore[arg-type]
+    clock.now += 0.4 + 2 + 0.4
+    client.count, client.lost = client.count + 2, client.lost + 2
+
+    spent = since.spent(client)  # type: ignore[arg-type]
+
+    assert (spent.seconds, spent.own, spent.price) == pytest.approx((7.8, 0.8, 2.0))
+    assert spent.again == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize("what", CALLS)
+@pytest.mark.parametrize(("took", "code"), [(0.3, "busy"), (0.8, "body_too_large")])
+def test_the_read_of_where_the_page_is_counts_for_what_it_took_and_the_turn_for_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str, took: float,
+    code: str
+) -> None:
+    """The call waits 5 s for the write before it, then reads where the page is in `took` of
+    the 1 s that read is reckoned at; half a second is left beside the write."""
+    send = _asked(daemon, what)
+    daemon.mark = len(fake.requests)
+    assert send()["ok"] is True
+    needs = len(daemon.sent(writes_only=False, prefix="/v1/blocks/"))
+    ready = _asked(daemon, what)
+    clock = priced(monkeypatch, needs + 0.5)
+    fake.slow("GET", lambda: setattr(clock, "now", clock.now + (
+        took if fake.requests[-1][1].startswith("/v1/pages/") else 0)))
+    turn = daemon.client.body_turn
+    acquired = turn.acquire
+
+    def after_another(*args: object, **kwargs: object) -> bool:
+        clock.now += 5
+        return acquired(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(turn, "acquire", after_another)
+    daemon.mark = len(fake.requests)
+
+    answer = ready()
+
+    assert answer.get("code") == code, answer
+    assert daemon.sent() == []
+
+
+def test_a_piece_that_leaves_no_time_to_read_the_pages_above_is_not_said_to_fit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The piece alone takes five requests; the reads before those of the body, two."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    version = daemon.read_ok()["body_version"]
+    place = write_place.Places.allow_held
+
+    def twice(self: write_place.Places, *args: Any) -> dict:
+        place(self, *args)
+        return place(self, *args)
+
+    monkeypatch.setattr(write_place.Places, "allow_held", twice)
+    clock = priced(monkeypatch, 6.5)
+    fake.slow("GET", lambda: setattr(clock, "now", clock.now + fake.requests[-1][1].startswith(
+        "/v1/pages/")))
+    for markdown in ("x\n", "x\n\n- a\n  - b\n"):
+        answer = _append(daemon, markdown, expected_body_version=version)
+
+        assert answer["code"] == "body_too_large", answer
+        assert "refuses even the smallest piece" in answer["error"], answer
+    assert fake.appends() == []
 
 
 def test_no_piece_is_said_to_fit_that_leaves_no_time_to_read_where_the_page_is(
