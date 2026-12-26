@@ -13,9 +13,23 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from db_fixtures import NOW, NOW_DT, SyncDb, build, page_id, put_in_place, settings_for
+from db_fixtures import (
+    KEEPER,
+    NOW,
+    NOW_DT,
+    SyncDb,
+    build,
+    ds_id,
+    page_id,
+    put_in_place,
+    schema,
+    settings_for,
+    with_borrowers,
+)
 from support import FakeClock
 
 from trove import catalog as catalog_module
@@ -557,6 +571,27 @@ def test_a_database_put_in_the_place_of_another_is_read_anew(
     assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "After"
 
 
+def test_a_database_put_in_the_place_of_another_leads_by_its_own_schemas(
+    cat: Catalog, sync: SyncDb, tmp_path: Path
+) -> None:
+    """A rollup leads where the schema of another collection says, held by its `data_rev`,
+    which in the new file may be the one of the file before."""
+    whole = build(tmp_path / "whole.db")
+    for each in (sync, whole):
+        with_borrowers(each)
+    other = schema("loans", {"Keeper": KEEPER})
+    other["properties"]["Keeper"]["relation"]["data_source_id"] = ds_id(4)
+    write.store_schema(whole.conn, whole.sources["loans"], other, NOW)
+    for each in (sync, whole):
+        each.conn.execute("UPDATE sync_state SET data_rev = 7")
+    assert cat.answer().collection("checkins").relations["Borrower"] == "members"
+
+    cat.close()
+    put_in_place(whole, sync)
+
+    assert cat.answer().collection("checkins").relations["Borrower"] == "branches"
+
+
 READS = {
     "pages": lambda answer: answer.load("loans"),
     "stamps": lambda answer: answer.freshness(["loans"]),
@@ -713,6 +748,51 @@ def test_refusal_inside_a_read_closes_under_the_held_lock(cat: Catalog) -> None:
     # The connection was dropped; the next call opens it afresh.
     assert cat._conn is None
     assert len(cat.answer().load("loans").items) == 2
+
+
+class _ToldOfWaiting:
+    """The lock `real`, that says when a thread has to wait for it."""
+
+    def __init__(self, real: Any, waits: Callable[[], object]) -> None:
+        self._real, self._waits = real, waits
+
+    def __enter__(self) -> None:
+        if not self._real.acquire(blocking=False):
+            self._waits()
+            self._real.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self._real.release()
+
+
+def test_a_database_let_go_of_by_another_call_is_open_till_the_read_under_way_ends(
+    cat: Catalog
+) -> None:
+    """The other thread asks to close the file with the read begun and no row of it taken. The
+    read goes on once that thread waits for it or, were there nothing to wait for, is done."""
+    answer = cat.answer()
+    marks = answer.meta()
+    real = cat._conn
+    assert real is not None and marks
+    waits_or_done = threading.Event()
+
+    def let_go() -> None:
+        cat.close()
+        waits_or_done.set()
+
+    other = threading.Thread(target=let_go, daemon=True)
+
+    def execute(*args: Any) -> sqlite3.Cursor:
+        other.start()
+        assert waits_or_done.wait(timeout=60)
+        return real.execute(*args)
+
+    cat._lock = _ToldOfWaiting(cat._lock, waits_or_done.set)  # type: ignore[assignment]
+    cat._conn = SimpleNamespace(execute=execute, close=real.close)  # type: ignore[assignment]
+
+    assert answer.meta() == marks
+    other.join(timeout=60)
+    assert not other.is_alive() and cat._conn is None
 
 
 def test_reads_while_writer_open(
