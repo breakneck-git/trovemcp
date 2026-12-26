@@ -331,6 +331,8 @@ class PageReverts:
                         "the trash to the end of its parent, not where it stood; they stay in "
                         f"the trash: {_DELETE_FROM_HISTORY}")
                 _admit_restore(write_id, progress.get("own"), admit)
+                # A row that does not say what its blocks held (None) may hold a page.
+                journal.carries_pages = progress.get("own") != []
                 # The blocks it trashed and no revert of it restored yet, at the
                 # version the last write to restore some of them left.
                 left, version, _gone = self._reverts.left_by_reverts(

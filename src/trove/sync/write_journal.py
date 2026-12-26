@@ -481,6 +481,28 @@ def scrub_signed_links(conn: sqlite3.Connection,
                    after=int(mark[0]) if mark else 0, stop=stop)
 
 
+@contextmanager
+def sweep_after(conn: sqlite3.Connection) -> Iterator[None]:
+    """Around the request that puts a page outside databases, or a database, in the trash or
+    takes it out: the pages under it go and come with it, and search gives none of them as
+    edited. Once it landed, or its outcome is not known (`Unknown`), the pages outside
+    databases are to be swept (`write.note_sweep`). A database busy or locked is logged, not
+    raised: the write is told as it ended, and the daily sweep is left."""
+    def note() -> None:
+        try:
+            with write.transaction(conn):
+                write.note_sweep(conn, db.utc_now())
+        except sqlite3.OperationalError:
+            log.exception("no sweep of the pages outside databases could be asked for")
+
+    try:
+        yield
+    except Unknown:
+        note()
+        raise
+    note()
+
+
 def close_stopped(conn: sqlite3.Connection) -> int:
     """The rows earlier daemons left `pending` closed `unknown` (`STOPPED`): their
     write may have landed. Called once the write socket is this process's and
@@ -542,6 +564,10 @@ class Journal:
         # Whether the write sends a files property as a whole list that a file Notion hosts is
         # in or is lost by (`attach_field.FileList`, `PageWrites.carry_out`).
         self.sends_list = False
+        # Whether pages or databases go to the trash, or come out of it, with the blocks
+        # this write of a body is to put there or take out: asked for, not landed
+        # (`body_write.then_queued`).
+        self.carries_pages = False
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
         self.keeps_lost_at = False

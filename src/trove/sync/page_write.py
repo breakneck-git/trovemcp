@@ -14,7 +14,7 @@ from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from trove import body as body_blocks
-from trove import db
+from trove import db, sources
 from trove.api_limits import check_size
 from trove.flatten import link_path, strip_file, strip_volatile
 from trove.notion import (
@@ -40,6 +40,7 @@ from trove.sync.write_journal import (
     look_failed,
     once_sent,
     send_write,
+    sweep_after,
     whether_landed,
 )
 from trove.sync.write_place import Places
@@ -444,8 +445,11 @@ class PageWrites:
             self._still_at(profile, level, page_id, source, expected, seen,
                            lambda now: conflict(now, True, False))
 
-        patched, fetched_at = self._send(page_id, body, holds, expected, still=still,
-                                         conflict=lambda now: conflict(now, True, False))
+        # A row marked gone, and a page written live again, ask for the sweep themselves
+        # (`write.mark_gone`, `write.Upsert.revived`).
+        with sweep_after(self._conn) if trash and sources.is_pages(source) else nullcontext():
+            patched, fetched_at = self._send(page_id, body, holds, expected, still=still,
+                                             conflict=lambda now: conflict(now, True, False))
         with journal.failed_once_sent():
             fresh, version_after = self._take_flipped(source, schema, patched, stored, trash,
                                                       fetched_at, version)

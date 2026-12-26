@@ -125,7 +125,7 @@ from trove.notion import (
 )
 from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
-from trove.sync import body_queue, body_read, write_area
+from trove.sync import body_queue, body_read, write, write_area
 from trove.sync.write_journal import (
     UNKNOWN,
     VERSION_UNKNOWN,
@@ -283,7 +283,7 @@ def _delete_open(
                 raise Refused("invalid_value", f"block {inner['id']} is inside block "
                               f"{outer['id']}, which goes to the trash with its children: "
                               "name only the outer one")
-    above = admit_trash(targets, admit)
+    above = admit_trash(targets, admit, journal)
     writer.own = sorted(body_read.own_content(targets))
     writer.old = [t["id"] for t in targets]
     gone = set(map(bare, writer.old))
@@ -332,13 +332,16 @@ TRASHED_AS = {"child_page": ("a page", "trash_page"),
               "child_database": ("a database", "trash_database")}
 
 
-def admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None]) -> float:
+def admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None],
+                journal: Journal) -> float:
     """The level the trash of `targets` needs for the pages and databases that go
     with them, asked of `admit`; its refusal names the block that needs it. The
-    seconds it took: `admit` may read the parents of the page."""
+    seconds it took: `admit` may read the parents of the page. That some go is kept in
+    `journal` (`carries_pages`)."""
     own = body_read.own_content(targets)
     if not own:
         return 0.0
+    journal.carries_pages = True
     asked = time.monotonic()
     level = trash_level(own)
     try:
@@ -775,7 +778,7 @@ def after_read(
     if admit is not None:
         # No body read_before lets through holds one (it is not lossless): the level
         # of a trash is asked for wherever blocks go to it all the same.
-        above = admit_trash(live, admit)
+        above = admit_trash(live, admit, journal)
     # A body read_body cannot read after is one no write can follow: its
     # requests are counted with those of the whole call.
     with nullcontext() if replace else or_else(way or partial(_less, live, blocks)):
@@ -1190,26 +1193,31 @@ def then_queued(conn: sqlite3.Connection, journal: Journal, page_id: str,
                 close: Callable[[], T], *, after_s: float = 0) -> T:
     """The row closed by `close`, then the body queued to be read anew
     (`queue_refresh`, `after_s`): the one order of every write of a body that
-    got under way, however it ended, a template's too. A database busy or
-    locked is logged, not raised: the row already says what was written, and
+    got under way, however it ended, a template's too. With the pages outside
+    databases to be swept where pages went along (`Journal.carries_pages`). A database busy
+    or locked is logged, not raised: the row already says what was written, and
     so does the answer, `close`'s own. Any other error of it is a bug, raised."""
     answer = close()
     try:
-        queue_refresh(conn, page_id, after_s=after_s)
+        queue_refresh(conn, page_id, after_s=after_s, sweep=journal.carries_pages)
     except sqlite3.OperationalError:
         log.exception("body write %s: the page could not be queued to be read anew",
                       journal.id)
     return answer
 
 
-def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0) -> None:
+def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0,
+                  sweep: bool = False) -> None:
     """The body was written, or may have been in part: the sync's copy of it is
     read anew before any other (`body_queue.refresh`), once `after_s` seconds
-    have passed."""
+    have passed; with `sweep` the pages outside databases are to be swept
+    (`write.note_sweep`)."""
     now = db.now_utc()
     not_before = db.stamp(now + timedelta(seconds=after_s)) if after_s else None
     with db.transaction(conn):
         body_queue.refresh(conn, page_id, db.stamp(now), not_before)
+        if sweep:
+            write.note_sweep(conn, db.stamp(now))
 
 
 def copy_behind(conn: sqlite3.Connection, page_id: str, version: str) -> None:

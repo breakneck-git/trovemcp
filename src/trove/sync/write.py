@@ -416,7 +416,9 @@ def _upsert_row(
 # under a row are in `pages`, and those that went with it (a row in the trash) are met
 # only by a sweep (`outside.outside_pass`), not by the incremental pass: their edit
 # times are as they were; or a page under a row of a wiki database left the window of its
-# collection, and is one of the pages from then on. A table of the writer's connection
+# collection, and is one of the pages from then on; or Trove itself put in the trash, or took
+# out of it, a page outside databases, a database, or blocks that hold either
+# (`write_journal.sweep_after`, `body_write.then_queued`). A table of the writer's connection
 # alone (TEMP), no part of the file. A note is due `SEARCH_LAG_S` after the change: search
 # lists the pages that came back or went with it only some seconds later, and a sweep
 # before would not meet them. Each note is numbered: a sweep takes off only those due
@@ -578,7 +580,9 @@ def mark_gone(
 
     A row of a collection set gone has the next pass of the pages outside databases
     sweep (`note_sweep`): the pages under it may have gone with it. The note counts from
-    `fetched_at`, when given: a long pass began well before the answer."""
+    `fetched_at`, when given: a long pass began well before the answer. A page outside
+    databases set gone does not, for the sweep itself sets those: a write of Trove's that
+    trashes one asks for the sweep on its own (`write_journal.sweep_after`)."""
     with transaction(conn):
         gone = []
         for page_id in ids:

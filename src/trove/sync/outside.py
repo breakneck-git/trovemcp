@@ -33,7 +33,8 @@ that went are marked, the live pages read in the pass that stand under a page in
 the trash, at any depth, are marked too, in the same pass; a pass after leaves
 them as they are. A page under a block (a column, a toggle) is not followed up to
 its page. A page marked gone and written live again, here or in a collection (a
-row the pages under it went with), and a row of a collection marked gone, have the
+row the pages under it went with), a row of a collection marked gone, and what Trove itself
+trashed or took out of the trash with pages under it, have the
 next pass due for it
 sweep (`write.sweep_needed`): the pages that went or come back with it, their edit
 times as they were, are met only in the whole list. Not sooner than search lists them (`write.SEARCH_LAG_S`

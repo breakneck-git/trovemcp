@@ -424,7 +424,7 @@ def _copy_then_trash(
     With the body it left read as that, a revert again comes here anew, that part
     among the blocks of `live`; else none takes it up
     (`Reverts.left_by_reverts`)."""
-    above = admit_trash(live, admit)
+    above = admit_trash(live, admit, journal)
     after = [*live, *blocks]
     known = {b["id"]: b["children"] for b in live if "children" in b}
     with or_else(by_hand(began)):
@@ -501,7 +501,7 @@ def _trash_some(
     a revert that may write (`unreplace`); None: it says nothing of it."""
     there = {bare(b["id"]): b for b in live}
     targets = [there[bare(block_id)] for block_id in ours]
-    above = admit_trash(targets, admit)
+    above = admit_trash(targets, admit, journal)
     # Not one fits: the read of the body alone takes the call.
     with or_else(FROM_HISTORY):
         taken = _trashes_in_one_call(live, ours, waited, above)

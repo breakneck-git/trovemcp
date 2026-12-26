@@ -89,6 +89,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   within its usual wait once the clock is set right. Before, it waited until the clock came to
   the time it had been put off to: a day, where the clock had been a day ahead. A clock set
   back by less than an hour no longer delays the look for bodies due for their weekly check.
+- The pages under a page outside databases that Trove trashed or restored, those in the blocks
+  a `delete_blocks` or its `revert` took, and those under the rows of a database a
+  `trash_database` or a `restore_database` took, go from the answers and come back with the
+  next sweep, after a minute and `full_interval_s` from the last one. Before, they were
+  answered as live, or were missing, for up to a day.
 
 ## [0.4.0] - 2026-12-25
 

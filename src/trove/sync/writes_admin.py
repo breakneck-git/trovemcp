@@ -91,6 +91,7 @@ from trove.sync.write_journal import (
     failure,
     notion_error,
     send_write,
+    sweep_after,
     whether_landed,
 )
 from trove.sync.write_journal import read as _read
@@ -712,7 +713,8 @@ class AdminWrites:
         (`write.brought_back`). The schema of each of its
         collections is read again, to take back the 404 kept of it at once; one not read
         is left to the next pass, and the answer is the same. One put in the trash is no
-        longer said to be back (`write.trashed_again`)."""
+        longer said to be back (`write.trashed_again`). Either way the pages under its rows
+        go or come with it (`sweep_after`)."""
         def follow(database: dict) -> None:
             if "in_trash" not in body:
                 return
@@ -730,13 +732,14 @@ class AdminWrites:
             return {**({"revertible": _database_revertible(held)} if says_revertible else {}),
                     **says}
 
-        return self._patch_target(
-            journal, look, body, _Target(
-                "database", self._client.get_database, self._client.patch_database,
-                lambda database, key: strip_file(database.get(key)),
-                lambda database: _unchanged_flat("database", expect, database),
-                _database_holds, _database_shown, _database_flat, extra, follow),
-            dry_run=dry_run)
+        with sweep_after(self._conn) if "in_trash" in body and not dry_run else nullcontext():
+            return self._patch_target(
+                journal, look, body, _Target(
+                    "database", self._client.get_database, self._client.patch_database,
+                    lambda database, key: strip_file(database.get(key)),
+                    lambda database: _unchanged_flat("database", expect, database),
+                    _database_holds, _database_shown, _database_flat, extra, follow),
+                dry_run=dry_run)
 
     def _rows_of(self, database: dict) -> dict[str, Any]:
         """How many rows go to the trash with the database, for the answer: `rows`, as
