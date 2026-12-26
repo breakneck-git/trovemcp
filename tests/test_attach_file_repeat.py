@@ -44,7 +44,6 @@ from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixtur
 from trove import db, write_protocol
 from trove.notion import NotionHTTPError, Stopped
 from trove.sync import attach, write_socket
-from trove.sync.attach_repeat import made_of
 from trove.sync.write_journal import Journal, trim_past_keep
 
 PUT = ("PATCH", "children")
@@ -1264,6 +1263,18 @@ def test_the_file_is_found_past_the_first_hundred_blocks(
     assert _gets(daemon) == ["page", "upload", "me", "children", "children"]
 
 
+def test_a_file_sent_with_its_name_is_told_from_another_past_the_keep_of_the_journal(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    rows = [_put_and_not_kept(daemon, sender, monkeypatch, name=name)
+            for name in ("a_b.txt", "a b.txt")]
+
+    answer, _ = _again(daemon, sender, name="a_b.txt")
+
+    assert (answer["ok"], answer["write_id"]) == (True, rows[0]["id"]), answer
+    assert answer["block_id"] == fake.block_ids(P1)[0]
+
+
 def test_two_blocks_that_could_be_the_file_are_not_chosen_between(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
@@ -1353,15 +1364,8 @@ def test_the_fake_refuses_the_name_of_a_block_as_live_notion_does(
 def before_names(patch: pytest.MonkeyPatch) -> Iterator[None]:
     """The calls inside put the file there as an earlier version did: the block with no name of
     its own, so it has that of the upload."""
-    def put(self: attach.InBody) -> dict[str, Any]:
-        kind = self._asked.block
-        answer = self._client.append_block_children(self._asked.page_id, {"children": [
-            {"type": kind, kind: {"type": "file_upload",
-                                  "file_upload": {"id": self._upload_id}}}]})
-        return made_of(answer["results"][0], kind)
-
     with patch.context() as inside:
-        inside.setattr(attach.InBody, "put", put)
+        inside.setattr(attach, "_goes_named", lambda asked: False)
         yield
 
 
@@ -1417,18 +1421,49 @@ def test_a_block_whose_upload_has_no_such_name_is_not_taken_for_the_file(
     assert daemon.sent() == [] and len(fake.block_ids(P1)) == 1
 
 
-@pytest.mark.parametrize("name", ["a b.txt", "a_b.txt"])
+def test_a_block_sent_with_its_name_is_not_known_by_that_of_its_upload(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _again(daemon, sender, name="my notes.txt")
+    _replaced(fake, made["block_id"], by=BOT_ID, name="my_notes.txt")
+
+    answer, asked = _again(daemon, sender, name="my notes.txt")
+
+    assert (answer.get("code"), asked) == ("version_conflict", False), answer
+    assert "may show another file" in answer["error"]
+
+
+def test_a_block_and_an_upload_with_no_name_are_not_of_one_name(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender, name=LONG)
+    (block_id,) = fake.block_ids(P1)
+    _block(fake, block_id)["file"]["name"] = ""
+    fake._uploads[_kept(row)["upload_id"]]["filename"] = ""
+
+    answer, asked = _again(daemon, sender, name=LONG)
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+
+
+# Two files each, of one name as uploads: a blank is `_` there, and `\u2460`, `\u2139` and an
+# accent of its own (U+0301) are left out.
+ONE_AS_UPLOADS = [("a b.txt", "a_b.txt"), ("a_b.txt", "a b.txt"), ("\u2460.txt", "\u2461.txt"),
+                  ("\u2139\ufe0f n.txt", "_n.txt"), ("1\ufe0f\u20e3.txt", "1.txt"),
+                  ("e.txt", "e\u0301.txt"), ("e\u0301.txt", "e.txt")]
+
+
+@pytest.mark.parametrize(("name", "other"), ONE_AS_UPLOADS, ids=ascii)
 def test_a_block_another_lost_write_may_have_made_under_the_name_of_its_upload_is_not_taken(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
-    name: str
+    name: str, other: str
 ) -> None:
-    """`a b.txt` and `a_b.txt` have one name as uploads. Of two such files, both answers lost,
-    one is left on the page, and it is not the one asked for."""
-    other = "a_b.txt" if name == "a b.txt" else "a b.txt"
+    """Of two files with one name as uploads, both answers lost, one is left on the page, and
+    it is not the one asked for."""
     with before_names(monkeypatch):
         rows = {one: _lost(daemon, fake, sender, name=one) for one in (other, name)}
     of_other, of_ours = fake.block_ids(P1)
-    assert {_block(fake, one)["file"]["name"] for one in (of_other, of_ours)} == {"a_b.txt"}
+    assert len({_block(fake, one)["file"]["name"] for one in (of_other, of_ours)}) == 1
     fake._trash_block(of_ours)
 
     answer, asked = _again(daemon, sender, name=name)
@@ -1436,6 +1471,72 @@ def test_a_block_another_lost_write_may_have_made_under_the_name_of_its_upload_i
     assert (answer["code"], answer["write_id"], asked) == (
         "outcome_unknown", rows[name]["id"], False), answer
     assert f"write {rows[other]['id']}" in answer["error"] and daemon.sent() == []
+
+
+@pytest.mark.parametrize(("name", "other"), [("a.b.txt", "ab.txt"), ("a-b.txt", "a b.txt"),
+                                             ("aB.txt", "ab.txt"), ("a1.txt", "a2.txt")])
+def test_files_of_an_earlier_version_are_told_by_the_signs_an_upload_is_known_to_keep(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    name: str, other: str
+) -> None:
+    with before_names(monkeypatch):
+        rows = [_lost(daemon, fake, sender, name=one) for one in (name, other)]
+
+    for one, row, block_id in zip((name, other), rows, fake.block_ids(P1), strict=True):
+        answer, asked = _again(daemon, sender, name=one)
+        assert (answer.get("block_id"), answer["write_id"], asked) == (
+            block_id, row["id"], False), answer
+
+
+def test_files_of_an_earlier_version_that_differ_by_other_letters_are_not_told_apart(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Which letters beyond ASCII an upload keeps is known of a few alone."""
+    names = ("\u6f22.txt", "\ud55c.txt")
+    with before_names(monkeypatch):
+        rows = [_lost(daemon, fake, sender, name=one) for one in names]
+
+    for name, row, other in zip(names, rows, reversed(rows), strict=True):
+        answer, asked = _again(daemon, sender, name=name)
+        assert (answer["code"], answer["write_id"], asked) == (
+            "outcome_unknown", row["id"], False), answer
+        assert f"write {other['id']}" in answer["error"] and daemon.sent() == []
+
+
+def test_the_block_of_an_earlier_version_is_not_taken_for_one_sent_with_that_name(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """`a_b.txt` is what an earlier version made of `a b.txt`."""
+    with before_names(monkeypatch):
+        other = _lost(daemon, fake, sender, name="a b.txt")
+    row = _lost(daemon, fake, sender, name="a_b.txt")
+    fake._trash_block(fake.block_ids(P1)[-1])
+
+    answer, asked = _again(daemon, sender, name="a_b.txt")
+
+    assert (answer["code"], answer["write_id"], asked) == ("outcome_unknown", row["id"], False)
+    assert f"write {other['id']}" in answer["error"] and daemon.sent() == []
+
+
+def test_a_file_put_again_may_still_be_the_one_an_earlier_version_sent_with_no_name(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The request of the earlier version, its answer lost, lands after this version put the
+    same upload again and lost that answer too."""
+    with before_names(monkeypatch):
+        other = _lost(daemon, fake, sender, name="a b.txt", landed=False)
+    fake.fail("/children$", applied=False, **LOST)
+    again, _ = _again(daemon, sender, name="a b.txt")
+    assert (again["code"], again["write_id"]) == ("outcome_unknown", other["id"])
+    assert _uploads(daemon) == [PUT]
+    daemon.client.append_block_children(P1, {"children": [{"type": "file", "file": {
+        "type": "file_upload", "file_upload": {"id": _kept(other)["upload_id"]}}}]})
+    _lost(daemon, fake, sender, name="a_b.txt")
+    fake._trash_block(fake.block_ids(P1)[-1])
+
+    answer, _ = _again(daemon, sender, name="a_b.txt")
+
+    assert answer["code"] == "outcome_unknown" and f"write {other['id']}" in answer["error"]
 
 
 def _not_ours(daemon: Daemon, fake: FakeNotion, whose: str, ours: str) -> None:
@@ -1618,12 +1719,19 @@ def test_a_file_put_there_before_the_page_went_to_the_trash_is_told_as_before(
 # -- a dry run --------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("names", [
+    ("a.txt", "b.txt"), *ONE_AS_UPLOADS[1:-1], ("report (1).txt", "report 1.txt"),
+    ("ab.txt", "a, b.txt"), ("\U0001f4c4.txt", "\U0001f389.txt"),
+    ("\u0915\u093f.txt", "\u0915\u093e.txt"), ("\u6f22.txt", "\ud55c.txt"),
+    ("\u041e\u0442\u0447\u0451\u0442 \u0437\u0430 \u043c\u0430\u0439.txt",
+     "\u041e\u0442\u0447\u0451\u0442 \u0437\u0430 \u043c\u0430\u0440\u0442.txt"),
+], ids=ascii)
 def test_two_lost_files_of_other_names_each_find_their_own_block(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any, names: tuple[str, str]  # noqa: F811
 ) -> None:
     """Notion names the file of a `file` block: the lost write of one could not have made
-    the block of the other, though both are of one kind and made at one time."""
-    names = ("a.txt", "b.txt")
+    the block of the other, though both are of one kind and made at one time, and have one
+    name as uploads."""
     lost = [_lost(daemon, fake, sender, name=name) for name in names]
     blocks = fake.block_ids(P1)
     assert [_block(fake, block_id)["file"]["name"] for block_id in blocks] == list(names)

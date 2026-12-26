@@ -12,8 +12,8 @@ The file is known by the path of its link (`flatten.path_hash`), which the row k
 block whose link has another path may show another file a person put in it, or ours, Notion
 having spelled the paths anew: it has ours where the token's user edited it last and its
 name, where Notion gives one, is ours; otherwise that cannot be told, and the call is
-refused (`Earlier._in_place`). Its name is the one sent or, in a block sent with none, that
-of its upload, which Notion made of ours (`shows`).
+refused (`Earlier._in_place`). Its name is the one sent, as the row says (`SENT_NAMED`), or,
+in a block sent with none, that of its upload, which Notion made of ours (`shows`).
 
 In a files property the file is known after a lost answer by not being one of those of its
 name that were there before (`namesakes`). That is no proof, not even in the call that lost
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import string
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import datetime
@@ -45,6 +46,7 @@ from trove.sync import body_read, write_area
 from trove.sync.attach_field import Field, Files, named
 from trove.sync.write_journal import (
     BY_NAME,
+    SENT_NAMED,
     WITHOUT_OUTCOME,
     Ambiguous,
     Failed,
@@ -238,13 +240,13 @@ class Earlier:
         """Whether `block` could show the file of a write by its kind and its name (`shows`),
         `made`: what the row of that write keeps. Notion is asked for the name of the upload
         only where the block has another than the one sent; one it cannot read has none."""
-        def uploaded_as() -> str | None:
+        def upload() -> dict | None:
             if (upload_id := made.get("upload_id")) is None:
                 return None
-            return _filename(self._get(arrived, self._client.get_file_upload, upload_id,
-                                       unreadable_none=True))
+            return self._get(arrived, self._client.get_file_upload, upload_id,
+                             unreadable_none=True)
 
-        return shows(block, kind, made["name"], uploaded_as)
+        return shows(block, kind, made, upload)
 
     def me(self, arrived: float) -> str:
         """The id of the token's user."""
@@ -297,7 +299,7 @@ class Earlier:
         me = self.me(arrived)
         lost_at = ended_at(row)
         listed = (b for b in self._children(asked.page_id, arrived)
-                  if shows(b, asked.block, asked.name, partial(_filename, upload))
+                  if shows(b, asked.block, after_of(row), lambda: upload)
                   and not lost_long_before(lost_at, datetime.fromisoformat(b["created_time"])))
         found = made_since(self._conn, row["id"], listed, me, since,
                            op="attach_file", named="json_extract(after_json, '$.block_id')")
@@ -326,7 +328,9 @@ class Earlier:
         page = self._get(arrived, self._client.get_page, asked.page_id)
         known = {*after_of(row)["namesakes"], *self._paths(asked.page_id)}
         found = [path for path in named(field.files(page), asked.name) if path not in known]
-        other = next((other["id"] for other in self._open_beside(row, asked)
+        beside = self._open_beside(row, asked, lambda made: (
+            as_compared(made["name"]) == as_compared(asked.name)))
+        other = next((other["id"] for other in beside
                       if not set(found) <= set(after_of(other)["namesakes"])), None)
         there = f"in property {field.name!r}"
         if len(found) > 1:
@@ -342,15 +346,17 @@ class Earlier:
 
     def _open_other(self, row: sqlite3.Row, asked: Asked, block: dict) -> int | None:
         """Another attach_file to the page, left without an outcome, that may have made
-        `block`: one of a file the same block would show."""
-        return open_before(self._open_beside(row, asked),
+        `block`."""
+        return open_before(self._open_beside(row, asked, partial(_may_show, block, asked.block)),
                            datetime.fromisoformat(block["created_time"]))
 
-    def _open_beside(self, row: sqlite3.Row, asked: Asked) -> list[sqlite3.Row]:
+    def _open_beside(self, row: sqlite3.Row, asked: Asked,
+                     alike: Callable[[Mapping[str, Any]], bool]) -> list[sqlite3.Row]:
         """The other attach_file writes to the same place of the page, left without an
-        outcome, whose file could not be told from the one asked. In a property, whose files
-        have no time, not one that lost its answer long before that of `row` was opened: the
-        file looked for was not there yet when the list of `row` was made (`namesakes`)."""
+        outcome, whose file could be the one found: `alike`, of what a row keeps. In a
+        property, whose files have no time, not one that lost its answer long before that of
+        `row` was opened: the file looked for was not there yet when the list of `row` was made
+        (`namesakes`)."""
         others = self._conn.execute(
             "SELECT id, state, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
             f"AND op = 'attach_file' AND id != ? AND {_MAY_HAVE_LANDED} ORDER BY id",
@@ -358,7 +364,7 @@ class Earlier:
         place = None if asked.field is None else asked.field.pid
         opened = datetime.fromisoformat(row["created_at"])
         return [other for other in others if (kept := after_of(other)).get("property") == place
-                and _alike(asked, kept["name"])
+                and alike(kept)
                 and (place is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
@@ -421,21 +427,23 @@ def made_of(block: Mapping[str, Any], kind: str) -> dict[str, Any]:
     return {"block_id": block["id"], **({} if known is None else {"path_hash": known})}
 
 
-def shows(block: Mapping[str, Any], kind: str, name: str,
-          uploaded_as: Callable[[], str | None]) -> bool:
-    """Whether the block could show the file `name`, uploaded: of its `kind`, the key of what
-    a block holds, and by its name where Notion gives that, which it does of a `file` alone.
-    A block sent with no name, as one of a longer name is and as versions before sent each,
-    has that of the upload of this very file: `uploaded_as` gives it, None where it is not
-    known, and is asked only where the block does not have the name sent."""
+def shows(block: Mapping[str, Any], kind: str, made: Mapping[str, Any],
+          upload: Callable[[], Mapping[str, Any] | None]) -> bool:
+    """Whether the block could show the file of a write, `made` what its row keeps: of its
+    `kind`, the key of what a block holds, and by its name where Notion gives that, which it
+    does of a `file` alone. A block sent with no name, as one of a longer name is and as
+    versions before sent each, has that of the upload of this very file: `upload` gives it as
+    Notion has it, None where it cannot be read, and is asked only where the name may be its."""
     shown = block.get(kind)
     if not isinstance(shown, dict) or shown.get("type") != "file":
         return False
     if kind != "file":
         return True
-    now = as_compared(shown.get("name") or "")
-    return now == as_compared(name) or (
-        (uploaded := uploaded_as()) is not None and now == as_compared(uploaded))
+    now, sent = as_compared(shown.get("name") or ""), as_compared(made["name"])
+    if now == sent or SENT_NAMED in made:
+        return now == sent
+    uploaded = _filename(upload())
+    return uploaded is not None and now == as_compared(uploaded)
 
 
 def _filename(upload: Mapping[str, Any] | None) -> str | None:
@@ -444,17 +452,26 @@ def _filename(upload: Mapping[str, Any] | None) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
-def _alike(asked: Asked, name: str) -> bool:
-    """Whether the file `name`, put where the one asked is, could not be told from it. In a
-    body, where a block may have the name of an upload, by what Notion was seen to keep there
-    of every name: `a b.txt` and `a_b.txt` are one."""
-    if asked.field is not None:
-        return as_compared(name) == as_compared(asked.name)
-    return block_of(name, (name,)) == asked.block and (
-        asked.block != "file" or _kept_of(name) == _kept_of(asked.name))
+def _may_show(block: Mapping[str, Any], kind: str, made: Mapping[str, Any]) -> bool:
+    """Whether `block`, of the `kind` that shows the file asked for, may be of another write,
+    `made` what its row keeps. The name of its upload is not asked of Notion, but held to what
+    is known of any (`_kept_of`)."""
+    name = made["name"]
+    if block_of(name, (name,)) != kind:
+        return False
+    if kind != "file":
+        return True
+    now = block[kind].get("name") or ""
+    return as_compared(now) == as_compared(name) or (
+        SENT_NAMED not in made and _kept_of(now) == _kept_of(name))
+
+
+# What Notion was seen to keep of every name in that of an upload. Of the rest it makes `_`, or
+# leaves it out, and keeps some letters beyond ASCII: which ones is known of a few alone.
+_ALWAYS_KEPT = frozenset(f"{string.ascii_letters}{string.digits}.-")
 
 
 def _kept_of(name: str) -> str:
-    """The letters and the digits of a name, with `.` and `-`: of the other signs Notion makes
-    `_` in the name of an upload, or leaves them out, and which of them is not known of all."""
-    return "".join(c for c in as_compared(name) if c.isalnum() or c in ".-")
+    """What two names have alike where they may be one as uploads. Of the name as it was sent,
+    not composed: of `e` with an accent of its own the `e` stays, of the one letter nothing."""
+    return "".join(c for c in name if c in _ALWAYS_KEPT)

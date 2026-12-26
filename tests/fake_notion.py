@@ -19,7 +19,6 @@ import mimetypes
 import re
 import threading
 import time
-import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import suppress
@@ -2304,16 +2303,21 @@ def _bound_kept(bound: str | None) -> str | None:
     return f"{datetime.fromisoformat(bound).date()}T00:00:00.000+00:00"
 
 
-# What Notion was seen to leave out of the name of an upload, emoji beside.
-_NOT_IN_A_FILENAME = "#%/:\x07\x85\xad\u200b\u200c\u200d\u202e\u2060\ufe0f"
+# What Notion was seen to leave out of the name of an upload, of ASCII, and the signs beyond
+# it that it was seen to keep. It left out each other one asked of: accented and Greek letters,
+# Arabic and Indic ones with their digits, superscripts, enclosed signs, emoji. ASSUMPTION: the
+# letters of Russian not asked of stay, as the 14 that were, and any other sign goes.
+_NOT_IN_A_FILENAME = "#%/:\x07"
+_KEPT_IN_A_FILENAME = "\u6f22\ud55c\u3299\uff21\uff11\u3042\u0401\u0451" + "".join(
+    map(chr, range(0x410, 0x450)))
 
 
 def _name_kept(name: str) -> str:
     """The name of an upload as live Notion keeps it, in the answer that makes it already:
     much cleaner than a text."""
     name = re.sub("[ \xa0\u2028\u2029\ufeff]", "_", name)
-    return "".join(c for c in name
-                   if c not in _NOT_IN_A_FILENAME and unicodedata.category(c) != "So")
+    return "".join(c for c in name if c in _KEPT_IN_A_FILENAME
+                   or (c.isascii() and c not in _NOT_IN_A_FILENAME))
 
 
 def _content_kept(text: dict, name: str) -> str:

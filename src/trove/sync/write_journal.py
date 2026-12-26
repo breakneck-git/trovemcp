@@ -390,11 +390,14 @@ _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
 # The key of the row of an attach_file into a files property that says its file was told by
 # its name alone, its answer lost: a person may have put it there (`attach_repeat`).
 BY_NAME = "by_name"
+# The key of the row of an attach_file whose `file` block went with the name of the file, so
+# has that one and never the one Notion made of it for the upload (`attach_repeat`).
+SENT_NAMED = "sent_named"
 # And of an attach_file, what a call with the same file asks Notion by where the row was
 # left without an outcome (`attach_repeat`). Of that write alone: a `name` in the row of
 # another may be what it wrote.
 _KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash", "namesakes",
-                   BY_NAME)
+                   BY_NAME, SENT_NAMED)
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500

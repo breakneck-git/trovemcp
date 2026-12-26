@@ -425,10 +425,26 @@ def test_an_upload_past_its_hour_is_not_attached(fake: FakeNotion, client: Notio
     upload_id = uploaded(client)
     fake.date = lambda: datetime.now(UTC) + timedelta(hours=2)
 
-    assert client.get_file_upload(upload_id)["status"] == "expired"
+    after = client.get_file_upload(upload_id)
+    assert (after["status"], after["expiry_time"]) == ("expired", None)
     with pytest.raises(NotionHTTPError):
         client.append_block_children(PAGE, attached(upload_id))
     assert fake.block_ids(PAGE) == []
+
+
+@pytest.mark.parametrize(("name", "kept"), [
+    ("report (1).txt", "report_(1).txt"), ("a\u00a0b.txt", "a_b.txt"), ("a #1.txt", "a_1.txt"),
+    ("\u2139\ufe0f n.txt", "_n.txt"), ("1\ufe0f\u20e3.txt", "1.txt"), ("\u2460.txt", ".txt"),
+    ("a\u00b2\u00bd\u2167\u00aa\u2122b.txt", "ab.txt"), ("\u00e9e\u0301.txt", "e.txt"),
+    ("\u0639\u0928\u093f\u0663\u0969\U0001d400\u00df\u03b1.txt", ".txt"),
+    ("\u6f22\ud55c\u3299\uff21\uff11\u3042.txt", "\u6f22\ud55c\u3299\uff21\uff11\u3042.txt"),
+    ("\u0416\u0436\u0451\u0439\u044b.txt", "\u0416\u0436\u0451\u0439\u044b.txt"),
+], ids=ascii)
+def test_an_upload_has_the_name_live_notion_was_seen_to_make_of_it(
+    client: NotionClient, name: str, kept: str
+) -> None:
+    made = client.create_file_upload(name)
+    assert made["filename"] == client.get_file_upload(made["id"])["filename"] == kept
 
 
 def test_a_second_send_is_refused(fake: FakeNotion, client: NotionClient) -> None:

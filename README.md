@@ -1798,9 +1798,16 @@ What can be sent:
   property holds at most 100 files.
 
 A property keeps the name as it is, and so does the body of a page. Two names in a body Notion
-changes, a blank to `_`, with `#`, `%` and emoji left out: one of more than 100 characters, an
-emoji counted as two, and that of an image, a PDF, a sound or a video. `a #1.png` is `a_1.png`
-there. The file is the same, and Trove knows it when you send it again or `revert` its write.
+changes, a blank to `_`, with `#`, `%`, emoji and accented letters left out: one of more than 100
+characters, an emoji counted as two, and that of an image, a PDF, a sound or a video. `a #1.png`
+is `a_1.png` there. The file is the same, and Trove knows it when you send it again or `revert`
+its write.
+
+A block whose name Notion changed, one of a long name or one an earlier version of Trove put
+there, is known by the name Notion gives of its upload. It was seen to give that two days after;
+whether it does later is not known, and without it such a `revert` is refused. If the answers of
+two such files were both lost, and their names differ in no letter or digit of ASCII, `.` or `-`,
+Trove does not choose between them: sending either again says `outcome_unknown`.
 
 Refused even there: a file whose name, or that of a folder between it and the one you named,
 begins with a dot; a symbolic link that leads out of the folders; one of several hard links to a
@@ -2077,8 +2084,8 @@ left `pending` or `unknown` keeps everything, however old, and so does a row
 with an `idempotency_key` that is not `done`: a repeat with its key takes it up
 again. The row of an `attach_file` keeps past its days what the same file is known by when it is
 sent again: its name, its `upload_id`, the block or the property it is in, `path_hash`, a
-hash of the path of its link, and one hash of the page, the place on it, the name of the file and
-its content.
+hash of the path of its link, whether its block was sent with that name, and one hash of the page,
+the place on it, the name of the file and its content.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A row shorter than a page of SQLite (4 KB) lies inside a page of the table;

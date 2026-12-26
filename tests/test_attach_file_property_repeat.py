@@ -535,6 +535,19 @@ def test_two_writes_of_one_name_without_an_outcome_are_not_taken_for_each_other(
     assert f"write {other['id']}" in error and _names(fake) == ["q3.pdf"]
 
 
+def test_two_writes_of_names_an_upload_has_alike_each_find_their_own_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """A property keeps the name as sent: `a b.pdf` there is never `a_b.pdf`."""
+    names = ("a b.pdf", "a_b.pdf")
+    rows = [_lost(daemon, fake, sender, landed=True, name=name) for name in names]
+
+    for name, row in zip(names, rows, strict=True):
+        answer, asked = _put(daemon, sender, name=name)
+        assert (answer["ok"], answer["write_id"], asked) == (True, row["id"], False), answer
+    assert _names(fake) == list(names)
+
+
 def _opened_and_lost(daemon: Daemon, row: dict[str, Any], before: dict[str, Any],
                      lost_s: float | None) -> None:
     """The write of `row` lost its answer `lost_s` seconds before that of `before` was

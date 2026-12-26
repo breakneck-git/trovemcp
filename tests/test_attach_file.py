@@ -346,13 +346,16 @@ def test_the_file_is_the_last_block_of_the_page(
     body = fake._children[P1][-1]
     upload_id = json.loads(row["after_json"])["upload_id"]
     kept = fake.upload(upload_id)
-    # Notion has `_` for a blank in the name of an upload.
-    assert (body["type"], kept["data"], kept["filename"]) == (kind, data, name.replace(" ", "_"))
+    # Notion has `_` for a blank in the name of an upload, and no accented letter.
+    uploaded_as = name.replace(" ", "_").replace("\u00e9", "")
+    assert (body["type"], kept["data"], kept["filename"]) == (kind, data, uploaded_as)
     assert (row["op"], row["state"], row["collection"]) == ("attach_file", "done", "example_db")
     # No link to the file, nor its folder: only what a repeat and a revert ask for.
     assert json.loads(row["after_json"]) == {
         "name": name, "size": len(data), "upload_id": upload_id, "block_id": last,
-        "path_hash": link_hash(body[kind])}
+        "path_hash": link_hash(body[kind]),
+        # Of the block of a `file` alone: that it was sent with the name.
+        **({"sent_named": True} if kind == "file" else {})}
     assert _uploads(daemon) == ALL_SENT
 
 
@@ -366,7 +369,8 @@ def test_the_name_is_the_one_the_disk_has_not_the_one_the_call_gives(
 
     assert (tried["name"], tried["block"]) == ("caf\u00e9.png", "image")
     kept = json.loads(daemon.writes()[-1]["after_json"])
-    assert kept["name"] == fake.upload(kept["upload_id"])["filename"] == "caf\u00e9.png"
+    assert kept["name"] == "caf\u00e9.png"
+    assert fake.upload(kept["upload_id"])["part"][0] == "caf\u00e9.png"
 
 
 def test_the_case_of_the_name_is_that_of_the_disk(

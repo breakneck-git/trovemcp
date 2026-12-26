@@ -96,7 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a file whose name Notion changed in the body of a page, a blank in it too, takes
   the file off, and a call made again after a lost answer finds it, one an earlier version put
   there too. Before, the `revert` was refused `version_conflict` ("shows another file now"), and
-  the call said `outcome_unknown`.
+  the call said `outcome_unknown`. It still says so of two files whose answers were both lost, of a
+  long name or put there by an earlier version, where the names differ in no letter or digit of
+  ASCII, `.` or `-`: `①.txt` and `②.txt` are both `.txt` as uploads.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed
