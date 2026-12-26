@@ -309,7 +309,7 @@ class Attachments:
                 self._client.look_if_paused()
                 in_time()
                 if waiting is None:
-                    journal.sending(upload_id=kept["upload_id"], **to.learnt(kept))
+                    _sending(journal, to, kept)
             try:
                 if waiting is not None:
                     # After the page was read (`held`): asked before it, and the file landing
@@ -415,18 +415,14 @@ class Attachments:
             journal.take(waiting)
             journal.send_again()
 
-        def learnt() -> None:
-            if kept_too := to.learnt(kept):
-                journal.sending(**kept_too)
-
         def look() -> None:
             in_time()
             if waiting is not None:
                 self._waits_still(waiting, asked, arrived)
-            learnt()
+            _sending(journal, to, kept)
 
         if waiting is not None:
-            learnt()
+            _sending(journal, to, kept)
 
         try:
             with before_repeat(self._client, look, also=True):
@@ -500,6 +496,13 @@ class _Settled(Unknown):
     def __init__(self, now: There | Lapsed | Unclear) -> None:
         super().__init__("the upload to be put on the page again waits no more")
         self.now = now
+
+
+def _sending(journal: Journal, to: Place, kept: dict[str, Any]) -> None:
+    """The request that puts the file `to` its place goes now: the row keeps what is learnt of
+    the place before it, and `kept` does, for the next one of this call to add to."""
+    kept.update(to.learnt(kept))
+    journal.sending(**kept)
 
 
 def _upload_lost(exc: WriteUncertain) -> str:

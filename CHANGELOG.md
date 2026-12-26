@@ -185,9 +185,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   have it twice.
 - `attach_file` called again after a lost answer does not take a block turned into another kind for
   the one with its file.
-- `attach_file` to a files property, called a third time after two lost answers, does not take for
-  its own a file of the same name that the property held before the first call. Before, one that a
-  person had put another in place of, and later put back, was answered as the file sent.
+- `attach_file` to a files property, called again after a lost answer, does not take for its own a
+  file of the same name that the property held before any request that was to put it there, of the
+  first call or of a later one. Before, one that a person had put another in place of, and later
+  put back, was answered as the file sent.
 - The `warning` of `attach_file` that a `revert` of the file may still land says what to do where
   a new `revert` is refused: take the file off by hand.
 - The `revert` of an `attach_file` called again after `outcome_unknown` goes on with the write of
