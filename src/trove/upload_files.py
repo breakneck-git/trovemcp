@@ -167,7 +167,7 @@ def _folder(spelled: str, homes: Sequence[Directory]) -> Directory:
 
 def folder_problems(folders: Sequence[str]) -> Iterator[str]:
     """Why files cannot be sent from the folders named, a line each: one that is none to send
-    from, which stops the others too, or one that is not there now."""
+    from, which stops the others too, or one that is not there now or cannot be looked at."""
     homes = list(_homes())
     for spelled in folders:
         try:
@@ -175,9 +175,15 @@ def folder_problems(folders: Sequence[str]) -> Iterator[str]:
         except Refused as exc:
             yield f"{exc.message}; until then attach_file sends nothing by this profile"
             continue
-        if not folder.path.is_dir():
-            yield (f"upload_from names {spelled!r}: no folder is there now, and attach_file "
-                   "sends nothing from it")
+        why = "no folder is there now"
+        try:
+            if stat.S_ISDIR(os.stat(folder.path).st_mode):
+                continue
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as exc:
+            why = f"it cannot be looked at ({exc.strerror})"
+        yield f"upload_from names {spelled!r}: {why}, and attach_file sends nothing from it"
 
 
 def _homes() -> Iterator[Directory]:

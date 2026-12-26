@@ -7,7 +7,8 @@ profile is why. Every name here is invented.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,36 @@ def test_a_folder_to_send_files_from_that_is_not_there_is_named_until_it_is(
 
     (home / "repots").mkdir()
     assert len(problems(text)) == 1
+
+
+@pytest.fixture
+def locked(home: Path) -> Iterator[Path]:
+    """A folder whose insides the user may not look at, with one in it."""
+    made = home / "locked"
+    (made / "reports").mkdir(parents=True)
+    made.chmod(0)
+    yield made
+    made.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks into every folder")
+def test_a_folder_that_cannot_be_looked_at_is_named_and_the_rest_is_told(
+    problems: Problems, locked: Path
+) -> None:
+    long = f"~/{'a' * 300}"
+
+    told = problems(_profile(f'upload_from = ["~/locked/reports", "{long}", "~/repots"]\n'
+                             'create_options = ["loans.Stauts"]'))
+
+    said = "[profiles.editor] upload_from names"
+    assert told == [
+        f"{said} '~/locked/reports': it cannot be looked at (Permission denied), and attach_file "
+        "sends nothing from it",
+        f"{said} {long!r}: it cannot be looked at (File name too long), and attach_file sends "
+        "nothing from it",
+        f"{said} '~/repots': no folder is there now, and attach_file sends nothing from it",
+        "[profiles.editor] create_options names 'loans.Stauts', but loans has no property "
+        "'Stauts': no option is made there"]
 
 
 @pytest.mark.parametrize("folder", ["/", "~", "{home}/.."])
