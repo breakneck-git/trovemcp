@@ -223,7 +223,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and says where the numbers of the page's own list after what it puts change.
 - The same characters are named in the `warning` of `add_comment`, and in that of `create_page`,
   `update_page` and `update_page_destructive` for a title, a text, a `url`, an `email` or a
-  `phone_number`, by the name of the property.
+  `phone_number`, by the name of the property. A `create_page` called again with its
+  `idempotency_key` says what the first call said, though the property is renamed since.
   Before, they went with no word. A comment of such characters alone is refused as an empty one;
   where an earlier version sent it, a call with its `idempotency_key` still answers that comment.
 - So they are in the name of a file of `attach_file` and of a link in a files property, and in
@@ -259,8 +260,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `replace_body` whose body before Notion refuses for what it holds says to put
   it back from the page history. Before, it said to revert again, which was refused so too. Where
   the words of the refusal are not known, it says both to revert again and the way by hand.
-- An `update_block` that Notion refused has no `version_after` in the journal. Before, it held the
-  version from before the edit.
+- An `update_block` that Notion refused, and a `revert` of one that it refused, have no
+  `version_after` in the journal. Before, they held the version from before the edit.
 - A day given to a date as `20260115` or `2026-W03-4` is written as that day. Before, Notion kept
   `20260115` as the midnight of the day, a time.
 - A date given by its week with no day, `2026-W03`, is refused `invalid_value`. Before, it was sent.

@@ -2215,8 +2215,9 @@ the daemon's, so a dry run needs `trove-sync` running too; without it the answer
 `sync_down`. With an `idempotency_key` an earlier write holds, the dry run says what the call
 would: `created: false` with what that write made, and no request; `idempotency_mismatch`,
 where it was another request; or the request, with a `warning` that what the earlier write
-may have made is looked for before it is sent. That look is not taken, and the key stays with
-its write. The socket path
+may have made is looked for before it is sent. A comment whose text is refused now shows no
+request then: the `warning` says why it is refused where that look finds none. That look is not
+taken, and the key stays with its write. The socket path
 must fit a unix socket — at most 103 bytes — or the config is refused.
 
 Nothing deletes a page for good: `trash_page` moves it to Notion's trash,
@@ -2352,16 +2353,15 @@ and a `revert` that writes markdown back say so. Words after the language on the
 opens the code (`title="a.py"`, say) are not written, and the same tools say so. Trove does not
 put them in the caption: a caption shows on the page, and a body with one reads as
 `lossless: false`. A character Notion does not keep is left out, and the same tools say so;
-`add_comment` says it of the comment by its first line; `create_page`, `update_page` and
-`update_page_destructive` say it of a title, a text, a `url`, an `email`, a `phone_number` or
-the name of a link in a files property, by the name of the property; `attach_file` says it of the
-name of the file. So it is with the title and the description of a database. Of a `url`, an
+`add_comment` says it of the comment by its first line, and refuses as empty a comment with nothing else in it, unless
+its `idempotency_key` finds the one an earlier version made of it; `create_page`, `update_page`
+and `update_page_destructive` say it of a title, a text, a `url`, an `email`, a `phone_number`
+or the name of a link in a files property, by the name of the property; `attach_file` says it of
+the name of the file. So it is with the title and the description of a database. Of a `url`, an
 `email` and a `phone_number` Notion was seen to leave out U+0007, U+200B and U+2029; that it
-leaves out the others there too is taken from what it does with a text. The name of a
-property, of an option and of a view Notion keeps as sent.
-A comment with nothing else in it is refused as empty, unless its `idempotency_key` finds
-the one an earlier version made of it. A blank outside the first and the
-last `|` of the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
+leaves out the others there too is taken from what it does with a text. The name of a property,
+of an option and of a view Notion keeps as sent. A blank outside the first and the last `|` of
+the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
 A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. A list that starts at 1 right after another

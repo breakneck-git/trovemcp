@@ -312,14 +312,16 @@ def by_itself(earlier: sqlite3.Row, request_hash: str, *, made: str,
 
 def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, op: str,
                   made: str, done: Callable[[], dict], other: Callable[[], object],
-                  shown: Callable[[], dict]) -> dict:
+                  shown: Callable[[], dict], refused: Refused | None = None) -> dict:
     """A dry run with the key of `earlier`: what `retry_keyed` would do with the call, that
     row and Notion left as they are. The same request, done, is answered `created` False with
     what the key made (`done`) and no request, for none would go. Another request is refused
     where the call would be, by `op` or by `other`, which raises then. Else the dry run
     answers as one with no key does (`shown`, with no warning of its own), and warns that what
     `earlier` may have made is looked for first, unless no request of that one went: whether
-    it made any is not asked of Notion, for the answer would be old by the call."""
+    it made any is not asked of Notion, for the answer would be old by the call. `refused`:
+    why the request is not sent though the call may answer what `earlier` made; the warning
+    says it then, and there is no request to show."""
     if earlier["op"] != op:
         raise key_mismatch(earlier, made)
     answered = by_itself(earlier, request_hash, made=made, done=done)
@@ -328,13 +330,14 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
                                   if k not in ("ok", "write_id")})
     if earlier["request_hash"] != request_hash:
         other()
-    answer = shown()
     if _ended_unsent(earlier):
-        return answer
+        return shown()
+    answer = shown() if refused is None else journal.dry_run()
+    then = "sends this request only when there is none." if refused is None else \
+        f"only when there is none is refused: {refused.code}: {refused.message}"
     return {**answer, "warning": (
         f"write {earlier['id']}, which holds this idempotency_key, was left without an outcome: "
-        f"the call looks for the {made} it may have made first, and sends this request only "
-        "when there is none.")}
+        f"the call looks for the {made} it may have made first, and {then}")}
 
 
 def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, made: str,

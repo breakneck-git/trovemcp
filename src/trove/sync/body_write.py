@@ -773,7 +773,8 @@ def _after_open(
     at = len(live) if position == "end" else 0 if position == "start" else 1 + next(
         n for n, b in enumerate(live) if bare(b["id"]) == bare(position["after_block"]))
     before, after = live[:at], live[at:]
-    goes_on = () if made.goes_on is None or _counted(before) is None else (made.goes_on,)
+    # After an item of the number 0 it is numbered from 1, as it says.
+    goes_on = () if made.goes_on is None or _counted(before) in (None, 0) else (made.goes_on,)
     below = after[:1]
     renumbers = () if _counted(below) is None or _counted([*before, *below]) == _counted(
         [*before, *made.blocks, *below]) else (_RENUMBERS,)

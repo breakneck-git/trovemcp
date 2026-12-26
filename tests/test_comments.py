@@ -540,8 +540,8 @@ def test_another_comment_with_the_key_of_one_that_landed_answers_that_comment(
     assert json.loads(row["after_json"])["text"] == "the first text"
 
 
-# Texts a version before sent and this one refuses: what Notion keeps nothing of, and a link
-# with no text.
+# Texts this version refuses: what Notion keeps nothing of, which a version before sent (but for
+# U+2028 alone), and a link with no text, which none did: it stands for any text not read.
 REFUSED_NOW = ["\u200b", "\u2028", "\x00", "`\u200b`", "a[](https://example.com)"]
 
 
@@ -551,6 +551,12 @@ def _sent_before(daemon: Daemon, text: str, key: str) -> dict:
         before.setattr(body, "inline", lambda said: (rich_text("the comment", said), ()))
         before.setattr(body, "nothing_kept", lambda rich: False)
         return _comment(daemon, text, idempotency_key=key)
+
+
+def _refused_where_none(write_id: int) -> str:
+    return (f"write {write_id}, which holds this idempotency_key, was left without an outcome: "
+            "the call looks for the comment it may have made first, and only when there is none is "
+            "refused: invalid_value: ")
 
 
 @pytest.mark.parametrize("said", REFUSED_NOW, ids=ascii)
@@ -582,9 +588,12 @@ def test_the_same_request_of_a_text_refused_now_answers_the_comment_it_made(
         fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
     first = _sent_before(daemon, said, "note-before")
     (made,) = fake.comments()
+    shown = _comment(daemon, said, idempotency_key="note-before", dry_run=True)
+    assert shown["ok"] is True and shown["dry_run"] is True, shown
     if landed == "done":
-        shown = _comment(daemon, said, idempotency_key="note-before", dry_run=True)
-        assert shown["ok"] is True and shown["comment_id"] == made["id"], shown
+        assert shown["comment_id"] == made["id"], shown
+    else:
+        assert _refused_where_none(first["write_id"]) in shown["warning"], shown
 
     again = _comment(daemon, said, idempotency_key="note-before")
 
@@ -593,6 +602,33 @@ def test_the_same_request_of_a_text_refused_now_answers_the_comment_it_made(
     (row,) = [r for r in _rows(daemon) if r["state"] != "dry_run"]
     assert (row["state"], row["idempotency_key"]) == ("done", "note-before")
     assert _comment_posts(fake) == 1
+
+
+def test_a_comment_found_by_a_text_that_is_not_read_is_told_as_differing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    _sent_before(daemon, "a[](https://example.com)", "note-before")
+
+    again = _comment(daemon, "a[](https://example.com)", idempotency_key="note-before")
+
+    assert again["ok"] is True and again["not_as_asked"] == ["text"], again
+
+
+def test_a_dry_run_of_a_text_refused_now_no_request_of_which_went_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(sent: dict) -> dict:
+        raise RuntimeError("a bug of the daemon")
+
+    monkeypatch.setattr(daemon.client, "create_comment", broken)
+    _sent_before(daemon, "\u200b", "note-before")
+    (row,) = _rows(daemon)
+    assert _sent_none(row) and fake.comments() == []
+
+    shown = _comment(daemon, "\u200b", idempotency_key="note-before", dry_run=True)
+
+    assert shown["code"] == "invalid_value" and "text" in shown["error"], shown
 
 
 def test_an_empty_text_found_as_it_was_asked_is_not_told_as_differing(
@@ -616,7 +652,9 @@ def test_a_text_refused_now_that_did_not_land_is_refused_and_frees_the_key(
             else _comment(daemon, "the first text", idempotency_key="note-before"))
     age(daemon, lost["write_id"], 61)
     shown = _comment(daemon, said, idempotency_key="note-before", dry_run=True)
-    assert shown["code"] == "invalid_value" and "text" in shown["error"], shown
+    assert shown["ok"] is True and "notion_request" not in shown, shown
+    assert _refused_where_none(lost["write_id"]) in shown["warning"], shown
+    assert "text" in shown["warning"].split("invalid_value")[1], shown
 
     again = _comment(daemon, said, idempotency_key="note-before")
 

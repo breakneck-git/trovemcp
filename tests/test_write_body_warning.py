@@ -133,7 +133,8 @@ def test_what_an_append_says_of_numbers_is_what_becomes_of_them(
                          position={"after_block": above[-1]["id"]} if above else "start")
         now = _numbers((before + put + after).replace("-", ""))[len(above) + len(put):]
         said = answer.get("warning") or ""
-        goes_on = before[-1] in "n0" and put[0] == "1"
+        # After a list of one item that starts at 0 the item put is 1, as it says.
+        goes_on = before[-1] in "n0" and before != "0" and put[0] == "1"
         if (NUMBERS in said) != (was != now) or ("goes on with the count" in said) != goes_on:
             wrong.append((put, was, now, said))
     assert wrong == []
