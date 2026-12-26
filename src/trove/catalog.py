@@ -46,7 +46,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from trove import body, body_held, body_search, db, sync_mark
 from trove.config import Collection
@@ -197,10 +197,13 @@ _SEARCH = (f"SELECT ok, error, started_at FROM sync_runs WHERE {db.SEARCH_ENDED}
 # and the next by the index of the starts (`sync_runs_by_start`).
 _FULL_FAILURES = ("SELECT started_at, error FROM sync_runs WHERE kind = 'full' "
                   "AND collection = ? AND NOT ok AND started_at > ? ORDER BY started_at")
-# The end of the first pass of the edits that passed after a moment. The row of an hour
-# with no edits begins with the hour (`write.add_to_hour`), and ends when the last pass of it
-# was recorded, which may be later than that pass ended (`IdleEnds`).
-_EDITS_READ = ("SELECT min(finished_at) FROM sync_runs "
+# The end of the first pass of the edits that passed after a moment, and the first hour with
+# such a pass that found no edits. The row of an hour with none begins with the hour
+# (`write.add_to_hour`), and ends when the last pass of it was recorded, which may be later
+# than that pass ended (`IdleEnds`): when the first of it passed, nothing says.
+_EDITS_READ = ("SELECT min(finished_at) AS since, "
+               "min(CASE kind WHEN 'incremental_idle' THEN started_at END) AS idle_from "
+               "FROM sync_runs "
                "WHERE kind IN ('incremental', 'incremental_idle') AND collection = ?1 AND ok "
                "AND started_at >= substr(?2, 1, 13) AND finished_at > ?2")
 # A queue row of these says the page was edited or written since its body was
@@ -295,6 +298,15 @@ class Loaded:
             return self.items
         asked = set(condition_fields(where) if fields is None else fields)
         return [item for item in self.items if not self.mismatched.get(item["id"], set()) & asked]
+
+
+class _Answers(NamedTuple):
+    """The first pass of the edits that passed after a source refused a full pass ended at
+    `since`, or before it where not `sure`: with more refusals than one, whether one passed
+    between them is then not known."""
+
+    since: str
+    sure: bool
 
 
 @dataclass(frozen=True)
@@ -651,7 +663,7 @@ class Answer:
         return [name for name in dict.fromkeys(names)
                 if (read := _moment(_read_at(self._state(name), now))) is None or read < young]
 
-    def _answers_since(self, name: str) -> str | None:
+    def _answers_since(self, name: str) -> _Answers | None:
         """Since when the source of a collection whose last full pass it refused answers the
         passes of the edits: the first of them that passed after the first refusal there was
         since a full pass passed. Counted from the last refusal it would move with each, and
@@ -663,11 +675,14 @@ class Answer:
             return None
         with self._catalog._lock, self._catalog._reading() as conn:
             failures = conn.execute(_FULL_FAILURES, (name, state["full_success_at"] or ""))
-            first = next((r["started_at"] for r in failures.fetchall()
-                          if _source_refused(r["error"])), None)
-            if first is None:
+            refused = [r["started_at"] for r in failures.fetchall()
+                       if _source_refused(r["error"])]
+            if not refused:
                 return None
-            return conn.execute(_EDITS_READ, (name, first)).fetchone()[0]
+            since, idle_from = conn.execute(_EDITS_READ, (name, refused[0])).fetchone()
+        if since is None:
+            return None
+        return _Answers(since, sure=len(refused) == 1 or idle_from is None or idle_from > since)
 
     def _full_period(self, name: str) -> float:
         """How often a full pass of the collection is due, in seconds: the daily sweep
@@ -1471,7 +1486,7 @@ def _errors(rows: list[dict[str, Any]], key: str) -> str | None:
 
 def _full_overdue(
     row: dict[str, Any], period_s: float, now: datetime | None = None,
-    started_at: str | None = None, answers_since: str | None = None,
+    started_at: str | None = None, answers: _Answers | None = None,
 ) -> str | None:
     """Why the collection's full pass is overdue, or None: passes went on for twice
     `period_s` after the last full one that passed (so not a sync that is down, which
@@ -1484,12 +1499,12 @@ def _full_overdue(
     has ended since the start, passed or failed, none is overdue, for twice
     `period_s` from the start at most (a full pass that never gets to end is).
 
-    The full pass of a source that refused it and answers the edits since `answers_since`
+    The full pass of a source that refused it and `answers` the edits since
     (`Answer._answers_since`), one back from the trash say, is due from then on: the time
     before is the refusal's, which is over."""
     error = row["full_error"] if row["full_error"] != STOPPED else None
     last = _moment(row["full_success_at"])
-    due_from = _moment(answers_since) or last
+    due_from = (_moment(answers.since) if answers else None) or last
     latest = _moment(row["success_at"])
     if due_from is not None and (
             latest is None or (latest - due_from).total_seconds() <= 2 * period_s):
@@ -1502,10 +1517,13 @@ def _full_overdue(
             f"{period_s / 60:g} minutes" + (f", the last failed: {error}" if error else ""))
 
 
-def _answers_again(row: dict[str, Any], answers_since: str | None) -> bool:
+def _answers_again(row: dict[str, Any], answers: _Answers | None) -> bool:
     """Whether the refusal that failed the last full pass is over: the source answers the
-    edits since (`Answer._answers_since`), and no full pass begun after that was refused."""
-    since, failed = _moment(answers_since), _moment(row["full_error_at"])
+    edits since (`Answer._answers_since`), and no full pass begun after that was refused.
+    Not where the journal leaves it open: a refusal that goes on is not to be hidden."""
+    if answers is None or not answers.sure:
+        return False
+    since, failed = _moment(answers.since), _moment(row["full_error_at"])
     return since is not None and failed is not None and failed <= since
 
 
@@ -1543,7 +1561,7 @@ def _catching_up(
 def _freshness(
     rows: list[dict[str, Any]], now: datetime, threshold: float, stopped_at: str | None = None,
     periods: dict[str, float] | None = None, started_at: str | None = None,
-    answers_since: dict[str, str | None] | None = None,
+    answers: dict[str, _Answers | None] | None = None,
     down: str | None = None,
 ) -> Freshness:
     """How fresh the collections of `rows` are. An attempt cut short by a stop
@@ -1565,7 +1583,7 @@ def _freshness(
               or _cause(row["attempt_http"], row["attempt_error"])[1] is not None]
     full_error = _errors([
         row for row in rows if row["full_error"] != STOPPED
-        and not _answers_again(row, (answers_since or {}).get(row["collection"]))], "full_error")
+        and not _answers_again(row, (answers or {}).get(row["collection"]))], "full_error")
     moment = _moment(success_at)
     age = None if moment is None else int((now - moment).total_seconds() // 60)
     too_old = age is not None and age > threshold
@@ -1598,7 +1616,7 @@ def _freshness(
         for row in rows
         if periods and row["collection"] in periods
         and (line := _full_overdue(row, periods[row["collection"]], now, started_at,
-                                   (answers_since or {}).get(row["collection"]))))
+                                   (answers or {}).get(row["collection"]))))
     warning = "; ".join(
         part for part in (down, *refused.values(), warning, lag, overdue) if part) or None
     return Freshness(

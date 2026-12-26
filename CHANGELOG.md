@@ -159,8 +159,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   journal of writes with it, where the one before was gone or empty. Before, only the log of
   `trove-sync` said so.
 - `freshness.full_error` no longer names a refusal of a database, one in the trash say, that has
-  answered for its edits since. Before, it stood until the next full pass. `sync_state` in
-  `inspect_sync` still has it.
+  answered for its edits since. Before, it stood until the next full pass, and it still does for
+  one that refused more than one full pass and had no edits when it first answered again.
+  `sync_state` in `inspect_sync` still has it.
 - A `trove-sync` whose lock file was deleted as it worked ends with 2 before its next round, or
   once asked to stop, and says so; its service manager starts it again. Before, a second one
   could work beside it, and once one of the two had stopped, the answers said that the sync was

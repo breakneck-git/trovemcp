@@ -180,6 +180,35 @@ def test_a_refusal_of_the_source_that_is_over_is_no_full_error(
     assert _full_error(sync_db, "10:16") == f"loans: {failed}"
 
 
+@pytest.mark.parametrize("wrote", [True, False], ids=["edits", "no edits"])
+def test_a_full_pass_refused_time_after_time_is_a_full_error_though_the_edits_are_read(
+    sync_db: SyncDb, wrote: bool
+) -> None:
+    """After the first refusal alone it may be over. With no edits the journal does not tell
+    whether a pass had passed before the second."""
+    failed = "Notion answered 403 (restricted_resource)"
+    said = []
+    for refused, read in (("09:05", "09:06"), ("09:20", "09:21"), ("09:35", "09:36"),
+                          ("09:50", "09:51"), ("10:05", "10:06"), ("10:20", "10:21")):
+        _full_failed(sync_db, refused, failed)
+        _edits_read(sync_db, read, wrote=wrote)
+        said.append(_full_error(sync_db, read))
+
+    assert said == [None] + [f"loans: {failed}"] * 5
+
+
+def test_an_edit_does_not_hide_a_full_pass_refused_time_after_time(sync_db: SyncDb) -> None:
+    """The passes before it, which found none, may have passed between the refusals."""
+    failed = "Notion answered 403 (restricted_resource)"
+    for refused, read in (("09:05", "09:06"), ("09:20", "09:21")):
+        _full_failed(sync_db, refused, failed)
+        _edits_read(sync_db, read, wrote=False)
+    _edits_read(sync_db, "09:25")
+    _edits_read(sync_db, "09:26", wrote=False)
+
+    assert _full_error(sync_db, "09:26") == f"loans: {failed}"
+
+
 @pytest.mark.parametrize("failed", OF_THE_PASS)
 def test_a_failure_of_the_full_pass_is_told_though_the_edits_are_read(
     sync_db: SyncDb, failed: str
