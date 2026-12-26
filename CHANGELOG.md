@@ -165,6 +165,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once asked to stop, and says so; its service manager starts it again. Before, a second one
   could work beside it, and once one of the two had stopped, the answers said that the sync was
   stopped.
+- Once a clock of the computer that was ahead is set right, `trove-sync` keeps its schedule, and
+  the answers say an age that is true. Before, where the properties of a database had changed
+  meanwhile, every pass was a full one, and the answers said `schema changed at` a time to come,
+  until the clock came there; and the age of the data could be below zero. Until the first pass
+  after the clock is set right, the answers say `no successful sync pass yet`.
 
 ## [0.4.0] - 2026-12-25
 

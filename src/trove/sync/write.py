@@ -164,6 +164,18 @@ def change_schema(
     return True
 
 
+def schemas_not_ahead(conn: sqlite3.Connection, now: str) -> None:
+    """Take a schema that changed after `now`, while the clock was ahead, for one that changed
+    `now`: every full pass would be from before it until the clock is there again, and each
+    tick a full one. Looked for first: an update that finds no row takes the lock of a writer
+    all the same, and would wait for that of another program at every tick."""
+    if conn.execute("SELECT 1 FROM data_sources WHERE schema_at > ? LIMIT 1",
+                    (now,)).fetchone() is None:
+        return
+    with transaction(conn):
+        conn.execute("UPDATE data_sources SET schema_at = ? WHERE schema_at > ?", (now, now))
+
+
 def _kept_schema(made: dict) -> dict:
     """A data source as the database keeps it: without what Notion makes anew for each
     answer, the `request_id` and the signed link of an icon or a cover it hosts, and with

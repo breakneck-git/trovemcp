@@ -11,10 +11,14 @@ value is invented.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import sqlite3
+import time
+from contextlib import closing
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fake_notion import FakeNotion
@@ -31,7 +35,9 @@ from test_sync_moved import (  # noqa: F401 - fixtures
 )
 
 from trove import db
+from trove.catalog import Answer, Catalog
 from trove.settings import SyncSettings
+from trove.sync import write
 from trove.sync.runner import Runner
 
 OVERLAP_S = SyncSettings().overlap_s
@@ -203,3 +209,69 @@ def test_one_answer_on_its_way_while_the_host_slept_is_no_clock_to_set(
     slept[0] = 2
     ticks(runner, clock, 60)
     assert len(warnings(caplog)) == 1 and "3600 s" in warnings(caplog)[0]
+
+
+def answer(conn: sqlite3.Connection, runner: Runner, clock: FakeClock,
+           quiet_s: float | None = None) -> Answer:
+    """What a server says of the database at this moment."""
+    settings = runner._settings
+    path = Path(conn.execute("PRAGMA database_list").fetchone()["file"])
+    return Catalog(dataclasses.replace(
+        settings, host=dataclasses.replace(settings.host, db_path=path),
+        sync=dataclasses.replace(settings.sync, quiet_interval_s=quiet_s)), now=clock).answer()
+
+
+def ahead_and_back(conn, fake, clock: FakeClock) -> Runner:
+    """A sync whose clock went two hours ahead, a property came to a database of its
+    meanwhile, and the clock was set right."""
+    runner = started(conn, fake, clock)
+    ticks(runner, clock, 60)
+    clock.advance(7200)
+    fake.source(DS_A)["properties"]["Colour"] = {
+        "id": "colr", "name": "Colour", "type": "rich_text", "rich_text": {}}
+    ticks(runner, clock, 1200)
+    clock.advance(-7200)
+    return runner
+
+
+def test_full_passes_keep_their_schedule_once_a_clock_that_was_ahead_is_set_right(
+    conn, fake, clock
+) -> None:
+    """Else each pass is a full one until the clock comes to where it had been."""
+    put(fake, 1, in_source(DS_A))
+    runner = ahead_and_back(conn, fake, clock)
+
+    kinds = ticks(runner, clock, 1800)
+
+    # One at once, for what went before says nothing of when; then one in 900 s.
+    assert [n for n, kind in enumerate(kinds) if kind == "full"] == [0, 60]
+    fresh = answer(conn, runner, clock).freshness(["loans"])
+    assert (fresh.age_minutes, fresh.stale, fresh.warning) == (0, False, None)
+
+
+def test_a_pass_of_a_clock_that_was_ahead_says_nothing_of_the_age(conn, fake, clock) -> None:
+    """Until the next one, which is as soon as the sync runs: not known, and not below 0."""
+    runner = ahead_and_back(conn, fake, clock)
+
+    told = answer(conn, runner, clock, quiet_s=60)
+
+    fresh = told.freshness(["loans"])
+    assert (fresh.success_at, fresh.age_minutes, fresh.stale) == (None, None, True)
+    assert fresh.warning is not None
+    assert fresh.warning.startswith("no successful sync pass yet for loans: age unknown")
+    assert told.to_check(["loans"]) == ["loans"]  # asked for before the answer
+
+
+def test_a_schema_is_looked_at_beside_another_program_that_writes(conn) -> None:
+    """The look at every tick takes no lock where there is nothing to put right."""
+    write.store_schema(conn, LOANS, {"properties": {}}, db.stamp(datetime.fromisoformat(
+        "2026-10-17T07:00:00.000Z")))
+    path = conn.execute("PRAGMA database_list").fetchone()["file"]
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        began = time.monotonic()
+        write.schemas_not_ahead(conn, "2026-10-17T07:00:00.000Z")
+        took = time.monotonic() - began
+        other.execute("ROLLBACK")
+
+    assert took < 1

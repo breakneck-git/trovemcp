@@ -14,6 +14,7 @@ here is invented.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 
 import pytest
 from db_fixtures import SyncDb, ds_id, page_id, schema, settings_for
@@ -277,10 +278,11 @@ def _served(cat: Catalog) -> dict:
     return Tools(cat).query("members")
 
 
-def test_a_403_serves_the_rows_stale_with_a_warning(sync, fake, cat) -> None:
+def test_a_403_serves_the_rows_stale_with_a_warning(sync, fake) -> None:
     """403 (`restricted_resource`): the token lacks a permission, or the workspace
     is past a limit. The data source is not gone; its rows are served as they were
     last read, stale, and the warning names the refusal and its time."""
+    cat = Catalog(settings_for(sync.path), now=lambda: datetime.fromisoformat(T2))
     incremental(sync, client_for(fake), T1)
     before = _served(cat)
     fake.fail(r"/query$", 403, times=1, code="restricted_resource")

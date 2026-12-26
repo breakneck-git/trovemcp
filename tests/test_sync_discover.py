@@ -15,7 +15,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -509,7 +509,8 @@ def test_a_full_tick_costs_the_search_and_each_collections_own_pass(
 
 @contextmanager
 def tools_over(settings: Settings) -> Iterator[Tools]:
-    catalog = Catalog(settings, now=lambda: T0)
+    # Past the passes: with a clock that stands still each is stamped 1 ms after the last.
+    catalog = Catalog(settings, now=lambda: T0 + timedelta(seconds=1))
     try:
         yield Tools(catalog)
     finally:

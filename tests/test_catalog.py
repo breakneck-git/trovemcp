@@ -128,9 +128,12 @@ def test_reload_only_changed_collection(cat: Catalog, sync: SyncDb) -> None:
             assert after[name] is before[name], name
 
 
-def test_a_success_mark_alone_does_not_reload(cat: Catalog, sync: SyncDb) -> None:
+def test_a_success_mark_alone_does_not_reload(
+    cat: Catalog, sync: SyncDb, clock: FakeClock
+) -> None:
     before = cat.answer().load("loans")
     rev = sync.data_rev("loans")
+    clock.advance(300)
     sync.succeed("loans", LATER)
     assert sync.data_rev("loans") == rev
     assert cat.answer().load("loans") is before
@@ -291,13 +294,16 @@ def test_freshness_is_oldest_of_collections(cat: Catalog, sync: SyncDb, clock: F
     assert cat.answer().freshness(["loans"]).stale is False
 
 
-def test_freshness_not_newer_than_items(cat: Catalog, sync: SyncDb) -> None:
+def test_freshness_not_newer_than_items(
+    cat: Catalog, sync: SyncDb, clock: FakeClock
+) -> None:
     """The envelope's stamps and the items come from one sync_state selection: a
     pass that commits pages and its success between the two must not show up
     in the envelope without its pages in the items."""
     cat.answer().load("loans")
     answer = cat.answer()
     sync.put("loans", 14, Name="New", Member=[page_id(1)])
+    clock.advance(300)
     sync.succeed("loans", LATER)
     loaded = answer.load("loans")
     fresh = answer.freshness(["loans"])
@@ -309,13 +315,16 @@ def test_freshness_not_newer_than_items(cat: Catalog, sync: SyncDb) -> None:
     assert answer.freshness(["loans"]).success_at == LATER
 
 
-def test_reload_takes_stamps_from_inside_its_transaction(cat: Catalog, sync: SyncDb) -> None:
+def test_reload_takes_stamps_from_inside_its_transaction(
+    cat: Catalog, sync: SyncDb, clock: FakeClock
+) -> None:
     """A collection reread mid-answer reports the stamps of the rows it read,
     and caches the data_rev of the same snapshot."""
     cat.answer().load("loans")
     sync.put("loans", 14, Name="First", Member=[page_id(1)])
     answer = cat.answer()  # sees data_rev moved, success still NOW
     sync.put("loans", 15, Name="Second", Member=[page_id(1)])
+    clock.advance(300)
     sync.succeed("loans", LATER)
     loaded = answer.load("loans")
     assert {page_id(14), page_id(15)} <= set(by_id(loaded.items))

@@ -646,10 +646,10 @@ class Answer:
         the key."""
         if not self.asks_first:
             return []
-        young = self._catalog._now() - timedelta(
-            seconds=self._catalog._settings.host.incremental_interval_s)
+        now = self._catalog._now()
+        young = now - timedelta(seconds=self._catalog._settings.host.incremental_interval_s)
         return [name for name in dict.fromkeys(names)
-                if (read := _moment(_read_at(self._state(name)))) is None or read < young]
+                if (read := _moment(_read_at(self._state(name), now))) is None or read < young]
 
     def _answers_since(self, name: str) -> str | None:
         """Since when the source of a collection whose last full pass it refused answers the
@@ -1443,21 +1443,22 @@ def _oldest(stamps: list[str | None]) -> str | None:
     return oldest[1] if oldest else None
 
 
-def _read_at(row: dict[str, Any]) -> str | None:
+def _read_at(row: dict[str, Any], now: datetime) -> str | None:
     """The start of the last pass of the collection that read it whole: the later of
     `success_at` (an incremental one) and `full_success_at` (a full one, the only
-    kind a fresh database has had until its first incremental pass)."""
+    kind a fresh database has had until its first incremental pass). One after `now` was
+    made while the clock was ahead, and says nothing of when."""
     marks = [(m, stamp) for stamp in (row["success_at"], row["full_success_at"])
-             if (m := _moment(stamp)) is not None]
+             if (m := _moment(stamp)) is not None and m <= now]
     return max(marks)[1] if marks else None
 
 
-def _refused(row: dict[str, Any], named: bool) -> str:
+def _refused(row: dict[str, Any], named: bool, now: datetime) -> str:
     """What the warning tells of a data source Notion refused, not gone (a 403): the
     refusal, its last attempt and when the rows served were read."""
     cause, _ = _cause(row["attempt_http"], row["attempt_error"])
     said = cause.removeprefix("Notion answered ").replace(" (", " ").removesuffix(")")
-    read_at = _read_at(row) or "no successful pass yet"
+    read_at = _read_at(row, now) or "no successful pass yet"
     return ((f"{row['collection']}: " if named else "")
             + f"Notion refused the data source ({said}) at {row['attempt_at']}; "
             + f"rows as of {read_at}")
@@ -1553,9 +1554,9 @@ def _freshness(
     warning too, though its data is not stale for it (`_full_overdue`), unless the
     process that started at `started_at` has not got to it yet. `down`, that the sync failed
     or is gone, comes first, in place of the reasons seen from the marks alone."""
-    success_at = _oldest([_read_at(row) for row in rows])
+    success_at = _oldest([_read_at(row, now) for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
-    refused = {row["collection"]: _refused(row, len(rows) > 1) for row in rows
+    refused = {row["collection"]: _refused(row, len(rows) > 1, now) for row in rows
                if row["attempt_http"] is not None and row["attempt_http"] not in GONE}
     failed = [row for row in rows if row["attempt_error"] != STOPPED]
     attempt_error = _errors(failed, "attempt_error")
@@ -1572,7 +1573,7 @@ def _freshness(
     if failure:
         warning: str | None = f"the last sync attempt failed: {failure}"
     elif age is None:
-        missing = [row["collection"] for row in rows if _moment(_read_at(row)) is None]
+        missing = [row["collection"] for row in rows if _moment(_read_at(row, now)) is None]
         warning = f"no successful sync pass yet for {', '.join(missing)}: age unknown"
     else:
         why = None

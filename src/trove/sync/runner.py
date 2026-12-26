@@ -373,6 +373,7 @@ class Runner:
         first of them or at the end of the tick, however it ends (`idle_ends.py`).
         """
         now = self._last_tick = self._clock()
+        write.schemas_not_ahead(self._conn, db.stamp(now))
         kind = self._choose(now)
         in_backoff = self.backoff.active
         whole = True
