@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import DS_OTHER, O21, P1, P2, PROFILES, Daemon, page_id
+from daemon import DS_OTHER, O21, P1, P2, PROFILES, Daemon, page_id, writes_waiting
 from fake_notion import FakeNotion
 from mcp import types
 from support import link_hash
@@ -758,7 +758,7 @@ def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
         else:
             assert bodies.acquire(0, holder="append_body")
             release.set()
-            _until(bodies.writes_waiting, "the file waiting for the turn of bodies")
+            _until(lambda: writes_waiting(bodies), "the file waiting for the turn of bodies")
             take(daemon, folder, patch)
             bodies.release()
         said = _refusal(call.result(60))

@@ -17,7 +17,7 @@ from fake_notion import FakeNotion
 from support import NOTION_VERSION
 
 from trove import db, sources
-from trove.notion import NotionClient
+from trove.notion import NotionClient, WriteTurn
 from trove.profiles import ProfileStore
 from trove.settings import Source, WriteSettings
 from trove.sync import accounts, passes
@@ -282,6 +282,12 @@ def left_as_passed(d: Daemon, pid: str, passed: list[dict]) -> None:
                for row in (by_the_pass, d.row(pid))]
     assert amounts == [7, 7], f"the pass wrote, the row holds: {amounts}"
     assert d.row(pid) == by_the_pass, (d.row(pid), by_the_pass)
+
+
+def writes_waiting(turn: WriteTurn) -> int:
+    """How many writes wait for the turn."""
+    with turn._changed:
+        return len(turn._changed._waiters)  # type: ignore[attr-defined]
 
 
 def ask(path: Path, request: dict) -> dict:

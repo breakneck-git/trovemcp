@@ -590,23 +590,13 @@ class WriteTurn:
     def __init__(self) -> None:
         self._changed = threading.Condition()
         self._held = False
-        self._waiting = 0  # writes waiting for the turn
         self.holder: str | None = None
-
-    def writes_waiting(self) -> int:
-        """How many writes wait for the turn."""
-        with self._changed:
-            return self._waiting
 
     def acquire(self, timeout: float, holder: str | None = None) -> bool:
         """The turn for a write, within `timeout` seconds; False when it did not come."""
         with self._changed:
-            self._waiting += 1
-            try:
-                if not self._changed.wait_for(lambda: not self._held, timeout):
-                    return False
-            finally:
-                self._waiting -= 1
+            if not self._changed.wait_for(lambda: not self._held, timeout):
+                return False
             self._held, self.holder = True, holder
             return True
 

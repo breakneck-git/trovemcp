@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
-from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, text
+from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, text, writes_waiting
 from fake_notion import BOT_ID, FILES_HOST, PERSON_ID, FakeNotion
 from support import link_hash
 from test_attach_file import (  # noqa: F401 - fixtures
@@ -1115,7 +1115,7 @@ def meanwhile(
             with ThreadPoolExecutor(1) as pool:
                 assert turn.acquire(0, holder="append_body")
                 call = pool.submit(_again, daemon, sender)
-                _until(turn.writes_waiting, "the file waiting for the turn of bodies")
+                _until(lambda: writes_waiting(turn), "the file waiting for the turn of bodies")
                 happens()
                 turn.release()
                 answer, asked = call.result(30)
@@ -1229,7 +1229,7 @@ def test_a_right_taken_back_before_the_file_is_put_again_stops_it(
     with ThreadPoolExecutor(1) as pool, monkeypatch.context() as patch:
         assert bodies.acquire(0, holder="append_body")
         call = pool.submit(_again, daemon, sender)
-        _until(bodies.writes_waiting, "the file waiting for the turn of bodies")
+        _until(lambda: writes_waiting(bodies), "the file waiting for the turn of bodies")
         take(daemon, folder, patch)
         bodies.release()
         answer, asked = call.result(30)

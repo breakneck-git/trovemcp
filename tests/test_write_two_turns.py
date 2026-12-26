@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import P1, P2, PROFILES, Daemon
+from daemon import P1, P2, PROFILES, Daemon, writes_waiting
 from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
@@ -275,7 +275,7 @@ def test_two_writes_of_bodies_go_one_after_the_other(
     calls.start("first", **first)
     _until(lambda: _reached(daemon, "GET", P1), "the first is under way")
     calls.start("second", **second)
-    _until(lambda: _turn(daemon, BODIES).writes_waiting() == 1, "the second waits")
+    _until(lambda: writes_waiting(_turn(daemon, BODIES)) == 1, "the second waits")
 
     assert not _reached(daemon, "GET", P2)
     read.set()
@@ -296,7 +296,7 @@ def test_a_trash_of_a_page_waits_for_the_write_of_its_body_and_keeps_no_other_wa
     calls.start("replace", **replace)
     _until(lambda: _reached(daemon, "GET", f"/v1/blocks/{P1}/children"), "the body is read")
     calls.start("trash", op="trash_page", page_id=P1)
-    _until(lambda: _turn(daemon, BODIES).writes_waiting() == 1, "the trash waits")
+    _until(lambda: writes_waiting(_turn(daemon, BODIES)) == 1, "the trash waits")
 
     calls.start("properties", **_done(daemon, P2))
     assert calls.done("properties")["ok"] is True, calls.answers
@@ -328,7 +328,7 @@ def test_an_append_a_move_and_a_write_of_properties_at_once_all_land(
     calls.start("move", op="move_page", profile="mover", page_id=P2,
                 parent={"collection": "other_db"},
                 missing_properties="omit")
-    _until(lambda: _turn(daemon, BODIES).writes_waiting() == 1, "the move waits")
+    _until(lambda: writes_waiting(_turn(daemon, BODIES)) == 1, "the move waits")
 
     body.set()
     page.set()
@@ -444,7 +444,7 @@ def test_a_write_kept_waiting_by_two_in_a_row_does_not_lay_the_whole_wait_on_the
     daemon.service._write_wait_s = 0.5
     assert turn.acquire(0, holder="update_block")
     calls.start("late", op="append_body", profile="wide", page_id=P1, markdown="x")
-    _until(lambda: turn.writes_waiting() == 1, "the call waits")
+    _until(lambda: writes_waiting(turn) == 1, "the call waits")
     with turn._changed:  # the call that waits cannot come between the two
         turn.release()
         assert turn.acquire(0, holder="replace_body")
@@ -610,7 +610,7 @@ def test_a_stop_in_the_middle_of_two_writes_ends_both_and_leaves_no_row_pending(
     calls.start("properties", **_done(daemon, P2))
     _until(lambda: _reached(daemon, "GET", f"/v1/pages/{P2}"), "the page is read")
     calls.start("waits", **edit)
-    _until(lambda: _turn(daemon, BODIES).writes_waiting() == 1, "a third waits")
+    _until(lambda: writes_waiting(_turn(daemon, BODIES)) == 1, "a third waits")
 
     stop.set()
     for event in sent:

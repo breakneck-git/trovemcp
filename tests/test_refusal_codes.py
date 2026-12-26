@@ -1,5 +1,4 @@
-"""The codes a refusal begins with: `write_base.CODES`, the code that raises them
-and README's table name the same ones.
+"""The codes a refusal begins with: README's table names those the code raises, and no other.
 
 The codes in use are read off the source: the first argument of whatever makes a
 refusal (`_makers`), through a conditional expression, an `or` and a helper that
@@ -15,8 +14,6 @@ from collections.abc import Iterator
 import pytest
 from surface import trees
 from test_readme import _table
-
-from trove.write_base import CODES
 
 # The exceptions that take a code first, and the daemon's answer that does.
 ROOTS = {"Refused", "Failed"}
@@ -150,10 +147,6 @@ def _in_use(trees: dict[str, ast.Module]) -> tuple[set[str], set[tuple[str, str]
     return codes, others
 
 
-def test_the_codes_declared_are_the_codes_in_use() -> None:
-    assert _in_use(trees())[0] == CODES
-
-
 @pytest.mark.parametrize("raised", [
     pytest.param("from trove import write_base\nraise write_base.Refused('new', 'x')",
                  id="module"),
@@ -195,5 +188,5 @@ def test_a_code_that_is_no_literal_is_one_passed_on() -> None:
 
 def test_readme_has_a_row_for_each_code_and_no_other() -> None:
     rows = _table("### Refusal codes")
-    assert [cells[0] for cells in rows] == [f"`{code}`" for code in sorted(CODES)]
+    assert [cells[0] for cells in rows] == [f"`{code}`" for code in sorted(_in_use(trees())[0])]
     assert all(re.search(r"\w", cells[1]) for cells in rows)

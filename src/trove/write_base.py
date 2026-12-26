@@ -39,34 +39,6 @@ def cut(text: str, most: int) -> str:
     return text[:max(most - len(mark), 0)] + mark
 
 
-# Every code a refusal begins with, and what README's table of them lists. Only a
-# test holds the code to it: a code left out here is still told to the user.
-CODES = frozenset({
-    "ambiguous_retry",
-    "api_unsupported",
-    "body_not_kept",
-    "body_too_large",
-    "busy",
-    "config_invalid",
-    "forbidden",
-    "idempotency_mismatch",
-    "internal_error",
-    "invalid_value",
-    "notion_error",
-    "outcome_unknown",
-    "outside_window",
-    "partial_write",
-    "read_only_property",
-    "sync_down",
-    "too_many_comments",
-    "unknown_collection",
-    "unknown_option",
-    "unknown_property",
-    "unsupported_type",
-    "version_conflict",
-})
-
-
 class Refused(TroveError):
     """A write refused before it reached Notion: `code` names the reason."""
 
