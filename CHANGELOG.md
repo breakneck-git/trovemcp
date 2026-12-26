@@ -97,6 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Notion was lost, or `trove-sync` was restarted in between. Before, they were answered as live, or were missing, for up to a
   day. Of more than `gone_check_max` pages that went at once, the rest still wait for the daily
   sweeps.
+- `list_comments` and `list_templates` answer while the server cannot read the database, as when
+  it is busy. They need no profile, and were refused because the profile file is checked against
+  the database.
 
 ## [0.4.0] - 2026-12-25
 

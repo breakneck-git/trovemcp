@@ -40,8 +40,9 @@ from test_body import block
 
 from trove import body, write_access, write_tools
 from trove.catalog import Catalog
+from trove.errors import DatabaseBusy
 from trove.notion import Stopped
-from trove.profiles import TRASH_LEVEL
+from trove.profiles import TRASH_LEVEL, ProfileStore
 from trove.server import Tools, build_server
 from trove.settings import load_settings
 from trove.sync import body_read, writes
@@ -1799,6 +1800,30 @@ def test_without_a_profile_a_write_is_forbidden_before_the_socket_and_a_read_goe
     finally:
         stub.close()
     assert [json.loads(line) for line in stub.requests] == [{"op": "read_body", "page_id": P1}]
+
+
+@pytest.mark.parametrize("profile", [None, "editor"])
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("list_comments", {"page_id": P1}), ("list_templates", {"collection": "example_db"})])
+def test_a_live_read_goes_while_the_database_the_profiles_are_checked_against_is_busy(
+    daemon: Daemon, profile: str | None, tool: str, arguments: dict[str, str]
+) -> None:
+    """No profile decides it, so the profile file is not read for it."""
+    def busy() -> list[str]:
+        raise DatabaseBusy("t.db", "SQLITE_BUSY")
+
+    stub = Stub(daemon.root / "stub.sock", b'{"ok": true}\n')
+    try:
+        access = Access(profile, "nightly", ProfileStore(daemon.profiles_path, busy),
+                        daemon.root / "stub.sock")
+        tools = Tools(Catalog(daemon.settings, now=lambda: datetime.now(UTC)), access)
+        assert getattr(tools, tool)(**arguments) == {"ok": True}
+        with pytest.raises(DatabaseBusy):
+            tools.update_page(page_id=P1, expected_version="v", properties={"Done": True})
+    finally:
+        stub.close()
+    (asked,) = map(json.loads, stub.requests)
+    assert asked == {"op": tool, **arguments}
 
 
 def test_read_body_with_ids_is_read_live_and_refused_without_a_daemon(daemon: Daemon) -> None:

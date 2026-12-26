@@ -382,15 +382,21 @@ class Access:
         """The daemon's answer to one write or read; Refused with the daemon's code
         when it refuses; `sync_down` when the call never reached it, and when a
         read or a dry run gets no answer; `outcome_unknown` when a write was sent and
-        its answer is lost (`_lost`). So `send_file`."""
-        return self._sent(self._chosen(op), op, arguments)
+        its answer is lost (`_lost`). So `send_file`. A read that no profile decides
+        (`READ_KEYS`) goes without a look at the profile file, or at the database it is
+        checked against: neither may be read now."""
+        if op not in READ_KEYS:
+            return self._sent(self._chosen(), op, arguments)
+        if self._socket is None:
+            raise Refused("forbidden", _NO_SOCKET)
+        return self._sent(None, op, arguments)
 
     def send_file(self, op: str, path: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """The daemon's answer to a write of the file at `path` of the user's disk, out of
         a folder the call's profile names: refused before the daemon hears of it where it
         may not be sent (`read_upload`). The daemon is told its name, its size and its
         sha256, never where it lies, and given its bytes when it asks for them."""
-        choice = self._chosen(op)
+        choice = self._chosen()
         file = read_upload(path, self._folders(choice), UPLOAD_MAX)
         return self._sent(choice, op, {**arguments, "name": file.name, "size": file.size,
                                        "sha256": file.sha256}, file.data)
@@ -422,26 +428,25 @@ class Access:
         except ConfigInvalid as exc:
             raise Refused("config_invalid", str(exc)) from None
 
-    def _chosen(self, op: str) -> Choice:
-        """The profile of the call being made (`choice`); Refused where there is none and
-        `op` needs one, or no socket to send it to."""
+    def _chosen(self) -> Choice:
+        """The profile of the call being made (`choice`); Refused where there is none, or
+        no socket to send it to."""
         choice = self.choice()
-        if self._socket is None or (choice.profile is None and op not in READ_KEYS):
+        if self._socket is None or choice.profile is None:
             raise Refused("forbidden", _why_no_profile(choice, _CALL_ROOTS.get()))
         return choice
 
-    def _sent(self, choice: Choice, op: str, arguments: Mapping[str, Any],
+    def _sent(self, choice: Choice | None, op: str, arguments: Mapping[str, Any],
               data: bytes | None = None) -> dict[str, Any]:
-        """`send`, by the profile chosen; `data`, the bytes of the file it describes."""
+        """`send`, by the profile chosen, None for a read that none decides; `data`, the
+        bytes of the file it describes."""
         assert self._socket is not None  # `_chosen`
         reading = op in READ_OPS
         request = {k: v for k, v in arguments.items() if v is not None}
         request["op"] = op
-        if choice.profile is not None:
+        if choice is not None:
             request["profile"] = choice.profile
-        caller = choice.caller(self._caller)
-        if caller is not None:
-            request["caller"] = caller
+            request["caller"] = choice.caller(self._caller)
         answer = ask(self._socket, request, reading=reading, op=op, data=data)
         if answer.get("ok") is True:
             return answer
@@ -465,6 +470,9 @@ def _tools_of(profile: Profile) -> Iterator[str]:
             yield from (n for n in names if n != "attach_file" or profile.upload_from)
 
 
+_NO_SOCKET = "this server has no [write] table to name the daemon's socket: it only reads"
+
+
 def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
     if choice.reason == "roots_unavailable":
         return ("this session has no profile: its client named no roots with this "
@@ -481,7 +489,7 @@ def _why_no_profile(choice: Choice, roots: list[str] | None) -> str:
     if choice.reason == "no_match":
         return (f"this session has no profile: none of its roots {roots} lies under a "
                 f"profile's roots, and the launcher named no {PROFILE_ENV}; it only reads")
-    return "this server has no [write] table to name the daemon's socket: it only reads"
+    return _NO_SOCKET
 
 
 
