@@ -7,7 +7,9 @@ own dates, and a different workspace names different ones.
 
 from __future__ import annotations
 
+import operator
 import re
+from copy import copy
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import Any
@@ -83,6 +85,28 @@ class Reached(list):
         self.texts = texts or []
         self.ids_known = ids_known
         self.blank = blank
+
+
+_FLAGS = {True: object(), False: object()}
+
+
+def apart(value: Any) -> Any:
+    """`value` to be compared by: true and false, in a list of any depth too, each a mark that
+    equals itself alone, for to Python they are 1 and 0. A value with none is itself; what is
+    inside an object stays."""
+    if isinstance(value, bool):
+        return _FLAGS[value]
+    if not isinstance(value, (list, tuple, set)) or isinstance(value, Reading):  # ids and names
+        return value
+    marked = [apart(each) for each in value]
+    if all(map(operator.is_, marked, value)):
+        return value
+    if not isinstance(value, Reached):
+        return type(value)(marked)
+    out = copy(value)
+    out[:] = marked
+    out.stored, out.shown = apart(value.stored), apart(value.shown)
+    return out
 
 
 # How many of the ids outside the window an answer lists; the rest are counted. A

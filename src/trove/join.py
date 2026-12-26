@@ -42,6 +42,7 @@ from trove.domain import (
     Calendar,
     Reached,
     Reading,
+    apart,
     date_of,
     outside_entry,
 )
@@ -56,6 +57,7 @@ from trove.query import (
     name_in_list,
     named_by,
     names_no_id,
+    prepared,
     range_on,
     run_query,
     shown,
@@ -64,6 +66,7 @@ from trove.query import (
     with_page_ids,
     with_sorted_lists,
 )
+from trove.settings import canonical_id
 
 if TYPE_CHECKING:
     from trove.catalog import Answer
@@ -398,16 +401,18 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
     pages that hold nothing is a list with no id in it, and as empty as no list.
 
     Where the field has no names at all the ids order the items, as they are, and `degraded`
-    says why. A field of any other value is left to `run_query`."""
+    says why. A field of any other value is left to `run_query`, and so is an item with any other
+    in a field said to hold ids (`[sources.relations]`)."""
     if not (answer.by_id_alone(name, field_name) or _by_name(answer, name, field_name)):
         return Ordering()
     held: dict[str, list[str]] = {}
     keys: dict[str, Any] = {}
     for item in narrowed.items:
         value = item.get(field_name)
-        if ids := ids_in(value):
+        ids = ids_in(value)
+        if any(map(canonical_id, ids)):
             held[item["id"]] = ids
-        elif isinstance(value, list):
+        elif isinstance(value, list) and all(each in (None, "") for each in leaves(value)):
             keys[item["id"]] = None
     if not held:
         return Ordering(keys)
@@ -440,6 +445,7 @@ def _undetermined(
 ) -> dict[str, Any] | None:
     """`{"fields": those of the condition, "count", "ids", "truncated"}` over every item
     selected, whatever part of them the answer returns; None when there is none."""
+    where = prepared(where)
     doubts = {
         item["id"]: found for item in matched
         if (found := undetermined_fields(item, where, view, calendar))
@@ -601,13 +607,15 @@ class _Index:
             return _Found(names, names, ids, unseen, untitled, lost=unseen or bool(untitled),
                           named=True)
         values: list[Any] = []
+        compared: list[Any] = []
         texts: dict[str, None] = {}
         text = self._answer.kind(path.collection, path.last) in ("title", "rich_text", "formula")
         empty = any(page.get(path.last) == "" for page in pages)
         for page in pages:
             found, whole = self._values(path, page)
             for value in found:
-                if value not in values:
+                if (mark := apart(value)) not in compared:
+                    compared.append(mark)
                     values.append(value)
             texts.update((each, None) for each in whole)
         if path.last == "id":

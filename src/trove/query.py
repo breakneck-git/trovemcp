@@ -23,6 +23,7 @@ from trove.domain import (
     Calendar,
     Reached,
     Reading,
+    apart,
     compare_date,
     date_of,
     instant_of,
@@ -43,8 +44,8 @@ from trove.write_values import (
 __all__ = [
     "BODY_MIN_TEXT", "BODY_TEXT_MAX", "NoKey", "QueryResult", "asked", "body_texts",
     "compared_whole", "condition_fields", "name_in_list", "named_by", "names_no_id", "part_of_time",
-    "range_on", "refuse_archived", "refuse_mistyped", "run_query", "shown", "undetermined_fields",
-    "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
+    "prepared", "range_on", "refuse_archived", "refuse_mistyped", "run_query", "shown",
+    "undetermined_fields", "with_bodies", "with_linked_ids", "with_page_ids", "with_sorted_lists",
 ]
 
 # The one key of a condition that is not a field: a list of conditions, any one of
@@ -98,8 +99,8 @@ def run_query(
     # that fails, so a bad one behind it — or no rows at all — would pass unseen.
     _validate(where or {}, collection, calendar)
     _refuse_on_rows(items, where or {}, collection, kinds or {})
-    folded_where = _folding(where or {})
-    matched = [item for item in items if _matches(item, folded_where, collection, calendar)]
+    ready = prepared(where or {})
+    matched = [item for item in items if _matches(item, ready, collection, calendar)]
     if sort:
         matched = _sorted(matched, sort, order, collection, calendar, sort_keys or {})
     count = len(matched)
@@ -390,7 +391,7 @@ def refuse_archived(where: Any, field: str, reached: bool) -> None:
         if isinstance(test, dict) and not test.keys() <= _OPERATORS.keys():
             continue  # refused by `run_query`, or as a range on no date
         _validate({field: test}, None, None)
-        if not any(_matches_one({field: value}, field, test, None, None)
+        if not any(_matches({field: value}, prepared({field: test}), None, None)
                    for value in (_ARCHIVED_REACHED if reached else _ARCHIVED)):
             raise BadCondition(
                 field, "archived is false on every page here, for one in the trash is in no "
@@ -834,6 +835,7 @@ def _matches(
     collection: Collection | None,
     calendar: Calendar | None,
 ) -> bool:
+    """`where` is `prepared`."""
     return all(
         _matches_one(item, field, test, collection, calendar) for field, test in where.items()
     )
@@ -852,8 +854,8 @@ def _matches_one(
     # The values of a relation and of a path are spelled where they are read (join.py).
     if isinstance(value, str):
         value = spelled(value)
-    elif isinstance(value, dict) or type(value) is list and not all_spelled(value):
-        value = _as_named(spelled_in(value))
+    elif not (type(value) is list and all_spelled(value)):
+        value = apart(_as_named(spelled_in(value)))
     named = _named(field, collection) or isinstance(value, Reached)
     if not isinstance(test, dict):
         return _same(value, test, named)
@@ -880,9 +882,9 @@ def undetermined_fields(
     collection: Collection | None = None,
     calendar: Calendar | None = None,
 ) -> list[str]:
-    """For an item that satisfies `where`: the fields whose `not`, `not_in` or `exists` it
-    passed though a page a link leads to is unknown, so that it might not pass if the page
-    were held. Empty when what is known is enough, as when any one alternative of `any_of`
+    """For an item that satisfies `where`, which is `prepared`: the fields whose `not`,
+    `not_in` or `exists` it passed though a page a link leads to is unknown, so that it might
+    not pass if the page were held. Empty when what is known is enough, as when any one alternative of `any_of`
     that the item satisfies needs no unknown page."""
     found: list[str] = []
     for field, test in where.items():
@@ -1056,26 +1058,27 @@ class _Folded(str):
         return made
 
 
-def _folding(where: Any) -> Any:
-    """`where` with the text of every `contains` folded once, `any_of`
-    alternatives included; a copy, the caller's condition is left as it is. An
-    operand may be long and the items many."""
+def prepared(where: Any) -> Any:
+    """`where` as the items are matched with it, `any_of` alternatives included: the text of
+    every `contains` folded, and true and false told from 1 and 0 (`apart`). Made once, for an
+    operand may be long and the items many; a copy, the caller's condition is left as it is."""
     if isinstance(where, list):
-        return [_folding(part) for part in where]
+        return [prepared(part) for part in where]
     if not isinstance(where, dict):
         return where
     return {
-        key: _folded_test(test) if key != ANY_OF else _folding(test)
+        key: _prepared_test(test) if key != ANY_OF else prepared(test)
         for key, test in where.items()
     }
 
 
-def _folded_test(test: Any) -> Any:
+def _prepared_test(test: Any) -> Any:
     if not isinstance(test, dict):
-        return test
+        return apart(test)
     return {
-        operator: _Folded(operand)
-        if operator == "contains" and isinstance(operand, str) else operand
+        operator: operand if operator == "exists"
+        else _Folded(operand) if operator == "contains" and isinstance(operand, str)
+        else apart(operand)
         for operator, operand in test.items()
     }
 

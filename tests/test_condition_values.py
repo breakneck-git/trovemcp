@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import db_fixtures
 import pytest
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 
@@ -384,3 +385,65 @@ def test_a_part_of_a_time_says_nothing_where_the_clock_is_always_that_of_utc(
 
     assert len(answer["degraded"]) == lines
     sync.close()
+
+
+# --- a formula that gives true on one page and 1 on another -------------------------
+
+
+def _formula(value: bool | int) -> dict[str, Any]:
+    kind = "boolean" if isinstance(value, bool) else "number"
+    return {"p190": {"id": "p190", "type": "formula", "formula": {"type": kind, kind: value}}}
+
+
+@pytest.fixture
+def mixed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Tools]:
+    """Members 1, 2 and 3 give true, 1 and nothing; loan 11 leads to the first, 12 to the
+    second, 13 to both and 14 to one the database lacks. The loans give true, 1, 0 and true."""
+    monkeypatch.setitem(db_fixtures._EMPTY, "formula", {"type": "string", "string": None})
+    both = {"Mixed": ("p190", "formula")}
+    sync = SyncDb(tmp_path / "mixed.db", {"members": both, "loans": both})
+    sync.register()
+    sync.put("members", 1, Name="Greta", raw=_formula(True))
+    sync.put("members", 2, Name="Hal", raw=_formula(1))
+    sync.put("members", 3, Name="Ida")
+    for n, members, value in ((11, [1], True), (12, [2], 1), (13, [1, 2], 0), (14, [98], True)):
+        sync.put("loans", n, Name=f"Loan {n}", Member=[page_id(m) for m in members],
+                 raw=_formula(value))
+    sync.succeed_all()
+    yield Tools(Catalog(settings_for(sync.path), now=lambda: NOW_DT))
+    sync.close()
+
+
+@pytest.mark.parametrize("where, kept", [
+    ({"Mixed": True}, [11, 14]), ({"Mixed": 1}, [12]), ({"Mixed": False}, []), ({"Mixed": 0}, [13]),
+    ({"Member.Mixed": True}, [11, 13]), ({"Member.Mixed": 1}, [12, 13]),
+    ({"Member.Mixed": [True, 1]}, [13]), ({"Member.Mixed": [1]}, [12]),
+    ({"Member.Mixed": {"contains": 1}}, [12, 13]), ({"Member.Mixed": {"in": [True]}}, [11, 13]),
+    ({"Member.Mixed": {"not": True}}, [12, 14]),
+], ids=str)
+def test_true_and_1_of_a_formula_are_told_apart_at_the_end_of_a_path_too(
+    mixed: Tools, where: dict[str, Any], kept: list[int]
+) -> None:
+    assert found(mixed, where) == kept
+
+
+def test_true_and_1_at_the_end_of_a_path_are_groups_of_their_own(mixed: Tools) -> None:
+    answer = mixed.aggregate("loans", "Member.Mixed")
+
+    assert [(repr(each["key"]), each["value"]) for each in answer["groups"]] == [
+        ("1", 2), ("True", 2)]
+    assert answer["counted_in_several_groups"] == 1
+
+
+def test_true_taken_for_1_does_not_hide_that_a_lost_link_decides(mixed: Tools) -> None:
+    """Loan 14 gives true, not 1: it is kept by the other alternative alone, which hangs on
+    a member the database lacks."""
+    where = {"any_of": [{"Mixed": 1}, {"Member": {"not": "Greta"}}]}
+    answer = mixed.query("loans", where)
+
+    assert found(mixed, where) == [12, 14]
+    assert answer["undetermined"]["ids"] == [page_id(14)]
+    # Asked for true, it is kept by that alternative, whoever the member is.
+    where = {"any_of": [{"Mixed": True}, {"Member": {"not": "Greta"}}]}
+    assert found(mixed, where) == [11, 12, 14]
+    assert "undetermined" not in mixed.query("loans", where)

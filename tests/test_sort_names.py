@@ -8,6 +8,7 @@ never the one asked for. Every id and name here is invented.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -439,3 +440,51 @@ def test_the_ids_outside_a_window_of_the_loans_ordered_are_told(sync: SyncDb) ->
 
     assert outside(sort="Checkins") == [page_id(49)]
     assert outside(sort="Name") == outside(where={"Name": "Drill"}, sort="Checkins") == []
+
+
+# -- values that are no ids in a field [sources.relations] names ----------------------
+
+
+def led(sync: SyncDb) -> Tools:
+    """`Counts`, a rollup, declared to lead to the members."""
+    settings = settings_for(sync.path)
+    return tools_of(replace(settings, sources=tuple(
+        replace(source, relations={**source.relations, "p205": "members"})
+        if source.name == "loans" else source for source in settings.sources)))
+
+
+def put_counts(sync: SyncDb, loans: dict[str, list[tuple[str, Any]]]) -> None:
+    for n, (name, values) in enumerate(loans.items(), start=11):
+        sync.put("loans", n, Name=name, raw={**crew(), **_counts(*values)})
+
+
+def text(value: str) -> tuple[str, Any]:
+    return "rich_text", [{"plain_text": value}]
+
+
+def test_numbers_in_a_field_said_to_hold_pages_are_ordered_as_numbers(sync: SyncDb) -> None:
+    put_counts(sync, {"100": [("number", 100)], "9": [("number", 9)], "none": [],
+                      "10": [("number", 10)], "null": [("number", None)]})
+
+    assert both(led(sync), "Counts") == (["9", "10", "100", "none", "null"],
+                                         ["100", "10", "9", "none", "null"])
+
+
+def test_texts_in_a_field_said_to_hold_pages_are_ordered_as_texts(sync: SyncDb) -> None:
+    put_counts(sync, {"pear": [text("pear")], "apple": [text("apple")], "blank": [text("")],
+                      "fig": [text("fig")]})
+    tools = led(sync)
+
+    assert both(tools, "Counts") == (["apple", "fig", "pear", "blank"],
+                                     ["pear", "fig", "apple", "blank"])
+    assert tools.query("loans", sort="Counts")["degraded"] == []
+
+
+def test_ids_beside_values_that_are_none_go_by_the_names(sync: SyncDb) -> None:
+    put_counts(sync, {
+        "of Zoe": [("relation", [{"id": page_id(ZOE)}])], "9": [("number", 9)],
+        "of Ada": [("relation", [{"id": page_id(ADA)}])]})
+
+    names = ordered(led(sync), "Counts")
+
+    assert names.index("of Ada") < names.index("of Zoe")

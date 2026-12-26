@@ -202,6 +202,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   since its text column became a relation into a collection with a window gave one.
 - A search with case aside finds the nine Greek letters of two marks, such as `ΐ`, by their
   capitals, which Unicode has as two characters, and the capitals by them, in a field and in a body.
+- Where a field holds `true` on some pages and `1` on others, as a formula may, a condition tells
+  the two apart, and `false` from `0`, and `aggregate` puts them in groups of their own. Before,
+  each found the other, and their groups were one.
+- `sort` by a field that `[sources.relations]` names and that holds numbers or texts, not ids of
+  pages, goes by them. Before, the items came in no order.
 
 ## [0.4.0] - 2026-12-25
 

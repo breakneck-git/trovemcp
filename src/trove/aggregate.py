@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.config import Collection
-from trove.domain import BUCKETS, Calendar, Reached, bucket_of, date_of
+from trove.domain import BUCKETS, Calendar, Reached, apart, bucket_of, date_of
 from trove.errors import BadGroupBy, BadValueField, TroveError
 from trove.flatten import leaves
 from trove.write_base import Refused
@@ -115,7 +115,8 @@ def aggregate(
         _check_numbers(items, metric, value_field)
     resolvers = [resolve.get(field) if isinstance(resolve, dict) else resolve for field in fields]
 
-    buckets: dict[tuple[Any, ...], list[Any]] = {}
+    # By what a group is told from the others by (`apart`): its key, and the values in it.
+    buckets: dict[tuple[Any, ...], tuple[tuple[Any, ...], list[Any]]] = {}
     without_value = 0
     unresolved = 0
     partly = 0
@@ -145,25 +146,25 @@ def aggregate(
         for combo in itertools.product(*axes):
             if None in combo and not include_empty:
                 continue
-            buckets.setdefault(combo, []).append(_value(item, value_field))
+            buckets.setdefault(apart(combo), (combo, []))[1].append(_value(item, value_field))
 
     if cut is not None:
         # A series is read in calendar order, not by size: the cut axis first.
         first = fields.index(cut)
-        ordered = sorted(buckets, key=lambda c: tuple(
-            _series_key(k) for k in (c[first], *c[:first], *c[first + 1:])
+        ordered = sorted(buckets.values(), key=lambda b: tuple(
+            _series_key(k) for k in (b[0][first], *b[0][:first], *b[0][first + 1:])
         ))
     else:
         ordered = sorted(
-            buckets,
-            key=lambda c: (-_rank(_apply(metric, buckets[c])), "|".join(_label(k) for k in c)),
+            buckets.values(),
+            key=lambda b: (-_rank(_apply(metric, b[1])), "|".join(_label(k) for k in b[0])),
         )
     groups = [
         {
             "key": combo[0] if isinstance(group_by, str) else dict(zip(fields, combo)),
-            "value": _apply(metric, buckets[combo]),
+            "value": _apply(metric, values),
         }
-        for combo in ordered
+        for combo, values in ordered
     ]
     return AggregateResult(
         group_by=group_by if isinstance(group_by, str) else fields,
@@ -300,9 +301,11 @@ def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
         return names or [None]
     if isinstance(value, list):
         once: list[Any] = []
+        compared: list[Any] = []  # not a dict's keys: a composite value is refused after
         for one in value:
             one = None if one == "" and not isinstance(value, Reached) else one
-            if one not in once:  # not a dict's keys: a composite value is refused after
+            if (mark := apart(one)) not in compared:
+                compared.append(mark)
                 once.append(one)
         return once or [None]
     return [None if value == "" else value]

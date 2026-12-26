@@ -589,3 +589,26 @@ def test_a_refusal_opens_with_the_argument_that_named_the_field(
         aggregate(items, collection=spec, **asked)
 
     assert str(refused.value).startswith(opens)
+
+
+# --- true is not 1, nor false 0 ------------------------------------------------------
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["alone", "in a list"])
+def test_true_and_1_are_groups_of_their_own_and_so_are_false_and_0(listed: bool) -> None:
+    items = [{"id": str(n), "Flag": [value] if listed else value, "Stage": "Open"}
+             for n, value in enumerate([1, True, True, True, 0, 0, False, 1.0])]
+
+    one = aggregate(items, "Flag").groups
+    pairs = aggregate(items, ["Stage", "Flag"]).groups
+
+    assert [(repr(each["key"]), each["value"]) for each in one] == [
+        ("True", 3), ("0", 2), ("1", 2), ("False", 1)]
+    assert [(repr(each["key"]["Flag"]), each["value"]) for each in pairs] == [
+        ("True", 3), ("0", 2), ("1", 2), ("False", 1)]
+
+
+def test_an_item_with_both_true_and_1_is_in_both_groups() -> None:
+    groups = aggregate([{"id": "a", "Flags": [1, True, 1, True]}], "Flags").groups
+
+    assert [(repr(each["key"]), each["value"]) for each in groups] == [("1", 1), ("True", 1)]
