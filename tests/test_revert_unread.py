@@ -24,8 +24,10 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append
 from test_body import block
+from test_delete_blocks import _delete
 from test_read_body import _put
 from test_replace_body import _replace
+from test_update_block import _update
 from test_write_trash_revert import PROFILES_2
 
 from trove.catalog import Catalog
@@ -36,6 +38,9 @@ ANY_BODY = r"^/v1/blocks/[^/]+/children"
 LONG = "\n\n".join(f"p{n}" for n in range(150)) + "\n"  # two requests
 NOT_LEFT = ("the body is not the one write {id} left: it could not be read then, and someone "
             "edited it since, or Notion keeps the text in another form; nothing was written; ")
+NOT_KNOWN = ("the body write {id} left is not known: it could not be read then, or was not as "
+             "the write leaves it, so whether it has changed since is not known either; "
+             "nothing was written; ")
 
 
 @pytest.fixture
@@ -418,3 +423,39 @@ def test_a_page_made_whose_body_is_not_read_at_the_revert_either_stays_for_a_cal
     assert _row(daemon, write_id) == held and not fake.page(pid)["in_trash"]
     assert daemon.revert(write_id, profile="keeper")["ok"]
     assert fake.page(pid)["in_trash"]
+
+
+# -- the writes that keep nothing to tell their body by -------------------------
+
+
+def test_the_revert_of_an_update_block_whose_body_after_is_not_known_says_so(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _paragraphs(fake, "one")
+    (held,) = fake._children[P1]
+    done = _update(daemon, held["id"], "two")
+    daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
+                        (done["write_id"],))
+    daemon.conn.commit()
+
+    assert _refused(daemon, done["write_id"]) == (
+        NOT_KNOWN.format(id=done["write_id"])
+        + f"to put it back by hand, read_body, then update_block {held['id']} with its markdown "
+        f"before, in 'before' of write {done['write_id']} (tool list_writes)")
+
+
+def test_the_revert_of_a_delete_blocks_whose_body_after_was_not_read_says_so(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The last child of a block goes to the trash: the body is read after it."""
+    under = block("paragraph", "under")
+    _put(fake, P1, [block("toggle", "top", children=[under])])
+    version = _version(daemon)
+    done = _unread(fake, lambda: _delete(daemon, [under["id"]], expected_body_version=version))
+    assert done["ok"] and done["body_version"] is None and not done["revertible"], done
+    assert "left_as" not in _after(daemon, done["write_id"])
+
+    assert _refused(daemon, done["write_id"]) == (
+        NOT_KNOWN.format(id=done["write_id"])
+        + "read_body, then bring back from the page history in Notion what is left of the "
+        f"delete: {under['id']}")

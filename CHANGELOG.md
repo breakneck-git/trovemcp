@@ -249,6 +249,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   left on the page.
 - The `revert` of a `create_page` whose body could not be read after it was made trashes the page
   where the body is the one it was made with. Before, it was refused.
+- The `revert` of an `update_block` or a `delete_blocks` that left a body Trove does not know says
+  so, and what to do by hand. Before, it said that the body had changed.
 
 ## [0.4.0] - 2026-12-25
 

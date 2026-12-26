@@ -391,6 +391,9 @@ class PageReverts:
             lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
             since=u.since, in_body=False, siblings=siblings)
         left = body_revert.as_they_stood(left, siblings)
+        if version == VERSION_UNKNOWN:
+            raise _left_not_known(
+                write_id, f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}")
         return body_revert.undelete(self._conn, self._client, u.journal, u.page_id, left,
                                    siblings, version, u.progress.get("reads"),
                                    dry_run=u.dry_run, since=u.since)
@@ -398,6 +401,11 @@ class PageReverts:
     def _undo_update_block(self, u: _Undo) -> dict:
         """The markdown of the block before."""
         write_id = u.row["id"]
+        if u.row["version_after"] == VERSION_UNKNOWN:
+            raise _left_not_known(
+                write_id, f"to put it back by hand, read_body, then update_block "
+                f"{u.progress.get('block_id')} with its markdown before, in 'before' of write "
+                f"{write_id} (tool {LIST_WRITES})")
         # The block's markdown before, at the version the update left.
         return body_write.update_block(
             self._conn, self._client, u.journal, u.page_id,
@@ -721,6 +729,16 @@ def _trash_all_the_same(page_id: str) -> str:
     """How a page a revert does not trash, for it changed since, is trashed by the caller."""
     return (f"to trash it all the same, trash_page page_id={page_id} with "
             "expected_version from query")
+
+
+def _left_not_known(write_id: int, way: str) -> Refused:
+    """The refusal of a revert of a write whose row holds neither the version of the body it
+    left nor what tells that body (`left_as`): the body could not be read after the write, or
+    was read as another. `way`: how to undo the write by hand."""
+    return Refused("version_conflict",
+                   f"the body write {write_id} left is not known: it could not be read then, or "
+                   "was not as the write leaves it, so whether it has changed since is not known "
+                   f"either; nothing was written; {way}")
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:
