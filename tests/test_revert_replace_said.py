@@ -124,6 +124,22 @@ def test_a_body_before_notion_does_not_take_is_left_to_the_page_history(
     assert "revert write" not in answer["error"], answer
 
 
+def test_a_body_before_too_large_for_notion_is_left_to_the_page_history(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    fake.fail(APPENDS, 413, 1, method="PATCH", raw=json.dumps({
+        "object": "error", "status": 413, "code": 413,
+        "message": "Request body too large."}).encode())
+
+    answer = daemon.revert(write_id)
+
+    assert "HTTP 413" in answer["error"], answer
+    assert "Notion does not take the body before, and a revert again would be refused so too" \
+        in answer["error"], answer
+    assert "revert write" not in answer["error"], answer
+
+
 @pytest.mark.parametrize("landed", [0, 1])
 def test_a_page_in_the_trash_as_its_body_before_is_written_is_reverted_once_it_is_back(
     daemon: Daemon, fake: FakeNotion, landed: int
@@ -154,11 +170,15 @@ def test_a_refusal_that_does_not_name_what_the_body_holds_says_to_revert_again(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
-    fake.fail(APPENDS, 400, 1, method="PATCH", raw=_in_words("Something of the page."))
+    fake.fail(APPENDS, 400, 2, method="PATCH", raw=_in_words("Something of the page."))
 
-    stopped = daemon.revert(write_id)
+    for _again in range(2):
+        stopped = daemon.revert(write_id)
 
-    assert AGAIN.format(write_id) in stopped["error"], stopped
+        assert AGAIN.format(write_id) in stopped["error"], stopped
+        assert "; if Notion refuses it so again, the body before is in 'before' of write " \
+            in stopped["error"], stopped
+        _the_way_by_hand(stopped["error"], write_id)
 
 
 def test_an_append_of_the_body_before_lost_and_not_landed_says_to_revert_again(

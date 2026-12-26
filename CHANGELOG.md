@@ -233,7 +233,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and what to do. Before, the `revert` of a write made by 0.3.2 or older beside such a list said
   that the body had changed, though nobody edited it.
 - The `revert` of a `replace_body` whose body before Notion refuses for what it holds says to put
-  it back from the page history. Before, it said to revert again, which was refused so too.
+  it back from the page history. Before, it said to revert again, which was refused so too. Where
+  the words of the refusal are not known, it says both to revert again and the way by hand.
 - An `update_block` that Notion refused has no `version_after` in the journal. Before, it held the
   version from before the edit.
 

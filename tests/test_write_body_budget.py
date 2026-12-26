@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from test_read_body import _put
 
 from trove import body, write_protocol
 from trove.sync import body_write, write_place
+from trove.write_base import Refused
 
 
 def _chains(many: int, *, levels: int = 4) -> str:
@@ -379,7 +381,8 @@ def test_a_revert_that_first_closes_one_its_daemon_was_stopped_in_is_busy_and_th
     _each_read_a_second(daemon, monkeypatch, holds)
     first = daemon.revert(write_id, profile="wide")
     assert first.get("code") == "busy", first
-    assert first["error"].endswith("nothing was written: call again"), first
+    assert "its turn and the reads of where the page is and of what a revert before it left; " \
+        "nothing was written: call again" in first["error"], first
     assert daemon.sent() == []
 
     _each_read_a_second(daemon, monkeypatch, holds)
@@ -437,3 +440,109 @@ def test_the_parse_of_the_markdown_is_of_what_a_call_made_again_spends(
     assert answer.get("code") == "body_too_large", answer
     assert "with 2.0 s before them to read where the page is, and to parse the markdown" \
         in answer["error"], answer
+
+
+def test_a_piece_is_weighed_without_the_parse_of_all_of_the_markdown(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parse goes by the length of the markdown: 3 s for all of it."""
+    _put(fake, P1, [block("paragraph", "line")])
+    version = daemon.read_ok()["body_version"]
+    piece = "- a\n  - b\n    - c\n      - d\n"
+    whole = piece * 12
+    real, clock = body.parsed, priced(monkeypatch, 100)
+
+    def slow(markdown: str) -> body.Parsed:
+        clock.now += 3 * len(markdown) / len(whole)
+        return real(markdown)
+
+    monkeypatch.setattr(body, "parsed", slow)
+
+    def said(markdown: str) -> dict:
+        return daemon.call(op="append_body", profile="editor", page_id=P1, markdown=markdown,
+                           expected_body_version=version, dry_run=True)
+
+    refused = fits = 0
+    for holds in range(4, 40):
+        clock = priced(monkeypatch, holds)
+        all_of_it, least = said(whole), said(piece)
+        if all_of_it["ok"]:
+            break
+        assert all_of_it["code"] == "body_too_large", all_of_it
+        never = "refuses even the smallest piece" in all_of_it["error"]
+        assert not (never and least["ok"]), (holds, all_of_it, least)
+        refused, fits = refused + never, fits + least["ok"]
+    assert refused and fits
+
+
+def test_one_block_too_large_by_its_parse_is_not_said_to_have_a_smaller_piece(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is the piece: all of the parse is of it."""
+    _put(fake, P1, [block("paragraph", "line")])
+    version = daemon.read_ok()["body_version"]
+    clock = priced(monkeypatch, 5 + 0.5)
+    real = body.parsed
+
+    def slow(markdown: str) -> body.Parsed:
+        clock.now += 1
+        return real(markdown)
+
+    monkeypatch.setattr(body, "parsed", slow)
+
+    answer = daemon.call(op="append_body", profile="editor", page_id=P1, markdown="x",
+                         expected_body_version=version)
+
+    assert answer.get("code") == "body_too_large", answer
+    assert "append_body refuses even the smallest piece" in answer["error"], answer
+
+
+def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second goes by in the parse in which other threads had the processor: a call made
+    again need not spend it."""
+    _put(fake, P1, [block("paragraph", "line")])
+    version = daemon.read_ok()["body_version"]
+    clock = priced(monkeypatch, 5 + 0.5)
+    real = body.parsed
+
+    def stood(markdown: str) -> body.Parsed:
+        clock.now += 1
+        return real(markdown)
+
+    monkeypatch.setattr(body, "parsed", stood)
+    monkeypatch.setattr(clock, "thread_time", lambda: 0.0)
+
+    answer = daemon.call(op="append_body", profile="editor", page_id=P1, markdown="x",
+                         expected_body_version=version)
+
+    assert answer.get("code") == "busy", answer
+    assert "parse" not in answer["error"], answer
+
+
+@pytest.mark.parametrize(("parsed", "closed", "went"), [
+    (0.0, False, "its turn and the reads of where the page is"),
+    (1.0, False, "its turn, the parse of the markdown and the reads of where the page is"),
+    (0.0, True,
+     "its turn and the reads of where the page is and of what a revert before it left"),
+])
+def test_a_busy_names_what_the_time_of_the_call_went_on(
+    monkeypatch: pytest.MonkeyPatch, parsed: float, closed: bool, went: str
+) -> None:
+    clock, client = priced(monkeypatch, 100), Asking()
+    arrived = clock.now
+    clock.now += 60
+    since = body_write.Came.now(client, arrived, parsed)  # type: ignore[arg-type]
+    with since.once(client) if closed else nullcontext():  # type: ignore[arg-type]
+        clock.now += 40 if closed else 0
+        client.count += closed
+    if not closed:
+        clock.now += 40
+
+    with pytest.raises(Refused) as busy:
+        body_write.within_one_call([], None, 1, 0, "append", since.spent(client))  # type: ignore[arg-type]
+
+    assert busy.value.code == "busy"
+    assert f"went 100.0 s on what goes before its read of the body: {went}; nothing was " \
+        "written: call again" in busy.value.message
