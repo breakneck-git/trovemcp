@@ -629,7 +629,7 @@ def test_an_unfollowed_relation_ends_a_path_and_groups_by_id(unfollowed: Tools) 
 # refuse with. Of the ways in LOST, one takes it out of the sync, and one leaves the
 # schema saying nothing of where the relation points.
 _REASONS = [
-    (_gone, "the data source is gone: Notion answered 404"),
+    (_gone, "Notion does not give the data source: Notion answered 404"),
     (_unread, "the sync has not read its schema yet"),
     (_untitled, "its schema cannot be read: the schema has 0 title properties, not one"),
     (_without_properties, "its schema cannot be read: "),
@@ -666,7 +666,7 @@ def test_a_relation_into_no_synced_database_says_so(
 def test_a_relation_out_of_the_sync_is_not_blamed_on_another_collection(lent: SyncDb) -> None:
     settings = _excluded(lent, undeclared(settings_for(lent.path)), "members")
     tools = tools_of(_gone(lent, settings, "branches"))
-    with pytest.raises(CollectionUnavailable, match="data source is gone"):
+    with pytest.raises(CollectionUnavailable, match="does not give the data source"):
         tools.query("branches")
 
     with pytest.raises(BadCondition, match="Member points at a database Trove does not sync"):

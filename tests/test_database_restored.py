@@ -23,11 +23,13 @@ from test_write_admin import PROFILES_4
 from trove import db
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable
+from trove.notion import SOURCE_NOT_FOUND
 from trove.server import Tools
 from trove.sync.runner import Runner
 
 DB_MAIN = database_of(DS_MAIN)
 IN_TRASH = "the data source is gone: it is in the trash in Notion"
+NOT_GIVEN = "Notion does not give the data source: Notion answered 404"
 BACK_ERROR = "Trove took it out of the trash, and the next pass reads it"
 BROUGHT_BACK = f"the data source is not read yet: {BACK_ERROR}"
 BOTH = """
@@ -234,7 +236,7 @@ def test_a_404_right_after_the_restore_does_not_put_off_the_rows_to_a_full_pass(
     stand.call("restore_database", collection="example_db")
     if late != "the schema":
         stand.tick()
-        assert stand.query().startswith("the data source is gone: Notion answered 404")
+        assert stand.query().startswith(NOT_GIVEN)
         assert stand.tools.inspect_sync()["freshness"]["stale"] is True
     stand.tick()
 
@@ -397,7 +399,7 @@ def _said_gone_by_the_next_passes(stand: Stand) -> None:
     """An ordinary pass asks for the rows alone, and is told of a 404; a full one is told
     why."""
     stand.tick()
-    assert stand.query() == "the data source is gone: Notion answered 404 (object_not_found)"
+    assert stand.query() == f"{NOT_GIVEN} (object_not_found); {SOURCE_NOT_FOUND}"
     stand.full()
     _said_in_trash(stand)
 

@@ -13,6 +13,7 @@ from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, schema, settings_for
 
 from trove import db
 from trove.catalog import Catalog
+from trove.notion import SOURCE_NOT_FOUND
 from trove.server import Tools
 from trove.sync import write
 
@@ -258,7 +259,8 @@ def test_a_source_that_refuses_now_is_named_without_the_journal(
             f"the last failed: {failed}")
     assert late in (catalog.answer().freshness(["loans"]).warning or "")
     # One answered 404 is gone, which is told instead.
-    told = late if status == 403 else f"the data source is gone: {failed}"
+    told = late if status == 403 else (
+        f"Notion does not give the data source: {failed}; {SOURCE_NOT_FOUND}")
     assert f"loans: {told}" in catalog.problems()
     of_loans = "FROM sync_runs WHERE kind = 'full' AND collection = 'loans'"
     assert not [sql for sql in asked if of_loans in sql]

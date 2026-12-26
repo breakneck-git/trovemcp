@@ -106,6 +106,13 @@ def token_refused(token_env: str | None) -> str:
             "in the environment of trove-sync, and restart trove-sync")
 
 
+# What to look at where Notion answers 404 for a data source: it answers so for one that
+# was deleted and for one the integration has no access to, and does not say which.
+SOURCE_NOT_FOUND = ("it is deleted, or the integration has no access to it: look in Notion that "
+                    "it is there, that the integration is connected to its database, and that "
+                    "the token is of that integration")
+
+
 class NotionHTTPError(TroveError):
     """A 4xx other than 429: a request Notion refuses; retrying cannot help."""
 
@@ -119,8 +126,8 @@ class NotionHTTPError(TroveError):
         # Notion's own words, as it sent them; not in str(): the sync's
         # journal keeps the short form.
         self.message = message
-        # What to do about it (`token_refused`), None for a refusal that has no advice;
-        # not in str() either: `advised` says it.
+        # What to do about it (`token_refused`, `SOURCE_NOT_FOUND`), None for a refusal that
+        # has no advice; not in str() either: `advised` says it.
         self.advice = advice
 
 
@@ -1438,8 +1445,12 @@ class NotionClient:
             raise _Retry("rate limited", pause, limited=True)
         if status >= 500:
             raise _Retry(f"HTTP {status}", _backoff(attempt), status=status)
-        raise NotionHTTPError(status, code, message,
-                              token_refused(self._token_env) if status == UNAUTHORIZED else None)
+        advice = None
+        if status == UNAUTHORIZED:
+            advice = token_refused(self._token_env)
+        elif status in GONE and "/data_sources/" in request.full_url:
+            advice = SOURCE_NOT_FOUND
+        raise NotionHTTPError(status, code, message, advice)
 
     def _exchanged(self, request: _Request, write: bool, attempt: int) -> _Reply:
         """The answer to a request, within its `limit_s` and as the stop lets it."""

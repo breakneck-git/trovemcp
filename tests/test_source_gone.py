@@ -24,6 +24,7 @@ from support import NOTION_VERSION, client_for
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable
 from trove.notion import (
+    SOURCE_NOT_FOUND,
     STOPPED,
     NotionClient,
     NotionHTTPError,
@@ -38,6 +39,8 @@ T1 = "2026-10-18T08:01:00.000Z"
 T2 = "2026-10-18T08:02:00.000Z"
 T3 = "2026-10-18T08:03:00.000Z"
 PROJECTS_DS = ds_id(2)
+# How a 404 is told, before what to look at.
+NOT_GIVEN = "Notion does not give the data source: Notion answered 404"
 
 
 @pytest.fixture
@@ -153,7 +156,7 @@ def test_refusal_holds_while_the_next_pass_runs(sync, fake, cat, run) -> None:
     # its error and its status: still a refusal, and its text says why.
     error, http, reason = watching.seen[0]
     assert (error, http) == ("Notion answered 404 (object_not_found)", 404)
-    assert reason == "the data source is gone: Notion answered 404 (object_not_found)"
+    assert reason == f"{NOT_GIVEN} (object_not_found); {SOURCE_NOT_FOUND}"
     # The data source answered: the collection is served again (a full pass over
     # the empty fake has marked its rows gone, so there may be none).
     cat.answer().load("members")
@@ -196,10 +199,53 @@ def refusal(cat: Catalog) -> str:
     return caught.value.reason
 
 
+def test_the_refusal_names_both_causes_and_what_to_look_at(sync, fake, cat) -> None:
+    """Notion answers 404 for a database deleted and for one the integration has no access
+    to, and does not say which."""
+    remove_source(sync, fake, 404)
+
+    said = refusal(cat)
+
+    for words in ("it is deleted", "or the integration has no access to it", "it is there",
+                  "the integration is connected to its database",
+                  "the token is of that integration"):
+        assert words in said, said
+    assert "is gone" not in said
+
+
+@pytest.mark.parametrize("ask", [
+    lambda client: client.get_data_source(PROJECTS_DS),
+    lambda client: client.query_data_source(PROJECTS_DS, filter=None),
+    lambda client: client.patch_data_source(PROJECTS_DS, {"title": []}),
+], ids=["schema", "rows", "write"])
+def test_a_404_of_a_data_source_carries_what_to_look_at(fake, ask) -> None:
+    fake.fail("", 404, times=1, code="object_not_found")
+
+    with pytest.raises(NotionHTTPError) as caught:
+        ask(client_for(fake))
+
+    assert caught.value.advice == SOURCE_NOT_FOUND
+
+
+@pytest.mark.parametrize(("status", "ask"), [
+    (404, lambda client: client.get_page(page_id(1))),
+    (404, lambda client: client.block_children(page_id(1))),
+    (404, lambda client: client.patch_page(page_id(1), {"in_trash": True})),
+    (403, lambda client: client.get_data_source(PROJECTS_DS)),
+], ids=["page", "blocks", "write of a page", "403"])
+def test_another_refusal_does_not_carry_it(fake, status, ask) -> None:
+    fake.fail("", status, times=1, code="object_not_found")
+
+    with pytest.raises(NotionHTTPError) as caught:
+        ask(client_for(fake))
+
+    assert (caught.value.status, caught.value.advice) == (status, None)
+
+
 def test_refusal_quotes_the_refusal_once_with_its_code(sync, fake, cat) -> None:
     remove_source(sync, fake, 404)
 
-    assert refusal(cat) == "the data source is gone: Notion answered 404 (object_not_found)"
+    assert refusal(cat) == f"{NOT_GIVEN} (object_not_found); {SOURCE_NOT_FOUND}"
 
 
 @pytest.mark.parametrize(("later", "raised"), [(503, NotionUnavailable), (429, RateLimited)])
@@ -214,7 +260,7 @@ def test_a_later_failure_follows_the_cause_of_the_refusal(
     error = state(sync)["attempt_error"]
 
     assert refusal(cat) == (
-        f"the data source is gone: Notion answered {status}; "
+        f"{NOT_GIVEN}; {SOURCE_NOT_FOUND}; "
         f"the last sync attempt failed: {error}"
     )
 
@@ -226,7 +272,7 @@ def test_a_token_refused_since_says_what_to_do_after_the_cause(sync, fake, cat) 
         incremental(sync, client_for(fake), T2)
 
     assert refusal(cat) == (
-        "the data source is gone: Notion answered 404; the last sync attempt failed: "
+        f"{NOT_GIVEN}; {SOURCE_NOT_FOUND}; the last sync attempt failed: "
         f"Notion answered 401 (unauthorized); {token_refused('TROVE_NOTION_TOKEN')}"
     )
 
@@ -236,7 +282,7 @@ def test_another_status_in_the_error_is_not_the_cause(sync, fake, cat) -> None:
     write.record_source_http(sync.conn, "members", 404)
 
     assert refusal(cat) == (
-        "the data source is gone: Notion answered 404; "
+        f"{NOT_GIVEN}; {SOURCE_NOT_FOUND}; "
         "the last sync attempt failed: Notion answered 403 (object_not_found)"
     )
 
@@ -246,21 +292,21 @@ def test_refusal_with_no_error_of_an_attempt_names_the_status(sync, fake, cat) -
     # As a pass leaves the row when it begins.
     write.record_attempt(sync.conn, "members", "incremental", T2, None)
 
-    assert refusal(cat) == "the data source is gone: Notion answered 404"
+    assert refusal(cat) == f"{NOT_GIVEN}; {SOURCE_NOT_FOUND}"
 
 
 def test_an_empty_error_of_an_attempt_adds_nothing(sync, fake, cat) -> None:
     remove_source(sync, fake)
     write.record_attempt(sync.conn, "members", "incremental", T2, "")
 
-    assert refusal(cat) == "the data source is gone: Notion answered 404"
+    assert refusal(cat) == f"{NOT_GIVEN}; {SOURCE_NOT_FOUND}"
 
 
 def test_a_stop_after_the_refusal_is_not_called_a_failure(sync, fake, cat) -> None:
     remove_source(sync, fake)
     write.record_attempt(sync.conn, "members", "incremental", T2, STOPPED)
 
-    assert refusal(cat) == "the data source is gone: Notion answered 404 (object_not_found)"
+    assert refusal(cat) == f"{NOT_GIVEN} (object_not_found); {SOURCE_NOT_FOUND}"
 
 
 def test_a_stop_of_the_pass_after_the_refusal_is_said_and_not_called_a_failure(
@@ -271,7 +317,7 @@ def test_a_stop_of_the_pass_after_the_refusal_is_said_and_not_called_a_failure(
     for error in (None, STOPPED):
         write.record_attempt(sync.conn, "members", "incremental", T2, error)
 
-    assert refusal(cat) == f"the data source is gone: Notion answered 404; {STOPPED}"
+    assert refusal(cat) == f"{NOT_GIVEN}; {SOURCE_NOT_FOUND}; {STOPPED}"
 
 
 def _served(cat: Catalog) -> dict:

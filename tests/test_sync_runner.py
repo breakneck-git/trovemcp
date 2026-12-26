@@ -944,7 +944,7 @@ def test_a_source_notion_refuses_does_not_hold_every_tick_full(conn, fake, statu
         # schema not read yet (403, whose rows are served once there are some).
         with pytest.raises(CollectionUnavailable) as caught:
             answer.load("loans")
-        assert ("the data source is gone" in caught.value.reason) == (status == 404)
+        assert ("Notion does not give the data source" in caught.value.reason) == (status == 404)
         if status == 403:
             fresh = answer.freshness(["loans"])
             assert fresh.stale

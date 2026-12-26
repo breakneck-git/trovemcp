@@ -186,7 +186,7 @@ def said_of(tools: Tools, field: str, collection: str = "loans") -> str:
 
 
 CLOSED = "Member points at collection 'members', which cannot be read "
-GONE = CLOSED + "(the data source is gone: Notion answered 404"
+GONE = CLOSED + "(Notion does not give the data source: Notion answered 404"
 UNREAD = CLOSED + "(the sync has not read its schema yet"
 
 

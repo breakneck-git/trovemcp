@@ -91,6 +91,7 @@ from trove.notion import (
     GONE,
     IN_TRASH,
     REFUSED,
+    SOURCE_NOT_FOUND,
     STOPPED,
     TOKEN_REFUSED,
     token_refused,
@@ -1269,7 +1270,10 @@ def _gone(status: int, error: str | None) -> str:
     cause, error = _cause(status, error)
     if cause == BROUGHT_BACK:
         return f"the data source is not read yet: {cause}"
-    reason = f"the data source is gone: {cause}"
+    if cause == IN_TRASH:
+        reason = f"the data source is gone: {cause}"
+    else:
+        reason = f"Notion does not give the data source: {cause}; {SOURCE_NOT_FOUND}"
     if error is None:
         return reason
     if error == STOPPED:
