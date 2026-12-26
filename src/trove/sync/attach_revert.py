@@ -238,8 +238,8 @@ class _Element:
         self._there_still, self._none_landed = there_still, none_landed
         self._list = FileList(client, at.page_id, self._field, self._without_it)
         journal.sends_list = True
-        # Those of its name last seen beside it, by this call or by the one of `before`: with
-        # the file gone they are not taken for it. In the row for as long as that is not known.
+        # Those of its name seen beside it, by this call or by the one of `before`: with the
+        # file gone they are not taken for it. In the row for as long as that is not known.
         self._namesakes: list[str] = [] if before is None else after_of(before)["namesakes"]
         # What the property holds once the file is taken out of it.
         self._left: Files = []
@@ -286,9 +286,10 @@ class _Element:
         one = self._find(files)
         self.as_it_was(one)
         left = [other for other in files if other is not one]
-        if (namesakes := named(left, self._name)) != self._namesakes:
-            self._namesakes = namesakes
-            self._journal.sending(namesakes=namesakes)
+        # Beside those of the lists before, one of which may land yet and bring them back.
+        if new := set(named(left, self._name)).difference(self._namesakes):
+            self._namesakes = [*self._namesakes, *sorted(new)]
+            self._journal.sending(namesakes=self._namesakes)
         return left
 
     def send(self) -> None:

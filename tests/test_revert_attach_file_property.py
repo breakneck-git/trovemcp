@@ -332,6 +332,27 @@ def test_a_list_sent_again_that_notion_refuses_leaves_the_one_before_it_unknown(
     assert settled["write_id"] == first and daemon.sent() == []
 
 
+def test_a_list_that_lands_after_the_one_sent_again_was_refused_is_told_by_what_it_held(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """A person put another file of its name in place of the one the first list held: that
+    list brings the first back, and the file of the write is off."""
+    held, since = _by_hand("q3.pdf", 5), _by_hand("q3.pdf", 6)
+    _files(fake).append(held)
+    made, _ = _put(daemon, sender)
+    first = _unknown(daemon, fake, made, landed=False)
+    _files(fake)[0] = since
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
+    assert _undo(daemon, made["write_id"])["code"] == "outcome_unknown"
+    _files(fake)[:] = [held]
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert answer["write_id"] == first and _patched(daemon) == 0
+    _off(daemon, answer, made)
+    assert _files(fake) == [held]
+
+
 def test_a_page_put_in_the_trash_while_notion_asked_to_wait_keeps_its_file(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
