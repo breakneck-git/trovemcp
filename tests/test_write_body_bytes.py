@@ -22,7 +22,7 @@ from test_write_create import create
 from trove import body, write_protocol
 from trove.api_limits import wire
 from trove.sync import body_write
-from trove.write_access import _ask
+from trove.write_access import ask
 from trove.write_base import Refused
 
 ZHE, IDEOGRAPH = "\u0436", "\u5b57"
@@ -391,8 +391,8 @@ def test_half_of_a_character_is_refused_by_the_daemon(
 
 def test_half_of_a_character_is_refused_by_the_server(daemon: Daemon) -> None:
     with pytest.raises(Refused) as refused:
-        _ask(daemon.socket_path, {"op": "append_body", "markdown": "a \ud83d b"},
-             reading=False, op="append_body")
+        ask(daemon.socket_path, {"op": "append_body", "markdown": "a \ud83d b"},
+            reading=False, op="append_body")
 
     assert refused.value.code == "invalid_value"
     assert "half of a character" in refused.value.message

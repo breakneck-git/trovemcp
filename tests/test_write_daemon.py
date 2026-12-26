@@ -54,11 +54,11 @@ from daemon import (
 from db_fixtures import upsert_one, write_toml
 from fake_notion import FakeNotion
 
-from trove import db, sources
+from trove import db, sources, write_access
 from trove.notion import Stopped
 from trove.sync import discover, passes, relations, write_socket
 from trove.sync.write_socket import CALL_THREAD, WriteServer, no_file
-from trove.write_access import Access, _ask
+from trove.write_access import Access
 from trove.write_base import (
     Refused,
 )
@@ -664,10 +664,27 @@ def test_a_page_trove_does_not_hold_is_unknown_collection(
     assert fake.patches() == []
 
 
-def test_expected_version_is_required(daemon: Daemon, fake: FakeNotion) -> None:
-    answer = daemon.call(profile="editor", page_id=P1, properties={"Done": True})
-    assert answer["code"] == "invalid_value", answer
-    assert "expected_version" in answer["error"]
+@pytest.mark.parametrize(("op", "more", "said"), [
+    ("update_page", {"properties": {"Name": "New"}},
+     ("expected_version is required: the `version` of the page from query or from the last "
+      "write")),
+    ("append_body", {"markdown": "One."},
+     "expected_body_version is required: the body_version of read_body"),
+    ("delete_blocks", {"block_ids": [P2]},
+     "expected_body_version is required: the body_version of read_body"),
+    ("apply_template_destructive", {"template": "default"},
+     "expected_body_version is required: the body_version of read_body, of the body to erase"),
+], ids=lambda value: value if isinstance(value, str) and " " not in value else "")
+@pytest.mark.parametrize("given", [[], [""], [7]], ids=["none", "empty", "a number"])
+def test_a_write_without_the_version_it_is_held_to_is_told_which_one(
+    daemon: Daemon, fake: FakeNotion, op: str, more: dict, said: str, given: list
+) -> None:
+    version = {said.split()[0]: given[0]} if given else {}
+
+    answer = daemon.call(op=op, profile="editor", page_id=P1, **more, **version)
+
+    assert (answer["code"], answer["error"]) == ("invalid_value", f"invalid_value: {said}")
+    assert daemon.sent() == []
 
 
 # -- the socket ----------------------------------------------------------------
@@ -850,7 +867,8 @@ def test_a_caller_in_the_middle_of_its_line_hears_why_the_daemon_takes_no_more(
     request = {"op": "append_body", "profile": "editor", "page_id": P1,
                "markdown": "x" * 900_000}
     with ThreadPoolExecutor(1) as pool:
-        call = pool.submit(_ask, daemon.socket_path, request, reading=False, op="append_body")
+        call = pool.submit(write_access.ask, daemon.socket_path, request, reading=False,
+                           op="append_body")
         assert begun.wait(10)
         if why == "it stops":
             daemon.server.close()
@@ -885,7 +903,7 @@ def test_a_request_longer_than_the_daemon_takes_is_refused_before_it_is_sent(
     daemon: Daemon, length: int
 ) -> None:
     with pytest.raises(Refused) as refused:
-        _ask(daemon.socket_path, _sized(length), reading=False, op="append_body")
+        write_access.ask(daemon.socket_path, _sized(length), reading=False, op="append_body")
 
     assert refused.value.code == "invalid_value"
     assert f"longer than the {MAX_REQUEST} bytes the daemon takes" in refused.value.message
@@ -894,7 +912,8 @@ def test_a_request_longer_than_the_daemon_takes_is_refused_before_it_is_sent(
 
 
 def test_a_request_of_the_whole_length_the_daemon_takes_goes(daemon: Daemon) -> None:
-    answer = _ask(daemon.socket_path, _sized(MAX_REQUEST), reading=False, op="append_body")
+    answer = write_access.ask(daemon.socket_path, _sized(MAX_REQUEST), reading=False,
+                              op="append_body")
 
     assert "longer than" not in str(answer.get("error")), answer
 
@@ -929,8 +948,8 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
         monkeypatch.setattr(socket, "socket", Timed)
         try:
             with pytest.raises(Refused) as lost:
-                _ask(silent, {"op": "update_page", "dry_run": dry_run}, reading=False,
-                     op="update_page")
+                write_access.ask(silent, {"op": "update_page", "dry_run": dry_run},
+                                 reading=False, op="update_page")
         finally:
             late.cancel()
 
@@ -946,7 +965,7 @@ def test_a_daemon_that_takes_the_call_and_says_nothing_is_waited_for_no_longer_t
 def test_a_refusal_the_daemon_gives_in_part_is_an_answer_lost(
     short_dir: Path, monkeypatch: pytest.MonkeyPatch, said: dict
 ) -> None:
-    monkeypatch.setattr("trove.write_access._ask", lambda *_args, **_request: said)
+    monkeypatch.setattr("trove.write_access.ask", lambda *_args, **_request: said)
 
     with pytest.raises(Refused) as lost:
         Access(socket_path=short_dir / "w.sock").send("read_body", {"page_id": P1})

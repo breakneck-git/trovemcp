@@ -210,12 +210,18 @@ def _former_names(prev_json: str | None, old: Any, new: Any) -> str | None:
     return json.dumps({"properties": journal}, ensure_ascii=False, separators=(",", ":"))
 
 
-def stored_schema(conn: sqlite3.Connection, source: Source) -> dict:
-    """The collection's schema as last stored; empty if none was read yet."""
+def schema_held(conn: sqlite3.Connection, source: Source) -> dict | None:
+    """The collection's schema as last stored, empty if none was read yet; None where the
+    sync has not met the collection."""
     row = conn.execute(
         "SELECT schema_json FROM data_sources WHERE id = ?", (source.data_source_id,)
     ).fetchone()
-    return json.loads(row["schema_json"]) if row is not None and row["schema_json"] else {}
+    return None if row is None else json.loads(row["schema_json"] or "{}")
+
+
+def stored_schema(conn: sqlite3.Connection, source: Source) -> dict:
+    """The collection's schema as last stored; empty if none was read yet."""
+    return schema_held(conn, source) or {}
 
 
 def _touch_state(conn: sqlite3.Connection, data_source_id: str) -> None:

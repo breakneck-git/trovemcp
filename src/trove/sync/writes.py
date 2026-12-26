@@ -180,6 +180,7 @@ from trove.write_base import (
     Refused,
     cut,
     refusal,
+    required_text,
 )
 from trove.write_protocol import (
     CHECK,
@@ -748,13 +749,8 @@ class WriteService:
         source: Source, stored: sqlite3.Row, page: dict,
     ) -> dict:
         request, destructive = call.args, call.op == "update_page_destructive"
-        expected = request.get("expected_version")
-        if not isinstance(expected, str) or not expected:
-            raise Refused(
-                "invalid_value",
-                "expected_version is required: the `version` of the page from query "
-                "or from the last write",
-            )
+        expected = required_text(request, "expected_version", "the `version` of the page from "
+                                 "query or from the last write")
         properties = request.get("properties") or {}
         icon = request.get("icon")
         if not isinstance(properties, dict):
@@ -806,10 +802,8 @@ class WriteService:
         api: dict[str, Any] = {"template": template}
         expected: str | None = None
         if erase:
-            expected = request.get("expected_body_version")
-            if not isinstance(expected, str) or not expected:
-                raise Refused("invalid_value", "expected_body_version is required: the "
-                              "body_version of read_body, of the body to erase")
+            expected = required_text(request, "expected_body_version",
+                                     "the body_version of read_body, of the body to erase")
             api["erase_content"] = True
         journal.open("pending")
         if expected is not None:

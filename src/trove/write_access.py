@@ -403,9 +403,9 @@ class Access:
         if self._socket is None:
             return []
         try:
-            answer = _ask(self._socket, {"op": CHECK, "collections": collections,
-                                         **({"schema": True} if schema else {})},
-                          reading=True, op=CHECK, timeout=CHECK_ANSWER_S)
+            answer = ask(self._socket, {"op": CHECK, "collections": collections,
+                                        **({"schema": True} if schema else {})},
+                         reading=True, op=CHECK, timeout=CHECK_ANSWER_S)
         except Refused:
             return []
         checked = answer.get("checked")
@@ -442,7 +442,7 @@ class Access:
         caller = choice.caller(self._caller)
         if caller is not None:
             request["caller"] = caller
-        answer = _ask(self._socket, request, reading=reading, op=op, data=data)
+        answer = ask(self._socket, request, reading=reading, op=op, data=data)
         if answer.get("ok") is True:
             return answer
         code, error = answer.get("code"), answer.get("error")
@@ -506,8 +506,8 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
     return Refused("outcome_unknown", f"{what}; it may have landed: see `{LIST_WRITES}`; {retry}")
 
 
-def _ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
-         data: bytes | None = None, timeout: float | None = None) -> dict[str, Any]:
+def ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
+        data: bytes | None = None, timeout: float | None = None) -> dict[str, Any]:
     """The daemon's answer to the request; `data`, the file it describes, goes once the
     daemon asks for it (`GO`). It asks for none where it puts on the page the upload of an
     earlier call: an answer lost before it asked is as lost as one after (`_lost`).

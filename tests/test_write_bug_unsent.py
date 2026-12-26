@@ -28,7 +28,7 @@ from test_write_place_repeat import WRITES, Case, _holds, _ready
 
 from trove.notion import NotionClient
 from trove.sync import passes
-from trove.write_access import _ask
+from trove.write_access import ask
 from trove.write_base import (
     Refused,
 )
@@ -45,7 +45,7 @@ def heard(path: Any, request: dict) -> dict:
     if op != "read_body" and "when" in _ARMED:
         _ARMED["now"] = _ARMED.pop("when")
     try:
-        return _ask(path, request, reading=False, op=op)
+        return ask(path, request, reading=False, op=op)
     except Refused as exc:
         return {"ok": False, "code": exc.code, "error": f"{exc.code}: {exc.message}"}
     finally:

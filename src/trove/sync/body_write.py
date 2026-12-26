@@ -150,6 +150,7 @@ from trove.write_base import (
     LINK_MAX,
     Refused,
     refusal,
+    required_text,
 )
 
 _POSITIONS = ("start", "end")
@@ -1274,11 +1275,7 @@ def asked_of(request: dict, *, replace: bool,
 
 
 def expected_version(request: dict) -> str:
-    expected = request.get("expected_body_version")
-    if not isinstance(expected, str) or not expected:
-        raise Refused("invalid_value", "expected_body_version is required: the "
-                      "body_version of read_body")
-    return expected
+    return required_text(request, "expected_body_version", "the body_version of read_body")
 
 
 def _anchor(position: Any, live: list[dict]) -> dict:

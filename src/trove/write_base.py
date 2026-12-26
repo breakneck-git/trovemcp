@@ -81,6 +81,15 @@ def refusal(code: str, message: str, write_id: int | None = None) -> dict[str, A
     return {"ok": False, "code": code, "error": f"{code}: {message}", "write_id": write_id}
 
 
+def required_text(request: Mapping[str, Any], key: str, words: str) -> str:
+    """The text `request` gives as `key`; Refused where it gives none, `words` saying what it
+    is."""
+    value = request.get(key)
+    if not isinstance(value, str) or not value:
+        raise Refused("invalid_value", f"{key} is required: {words}")
+    return value
+
+
 def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str, Any]] | None:
     """The property `key` names, by name or by id, as (its key in `properties`, its
     entry); None where it names none. Refused where it is the name of one and the

@@ -35,6 +35,7 @@ from trove.sync import (
     page_values,
     people_ids,
     relations,
+    write,
     write_place,
 )
 from trove.sync.page_write import PageWrites
@@ -252,12 +253,9 @@ class PageCreates:
         icon_object = None if icon is None else emoji_icon(icon)
         if body is not None and not isinstance(body, str):
             raise Refused("invalid_value", "body must be markdown text")
-        held = self._conn.execute(
-            "SELECT schema_json FROM data_sources WHERE id = ?", (source.data_source_id,)
-        ).fetchone()
-        if held is None:
+        schema = write.schema_held(self._conn, source)
+        if schema is None:
             raise Refused("unknown_collection", f"collection {name!r} is not synced yet")
-        schema = json.loads(held["schema_json"] or "{}")
         made = parse(body) if body else body_blocks.Parsed([])
         return _Form(
             source=source, schema=schema,

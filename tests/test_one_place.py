@@ -152,6 +152,16 @@ def test_no_text_sends_the_reader_to_a_tool_by_the_name_it_had() -> None:
     assert _said(rf"\(tool {had}\)|\b(in|row of) {had}\b|[`']{had}[`']") == []
 
 
+def test_a_required_argument_is_refused_in_one_place() -> None:
+    """`write_base.required_text` says it; the schema hash is yet to go through it."""
+    assert _spelled(r"is required: the ") == ["sync/writes_admin.py"]
+
+
+def test_the_schema_held_of_a_collection_is_read_in_one_place() -> None:
+    """The writes read it through `write.schema_held`; the catalog has a reader of its own."""
+    assert _spelled(r'"SELECT schema_json FROM data_sources') == ["catalog.py", "sync/write.py"]
+
+
 def test_what_another_write_made_is_told_in_one_place() -> None:
     """The look for what a lost request made leaves out what another row names, of a page, a
     comment or a file alike."""
