@@ -23,7 +23,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -915,6 +915,79 @@ def test_a_daemon_that_stops_waits_for_the_write_under_way(
 
     assert waited and ended == ["done"]
     assert answers[P1]["ok"] is True and not daemon.socket_path.exists()
+
+
+@contextmanager
+def _no_memory_once_started(then: Callable[[], object] = lambda: None) -> Iterator[None]:
+    """The thread of a call is started and `then` is over, and its starter, which waits to
+    hear of it, is out of memory."""
+    started = threading.Thread.start
+
+    def start(self: threading.Thread) -> None:
+        started(self)
+        if self.name == CALL_THREAD:
+            then()
+            raise MemoryError
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start)
+        yield
+
+
+def test_a_call_whose_thread_runs_is_answered_by_it_though_its_starter_had_no_memory(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The write goes through: it is not refused as one of which nothing was read, and the
+    daemon waits for it as it stops."""
+    sent, go_on = threading.Event(), threading.Event()
+
+    def held() -> None:
+        sent.set()
+        go_on.wait(10)
+
+    fake.slow("PATCH", held)
+    answers: dict[str, dict] = {}
+    with _no_memory_once_started(lambda: sent.wait(10)):
+        call = _update_in_thread(daemon, P1, answers)
+        assert sent.wait(10)
+        closing = threading.Thread(target=daemon.server.close, daemon=True)
+        closing.start()
+        closing.join(1)
+        waited = closing.is_alive()
+        go_on.set()
+        closing.join(10)
+        call.join(10)
+
+    assert answers[P1].get("ok") is True, answers
+    assert waited and [row["state"] for row in daemon.writes()] == ["done"]
+    assert daemon.server._server._calls == 0
+
+
+def test_a_call_refused_a_thread_is_not_carried_out_by_one_that_runs_after_all(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The system made it, and it came to run once the call was refused."""
+    refused, late = threading.Event(), []
+    run = threading.Thread.run
+
+    def runs(self: threading.Thread) -> None:
+        if self.name == CALL_THREAD:
+            late.append(self)
+            refused.wait(10)
+        run(self)
+
+    monkeypatch.setattr(threading.Thread, "run", runs)
+    with _no_memory_once_started():
+        answer = write_access.ask(daemon.socket_path, {
+            "op": "update_page", "profile": "editor", "page_id": P1,
+            "expected_version": daemon.version(P1), "properties": {"Done": True}},
+            reading=False, op="update_page")
+    refused.set()
+    _until(lambda: late and not late[0].is_alive(), "the end of the thread")
+
+    assert answer["code"] == "busy" and "nothing was read or written" in answer["error"]
+    assert daemon.writes() == [] and daemon.sent() == []
+    assert daemon.server._server._calls == 0
 
 
 def test_the_threads_of_calls_that_ended_are_not_kept(daemon: Daemon) -> None:

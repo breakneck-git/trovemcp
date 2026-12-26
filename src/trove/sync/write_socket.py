@@ -253,6 +253,9 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def process_request(self, request: Any, client_address: Any) -> None:
         """A thread for the call, or a refusal where `CALLS_MAX` are under way or the system
         gives no thread."""
+        # Whoever holds it answers the call: its thread, or this one to refuse it. An error of
+        # the start does not tell whether the thread runs.
+        taken = threading.Lock()
         with self._counted:
             told, self._full = self._full, self._calls >= CALLS_MAX
             if not self._full:
@@ -264,17 +267,24 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             self._turn_away(request, f"trove-sync carries out {CALLS_MAX} calls at once and as "
                                      "many are under way")
             return
-        # No daemon, as the thread that starts it is: the process ends after it.
-        thread = threading.Thread(target=self.process_request_thread, name=CALL_THREAD,
-                                  args=(request, client_address), daemon=False)
         try:
+            # No daemon, as the thread that starts it is: the process ends after it.
+            thread = threading.Thread(target=self._take, name=CALL_THREAD,
+                                      args=(taken, request, client_address), daemon=False)
+            # Before the start: past it nothing may fail, for the call may be under way.
+            self._started = [t for t in self._started if t.is_alive()] + [thread]
             thread.start()
         except (RuntimeError, MemoryError) as exc:
+            if not taken.acquire(blocking=False):
+                return  # the thread runs: the memory ran out as its start was waited for
             self._ended()  # no thread will count the call off
             log.error("a call is refused: no thread could be started for it: %r", exc)
             self._turn_away(request, "the system gives trove-sync no thread for the call")
-            return
-        self._started = [t for t in self._started if t.is_alive()] + [thread]
+
+    def _take(self, taken: threading.Lock, request: Any, client_address: Any) -> None:
+        """The thread of a call: nothing, where the call was refused before it came to run."""
+        if taken.acquire(blocking=False):
+            self.process_request_thread(request, client_address)
 
     def _turn_away(self, request: Any, why: str) -> None:
         """Refuse the call `busy`: told by the thread that takes connections, so without a
@@ -290,7 +300,8 @@ class _Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         the writer closes."""
         super().server_close()
         for thread in self._started:
-            thread.join()
+            if thread.is_alive():  # one that never started cannot be joined
+                thread.join()
 
     def _ended(self) -> None:
         with self._counted:
