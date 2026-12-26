@@ -2551,11 +2551,13 @@ taken out by hand. It is refused so too where someone edited the body since. For
 changed what stands at the end where they stood, does. A `replace_body` broken off so has
 no `revert`, nor has a write that an older version of `trove-sync` was killed in.
 
-**After an answer that was lost.** A revert of an `append_body` or a `delete_blocks` whose
-outcome is not known does not stop the next one: call `revert` again with the same `write_id`.
-It reads the body and goes on from there, or is refused `version_conflict`, nothing sent, where
-that body is not one the first could have left. For a `delete_blocks` it could have left one with
-a block that came out of the trash only once the call had ended. After a wait the revert of a
+**After an answer that was lost.** The request may land once the call has ended. So where a
+block to send to the trash, or to take out of it, had not moved when it was last read, the call is
+`outcome_unknown` whatever ended it, and says how many moved at least. A revert of an
+`append_body`, a `replace_body` or a `delete_blocks` that ended so does not stop the next one:
+call `revert` again with the same `write_id`. It reads the body and goes on from there, with that
+block moved since or not, or is refused `version_conflict`, nothing sent, where that body is not
+one the first could have left. After a wait the revert of a
 `delete_blocks` does not read the body again: a block taken out of the trash twice takes no edit
 away.
 

@@ -152,7 +152,7 @@ def test_the_revert_of_an_append_goes_on_after_a_trash_with_no_outcome_known(
     first = daemon.revert(write_id)
 
     assert first["code"] == "outcome_unknown", first
-    assert daemon.writes()[-1]["version_after"] == daemon.read_ok()["body_version"]
+    assert daemon.writes()[-1]["version_after"] == "unknown"
     again = daemon.revert(write_id)
     assert again["ok"] is True, again
     assert daemon.read_ok()["markdown"] == "kept\n"

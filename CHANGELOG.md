@@ -276,6 +276,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lost, brought a block back only once the call had ended. Before, it was refused
   `version_conflict` each time. One with no time left to send such a request again is
   `outcome_unknown`; before, it was `busy`, or done with that block in `left`.
+- So do the `revert` of a `delete_blocks` whose own request landed late, and a `revert` of an
+  `append_body` or a `replace_body` called again after one whose request did. Before, each was
+  refused `version_conflict` each time. A call that sends blocks to the trash is
+  `outcome_unknown` where the answer to a request was lost and the block had not gone when last
+  read, whatever ended the call; before, it was done with that block in `left`, `partial_write` or
+  `notion_error`. A `replace_body` that ends so has no `revert`, as any whose outcome is not
+  known; before, it had one, refused where the request landed late.
+- A `revert` called again after one whose outcome is not known reads the body once, not twice.
+  Before, it was refused `body_too_large` each time for a body whose reads take most of a call.
 - The `revert` of a `delete_blocks` brings a page inside the body back. Before, Notion refused
   it, and the refusal said to revert again, which was refused so too; the blocks after the page
   stayed in the trash with it.

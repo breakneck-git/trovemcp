@@ -408,7 +408,7 @@ def test_a_request_is_not_sent_again_past_the_seconds_of_one_call(
 def test_a_lost_delete_is_not_sent_again_past_the_seconds_of_one_call(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The block is read once more: still in the body, it is left."""
+    """The block is read once more: still in the body, it is left, and may go there yet."""
     asked, named = _delete_three(daemon, fake)
     clock = priced(monkeypatch, 30)
 
@@ -419,7 +419,9 @@ def test_a_lost_delete_is_not_sent_again_past_the_seconds_of_one_call(
 
     answer = daemon.call(profile="editor", **asked)
 
-    assert answer["ok"] is True and answer["left"] == named[1:], answer
+    assert answer.get("code") == "outcome_unknown", answer
+    assert f"at least 1 of the 3 blocks were trashed, 2 left ({', '.join(named[1:])})" \
+        in answer["error"], answer
     assert fake.deletes() == named[:2]
 
 

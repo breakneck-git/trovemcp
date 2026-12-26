@@ -7,7 +7,6 @@ Every id and text is invented.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any
@@ -266,8 +265,7 @@ def test_what_a_call_asks_once_is_of_its_wait_alone(monkeypatch: pytest.MonkeyPa
 
     spent = since.spent(client)  # type: ignore[arg-type]
 
-    assert (spent.seconds, spent.own, spent.price, spent.place) == pytest.approx(
-        (5.4, 0.4, 1.0, 1.0))
+    assert (spent.seconds, spent.own, spent.price) == pytest.approx((5.4, 0.4, 1.0))
 
 
 @pytest.mark.parametrize("what", CALLS)
@@ -409,29 +407,6 @@ def test_a_revert_that_first_reads_a_body_not_read_after_the_write_is_busy_and_t
 
     _each_read_a_second(daemon, monkeypatch, holds)
     assert daemon.revert(write_id, profile="wide")["ok"] is True
-
-
-def test_a_revert_that_reads_what_one_before_it_left_is_refused_for_good_and_names_that_read(
-    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """That body is read in every call, as long as its version is not known; the page is under
-    no other."""
-    write_id = _wide(daemon, "append_body")
-    holds = _least(daemon, monkeypatch, write_id)
-    journaled_revert(
-        daemon, write_id, "unknown", reason="outcome_unknown", version_after="unknown",
-        after_json=json.dumps({"written": 0, "of": 0, "trashed": 0, "of_old": 1,
-                               "left": daemon.fake.block_ids(P1)[-1:],
-                               "versions": [daemon.read_ok()["body_version"], "other"]}))
-
-    for _again in range(2):
-        _each_read_a_second(daemon, monkeypatch, holds)
-        answer = daemon.revert(write_id, profile="wide")
-
-        assert answer.get("code") == "body_too_large", answer
-        assert "s before them to read where the page is, and the body the revert before it " \
-            "left; one call has" in answer["error"], answer
-        assert "pages above" not in answer["error"], answer
 
 
 @pytest.mark.parametrize(("op", "needs"), [

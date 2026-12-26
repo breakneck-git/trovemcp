@@ -890,21 +890,19 @@ _TOLD_S = 0.05
 class Spent:
     """What a call spent before the requests that read and write the body: `seconds`, all of
     it; `own`, that of its own requests, which a call made again sends too: neither the wait
-    for its turn nor a request sent again; `price`, what those take at their prices, `place`
-    of it all but the reads of a body (`Came.reads_body`); `parsed`, the parse of its
-    markdown; `closing`, what a call made again does not ask (`Came.once`)."""
+    for its turn nor a request sent again; `price`, what those take at their prices;
+    `parsed`, the parse of its markdown; `closing`, what a call made again does not ask
+    (`Came.once`)."""
 
     seconds: float = 0.0
     own: float = 0.0
     price: float = 0.0
-    place: float = 0.0
     parsed: float = 0.0
     closing: float = 0.0
 
     def __add__(self, more: Spent) -> Spent:
         return Spent(self.seconds + more.seconds, self.own + more.own, self.price + more.price,
-                     self.place + more.place, self.parsed + more.parsed,
-                     self.closing + more.closing)
+                     self.parsed + more.parsed, self.closing + more.closing)
 
     @property
     def reads(self) -> float:
@@ -919,17 +917,15 @@ class Spent:
     def went(self) -> str:
         """What `seconds` went on, or may have, for the words of a refusal."""
         left = " and of what a write before it left" \
-            if self.closing >= _TOLD_S or self.price > self.place else ""
+            if self.closing >= _TOLD_S else ""
         parse = ", the parse of the markdown" if self.parsed >= _TOLD_S else ""
         return f"its turn{parse} and the reads of where the page is{left}"
 
     def what(self) -> str:
         """What a call made again does in that time, for the words of a refusal."""
         said = "read where the page is"
-        if self.place > write_protocol.GET_COST_S:
+        if self.price > write_protocol.GET_COST_S:
             said += ", the pages above it with it"
-        if self.price > self.place:
-            said += ", and the body the revert before it left"
         return said + (", and to parse the markdown" if self.parsed >= _TOLD_S else "")
 
 
@@ -942,15 +938,15 @@ class Came:
     asked: int  # `NotionClient.asked`
     lost_s: float  # `NotionClient.lost_s`
     parsed: float = 0.0  # the seconds the parse of its markdown took, before its turn
-    body: int = 0  # of the requests since, those of `reads_body`
     closing: float = 0.0  # the seconds of `once`
+    # The body read to tell what a revert before left (`reads`), and what was spent before.
+    found: tuple[Spent, list[dict[str, Any]]] | None = None
 
     def spent(self, client: NotionClient) -> Spent:
         now, asked = time.monotonic(), client.asked() - self.asked
         return Spent(now - self.at,
                      max(0.0, now - self.turn - (client.lost_s() - self.lost_s)),
-                     write_protocol.call_seconds(asked),
-                     write_protocol.call_seconds(asked - self.body), self.parsed, self.closing)
+                     write_protocol.call_seconds(asked), self.parsed, self.closing)
 
     @classmethod
     def now(cls, client: NotionClient, arrived: float | None = None,
@@ -972,12 +968,14 @@ class Came:
         self.asked += client.asked() - asked
         self.lost_s += client.lost_s() - lost_s
 
-    @contextmanager
-    def reads_body(self, client: NotionClient) -> Iterator[None]:
-        """What is asked inside, ahead of the requests the call is weighed by, is a body."""
-        asked = client.asked()
-        yield
-        self.body += client.asked() - asked
+    def reads(self, conn: sqlite3.Connection, client: NotionClient, page_id: str,
+              ) -> list[dict[str, Any]]:
+        """The body as read now, to tell what a revert before left: the call goes on from
+        this read, with no second one (`read_on`)."""
+        spent = self.spent(client)
+        live = body_read.tree(conn, client, page_id)
+        self.found = spent, live
+        return live
 
 
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
@@ -1092,12 +1090,15 @@ def appends(blocks: list[dict[str, Any]], of: list[dict[str, Any]] | None = None
 def read_before(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     expected: str, *, erased_by: tuple[str, str] | None = None,
+    live: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """The body as read now, kept in the row as the body before it; Failed
+    """The body as read now (`live`, where the call read it), kept in the row as the body
+    before it; Failed
     version_conflict when it is not the body read at `expected`. `erased_by`
     (the op that takes the body away, the one that does not): Refused when the
     markdown kept is not all of the body."""
-    live = body_read.tree(conn, client, page_id)
+    if live is None:
+        live = body_read.tree(conn, client, page_id)
     before = body.render(live)
     journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
     _at_version(conn, page_id, before, expected)
@@ -1105,6 +1106,16 @@ def read_before(
         op, instead = erased_by
         carries_all(before, op, f"use {instead} or edit it in Notion")
     return live
+
+
+def read_on(
+    conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
+    expected: str, since: Came,
+) -> tuple[Spent, list[dict[str, Any]]]:
+    """`read_before` of a revert, and what the call spent before that read: the one that told
+    what the revert before left, where there was one (`Came.reads`)."""
+    waited, live = since.found or (since.spent(client), None)
+    return waited, read_before(conn, client, journal, page_id, expected, live=live)
 
 
 class Pace(NamedTuple):
@@ -1293,9 +1304,11 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     part of the write landed is `partial_write`, its reason in the text and in
     the row; with nothing landed, the reason's own code. The body read after is the
     write's own only where it is the one the part that landed left: `left` (as for
-    `finished`), or at one of `versions`, those it can be at with the outcome of a
-    trash not known (`_either`), kept in `after_json` when it is at neither or not
-    read. Else its version is `unknown`: a revert at it would erase someone's edit.
+    `finished`). Else its version is `unknown`: a revert at it would erase someone's edit.
+    `versions`: those it can be at with the outcome of a trash not known (`_either`), kept in
+    `after_json`.
+    Nor is a body read where a request may land after any read of it (`Writer.lost`): the
+    revert tells by the body it finds how far the write came (`body_revert.Reverts`).
     `known`: the children that read is given, by block (`body_read.Reader`).
     A body changed by someone else (`BodyChanged`) is not read: its version is
     `unknown` when not given, and the next step is to read it, not a revert. Nor is
@@ -1309,6 +1322,8 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     not be read, once it is: the row keeps what tells the one of `left` (`left_as`), where
     all that landed is known, and of an append_body, whose revert finds out whether more did
     (`body_revert.Reverts.known`), where it is not."""
+    if writer.lost is not None and (isinstance(exc, Unknown) or writer.mode == "restore"):
+        version = VERSION_UNKNOWN
     broke = isinstance(exc, LookBroke)
     changed = isinstance(exc, BodyChanged) or broke
     away = found_changed(exc) and not writer.landed
@@ -1320,17 +1335,16 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
             and (writer.keep is not None or not isinstance(exc, Unknown)):
         progress = {**progress, LEFT_AS: body.kept_as(left)}
     if versions:
-        # Kept also where the body is at one of them: at the second, the block that
-        # trash was sent for is in the trash, and the revert again passes over it
-        # (`body_revert.unappend`).
+        # At the second of them the block that trash was sent for is in the trash, and the
+        # revert again passes over it (`body_revert.unappend`).
         progress = {**progress, "versions": versions}
-        if after not in versions:
-            after = VERSION_UNKNOWN
     done = {"after_json": canonical_json(progress),
             **({} if unwritten or broke and not writer.landed else {"version_after": after})}
+    # The revert that goes on after this one finds the body without its version.
+    by_the_body = writer.mode == "restore" or writer.lost is not None
     said = writer.told(journal, lost=isinstance(exc, Unknown), taken=_taken(exc),
                        known=(after != VERSION_UNKNOWN or away or LEFT_AS in progress
-                              or writer.mode == "restore") and not changed) if told else (
+                              or by_the_body) and not changed) if told else (
                            "; nothing was written" if broke else "")
     if isinstance(exc, Unknown):
         return then_queued(conn, journal, page_id, partial(
@@ -1787,32 +1801,47 @@ class Writer:
                        write_protocol.PATCH_COST_S, list(kinds))
 
     def _each_old(self, send: Callable[[str], None], cost: float, old: list[str]) -> None:
-        """`send` each of `old`, of price `cost`, while the call has time for it."""
-        try:
-            for block_id in old:
-                if not self.in_time(cost):
-                    break
+        """`send` each of `old`, of price `cost`, while the call has time for it; the rest is
+        left. A call that ends with the answer to one of them lost and that one not moved when
+        last read is Unknown, however it ended: the request may land yet. But for what a look
+        found changed (`found_changed`): that is said."""
+        for block_id in old:
+            if not self.in_time(cost):
+                return
+            try:
                 send(block_id)
-                self.trashed += 1
-        except OutOfTime:
-            pass  # this block and those after it are left
+            except Failed as exc:
+                late = isinstance(exc, OutOfTime)
+                if self.lost is not None and (late or not found_changed(exc)):
+                    raise self._may_land(block_id, "the call has no time left to send it again"
+                                         if late else f"what ended the call: {exc.message}"
+                                         ) from None
+                if late:
+                    return
+                raise
+            self.trashed += 1
+
+    def _may_land(self, block_id: str, then: str) -> Unknown:
+        """The end of a call whose request to move the block may land yet: its answer `lost`."""
+        sent, stood = (("taking block {} out of the trash", "still in the trash")
+                       if self.mode == "restore" else
+                       ("the trash of block {}", "not in the trash"))
+        return Unknown(f"the answer to {sent.format(block_id)} was lost ({self.lost}), the "
+                       f"block was {stood} when last read, and {then}")
 
     def trash(self, block_id: str) -> None:
-        """DELETE a block: to the trash with its children (`_twice`); Failed when it is not
-        there after both answers were lost."""
-        lost = self._twice(partial(self._client.delete_block, block_id),
-                           lambda lost: self._in_trash(
-                               block_id, lost, f"the trash of block {block_id}"))
-        if lost is not None:
-            raise Failed("notion_error", f"{lost}, twice; block {block_id} is not in the trash")
+        """DELETE a block: to the trash with its children (`_twice`)."""
+        self._twice(block_id, partial(self._client.delete_block, block_id),
+                    lambda lost: self._in_trash(
+                        block_id, lost, f"the trash of block {block_id}"))
 
-    def _twice(self, send: Callable[[], object], landed: Callable[[str], bool]) -> str | None:
+    def _twice(self, block_id: str, send: Callable[[], object],
+               landed: Callable[[str], bool]) -> None:
         """A request that is the same sent again (`send_write`): after an answer lost, `landed`
         reads whether it did; not, it is sent once more. That once more ended
         otherwise than answered, the first may have landed late, past the read,
         or the once more before its error: `landed` is read again
-        (`landed_after`). None once it landed; the reason of the last answer lost
-        when neither did.
+        (`landed_after`). Unknown when both answers were lost and it has not landed yet.
 
         Before it is sent the first time the look declared is taken where the client
         paused since the last (`_look_if_paused`). Before it is sent once more the place
@@ -1839,9 +1868,8 @@ class Writer:
         sent = send_write(send, there, times=2, again=self._client.look_before_repeat,
                           going=self._going, stopped=stop)
         if isinstance(sent, NotLanded):
-            return sent.lost
+            raise self._may_land(block_id, "the request was sent twice")
         self.lost = None
-        return None
 
     def update(self, target: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
         """PATCH a block with `sent`, its own content; the block as Notion gives it after,
@@ -1868,7 +1896,7 @@ class Writer:
 
     def restore(self, block_id: str, kind: str) -> None:
         """PATCH a block of the type `kind` out of the trash, the same PATCH sent again
-        (`_twice`); Unknown when both answers were lost. A page goes by the endpoint of
+        (`_twice`). A page goes by the endpoint of
         pages: Notion refuses it by that of blocks. Either answer names the parent, a page
         in a block the block."""
         patch = self._client.patch_page if kind == "child_page" else self._client.update_block
@@ -1877,10 +1905,8 @@ class Writer:
             now = self._read_lost(block_id, lost, f"taking block {block_id} out of the trash")
             return not now.get("in_trash") and self._came_back(now)
 
-        lost = self._twice(lambda: self._came_back(patch(block_id, {"in_trash": False})), landed)
-        if lost is not None:
-            raise Unknown(f"the answer to taking block {block_id} out of the trash was lost "
-                          f"({lost}), twice, and the block is still in the trash")
+        self._twice(block_id, lambda: self._came_back(patch(block_id, {"in_trash": False})),
+                    landed)
 
     def _came_back(self, block: dict[str, Any]) -> bool:
         """True, a `block` out of the trash; where Notion names for it another parent than it

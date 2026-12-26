@@ -13,7 +13,7 @@ body at the version the last write left, is `version_conflict`, nothing sent:
 one moved to another page with its like left in its place reads the same
 (`_to_trash`). Only the first is passed over, where the answer to its trash was
 lost and the body is as with that trash landed. A revert whose last
-trash has no outcome known and whose body after cannot be read keeps the
+trash has no outcome known keeps the
 versions of that body with the block in it and without (`"versions"`): the
 next revert goes on from a body at either (`unappended_at`); that of a
 delete_blocks, from the body the delete left with the blocks back the first
@@ -98,7 +98,7 @@ from trove.sync.body_write import (
     parent_of,
     pruned,
     read_after,
-    read_before,
+    read_on,
     read_paced,
     sized,
     under_of,
@@ -202,8 +202,7 @@ def _undelete_open(
     trashed: list[str], siblings: dict[str, list[str]], expected: str,
     reads: dict[str, int], writer: Writer, *, dry_run: bool, since: Came,
 ) -> dict:
-    waited = since.spent(client)
-    live = read_before(conn, client, journal, page_id, expected)
+    waited, live = read_on(conn, client, journal, page_id, expected, since)
     # Blocks that stood in a copy of a synced block are brought back on the page of
     # the original, not here.
     for parent_id, stood in siblings.items():
@@ -238,23 +237,16 @@ def _undelete_open(
         with before_repeat(client, partial(writer.repeat_in_time, write_protocol.PATCH_COST_S),
                            also=True):
             writer.restore_old(looked)
-        if writer.lost is not None:
-            raise Unknown(f"the answer to taking block {writer.old[writer.trashed]} out of the "
-                          f"trash was lost ({writer.lost}), the block was still there when read, "
-                          "and the call has no time left to send it again")
         if writer.old and not writer.trashed:  # a wait Notion asked for took the time
             raise OutOfTime(_no_time(_BRING_ONE_BACK))
     except (Failed, Unknown) as exc:
         if isinstance(exc, OutOfTime):
             return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                           told=False, unwritten=True)
-        # A request whose answer was lost may land after any read: the body is read by the
-        # revert again, which finds how far this one came (`undeleted_at`). Else no `left`:
-        # what the blocks back hold is not known here. A version with an edit in it
-        # erases nothing: the revert again only takes blocks out of the trash.
+        # No `left`: what the blocks back hold is not known here. A version with an edit in
+        # it erases nothing: the revert again only takes blocks out of the trash.
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
-                      told=writer.sent or isinstance(exc, Unknown),
-                      version=VERSION_UNKNOWN if writer.lost is not None else None)
+                      told=writer.sent or isinstance(exc, Unknown))
     after = finished(conn, client, journal, page_id, writer.progress(), left=live,
                       back=by_parent(writer.old[:writer.trashed], siblings))
     if writer.astray:
@@ -386,10 +378,9 @@ def _unappend_open(
     left: list[str], expected: str, writer: Writer, *, admit: Callable[[str], None],
     dry_run: bool, since: Came, gone: int, written: int | None,
 ) -> dict:
-    waited = since.spent(client)
     try:
         with or_else(FROM_HISTORY):
-            live = read_before(conn, client, journal, page_id, expected)
+            waited, live = read_on(conn, client, journal, page_id, expected, since)
         ours = _to_trash(live, left, gone)
     except Failed as exc:
         if exc.code != "version_conflict":
@@ -653,29 +644,27 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     return 0
 
 
-def unappended_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+def unappended_at(conn: sqlite3.Connection, live: list[dict[str, Any]], page_id: str,
                   versions: list[str]) -> str | None:
-    """The version of the body as read now, where it is one of `versions`, those a
+    """The version of the body `live`, as read now, where it is one of `versions`, those a
     revert of an append whose outcome is not known can have left (`_either`);
-    else None. A read Notion fails is `Failed`, raised."""
-    now = body.render(body_read.tree(conn, client, page_id)).version
+    else None."""
+    now = body.render(live).version
     if now not in versions:
         body_write.copy_behind(conn, page_id, now)
         return None
     return now
 
 
-def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+def undeleted_at(conn: sqlite3.Connection, live: list[dict[str, Any]], page_id: str,
                  trashed: list[str], siblings: dict[str, list[str]],
                  version: str) -> tuple[list[str], str] | None:
     """The blocks of a delete still in the trash, in the order its revert takes
-    them out (`as_they_stood`), and the version of the body as read now, where
+    them out (`as_they_stood`), and the version of the body `live`, as read now, where
     reverts of it whose outcome is not known can have left that body: without
     the blocks `trashed`, the one the delete left (`version`), and those of
     them back the first of that order, at the end of their parent in it (Notion
-    brings a block out of the trash there). Else None. A read Notion fails is
-    `Failed`, raised."""
-    live = body_read.tree(conn, client, page_id)
+    brings a block out of the trash there). Else None."""
     now = body.render(live).version
     order = as_they_stood(trashed, siblings)
     back = [block_id for block_id in order if found_block(live, block_id, None) is not None]
@@ -888,7 +877,7 @@ class Reverts:
                              kept=self.lost_start(row, first) is None)
 
     def _taken_up(self, write_id: int, by: int, page_id: str, made: list[str], version: str,
-                  left: list[str], siblings: dict[str, list[str]] | None, *,
+                  left: list[str], siblings: dict[str, list[str]] | None, *, since: Came,
                   in_body: bool, whose: str = "append") -> tuple[list[str], str] | None:
         """Where revert `by` of write `write_id` left its body unread
         (`unknown`), the body as read now, if that revert can have left it: what
@@ -905,7 +894,8 @@ class Reverts:
             versions = progress.get("versions") if isinstance(progress, dict) else None
             if not versions:
                 return None
-            now = unappended_at(self._conn, self._client, page_id, versions)
+            now = unappended_at(self._conn, since.reads(self._conn, self._client, page_id),
+                                page_id, versions)
             if now is not None:
                 return left, now
             still = f"the first of these may be in the trash already; " \
@@ -913,8 +903,8 @@ class Reverts:
         elif siblings is None:
             return None  # journaled before where its blocks stood was kept
         else:
-            taken = undeleted_at(self._conn, self._client, page_id, made,
-                                            siblings, version)
+            taken = undeleted_at(self._conn, since.reads(self._conn, self._client, page_id),
+                                 page_id, made, siblings, version)
             if taken is not None:
                 return taken
             still = ("the delete's blocks to carry back (the first may have landed already): "
@@ -960,7 +950,7 @@ class Reverts:
         its body after not known otherwise, refused: the caller is told what to do
         by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to
         trash may be in the trash already (`_gone`). `since`: the call; the body read to close
-        a row is read by it alone, that of `_taken_up` by a call made again too.
+        a row is read by it alone; that of `_taken_up` is the one the revert goes on from.
 
         The last such revert of a replace may have stopped before the body before
         stood written back and read (`copied` false in its row:
@@ -1093,9 +1083,8 @@ class Reverts:
             assert made is not None
             left = made
         if after == VERSION_UNKNOWN:
-            with since.reads_body(self._client):
-                taken = self._taken_up(write_id, by, page_id, made or [], version, left,
-                                       siblings, in_body=in_body, whose=whose)
+            taken = self._taken_up(write_id, by, page_id, made or [], version, left, siblings,
+                                   since=since, in_body=in_body, whose=whose)
             if taken is not None:
                 return (*taken, self._gone(by, taken[1], left))
         if after is None or after == VERSION_UNKNOWN:

@@ -166,15 +166,19 @@ def test_a_write_that_landed_by_the_last_429_is_done(
 
 
 @pytest.mark.parametrize("what", PATHS)
-def test_a_write_that_did_not_land_by_the_last_429_is_failed(
+def test_a_write_that_did_not_land_by_the_last_429_is_failed_and_a_block_not_moved_unknown(
         daemon: Daemon, fake: FakeNotion, what: str) -> None:
+    """The request about a block may land yet, and what it does is told by the body then."""
     path = PATHS[what]
     send = path.ready(daemon, fake)
     _lost_then(daemon, fake, path)
 
     answer = send()
 
-    _assert_failed(daemon, answer, "notion_error")
+    if what.endswith("delete_blocks"):
+        _assert_unknown(daemon, answer)
+    else:
+        _assert_failed(daemon, answer, "notion_error")
     assert "rate_limited" in answer["error"], answer
     assert not path.landed(fake)
 
@@ -514,7 +518,7 @@ def test_a_delete_that_lands_after_the_answer_stops_the_next_by_the_body(
     asked = {"op": "delete_blocks", "profile": "editor", "page_id": P2,
              "block_ids": [FIRST["id"]], "expected_body_version": _body_version(daemon, P2)}
     _lost_then(daemon, fake, path)
-    _assert_failed(daemon, daemon.call(**asked), "notion_error")
+    _assert_unknown(daemon, daemon.call(**asked))
     fake._trash_block(FIRST["id"])
     daemon.mark = len(fake.requests)
 

@@ -387,7 +387,7 @@ def test_a_refused_trash_again_of_a_block_now_in_the_trash_is_done(
     assert daemon.read_ok()["markdown"] == "new\n"
 
 
-def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
+def test_a_refused_trash_again_of_a_block_not_in_the_trash_is_unknown(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
@@ -396,8 +396,8 @@ def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
 
     answer = _replace(daemon, "new")
 
-    assert answer["code"] == "partial_write" and "HTTP 400" in answer["error"], answer
-    assert "0 of 2 old ones trashed" in answer["error"]
+    assert answer["code"] == "outcome_unknown" and "HTTP 400" in answer["error"], answer
+    assert "at least 0 of 2 old ones trashed" in answer["error"]
 
 
 def test_a_lost_answer_and_a_failed_read_is_unknown(

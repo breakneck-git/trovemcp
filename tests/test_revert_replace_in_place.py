@@ -292,7 +292,8 @@ def test_a_first_block_gone_is_passed_over_only_at_the_version_with_its_trash_la
     assert lost["code"] == "outcome_unknown", lost
     row = _row(daemon, lost["write_id"])
     versions = json.loads(row["after_json"])["versions"]
-    assert row["version_after"] == versions[0] == daemon.read_ok()["body_version"]
+    assert row["version_after"] == "unknown"
+    assert daemon.read_ok()["body_version"] == versions[0]
     fake.clear_failures()
     copy = _moved_away(fake, made[1])
     assert daemon.read_ok()["body_version"] == versions[0]
