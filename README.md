@@ -1831,8 +1831,9 @@ Where it cannot tell, the answer is `outcome_unknown` again and says why. A bloc
 moved into another block is not looked for, and one that appeared more than two minutes after the
 answer was lost is not taken for the file: the answer stays `outcome_unknown`. So it does in a body
 after a later `delete_blocks` on the page, whose `revert` would hide that a person had changed the
-block. Look at the page; to send the file again, give it another name. Look at the page whatever
-the second answer was, for the first request may still land:
+block; one refused `version_conflict` with nothing taken out hides nothing. Look at the page; to
+send the file again, give it another name. Look at the page whatever the second answer was, for the
+first request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for

@@ -49,6 +49,7 @@ from trove.sync.write_journal import (
     Failed,
     after_of,
     ended_at,
+    ended_unsent,
     lost_long_before,
     made_since,
     once_sent,
@@ -227,14 +228,17 @@ class Earlier:
         return not self._deleted_since(row) and self.edited_by_me(block, arrived)
 
     def _deleted_since(self, row: sqlite3.Row) -> bool:
-        """Whether a `delete_blocks` of Trove's went to the page after the write of `row`: its
-        revert, which alone brings blocks back, makes the token's user the last editor of
-        each, whatever a person had put in it. Which blocks it took is not looked at: past the
-        keep of the journal its row holds none. No `update_block` takes a block with a file."""
-        return self._conn.execute(
-            "SELECT 1 FROM writes WHERE target_id = ? AND id > ? AND op = 'delete_blocks' "
-            "AND state NOT IN ('refused', 'dry_run') LIMIT 1",
-            (row["target_id"], row["id"])).fetchone() is not None
+        """Whether a `delete_blocks` of Trove's may have gone to the page after the write of
+        `row`: its revert makes the token's user the last editor of each block it brings
+        back, whatever a person had put in it, and whom Notion names where a person took the
+        block out of the trash nobody saw. One that ended before any request of it went
+        (`ended_unsent`) took none. Which blocks it took is not looked at: past the keep of
+        the journal its row holds none, nor whether a request went. No `update_block` takes a
+        block with a file."""
+        return not all(map(ended_unsent, self._conn.execute(
+            "SELECT state, after_json FROM writes WHERE target_id = ? AND id > ? "
+            "AND op = 'delete_blocks' AND state NOT IN ('refused', 'dry_run')",
+            (row["target_id"], row["id"]))))
 
     def block(self, block_id: str, arrived: float) -> dict | None:
         """The block as Notion has it now; None for one in its trash, or that the

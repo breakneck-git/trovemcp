@@ -372,8 +372,8 @@ def test_a_later_write_of_ours_to_the_block_does_not_make_the_file_in_it_ours(
 
 
 @pytest.mark.parametrize("lost", [False, True], ids=["answered", "lost"])
-@pytest.mark.parametrize("other", ["an update", "a refused delete", "a delete before it",
-                                   "a delete on another page"])
+@pytest.mark.parametrize("other", ["an update", "a refused delete", "a delete at an old version",
+                                   "a delete before it", "a delete on another page"])
 def test_a_write_that_brought_no_block_back_leaves_the_file_known(
     daemon: Daemon, fake: FakeNotion, sender: Any, other: str, lost: bool  # noqa: F811
 ) -> None:
@@ -395,6 +395,11 @@ def test_a_write_that_brought_no_block_back_leaves_the_file_known(
         refused = _on_the_page(daemon, "delete_blocks", beside["id"], expected_body_version="")
         assert (daemon.writes()[-1]["state"], daemon.writes()[-1]["target_id"]) == (
             "refused", P1), refused
+    elif other == "a delete at an old version":
+        version = daemon.read_ok(P1)["body_version"]
+        _put(fake, P1, [*fake._children[P1], block("paragraph", "added since")])
+        old = _on_the_page(daemon, "delete_blocks", beside["id"], expected_body_version=version)
+        assert (old["code"], daemon.writes()[-1]["state"]) == ("version_conflict", "failed"), old
 
     answer, asked = _again(daemon, sender)
 
@@ -402,15 +407,23 @@ def test_a_write_that_brought_no_block_back_leaves_the_file_known(
                                 "block_id": ours}, False)
 
 
+@pytest.mark.parametrize(("fails", "state"), [
+    (None, "done"), ({"status": 503, "times": 9, "applied": True}, "unknown"),
+    ({"status": 400, "times": 1}, "failed")], ids=["done", "its answer lost", "refused by Notion"])
 def test_a_delete_of_another_block_is_named_where_it_hides_whether_the_file_is_ours(
-    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any,  # noqa: F811
+    fails: dict[str, Any] | None, state: str
 ) -> None:
     """The block of the file was not touched, and the words do not say that it was."""
     beside = block("paragraph", "beside")
     _put(fake, P1, [beside, block("paragraph", "left")])
     first = _sent(sender)
     _spelled_anew(fake, first["block_id"])
-    assert _on_the_page(daemon, "delete_blocks", beside["id"])["ok"] is True
+    if fails is not None:
+        fake.fail(f"/blocks/{beside['id']}$", **fails)
+    _on_the_page(daemon, "delete_blocks", beside["id"])
+    fake.clear_failures()
+    assert daemon.writes()[-1]["state"] == state
 
     answer, asked = _again(daemon, sender)
 

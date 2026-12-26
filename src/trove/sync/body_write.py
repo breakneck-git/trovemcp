@@ -256,7 +256,7 @@ def delete_blocks(
     are ids as the API spells them, none twice. `admit` refuses `forbidden` a
     level the call may not have on the page."""
     expected = expected_version(request)
-    journal.open("pending")
+    journal.open_unsent()
     writer = Writer(client, 0)
     writer.mode = "delete"
     writer.until = arrived + write_protocol.CALL_SECONDS_MAX
@@ -308,6 +308,7 @@ def _delete_open(
                      "delete_blocks", waited, above=above)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
+    # From here on the row does not say that no request went (`Journal.open_unsent`).
     journal.update(after_json=canonical_json(writer.kept()))
     try:
         with body_kept(conn, client, page_id, expected, writer, live):

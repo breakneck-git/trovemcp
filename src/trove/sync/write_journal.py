@@ -68,11 +68,11 @@ _BODY_READ_AFTER_S = {
 # database in it.
 _CARRY_PAGES = ("trash_page", "restore_page", "delete_blocks", "trash_database",
                 "restore_database", "revert")
-# The key of `after_json` a revert of a body, and an attach_file whose file is still
-# on its way to Notion, open their row with: no request that changes the page has gone
-# yet. Taken off before the first goes (`Journal.sending`): a row stopped with it
-# changed no page, whatever the page reads since. A create or
-# a comment with a key that a bug ends before its POST has its `failed` row say it
+# The key of `after_json` a delete_blocks, a revert of a body, and an attach_file whose file
+# is still on its way to Notion, open their row with: no request that changes the page has
+# gone yet. Taken off before the first goes (`Journal.sending`, or an `after_json` written
+# in its place): a row stopped with it changed no page, whatever the page reads since. A
+# create or a comment with a key that a bug ends before its POST has its `failed` row say it
 # too (`Journal.sent_none`): the same request again makes it at once
 # (`Journal.again_unsent`).
 UNSENT = "unsent"
@@ -329,7 +329,7 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
     if earlier["request_hash"] != request_hash:
         other()
     answer = shown()
-    if _ended_unsent(earlier):
+    if ended_unsent(earlier):
         return answer
     return {**answer, "warning": (
         f"write {earlier['id']}, which holds this idempotency_key, was left without an outcome: "
@@ -681,7 +681,7 @@ class Journal:
         again, no longer saying so, in one UPDATE, so the call sends its request at
         once, with no look and no wait. No lost answer of it has a time a later one
         keeps."""
-        if not _ended_unsent(row):
+        if not ended_unsent(row):
             return False
         with write.transaction(self._conn):
             again = self._conn.execute(
@@ -867,7 +867,7 @@ def _sent_none(row: sqlite3.Row) -> bool:
     return isinstance(after, dict) and bool(after.get(UNSENT))
 
 
-def _ended_unsent(row: sqlite3.Row) -> bool:
+def ended_unsent(row: sqlite3.Row) -> bool:
     """Whether the row ended `failed` before any request of it went: it made nothing."""
     return row["state"] == "failed" and _sent_none(row)
 
