@@ -247,6 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `replace_body` that wrote the body before back and could not read it goes on
   when called again: it trashes what is left. Before, it was refused `invalid_value`, both bodies
   left on the page.
+- The `revert` of a `create_page` whose body could not be read after it was made trashes the page
+  where the body is the one it was made with. Before, it was refused.
 
 ## [0.4.0] - 2026-12-25
 

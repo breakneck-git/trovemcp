@@ -648,9 +648,12 @@ class PageCreates:
             if create.template is not None:
                 after["template"] = create.template
             # Notion fills a template's body after it answers: no version to keep.
-            after["body_version"] = VERSION_UNKNOWN if create.template is not None \
-                or found.not_as_asked or not found.body_told \
-                else body_write.version_after(self._conn, self._client, page_id)
+            after["body_version"] = VERSION_UNKNOWN
+            if create.template is None and not found.not_as_asked and found.body_told:
+                after["body_version"] = body_write.version_after(self._conn, self._client,
+                                                                 page_id)
+                if after["body_version"] == VERSION_UNKNOWN:
+                    after[body_write.LEFT_AS] = body_blocks.kept_as(create.tree)
             if found.not_as_asked:
                 after["not_as_asked"] = list(found.not_as_asked)
             made = page_values.to_make(create.planned)

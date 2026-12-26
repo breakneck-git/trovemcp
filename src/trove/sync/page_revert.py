@@ -203,7 +203,9 @@ class PageReverts:
             journal.reverts = write_id
             if self._reverts.last_revert(write_id, True) is None:
                 # The body is as the write left it, or edited since: no revert moved it.
-                row = self._reverts.settled(row, page_id, since)
+                row = self._reverts.settled(
+                    row, page_id, since,
+                    way=_trash_all_the_same(page_id) if done == "create_page" else None)
             u = _Undo(journal, profile, row, done, reverse, page_id, source, stored, live, admit,
                       after_of(row), request["dry_run"], since)
             if reverse == TAKE_OFF:
@@ -526,8 +528,7 @@ class PageReverts:
             expected=u.row["version_after"], dry_run=u.dry_run,
             body_since=(write_id, u.progress.get("body_version")) if trash else None,
             reverts=(write_id, u.progress.get("properties") or {}),
-            then=(f"to trash it all the same, trash_page page_id={u.page_id} with "
-                  "expected_version from query") if trash
+            then=_trash_all_the_same(u.page_id) if trash
             else "to bring it back all the same, restore_page it")
 
     def _file_unknown(self, row: sqlite3.Row) -> None:
@@ -714,6 +715,12 @@ def _admit_restore(write_id: int, own: list[str] | None,
             out = "call by a profile that holds the level"
         raise Refused(exc.code, f"{why}, and its revert takes level {level}, as {restore} "
                       f"does; {exc.message}; nothing was written: {out}") from None
+
+
+def _trash_all_the_same(page_id: str) -> str:
+    """How a page a revert does not trash, for it changed since, is trashed by the caller."""
+    return (f"to trash it all the same, trash_page page_id={page_id} with "
+            "expected_version from query")
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:

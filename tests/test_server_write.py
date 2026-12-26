@@ -1201,7 +1201,7 @@ def test_a_create_whose_body_cannot_be_read_after_is_done_with_its_version_unkno
     caplog: pytest.LogCaptureFixture
 ) -> None:
     """The page was made: the client is told so, the row is done, and a revert
-    of it cannot tell whether the body changed since."""
+    of it reads the body and trashes the page with the body it was made with."""
     _unreadable_after(monkeypatch)
 
     with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
@@ -1214,10 +1214,9 @@ def test_a_create_whose_body_cannot_be_read_after_is_done_with_its_version_unkno
     assert len(fake.posts()) == 1
 
     monkeypatch.undo()
-    (text,) = _revert_of(daemon, "create_page")
-    assert isinstance(text, str) and text.startswith("version_conflict: "), text
-    assert f"cannot tell whether the body changed since write {create['id']}" in text
-    assert not _in_trash(fake, made)
+    (answer,) = _revert_of(daemon, "create_page")
+    assert isinstance(answer, dict) and answer["ok"] is True, answer
+    assert _in_trash(fake, made)
 
 
 def test_a_stop_while_the_body_is_read_after_a_create_is_not_taken_for_a_bug(

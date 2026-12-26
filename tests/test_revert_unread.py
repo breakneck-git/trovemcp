@@ -5,6 +5,7 @@ the write left, and from any other is `version_conflict`, nothing sent.
 
 - `append_body` and `replace_body`, one that failed part way too; the revert of a
   `replace_body` broken off where it read back the body before.
+- `create_page`: its page goes to the trash.
 - A body that was read and is another, and a write whose answer was lost, keep none.
 
 Notion is the fake on 127.0.0.1; every id and text is invented.
@@ -31,6 +32,7 @@ from trove.catalog import Catalog
 from trove.sync.write_journal import trim_past_keep
 
 BODY = f"^/v1/blocks/{P1}/children"
+ANY_BODY = r"^/v1/blocks/[^/]+/children"
 LONG = "\n\n".join(f"p{n}" for n in range(150)) + "\n"  # two requests
 NOT_LEFT = ("the body is not the one write {id} left: it could not be read then, and someone "
             "edited it since, or Notion keeps the text in another form; nothing was written; ")
@@ -356,3 +358,63 @@ def test_a_part_of_the_body_before_not_read_then_an_edit_is_called_a_part(
 
     assert (f"write {broke['write_id']}, a revert of write {write_id} broken off, left a part "
             "of the body before at the end of the page") in error, error
+
+
+# -- a create_page ------------------------------------------------------------
+
+
+def _made_unread(daemon: Daemon, fake: FakeNotion) -> tuple[int, str]:
+    """A page made with a body that could not be read after."""
+    made = _unread(fake, lambda: daemon.call(
+        op="create_page", profile="keeper", parent={"collection": "example_db"},
+        properties={"Name": "Made", "Amount": 1}, body="One.\n\n- two\n"),
+        reads=0, path=ANY_BODY)
+    assert made["ok"], made
+    assert _after(daemon, made["write_id"])["body_version"] == "unknown"
+    return made["write_id"], made["id"]
+
+
+def test_a_page_made_with_its_body_not_read_after_goes_to_the_trash(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, pid = _made_unread(daemon, fake)
+    held, body_version = _row(daemon, write_id)["version_after"], _version(daemon, pid)
+
+    dry = daemon.revert(write_id, profile="keeper", dry_run=True)
+    assert dry["ok"] and not fake.page(pid)["in_trash"], dry
+    back = daemon.revert(write_id, profile="keeper")
+
+    assert back["ok"], back
+    assert fake.page(pid)["in_trash"]
+    # The version of the row is that of the fields: the body has its own.
+    assert _row(daemon, write_id)["version_after"] == held
+    assert _after(daemon, write_id)["body_version"] == body_version
+
+
+def test_a_page_made_with_its_body_not_read_after_then_edited_stays(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, pid = _made_unread(daemon, fake)
+    fake.put_children(pid, [*fake._children[pid], block("paragraph", "mine")])
+
+    for dry_run in (True, False):
+        assert _refused(daemon, write_id, profile="keeper", dry_run=dry_run) == (
+            NOT_LEFT.format(id=write_id) + f"to trash it all the same, trash_page page_id={pid} "
+            "with expected_version from query")
+    assert not fake.page(pid)["in_trash"]
+    assert _after(daemon, write_id)["body_version"] == "unknown"
+
+
+def test_a_page_made_whose_body_is_not_read_at_the_revert_either_stays_for_a_call_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, pid = _made_unread(daemon, fake)
+    held = _row(daemon, write_id)
+
+    broke = _unread(fake, lambda: daemon.revert(write_id, profile="keeper"), reads=0,
+                    path=ANY_BODY)
+
+    assert broke["code"] == "notion_error", broke
+    assert _row(daemon, write_id) == held and not fake.page(pid)["in_trash"]
+    assert daemon.revert(write_id, profile="keeper")["ok"]
+    assert fake.page(pid)["in_trash"]

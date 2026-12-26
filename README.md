@@ -2423,7 +2423,10 @@ Notion keeps the text in another form — the write has landed, but its answer h
 writing again. Where the body could not be read after the write, `body_version` is null with no
 `warning`. The `revert` of an `append_body` or a `replace_body` reads the body then: it goes on
 if the body is the one the write left, and is refused if anybody edited it since. That of a
-`delete_blocks` is refused, for `revertible` is false. A page in the body renamed meanwhile, by an `update_page` through Trove
+`delete_blocks` is refused, for `revertible` is false. So it is with a page made by `create_page`
+whose body could not be read then: its `revert` trashes the page if the body is the one it was
+made with. The body of a page that `restore_page` brought back is not known to Trove: where it
+could not be read, the `revert` is refused. A page in the body renamed meanwhile, by an `update_page` through Trove
 too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body` or a
