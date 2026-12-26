@@ -447,6 +447,32 @@ def test_a_failed_body_waits_its_time_out(conn, fake) -> None:
     assert stored(conn, 1)["markdown"] == "text\n"
 
 
+def test_a_body_that_failed_many_times_is_not_read_before_its_time(conn, fake) -> None:
+    """Twice as long after each failure, six hours at most: the wait is not taken for one a
+    clock since set back made too long."""
+    fake.put_page(DS_A, loan(1))
+    put_body(fake, page_id(1), [block("paragraph", "text")])
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=10**6)
+    clock = FakeClock(T0, stop_after=1)
+    runner = runner_for(conn, fake, clock, settings_for())
+
+    waits: list[int] = []
+    while len(waits) < 12:
+        run_once(runner, clock)
+        row = queued(conn).get(page_id(1), {})
+        if row.get("attempts") != len(waits) + 1:
+            continue
+        due = datetime.fromisoformat(row["not_before"])
+        waits.append(round((due - clock.now).total_seconds() / 60))
+        if waits[-1] > 10:
+            clock.advance(300)
+            run_once(runner, clock)
+            assert queued(conn)[page_id(1)]["attempts"] == len(waits)
+        clock.now = max(clock.now, due)
+
+    assert waits[-6:] == [64, 128, 256, 360, 360, 360]
+
+
 def test_a_body_too_large_to_read_is_kept_as_a_row_without_text(
     conn, fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:

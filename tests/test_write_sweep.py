@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ from test_body import block
 
 from trove import db, sources
 from trove.profiles import ProfileStore
-from trove.sync import accounts, write
+from trove.sync import accounts, page_write, write
 from trove.sync.runner import Runner
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
@@ -279,10 +280,12 @@ def test_a_page_in_the_blocks_whose_trash_lost_its_answer_goes_with_the_next_swe
 def test_blocks_trashed_with_no_page_in_them_have_no_list_read(stand: Stand) -> None:
     gone = block("paragraph", "p1")
     stand.fake.put_children(P1, [block("paragraph", "p0"), gone])
-    stand.delete_blocks(P1, gone)
-
+    deleted = stand.delete_blocks(P1, gone)
     stand.next_sweep()
+    assert stand.sweeps() == 1
 
+    stand.call("revert", write_id=deleted["write_id"])  # nor when they come back
+    stand.next_sweep()
     assert stand.sweeps() == 1
 
 
@@ -339,6 +342,14 @@ def test_a_revert_of_the_trash_and_of_the_restore_of_a_database_asks_for_a_sweep
     assert UNDER_ROW not in stand.live()
 
 
+def test_a_dry_run_of_the_trash_of_a_database_has_no_list_read(stand: Stand) -> None:
+    stand.call("trash_database", collection="example_db", dry_run=True)
+
+    stand.next_sweep()
+
+    assert stand.sweeps() == 1
+
+
 # -- the start of a daemon ---------------------------------------------------------
 
 
@@ -388,6 +399,68 @@ def test_a_start_after_a_sweep_that_failed_asks_for_one_all_the_same(stand: Stan
     stand.next_sweep()
 
     assert stand.live() == {BESIDE, UNDER_ROW, *SPARE}
+
+
+def test_a_start_after_a_trash_a_bug_broke_once_it_landed_asks_for_a_sweep(
+    stand: Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its row is `failed`, and the page is in the trash all the same."""
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("a bug")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(page_write.PageWrites, "_take_flipped", broken)
+        answer = stand.daemon.call(op="trash_page", profile="all", page_id=TOP)
+    assert answer["ok"] is False
+    assert [row[0] for row in stand.daemon.conn.execute("SELECT state FROM writes")] == ["failed"]
+    stand.restart()
+
+    stand.next_sweep()
+
+    assert stand.live() == {BESIDE, UNDER_ROW, *SPARE}
+
+
+def test_a_start_after_a_sweep_that_came_too_soon_after_the_trash_asks_for_another(
+    stand: Stand
+) -> None:
+    """The sweep began half a minute after the trash: search may not have listed yet what
+    went with the page."""
+    tick = stand.daemon.settings.host.incremental_interval_s
+    assert tick < write.SEARCH_LAG_S
+    stand.call("trash_page", page_id=SPARE[0])
+    began = datetime.fromisoformat(stand.daemon.conn.execute(
+        "SELECT max(started_at) FROM sync_runs WHERE kind = 'full' AND collection = ?",
+        (db.PAGES,)).fetchone()[0])
+    due = began + timedelta(seconds=stand.daemon.settings.sync.full_interval_s)
+    while stand.clock.now + timedelta(seconds=tick) < due:
+        stand.wait(tick)
+    stand.call("trash_page", page_id=TOP)
+    assert stand.sweeps() == 1
+    stand.wait(tick)
+    assert stand.sweeps() == 2
+    stand.restart()
+
+    stand.next_sweep()
+
+    assert stand.sweeps() == 3
+
+
+def test_a_start_after_a_sweep_with_a_gap_that_met_the_trash_has_no_list_read(
+    stand: Stand
+) -> None:
+    """The two searches of the sweep did not meet: it read the list all the same."""
+    stand.call("trash_page", page_id=TOP)
+    stand.fake.cut_search(3)
+    stand.next_sweep()
+    error = stand.daemon.conn.execute(
+        "SELECT error FROM sync_runs WHERE kind = 'full' AND collection = ? "
+        "ORDER BY id DESC", (db.PAGES,)).fetchone()[0]
+    assert stand.sweeps() == 2 and "cut at the result limit" in error
+    stand.restart()
+
+    stand.next_sweep()
+
+    assert stand.sweeps() == 2
 
 
 # -- a clock that was ahead --------------------------------------------------------
@@ -446,4 +519,4 @@ def test_starts_after_a_clock_set_back_have_the_list_read_no_oftener_than_its_in
         "SELECT started_at FROM sync_runs WHERE kind = 'full' AND collection = ? ORDER BY id",
         (db.PAGES,))][1:]
     assert began and all((b - a).total_seconds() >= interval
-                         for a, b in zip(began, began[1:], strict=False))
+                         for a, b in pairwise(began))
