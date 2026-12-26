@@ -253,9 +253,8 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
     """`read_body` as a client asks it of the daemon (op `read_body`): a body
     read empty while the page or one above it is in the trash (`in_trash`) is
     no body, for Notion gives it empty there: refused `body_not_kept`, naming
-    the page whose restore brings it back. A page gone when read by id is taken
-    for the trash (`in_trash`): it may be deleted for good, and the advice says
-    so. A write that reads the body to
+    the page whose restore brings it back. A page gone when read by id is not in
+    the trash: `Failed`, with the 404. A write that reads the body to
     compare its version (`writes`) reads it as `read_body` does: an empty body
     of a page it wrote is the body."""
     reader = Reader(client)
@@ -292,9 +291,10 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
     read). A row in the trash is there alone or with its database, which is read to
     tell; one the integration may not read says nothing. None too up to a parent that
     is neither (a block, the workspace) or one gone (404, `GONE`: not shared, say),
-    which says nothing of the trash beyond the pages found in it below. The page itself gone is
-    taken for gone, as the trash. A read that fails otherwise, a 403 too, is
-    `Failed`, as the read of the body."""
+    which says nothing of the trash beyond the pages found in it below. The page itself gone
+    is not in the trash, which Notion serves: deleted for good, or closed to the
+    integration. That, and a read that fails otherwise, a 403 too, is `Failed`, as the
+    read of the body."""
     current: str | None = page_id
     found: str | None = None
     seen: set[str] = set()
@@ -303,8 +303,8 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
         try:
             page = reader.get(client.get_page, current)
         except Failed as exc:
-            if exc.status in GONE:
-                return page_id if current == page_id else found
+            if exc.status in GONE and current != page_id:
+                return found
             raise
         if not pages.flagged_gone(page):
             return found  # the trash, if any, begins below this page

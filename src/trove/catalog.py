@@ -205,18 +205,18 @@ _EDITS_READ = ("SELECT min(finished_at) FROM sync_runs "
                "AND started_at >= substr(?2, 1, 13) AND finished_at > ?2")
 # A queue row of these says the page was edited or written since its body was
 # read; `first`, `sweep` and `render` only check a body that may
-# well be current. A body made by another version of `body.render` is not
-# current either (`KeptBody.current`, set in `Answer.kept_body`): its version is
-# not the one a write meets.
+# well be current, unless the last try to read it failed (`last_error`), whatever
+# the reason: what it is now is then not known. A body made by another version of
+# `body.render` is not current either (`KeptBody.current`, set in
+# `Answer.kept_body`): its version is not the one a write meets.
 _BEHIND = ("edited", "same_minute", "refresh")
 _KEPT = (
     "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, p.last_edited_time, "
     "b.markdown, b.body_version, b.lossless, b.page_edited_at, b.synced_at, b.too_large, "
     "b.render_rev, "
-    "EXISTS(SELECT 1 FROM body_queue q "
-    f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})), "
-    "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id "
-    "AND instr(q.last_error, ?) > 0) "
+    "EXISTS(SELECT 1 FROM body_queue q WHERE q.page_id = p.id "
+    f"AND (q.last_error IS NOT NULL OR q.reason IN ({', '.join('?' * len(_BEHIND))}))), "
+    "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id) "
     "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
 )
 
@@ -253,9 +253,15 @@ class KeptBody:
     # Read at the page's last edit as the file knows it, and not queued to be
     # read anew: what a live read of the same tree would answer.
     current: bool
-    # The error of a queuing that holds the body (`body_held.held`): a page
-    # above is in the trash, and Notion gives the body empty. None otherwise.
-    held: str | None = None
+    # Why the sync's last try to read it anew failed; None where none has since the read
+    # that made it.
+    failed: str | None = None
+
+    @property
+    def held(self) -> str | None:
+        """The error that holds the body (`body_held.held`): the page or one above is in
+        the trash, and Notion gives the body empty. None otherwise."""
+        return self.failed if self.failed is not None and body_held.HELD in self.failed else None
 
 
 @dataclass(frozen=True)
@@ -1148,14 +1154,14 @@ class Answer:
         if key is None:
             raise NotKept(f"{page_id!r} is not a page id")
         with self._catalog._lock, self._catalog._reading() as conn:
-            rows = conn.execute(_KEPT, (*_BEHIND, body_held.HELD, key)).fetchall()
+            rows = conn.execute(_KEPT, (*_BEHIND, key)).fetchall()
         source_id = rows[0][0] if rows else None
         source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
         if source is None:
             raise NotKept("the page is not in Trove's database: it is in no collection "
                           "the sync reads, or out of its collection's window")
         (_, gone_at, read, edited_at, markdown, version, lossless, read_at, synced_at,
-         too_large, render_rev, queued, held) = tuple(rows[0])
+         too_large, render_rev, queued, failed) = tuple(rows[0])
         if gone_at is not None:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
                           "trashed, archived or deleted in Notion, or moved where the "
@@ -1174,7 +1180,7 @@ class Answer:
             synced_at=synced_at,
             too_large=None if too_large is None else json.loads(too_large),
             current=read_at == edited_at and not queued and render_rev == body.RENDER_REV,
-            held=held,
+            failed=failed,
         )
 
     def _state(self, name: str) -> dict[str, Any]:

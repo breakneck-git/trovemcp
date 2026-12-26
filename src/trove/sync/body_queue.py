@@ -76,7 +76,7 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
 
 
 # A queuing of these only checks a copy that may well be the body as it is: `read_body`
-# answers from it (`catalog._BEHIND` are the others).
+# answers from it until a try to read it fails (`catalog._BEHIND` are the others).
 _CHECKED = ("first", "sweep", "render")
 
 

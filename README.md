@@ -2597,8 +2597,8 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   answers it from the database and as `search` finds it, may be that week or a
   little more behind; read live (a page edited since, or `with_ids`), it is current.
   `read_body` then answers from that copy
-  while the page has not been edited since and the sync is not behind, and
-  reads live otherwise; with the daemon down, with no `[write]`, or where Notion fails
+  while the page has not been edited since, the sync is not behind and its last read of
+  the body did not fail, and reads live otherwise; with the daemon down, with no `[write]`, or where Notion fails
   the live read, however it does, a copy that may be behind comes marked `body_stale`,
   with the reason in `warning`. Where Notion asks to wait, that copy may take up to three
   minutes to come: the wait is waited out first, and the page read again. Only where Notion
@@ -2612,7 +2612,8 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   aside), found by a full-text index of the text as it is read, without the
   signs of markdown: `snake_case`, or a phrase with a bold word in it, is found
   as you see it in Notion, and a text copied from `read_body` with its
-  backslashes is not. The `fragment` of `search` is of that same text. The sync
+  backslashes is not. The `fragment` of `search` is of that same text. `search` and `query`
+  find the text as the sync last read it, also where a later read of the page failed. The sync
   builds the index from the bodies it keeps, with no request to Notion, between
   its passes, and by itself again when a new version reads the text in another
   way: about 15 seconds for 5,000 pages of 4,000 characters while no body is

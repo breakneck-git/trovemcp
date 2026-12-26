@@ -238,6 +238,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `trove-sync` stopped the same copy was given. Where Notion refuses the page or a block in
   it (403 or 404), the call is refused as before, and now also where the age of the data could not
   be checked. Both the server and `trove-sync` are to be updated for it.
+- `read_body` of a page deleted for good, or closed to the integration, whose body Notion gives
+  empty is refused `notion_error`, with the `404` in its words. Before, it was taken for one in the
+  trash: the copy was given, or the refusal said to restore the page.
+- `read_body` no longer gives as current a copy that the sync could not read again. Of a page not
+  edited since, whose weekly read Notion refused, the copy came with no `body_stale` and no
+  `warning`. Now the body is read live, which refuses a page closed to the integration, and
+  without `[write]` the copy comes with `body_stale: true` and the error in `warning`.
 
 ## [0.4.0] - 2026-12-25
 

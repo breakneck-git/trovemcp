@@ -541,7 +541,8 @@ def _copy_only(answer: Answer, page_id: str) -> dict[str, Any]:
         return answers.wrap(answer, [kept.collection], _kept(kept))
     return answers.wrap(answer, [kept.collection], {
         **_kept(kept), "body_stale": True,
-        "warning": _stale(kept, _NO_WRITE),
+        "warning": _stale(kept, _NO_WRITE if kept.failed is None else
+                          f"{_NO_WRITE}; the sync's last read of it failed: {kept.failed}"),
     })
 
 
