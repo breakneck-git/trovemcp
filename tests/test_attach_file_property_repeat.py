@@ -668,7 +668,7 @@ def test_a_page_not_read_once_the_file_is_there_leaves_the_outcome_to_the_repeat
         raise Failed("sync_down", "the daemon is stopping")
 
     with monkeypatch.context() as patch:
-        patch.setattr(page_write.PageWrites, "version_written", stopping)
+        patch.setattr(page_write.PageWrites, "as_written", stopping)
         first, _ = _put(daemon, sender)
     assert first["code"] == "outcome_unknown", first
 
