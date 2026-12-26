@@ -458,7 +458,7 @@ RELATION_QUESTIONS: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
     ("aggregate", ("loans", ["Member", "Due"]), {"bucket": "month"}),
     ("aggregate", ("checkins", "Loan.Member"), {}),
     ("describe", (), {}),
-    ("status", (), {}),
+    ("inspect_sync", (), {}),
 ]
 
 
@@ -774,7 +774,7 @@ ROLLUP_QUESTIONS: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = [
     ("aggregate", ("checkins", "Borrower"), {}),
     ("aggregate", ("checkins", "Borrower.Status"), {}),
     ("describe", (), {}),
-    ("status", (), {}),
+    ("inspect_sync", (), {}),
 ]
 
 
