@@ -749,11 +749,6 @@ class NotionClient:
             body["start_cursor"] = start_cursor
         return self._call("POST", f"/data_sources/{quote(ds_id, safe='')}/query", body)
 
-    def iter_query(self, ds_id: str, filter: dict | None) -> Iterator[tuple[int, dict]]:
-        """Every page of a query, each with the number of the request that brought it."""
-        for seq, _at, page in self.iter_query_at(ds_id, filter):
-            yield seq, page
-
     def iter_query_at(
         self, ds_id: str, filter: dict | None
     ) -> Iterator[tuple[int, str, dict]]:

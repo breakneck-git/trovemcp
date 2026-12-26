@@ -339,7 +339,7 @@ class AdminWrites:
             flt = {"property": prop["id"], "files": {"is_not_empty": True}}
 
             def holding(ds_id: str, flt: dict = flt) -> list[dict]:
-                return [page for _, page in self._client.iter_query(ds_id, flt)]
+                return [page for _, _, page in self._client.iter_query_at(ds_id, flt)]
 
             pages = _read(holding, source.data_source_id)
             held = []
@@ -456,13 +456,12 @@ class AdminWrites:
             )
         if reverse is None:
             raise Refused("invalid_value", f"write {row['id']} ({row['op']}) has no revert")
-        dry = dry_run
         if reverse == "delete_view":
             # Before the look: it opens the row, which takes `reverts` then.
             journal.reverts = row["id"]
             made = _view_made(row)
             look = self._view(journal, profile, reverse, row["target_id"])
-            return self._delete_view(journal, look, made, dry_run=dry)
+            return self._delete_view(journal, look, made, dry_run=dry_run)
         before = before_of(row)
         after = after_of(row) if row["after_json"] else None
         if not isinstance(before, dict) or not isinstance(after, dict):
@@ -471,19 +470,19 @@ class AdminWrites:
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             trashes = reverse == "trash_database"
-            return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry,
+            return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry_run,
                                         says=self._rows_of(look.first) if trashes else {})
         if reverse == "update_view":
             journal.reverts = row["id"]
             look = self._view(journal, profile, reverse, row["target_id"])
-            return self._write_view(journal, look, before, after, dry_run=dry)
+            return self._write_view(journal, look, before, after, dry_run=dry_run)
         if reverse == "update_database":
             _no_hosted(row["id"], before)
             _no_database_icon_removed(row["id"], before)
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             body = {key: _database_back(key, value) for key, value in before.items()}
-            return self._write_database(journal, look, body, after, dry_run=dry)
+            return self._write_database(journal, look, body, after, dry_run=dry_run)
         _no_hosted(row["id"], before)
         source = self._written(journal, profile, reverse, row)
         for change in after.get("changes") or []:
@@ -874,8 +873,7 @@ class AdminWrites:
             )
         if kind not in VIEW_TYPES:
             raise Refused("invalid_value", f"type must be one of {', '.join(VIEW_TYPES)}")
-        fields = _view_body({k: v for k, v in request.items() if k in _VIEW_FIELDS},
-                            empty_ok=True)
+        fields = _view_body(request)
         position = request.get("position")
         if position is not None and not isinstance(position, dict):
             raise Refused("invalid_value", "position must be {type: start|end|after_view}")
@@ -1131,7 +1129,7 @@ def _cleared(request: Mapping[str, Any], body: dict[str, Any],
     body.update(dict.fromkeys(clear))
 
 
-def _view_body(request: Mapping[str, Any], *, empty_ok: bool = False) -> dict[str, Any]:
+def _view_body(request: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of a view a request writes: those it gives, and those it
     names in `clear`, as null."""
     body: dict[str, Any] = {k: request[k] for k in _VIEW_FIELDS if k in request}
@@ -1142,7 +1140,7 @@ def _view_body(request: Mapping[str, Any], *, empty_ok: bool = False) -> dict[st
                       ("configuration", dict)):
         if body.get(key) is not None and not isinstance(body[key], kind):
             raise Refused("invalid_value", f"{key} must be {'a list' if kind is list else 'an object'}")
-    if not body and not empty_ok:
+    if not body:
         raise Refused("invalid_value", "nothing to write: give " + ", ".join(_VIEW_FIELDS))
     return body
 

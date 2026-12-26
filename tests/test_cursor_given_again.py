@@ -26,7 +26,7 @@ ID = "00000000-0000-4000-8000-000000000001"
 SAID = "Notion returned an incomplete listing: next_cursor is the cursor asked with"
 
 LISTINGS: dict[str, Callable[[NotionClient], object]] = {
-    "query": lambda c: list(c.iter_query(ID, None)),
+    "query": lambda c: list(c.iter_query_at(ID, None)),
     "search of pages": lambda c: list(c.iter_search_pages()),
     "search of data sources": lambda c: c.search_data_sources(),
     "views": lambda c: c.list_views(ID),

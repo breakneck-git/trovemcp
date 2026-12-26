@@ -95,15 +95,6 @@ def complete(
     return props, incomplete or None
 
 
-def to_store(
-    client: NotionClient, page: dict, limit: int
-) -> tuple[dict[str, Any], dict[str, dict[str, int]] | None]:
-    """The page's properties as the sync stores them: `complete`, through
-    `strip_volatile`, and the fields left cut."""
-    props, incomplete = complete(client, page, limit)
-    return strip_volatile(props), incomplete
-
-
 def listed_version(page: dict) -> str:
     """The version of the page as it was read, before any field is completed: it
     comes out the same whether completing succeeds."""
@@ -114,12 +105,12 @@ def row_of(
     client: NotionClient, page: dict, fetched_at: str, limit: int, version: str | None = None
 ) -> Row:
     """The page of an answer that came at `fetched_at` as the row to write, its cut fields
-    read whole (`to_store`). `version`, where it is known already, is its
-    `listed_version`."""
+    read whole (`complete`), through `strip_volatile`. `version`, where it is known
+    already, is its `listed_version`."""
     if version is None:
         version = listed_version(page)
-    props, incomplete = to_store(client, page, limit)
-    return Row(page, props, version, incomplete, fetched_at)
+    props, incomplete = complete(client, page, limit)
+    return Row(page, strip_volatile(props), version, incomplete, fetched_at)
 
 
 def _read_all(

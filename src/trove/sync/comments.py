@@ -108,7 +108,8 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
                       f"page, as {LIST_COMMENTS} gives it")
     key = key_checked(request.get("idempotency_key"))
     anchor = request.get("anchor")
-    block_id = None if anchor is None else _anchored(conn, client, page_id, anchor)
+    block_id = (None if anchor is None
+                else str(_anchored_block(conn, client, page_id, anchor)["id"]))
     on = page_id if block_id is None else block_id
     if discussion is None:
         parent = {"page_id": page_id} if block_id is None else {"block_id": block_id}
@@ -552,12 +553,6 @@ def _discussion(client: NotionClient, on: str, named: str, discussion: str) -> s
             return comment["discussion_id"]
     raise Refused("invalid_value", f"no discussion {discussion} on {named}: the discussions "
                   f"are those {LIST_COMMENTS} gives, a block's with its anchor")
-
-
-def _anchored(conn: sqlite3.Connection, client: NotionClient, page_id: str,
-              anchor: Any) -> str:
-    """The id of the one block of the page whose text holds `anchor`."""
-    return str(_anchored_block(conn, client, page_id, anchor)["id"])
 
 
 def _anchored_block(conn: sqlite3.Connection, client: NotionClient, page_id: str,

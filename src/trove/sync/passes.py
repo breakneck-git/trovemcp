@@ -305,7 +305,8 @@ def full_pass(
         if window is not None:
             _check_window(conn, source, window[0])
         try:
-            seen = _list(conn, client, settings, source, now, window, counters)
+            flt = window_filter(window[0], window[1]) if window is not None else None
+            seen = write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
         except NotionHTTPError as exc:
             # A filter on a field that went after the schema was read: read the
             # schema again, and if the field is still fine the error stands.
@@ -646,20 +647,6 @@ def _check_window(conn: sqlite3.Connection, source: Source, field_id: str) -> No
     reason = window_usable(write.stored_schema(conn, source), field_id)
     if reason is not None:
         raise _WindowUnusable(reason)
-
-
-def _list(
-    conn: sqlite3.Connection,
-    client: NotionClient,
-    settings: Settings,
-    source: Source,
-    now: str,
-    window: _Window | None,
-    counters: RunCounters,
-) -> set[str]:
-    """List the collection, or its window, and write what changed; the ids seen."""
-    flt = window_filter(window[0], window[1]) if window is not None else None
-    return write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
 
 
 def write_listing(
