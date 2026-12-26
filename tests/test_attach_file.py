@@ -7,6 +7,7 @@ Notion. Every id, name and value is invented.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import socket
@@ -19,7 +20,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import DS_OTHER, O21, P1, P2, PROFILES, Daemon, page_id, writes_waiting
+from daemon import (
+    DS_OTHER,
+    O21,
+    P1,
+    P2,
+    PROFILES,
+    Daemon,
+    page_id,
+    sending_breaks,
+    writes_waiting,
+)
 from fake_notion import FakeNotion
 from mcp import types
 from support import link_hash
@@ -29,7 +40,7 @@ from test_server_write import Session, _config, _payload, _refusal, _session
 from test_write_accounts import ME, STRANGER, _accounts, _owned_by
 from test_write_two_turns import _done, _reached, _until, held  # noqa: F401 - a fixture
 
-from trove import write_protocol
+from trove import write_access, write_protocol
 from trove.errors import ConfigInvalid
 from trove.profiles import parse
 from trove.sync import write_socket, writes
@@ -499,6 +510,20 @@ def test_a_file_that_comes_too_slowly_is_given_up_whatever_each_read_takes(
     assert f"of {len(PDF)} bytes" in answer["error"] and "0.3 s" in answer["error"]
     assert time.monotonic() - began < 5
     assert daemon.sent() == []
+
+
+def test_a_refusal_given_while_a_file_is_sent_is_told_where_the_connection_is_there_no_more(
+    daemon: Daemon, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As macOS may say it to one that still sends."""
+    monkeypatch.setattr(write_socket, "RECEIVE_S", 0.3)
+    sending_breaks(monkeypatch, after=1, by=OSError(errno.ENOTCONN, "Socket is not connected"))
+
+    answer = write_access.ask(daemon.socket_path, _described(dry_run=False), reading=False,
+                              op="attach_file", data=PDF)
+
+    _nothing_put(daemon, answer, "invalid_value")
+    assert f"0 of {len(PDF)} bytes" in answer["error"], answer
 
 
 def test_a_sender_that_falls_silent_is_waited_for_no_longer_than_the_time_of_the_file(

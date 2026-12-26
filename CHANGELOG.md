@@ -111,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `list_comments` and `list_templates` answer while the server cannot read the database, as when
   it is busy. They need no profile, and were refused because the profile file is checked against
   the database.
+- A call the daemon refuses before all of it was sent, as one too many at once or a file that
+  comes too slowly, gets that refusal on macOS too. Before, such a write now and then said
+  `outcome_unknown`, though nothing was written.
 - A write by an account or a profile that may not write is refused `forbidden` or
   `config_invalid` at once. Before, the refusal came once the writes before it had ended, up to
   a minute later.

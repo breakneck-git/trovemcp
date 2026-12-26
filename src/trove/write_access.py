@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import socket
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -536,6 +536,18 @@ def _lost(request: Mapping[str, Any], what: str, *, reading: bool, op: str) -> R
     return Refused("outcome_unknown", f"{what}; it may have landed: see `{LIST_WRITES}`; {retry}")
 
 
+@contextmanager
+def _answer_may_be_there() -> Iterator[None]:
+    """The daemon may stop taking what is sent, and says why before it closes: its answer is
+    read however the sending failed. One that ran out of time is not waited for again."""
+    try:
+        yield
+    except TimeoutError:
+        raise
+    except OSError:
+        pass
+
+
 def ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
         data: bytes | None = None, timeout: float | None = None) -> dict[str, Any]:
     """The daemon's answer to the request; `data`, the file it describes, goes once the
@@ -558,14 +570,12 @@ def ask(path: Path, request: Mapping[str, Any], *, reading: bool, op: str,
                 + ("nothing was read" if reading else "nothing was sent"),
             ) from None
         try:
-            # The daemon may stop reading the line, and says why.
-            with suppress(ConnectionError):
+            with _answer_may_be_there():
                 sock.sendall(line)
             with sock.makefile("rb") as stream:
                 said = stream.readline(MAX_ANSWER)
                 if data is not None and said == json_line(GO):
-                    # It may stop taking them, and says why.
-                    with suppress(ConnectionError):
+                    with _answer_may_be_there():
                         sock.sendall(data)
                     said = stream.readline(MAX_ANSWER)
         except OSError as exc:

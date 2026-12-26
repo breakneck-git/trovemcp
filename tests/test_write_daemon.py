@@ -10,6 +10,7 @@ name and value is invented: the collections are `example_db`,
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -48,6 +49,7 @@ from daemon import (
     main_page,
     may_have_landed,
     page_id,
+    sending_breaks,
     sha,
     text,
 )
@@ -849,6 +851,59 @@ def test_past_the_most_calls_at_once_a_caller_is_told_so_and_a_call_that_ends_ma
         assert "2 calls" in answer["error"] and "nothing was read or written" in answer["error"]
     assert [r.message for r in caplog.records if "calls at once" in r.message] == [
         "2 calls at once are under way: no other is taken until one ends"]
+
+
+# How a sending fails once the other end stopped taking it: Linux breaks the pipe, and macOS
+# may say too that the connection is there no more.
+BREAKS = [errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN]
+
+
+@pytest.mark.parametrize("by", BREAKS, ids=errno.errorcode.get)
+def test_a_refusal_given_before_the_line_was_sent_is_told_however_the_sending_fails(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, by: int
+) -> None:
+    monkeypatch.setattr(write_socket, "CALLS_MAX", 0)
+    sending_breaks(monkeypatch, after=0, by=OSError(by, os.strerror(by)))
+
+    answer = write_access.ask(daemon.socket_path, {"op": "update_page"}, reading=False,
+                              op="update_page")
+
+    assert answer["code"] == "busy" and "nothing was read or written" in answer["error"]
+
+
+@pytest.mark.parametrize("by", BREAKS, ids=errno.errorcode.get)
+def test_a_connection_that_breaks_with_no_answer_leaves_the_write_unknown(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch, by: int
+) -> None:
+    gone = short_dir / "gone.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(gone))
+        listener.listen()
+        with ThreadPoolExecutor(1) as pool:
+            left = pool.submit(lambda: listener.accept()[0].close())
+            sending_breaks(monkeypatch, after=0, by=OSError(by, os.strerror(by)))
+            with pytest.raises(Refused) as lost:
+                write_access.ask(gone, {"op": "update_page"}, reading=False, op="update_page")
+            left.result(10)
+
+    assert lost.value.code == "outcome_unknown" and "may have landed" in lost.value.message
+
+
+def test_a_line_the_daemon_does_not_take_in_time_is_not_waited_for_a_second_time(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("trove.write_access.ANSWER_TIMEOUT_S", 1.0)
+    silent = short_dir / "silent.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(silent))
+        listener.listen()
+        began = time.monotonic()
+        with pytest.raises(Refused) as lost:
+            write_access.ask(silent, {"op": "append_body", "markdown": "x" * 900_000},
+                             reading=False, op="append_body")
+
+    assert time.monotonic() - began < 1.8
+    assert lost.value.code == "outcome_unknown" and "TimeoutError" in lost.value.message
 
 
 def test_a_line_longer_than_the_daemon_takes_is_refused_as_soon_as_it_is_past(

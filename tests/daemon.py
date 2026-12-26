@@ -12,6 +12,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
+import pytest
 from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
@@ -305,6 +306,26 @@ def ask(path: Path, request: dict) -> dict:
                 break
             data += chunk
     return json.loads(data)
+
+
+def sending_breaks(monkeypatch: pytest.MonkeyPatch, *, after: int, by: OSError) -> None:
+    """A connection made from here on sends `after` times, and its next sending fails `by`,
+    with nothing sent: the other end stopped taking it at that moment."""
+    class Breaks(socket.socket):
+        left: int | None = None  # of a connection taken, which sends as ever
+
+        def connect(self, address: Any, /) -> None:
+            super().connect(address)
+            self.left = after
+
+        def sendall(self, data: Any, flags: int = 0, /) -> None:
+            if self.left == 0:
+                raise by
+            if self.left is not None:
+                self.left -= 1
+            super().sendall(data, flags)
+
+    monkeypatch.setattr(socket, "socket", Breaks)
 
 
 def may_have_landed(answer: dict) -> None:
