@@ -18,7 +18,7 @@ from test_body_index import Host, host  # noqa: F401 - fixture
 from test_body_search import DRILL, LADDER, SAW, Bodies, kept, tools_for  # noqa: F401 - fixture
 from test_people_answers import ADA, BEN_H, person
 
-from trove import body, naming, query, server
+from trove import body, body_search, naming, query, server
 from trove.server import Tools
 from trove.write_base import Refused
 
@@ -153,7 +153,7 @@ def test_a_text_for_the_body_is_as_long_as_it_is_read(
         assert ask(two("йёж")) is not None
 
 
-def test_an_index_of_0_4_0_is_built_again_and_finds_both(
+def test_an_index_of_0_3_2_is_built_again_and_finds_both(
     host: Host, monkeypatch: pytest.MonkeyPatch, spelled: tuple[Spelling, Spelling],  # noqa: F811
 ) -> None:
     """It held a text as the page does; until it is built again an answer says so."""
@@ -197,6 +197,27 @@ def test_a_greek_letter_and_its_capital_of_two_characters_are_one_text(
     for sought in (letter, capital, marks, f"a{letter}", f"{capital}B"):
         found = query.run_query(items, {"T": {"contains": sought}}).items
         assert [item["id"] for item in found] == ["low", "up"], ascii(sought)
+
+
+def test_an_index_of_0_4_0_is_built_again_and_finds_a_capital_of_two_characters(
+    host: Host, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """It folded the case of each character alone; until it is built again an answer says so."""
+    page, held = page_id(11), "TA\u03aa\u0301ZO"
+    host.kept.put(page, held)
+    with monkeypatch.context() as patch:
+        patch.setattr(body, "TEXT_REV", 2)
+        patch.setattr(body_search, "folded", lambda text: naming.spelled(text).casefold())
+        host.start()
+        host.drain()
+        assert not host.rebuilding()
+    assert host.rebuilding() and host.found("ta\u0390zo") == set()
+
+    host.start()
+    host.drain()
+
+    assert not host.rebuilding()
+    assert host.found("ta\u0390zo") == host.found(held) == {page}
 
 
 @pytest.mark.parametrize("held", [

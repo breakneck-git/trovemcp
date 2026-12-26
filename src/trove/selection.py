@@ -42,8 +42,9 @@ class Queried:
     """The items of a query, the collection's block, the collections read
     beyond it, the fields asked that are of a type nobody reads, and how many
     pages a condition on the body could not look into (None: no such
-    condition) or judged by the text of before an edit. `loaded` is the collection the items are of: it names their people
-    once it is known which of them the answer lists (`answers.listed`)."""
+    condition) or judged by the text of before an edit. `loaded` is the
+    collection the items are of: it names their people once it is known which
+    of them the answer lists (`answers.listed`)."""
 
     result: QueryResult
     block: dict[str, Any]
@@ -248,7 +249,9 @@ def _bodies_behind(
     titles = {item["id"]: folded(item.get(title) or "") for item in behind}
 
     def kept(holding: dict[str, frozenset[str]]) -> int:
-        return len(narrow(answer, collection, behind, with_bodies(where, holding), calendar).items)
+        # Of all the items: what a field may be compared with is judged by the pages given.
+        # Those not behind are in both counts, or in neither.
+        return len(narrow(answer, collection, items, with_bodies(where, holding), calendar).items)
 
     # `contains` alone is asked of a body, so a page kept without the text is kept with it.
     return (kept(dict.fromkeys(matches.found, frozenset(titles)))

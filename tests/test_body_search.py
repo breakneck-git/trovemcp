@@ -22,6 +22,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+import db_fixtures
 import pytest
 from db_fixtures import NOW, NOW_DT, SCHEMAS, SyncDb, page_id, settings_for, upsert_one
 from fake_notion import FakeNotion
@@ -907,12 +908,45 @@ SPARE, BLADE = {"body": {"contains": "spare"}}, {"body": {"contains": "blade"}}
     ({**SPARE, "Name": "Drill"}, {DRILL}, 0),
     ({"any_of": [SPARE, {"Name": "Bench saw"}]}, {DRILL, SAW}, 0),
     ({"body": {"contains": "SAW"}}, {SAW}, 0),  # its title holds the text
+    ({"body": {"contains": "bench"}}, {SAW}, 0),
     ({"Name": "Bench saw"}, {SAW}, 0),
 ], ids=["found or not", "found by the old", "with its name", "any of two", "of another name",
-        "by its name anyway", "by its title", "no text"])
+        "by its name anyway", "by its title", "by its title in small letters", "no text"])
 def test_the_pages_judged_by_the_text_of_before_an_edit_are_counted(
     behind: Tools, where: dict[str, Any], found: set[str], pages: int
 ) -> None:
+    answer = behind.query("loans", where)
+
+    assert ids(answer) == found and _behind(answer["degraded"]) == _says(pages)
+    grouped = behind.aggregate("loans", "Name", where=where)
+    assert _behind(grouped["degraded"]) == _says(pages)
+
+
+@pytest.fixture
+def of_two_types(kept: Bodies, sync_db: SyncDb, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A formula that gives a text on the drill and the ladder, and a number on the saw."""
+    monkeypatch.setitem(db_fixtures._EMPTY, "formula", {"type": "string", "string": None})
+    sync_db.extra = {"loans": {"Grade": ("p190", "formula")}}
+    sync_db.register(["loans"])
+    for n, name, kind, value in ((11, "Drill", "string", "high"), (12, "Bench saw", "number", 5),
+                                 (13, "Ladder", "string", "low")):
+        sync_db.put("loans", n, Name=name, Status="Open", raw={
+            "p190": {"id": "p190", "type": "formula", "formula": {"type": kind, kind: value}}})
+    sync_db.succeed_all()
+
+
+@pytest.mark.parametrize("where, found, pages", [
+    ({**SPARE, "Grade": "high"}, {DRILL}, 0),
+    ({"any_of": [SPARE, {"Grade": "low"}]}, {DRILL, LADDER}, 1),
+    ({**SPARE, "Grade": {"contains": "hi"}}, {DRILL}, 0),
+    ({**SPARE, "Grade": {"not": "low"}}, {DRILL}, 1),
+    ({**SPARE, "Grade": {"in": ["high", "low"]}}, {DRILL}, 0),
+    ({**SPARE, "Grade": {"not_in": ["low"]}}, {DRILL}, 1),
+], ids=["value", "any_of", "contains", "not", "in", "not_in"])
+def test_a_field_is_judged_by_every_page_not_by_the_edited_ones_alone(
+    of_two_types: None, behind: Tools, where: dict[str, Any], found: set[str], pages: int
+) -> None:
+    """The one page edited holds a number there, and the condition is on a text."""
     answer = behind.query("loans", where)
 
     assert ids(answer) == found and _behind(answer["degraded"]) == _says(pages)
