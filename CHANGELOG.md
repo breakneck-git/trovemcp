@@ -114,6 +114,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page made under it: the body the sync keeps named a page in the trash or moved away, or not
   one moved there, until the weekly sweep, and a write at its `body_version` was refused
   `version_conflict`.
+- So it is after `create_database`, `trash_database` or `restore_database` of a database under
+  the page, after `update_page` or `update_database` that gives a page or a database under it
+  another title, and after a `revert` of these: `body_version` holds those titles.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

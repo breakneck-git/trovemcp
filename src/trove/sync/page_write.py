@@ -105,6 +105,7 @@ class PageWrites:
         level: str,
         icon: Any,
         dry_run: bool,
+        arrived: float,
         refuse_lost: Callable[[list[str]], None] | None,
         back_of: int | None = None,
     ) -> dict:
@@ -115,7 +116,9 @@ class PageWrites:
         page as `Places.allow_held` read it. `refuse_lost`: called at each look with what
         the icon written would lose (`page_values.icon_lost`), it refuses if that is anything;
         None lets it be lost. `back_of`: the write this one reverts, whose row says what the
-        page held (`kept_before`)."""
+        page held (`kept_before`). `arrived`: when the call came. The body of the page above
+        holds the title of this one in its version: it is read anew after a write that gives
+        another (`Journal.under`)."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
@@ -162,12 +165,18 @@ class PageWrites:
         before = strip_volatile({p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned})
         diff = {p.name: [page_values.flat(before[p.pid]), p.flat] for p in planned}
 
+        above: dict[str, Any] = {}
+        if not dry_run and any(p.kind == "title" and diff[p.name][0] != diff[p.name][1]
+                               for p in planned):
+            parent = page.get("parent") or {}
+            above = journal.under(parent, self._places.page_above(parent, arrived))
         # What the page held goes into the row before anything is sent: a write
         # that lands and a process that dies after it can still be undone.
         journal.update(
             before_json=canonical_json(page_values.record(
                 before, strip_file(page.get("icon")) if "icon" in body else page_values.KEEP)),
             version_before=version,
+            **({"after_json": canonical_json(above)} if above else {}),
         )
         if dry_run:
             told = dict(body)

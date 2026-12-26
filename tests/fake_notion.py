@@ -1733,7 +1733,7 @@ class FakeNotion:
         if not any(p["type"] == "title" for p in properties.values()):
             properties["Name"] = {"id": "title", "name": "Name", "type": "title", "title": {}}
         self._created += 1
-        db_id = f"00000000-0000-4000-b000-{self._created:012d}"
+        db_id = f"00000000-0000-4000-e000-{self._created:012d}"
         ds_id = f"00000000-0000-4000-c000-{self._created:012d}"
         self._databases[db_id] = {
             "object": "database", "id": db_id, "title": title, "description": [],

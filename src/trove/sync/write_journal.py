@@ -61,8 +61,8 @@ _BODY_READ_AFTER_S = {
     "apply_template": TEMPLATE_FILL_S, "apply_template_destructive": TEMPLATE_FILL_S,
 }
 # The key of `after_json` that names, before the request of a write goes and until it ends,
-# the pages whose bodies the write changes by what it does to the page under them
-# (`Journal.under`). Not in the row of a create_page: Notion marks the page above edited
+# the pages whose bodies the write changes by what it does to the page or the database under
+# them (`Journal.under`). Not in the row of a create_page: Notion marks the page above edited
 # itself (seen live).
 ABOVE = "above"
 # The operations that may put pages in the trash, or take them out, with pages under them,
@@ -581,7 +581,7 @@ def close_stopped(conn: sqlite3.Connection) -> int:
 
 def _above(row: sqlite3.Row) -> list[str]:
     """The pages the `pending` row names as those whose bodies its write may have changed by
-    what it did to the page under them (`ABOVE`)."""
+    what it did to the page or the database under them (`ABOVE`)."""
     after = after_of(row)
     return after.get(ABOVE) or [] if isinstance(after, dict) else []
 
@@ -722,11 +722,13 @@ class Journal:
         self._was_by = {}
 
     def under(self, *parents: Mapping[str, Any]) -> dict[str, Any]:
-        """The write puts its page under `parents`, or takes it from there, each as Notion
-        names a parent: the body of a page among them names the pages under it, so once the
+        """The write puts its page or database under `parents`, takes it from there, or gives
+        it another title there, each as Notion names a parent: the body of a page among them
+        names the pages and databases under it, by their titles in its version, so once the
         write landed, or may have, it is queued to be read anew with the end of the row
         (`close`). Notion marks that page edited when a page is made under it, and not when
-        one goes to the trash, comes back or is moved (seen live). A page whose body the sync
+        one goes to the trash, comes back or is moved (seen live); of a title and of a
+        database it was not asked. A page whose body the sync
         does not keep is not queued (`body_queue.refresh`). One in a block (`block_id`) does
         not say whose body it is in: that page is found before the write is sent, where it can
         be (`Places.page_above`), and given here beside it. What the `after_json` of the row is

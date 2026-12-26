@@ -74,17 +74,22 @@ def daemon(daemons: list[Daemon]) -> Daemon:
 
 
 def _listed(fake: FakeNotion) -> None:
-    """The bodies of P1 and P2, and the innermost block of `_nested`, name the pages under
-    them that are not in the trash, as Notion lists them."""
-    for above in (P1, P2, fake._pages[UNDER]["parent"].get("block_id")):
-        if above is None:
-            continue
-        kept = [b for b in fake._children.get(above, []) if b["type"] != "child_page"]
+    """The bodies of P1 and P2, and each block that holds one, name the pages and the
+    databases under them that are not in the trash, by their titles, as Notion lists them."""
+    held: list[tuple[str, dict, list[dict]]] = [("child_page", page, next(
+        (p["title"] for p in page["properties"].values() if p["type"] == "title"), []))
+        for page in fake._pages.values()]
+    held += [("child_database", base, base["title"]) for base in fake._databases.values()]
+    blocks = {one["parent"].get("block_id") for _kind, one, _title in held} - {None}
+    for above in (P1, P2, *blocks):
+        kept = [b for b in fake._children.get(above, [])
+                if b["type"] not in ("child_page", "child_database")]
         fake.put_children(above, [*(kept or [block("paragraph", "said")]), *(
-            {**other("child_page", {"title": "Under"}), "id": pid, "has_children": False}
-            for pid, page in fake._pages.items()
-            if above in (page["parent"].get("page_id"), page["parent"].get("block_id"))
-            and not page["in_trash"])])
+            {**other(kind, {"title": "".join(part["plain_text"] for part in title)}),
+             "id": one["id"], "has_children": False}
+            for kind, one, title in held
+            if above in (one["parent"].get("page_id"), one["parent"].get("block_id"))
+            and not one["in_trash"])])
 
 
 def _nested(d: Daemon, fake: FakeNotion, depth: int) -> list[str]:

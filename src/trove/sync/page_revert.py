@@ -243,7 +243,7 @@ class PageReverts:
             )
         if row["target_kind"] != "page":
             return self._admin.revert(journal, profile, row, done,
-                                      dry_run=request["dry_run"])
+                                      dry_run=request["dry_run"], arrived=since.at)
         if done == TAKE_OFF:
             raise Refused("invalid_value", f"write {write_id} took a file off the page; to put "
                           "it there again, attach_file the same file")
@@ -461,6 +461,7 @@ class PageReverts:
                 journal, page_id, source, stored, live, row["version_after"],
                 lambda schema, live, icon_now: _planned_before(before, schema, live),
                 profile=profile, level=REVERSE_LEVEL[reverse], icon=icon, dry_run=dry_run,
+                arrived=since.at,
                 refuse_lost=lambda lost: _refuse_uploaded_since(write_id, lost),
                 back_of=write_id,
             )

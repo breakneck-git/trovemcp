@@ -96,6 +96,7 @@ from trove.sync.write_journal import (
     whether_landed,
 )
 from trove.sync.write_journal import read as _read
+from trove.sync.write_place import Places
 from trove.version import canonical_json, schema_hash
 from trove.write_base import (
     Refused,
@@ -199,8 +200,10 @@ class _Target:
     and written; a field of it as the row keeps it (`taken`); what a revert refuses in
     it (`unchanged`); whether a field as read holds what was sent (`holds`); how the
     answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
-    else the answer says, from what it held before (`extra`); and what is done with it
-    once the write landed, before the answer (`then`)."""
+    else the answer says, from what it held before (`extra`); what is done with it
+    once the write landed, before the answer (`then`); and, from the target before the
+    write, what the row is to hold of the pages above (`above`, as `Journal.under`
+    gives it)."""
 
     kind: str
     get: Callable[[str], dict]
@@ -212,6 +215,7 @@ class _Target:
     flat: Callable[[str, Any], Any]
     extra: Callable[[dict], dict[str, Any]]
     then: Callable[[dict], None]
+    above: Callable[[dict], dict[str, Any]] = lambda _target: {}
 
 
 @dataclass(frozen=True)
@@ -255,24 +259,27 @@ class AdminWrites:
     """The admin writes of the daemon's write service, on its connection and client."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient,
-                 settings: Settings) -> None:
+                 settings: Settings, places: Places) -> None:
         self._conn = conn
         self._client = client
         self._settings = settings
+        self._places = places
 
-    def call(self, journal: Journal, profile: Profile, op: str, request: dict) -> dict:
+    def call(self, journal: Journal, profile: Profile, op: str, request: dict,
+             arrived: float) -> dict:
+        """`arrived`: when the call came."""
         if op in ("update_schema", "update_schema_destructive"):
             return self._update_schema(journal, profile, op, request)
         if op == "update_database":
             body = _database_body(request)
             look = self._database(journal, profile, op, request.get("collection"))
             return warned(self._write_database(journal, look, body, None,
-                                               dry_run=request["dry_run"],
+                                               dry_run=request["dry_run"], arrived=arrived,
                                                says_revertible=True), _texts_cut(request))
         if op in ("trash_database", "restore_database"):
             look = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, look, {"in_trash": op == "trash_database"}, None,
-                                        dry_run=request["dry_run"])
+                                        dry_run=request["dry_run"], arrived=arrived)
         if op == "list_views":
             return self._list_views(journal, profile, request)
         if op == "create_view":
@@ -426,8 +433,8 @@ class AdminWrites:
     # -- revert -------------------------------------------------------------
 
     def revert(self, journal: Journal, profile: Profile, row: sqlite3.Row, done: str,
-               *, dry_run: bool) -> dict:
-        """The reverse of a done admin write, by its row."""
+               *, dry_run: bool, arrived: float) -> dict:
+        """The reverse of a done admin write, by its row. `arrived`: when the call came."""
         if done == "update_schema_destructive":
             removed = _removed_options(row)
             if removed:
@@ -472,6 +479,7 @@ class AdminWrites:
             look = self._database_named(journal, profile, reverse, row)
             trashes = reverse == "trash_database"
             return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry,
+                                        arrived=arrived,
                                         says=self._rows_of(look.first) if trashes else {})
         if reverse == "update_view":
             journal.reverts = row["id"]
@@ -483,7 +491,8 @@ class AdminWrites:
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             body = {key: _database_back(key, value) for key, value in before.items()}
-            return self._write_database(journal, look, body, after, dry_run=dry)
+            return self._write_database(journal, look, body, after, dry_run=dry,
+                                        arrived=arrived)
         _no_hosted(row["id"], before)
         source = self._written(journal, profile, reverse, row)
         for change in after.get("changes") or []:
@@ -569,6 +578,7 @@ class AdminWrites:
         if request["dry_run"]:
             return warned(journal.dry_run(
                 notion_request={"method": "POST", "path": "/v1/databases", "body": body}), cut)
+        journal.update(after_json=canonical_json(journal.under({"page_id": parent_id})))
         made = _send(self._client, lambda: self._client.create_database(body),
                      lambda: parent_of(parent_id), since, None, f"page {parent_id}").target
         with journal.failed_once_sent():
@@ -701,7 +711,7 @@ class AdminWrites:
         return parent["database_id"]
 
     def _write_database(self, journal: Journal, look: _Look, body: dict,
-                        expect: dict | None, *, dry_run: bool,
+                        expect: dict | None, *, dry_run: bool, arrived: float,
                         says_revertible: bool = False,
                         says: Mapping[str, Any] = MappingProxyType({})) -> dict:
         """PATCH the database; with `expect` (a revert), only while it still holds
@@ -709,6 +719,10 @@ class AdminWrites:
         whether a revert can put back the icon and the cover the write sets — an
         update_database's; a trash, a restore and a revert are writes whose answer
         does not say it. `says`: what else the answer and the dry run say.
+
+        The body of the page above names the database, by its title in the version of the
+        body: it is read anew after a write that gives another title, puts the database in the
+        trash or takes it out (`Journal.under`). `arrived`: when the call came.
 
         One taken out of the trash is no longer confirmed gone (`db.GONE_AT`), for which
         the passes between two full ones leave it out: the answer to the PATCH says so,
@@ -738,13 +752,21 @@ class AdminWrites:
             return {**({"revertible": _database_revertible(held)} if says_revertible else {}),
                     **says}
 
+        def above(database: dict) -> dict[str, Any]:
+            if "in_trash" not in body and (
+                    "title" not in body
+                    or _database_holds("title", database.get("title"), body["title"])):
+                return {}
+            parent = database.get("parent") or {}
+            return journal.under(parent, self._places.page_above(parent, arrived))
+
         with sweep_after(self._conn) if "in_trash" in body and not dry_run else nullcontext():
             return self._patch_target(
                 journal, look, body, _Target(
                     "database", self._client.get_database, self._client.patch_database,
                     lambda database, key: strip_file(database.get(key)),
                     lambda database: _unchanged_flat("database", expect, database),
-                    _database_holds, _database_shown, _database_flat, extra, follow),
+                    _database_holds, _database_shown, _database_flat, extra, follow, above),
                 dry_run=dry_run)
 
     def _rows_of(self, database: dict) -> dict[str, Any]:
@@ -964,6 +986,8 @@ class AdminWrites:
                 notion_request={"method": "PATCH", "path": f"/v1/{target.kind}s/{target_id}",
                                 "body": body},
                 **target.extra(before.held))
+        if above := target.above(look.first):
+            journal.update(after_json=canonical_json(above))
 
         check = _Check(lambda: _read(target.get, target_id), lambda seen: all(
             target.holds(k, seen.get(k), v) for k, v in body.items()
