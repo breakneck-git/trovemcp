@@ -89,6 +89,10 @@ def answer_left(spent: float) -> float:
     return ANSWER_TIMEOUT_S - ANSWER_MARGIN_S - spent
 
 
+# The most characters of JSON the items of one answer of query or list_views, or the rows
+# of one of list_writes, take: past it the answer stops sooner and says where to go on.
+# The first item comes whatever its size.
+ANSWER_CHARS_MAX = 100_000
 # An answer is one line; the daemon's are far shorter than this.
 MAX_ANSWER = 16 << 20
 

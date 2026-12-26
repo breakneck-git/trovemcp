@@ -2123,6 +2123,12 @@ same.
 The configuration of a view names a property by its id, not by its name. The answer of
 `list_views` gives the ids in `property_ids`, by the name of each property.
 
+Notion gives the views of a collection one request each. One it refuses to give by itself, such
+as a view of a type its API does not support, is in `unread` with its `id` and Notion's reason,
+and the others come as they are. A call of `list_views` reads views for up to 30 seconds, about
+90 of them at the default pace, or up to 100,000 characters of them: where more are left, the
+answer has `next`, and the call made again with it as `after` goes on.
+
 The `revert` of a `create_database` or a `restore_database` sends the database to the trash
 with every row in it, those that people made since too. Its answer, and that of its
 `dry_run`, says how many in `rows`, asked of Notion then. Only the first hundred are counted:

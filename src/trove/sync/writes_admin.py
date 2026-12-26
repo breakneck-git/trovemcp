@@ -72,6 +72,7 @@ from trove.notion import (
     RateLimited,
     Stopped,
     next_cursor,
+    refused_for_the_page,
 )
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
@@ -87,6 +88,7 @@ from trove.sync.write_journal import (
     before_of,
     before_repeat,
     failure,
+    notion_error,
     send_write,
     whether_landed,
 )
@@ -96,7 +98,7 @@ from trove.write_base import (
     Refused,
     rich_text,
 )
-from trove.write_protocol import COMMON_KEYS, SERVER_KEYS
+from trove.write_protocol import ANSWER_CHARS_MAX, COMMON_KEYS, SERVER_KEYS
 from trove.write_values import (
     emoji_icon,
     hosted_names,
@@ -132,7 +134,7 @@ KEYS: Mapping[str, frozenset[str]] = {
     "create_database": frozenset(COMMON_KEYS | {"parent", "title", "properties"}),
     "trash_database": frozenset(COMMON_KEYS | {"collection"}),
     "restore_database": frozenset(COMMON_KEYS | {"collection"}),
-    "list_views": frozenset(SERVER_KEYS | {"collection"}),  # a read: no dry_run
+    "list_views": frozenset(SERVER_KEYS | {"collection", "after"}),  # a read: no dry_run
     "create_view": frozenset(
         COMMON_KEYS | {"collection", "name", "type", "position"} | set(_VIEW_FIELDS)
     ),
@@ -159,6 +161,9 @@ COUNTED_SOURCES_MAX = 3
 # sent again and no other data source is asked, so that the count, with the request then
 # under way (`notion.REQUEST_S`), ends well within the wait for the answer to the call.
 COUNT_S = 10.0
+# How long one list_views goes on asking for views, a request each: it holds the turn of
+# the writes, which wait for theirs no longer than `writes.WRITE_WAIT_S`.
+VIEWS_S = 30.0
 # Whether a relation is two-way, as writes of pages read it here: the plan's rule.
 two_way = schema_plan.two_way
 
@@ -779,13 +784,55 @@ class AdminWrites:
         """Every view of the collection, linked ones elsewhere too: a read, which the
         journal does not keep, refused or failed either (`READ_OPS`). `property_ids`: the id
         of each property, by which a configuration names it, of the schema the sync holds.
-        Notion gives it encoded in a schema and as it is in a view: so here too."""
+        Notion gives it encoded in a schema and as it is in a view: so here too.
+
+        Notion lists ids alone, so a view is a request. One it refuses by itself stays in
+        `unread` by its id, with the reason. Past `VIEWS_S`, or `ANSWER_CHARS_MAX` of
+        views, the call stops: `next`, given back as `after`, goes on. The views are read in
+        the order of their ids, for Notion promises none of its own, and answered as it
+        listed them."""
         source = self._collection(journal, profile, "list_views", request.get("collection"))
+        after = request.get("after")
+        if after is not None and not is_id(after):
+            raise Refused("invalid_value", "after must be the next a list_views answer gave")
+        until = time.monotonic() + VIEWS_S
         ids = _read(self._client.list_views, source.data_source_id)
-        views = [_view_shown(_read(self._client.get_view, view_id)) for view_id in ids]
+        left = sorted((i for i in ids if after is None or bare(i) > bare(after)), key=bare)
+        views: dict[str, dict] = {}
+        unread: list[dict] = []
+        size, last = 0, None
+        for view_id in left:
+            if last is not None and (time.monotonic() >= until or size >= ANSWER_CHARS_MAX):
+                break
+            shown, why = self._view_or_why(view_id)
+            if shown is None:
+                unread.append({"id": view_id, "error": why})
+            else:
+                views[view_id] = shown
+                size += len(canonical_json(shown))
+            last = view_id
+        more = bool(left) and last != left[-1]
         held = write.stored_schema(self._conn, source).get("properties") or {}
-        return {"ok": True, "collection": source.name, "views": views,
+        return {"ok": True, "collection": source.name,
+                "views": [views[i] for i in ids if i in views],
+                **({"unread": unread} if unread else {}),
+                **({"next": last} if more else {}),
                 "property_ids": {name: unquote(prop["id"]) for name, prop in held.items()}}
+
+    def _view_or_why(self, view_id: str) -> tuple[dict[str, Any] | None, str]:
+        """The view as an answer shows it; or None and why Notion did not give it, where
+        that is of this view alone. Any other failure ends the call."""
+        try:
+            view = self._client.get_view(view_id)
+        except NotionHTTPError as exc:
+            if refused_for_the_page(exc):
+                return None, notion_error(exc)
+            raise failure(exc) from None
+        except (RateLimited, NotionUnavailable, NotionIncomplete, Stopped) as exc:
+            raise failure(exc) from None
+        if "name" not in view:
+            return None, f"Notion gave only the type of the view: {view.get('type')}"
+        return _view_shown(view), ""
 
     def _create_view(self, journal: Journal, profile: Profile, request: dict) -> dict:
         source = self._collection(journal, profile, "create_view", request.get("collection"))

@@ -913,12 +913,14 @@ def register(tool: Register, tools: Tools) -> None:
             "pages too: id, name, type, filter, sorts, quick_filters, configuration "
             "(level admin). Views are not in Trove's database: this reads Notion. "
             "'property_ids' gives the id of each property of the collection, by which a "
-            "configuration names it."
+            "configuration names it. A view Notion refuses to give is in 'unread': its id "
+            "and why. Where 'next' is in the answer there are more views: call again with "
+            "it as 'after'."
         ),
         annotations=LIVE_READ,
     )
-    def list_views(collection: str) -> str:
-        return answers.as_json(tools.admin("list_views", collection=collection))
+    def list_views(collection: str, after: str | None = None) -> str:
+        return answers.as_json(tools.admin("list_views", collection=collection, after=after))
 
     @tool(
         name="create_view",

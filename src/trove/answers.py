@@ -17,12 +17,8 @@ from trove.describe import people_in
 from trove.errors import BadCondition, CollectionUnavailable, NothingRegistered
 from trove.selection import queried
 from trove.write_base import Refused
-from trove.write_protocol import CHECK_COLLECTIONS_MAX
+from trove.write_protocol import ANSWER_CHARS_MAX, CHECK_COLLECTIONS_MAX
 
-# The most characters of JSON the items of one answer of query, or the rows of one
-# of list_writes, take: past it the answer stops sooner than its limit and says where
-# to page on. The first item comes whatever its size.
-ANSWER_CHARS_MAX = 100_000
 # The most items one answer of query or search lists: past it, page with offset.
 LIMIT_MAX = 1000
 

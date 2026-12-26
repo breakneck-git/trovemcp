@@ -70,6 +70,7 @@ from trove.write_base import (
     Refused,
 )
 from trove.write_protocol import (
+    ANSWER_CHARS_MAX,
     CALL_GETS_MAX,
     WRITE_VALUE_CHARS_MAX,
 )
@@ -199,7 +200,7 @@ class Tools:
     ) -> dict[str, Any]:
         """The journal of writes, newest first: in the list a long `before` or
         `after` is left out (`WRITE_VALUE_CHARS_MAX`), the row asked for by `id`
-        has them whole; the rows stop past `answers.ANSWER_CHARS_MAX`, saying where to
+        has them whole; the rows stop past `ANSWER_CHARS_MAX`, saying where to
         page on with `before_id`."""
         for name, value in (("id", id), ("before_id", before_id)):
             if value is not None and (isinstance(value, bool) or not isinstance(value, int)
@@ -213,7 +214,7 @@ class Tools:
         answer = self._catalog.answer()
         rows = answer.writes(since, page_id, caller, limit, row_id=id, before_id=before_id,
                              value_chars=None if id is not None else WRITE_VALUE_CHARS_MAX)
-        kept = answers.within(rows, None if id is not None else answers.ANSWER_CHARS_MAX)
+        kept = answers.within(rows, None if id is not None else ANSWER_CHARS_MAX)
         payload: dict[str, Any] = {"count": kept, "writes": rows[:kept]}
         if kept < len(rows):
             payload.update(cut="chars", next_before_id=rows[kept - 1]["id"])
@@ -1100,7 +1101,7 @@ def build_server(tools: Tools) -> MCPServer:
                 "list, with '<before|after>_cut': true and '<before|after>_chars', its "
                 "length; 'id', the id of a row, answers that row alone with both whole "
                 "(none such: an empty list). Rows past "
-                f"{answers.ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': it "
+                f"{ANSWER_CHARS_MAX} characters of JSON stop the answer before 'limit': it "
                 "then says 'cut': 'chars' and 'next_before_id', to pass as 'before_id' "
                 "for the older rows. 'id' and 'before_id' do not go together."
             ),

@@ -17,10 +17,10 @@ from typing import Any
 import pytest
 from db_fixtures import ITEM_KEYS, NOW_DT, SyncDb, page_id, schema, settings_for
 
-from trove.answers import ANSWER_CHARS_MAX
 from trove.catalog import Catalog
 from trove.server import Tools
 from trove.sync import write
+from trove.write_protocol import ANSWER_CHARS_MAX
 
 ADA, BEN, ROBOT, GUEST, EDITORS, NAMELESS = (page_id(n) for n in range(901, 907))
 MAIL = "ada.corran@example.test"

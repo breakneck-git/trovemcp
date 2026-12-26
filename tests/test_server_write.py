@@ -623,6 +623,20 @@ def test_of_the_tools_of_views_the_one_that_reads_is_lost_as_a_read(
         assert "nothing was" not in text, text
 
 
+@pytest.mark.parametrize("more", [{}, {"after": P1}], ids=["the first call", "the next one"])
+def test_list_views_hands_the_daemon_the_after_it_was_given(
+    daemon: Daemon, more: dict[str, Any]
+) -> None:
+    """Not given, it is not sent: a daemon too old to know it still answers."""
+    daemon.profiles_path.write_text(PROFILES + OWNER)
+
+    _text, stub = _stubbed(daemon, b"", "list_views", profile="owner",
+                           collection="example_db", **more)
+
+    (sent,) = stub.requests
+    assert {k: v for k, v in json.loads(sent).items() if k == "after"} == more
+
+
 @pytest.mark.parametrize(("tool", "arguments"), VIEW_CALLS)
 def test_a_daemon_too_old_for_a_tool_of_views_read_or_wrote_nothing(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch, tool: str, arguments: dict[str, Any]

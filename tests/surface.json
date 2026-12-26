@@ -140,6 +140,7 @@
       "collection": {"required": true, "types": ["string"]}
     },
     "list_views": {
+      "after": {"default": null, "required": false, "types": ["null", "string"]},
       "collection": {"required": true, "types": ["string"]}
     },
     "list_writes": {

@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Claude Code cuts one at 4,096 characters, and what it cut was how `attach_file` is undone
   and what `dry_run` answers. It now begins with what goes to the trash along with the write.
   What each revert does, and the level it takes, is in README, *What a revert does*.
+- `list_views` reads views for up to 30 seconds, or up to 100,000 characters of them, and then
+  gives `next`: call it again with that as `after`. Before, a collection of some hundreds of
+  views kept other writes waiting until they were refused `busy`, or passed the wait for the
+  answer.
 
 ### Fixed
 
@@ -92,6 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A number too large in a numeric key of `trove.toml` is refused by its key, not by an
   `OverflowError`, and one of more than 4300 digits, there or in the file of profiles, by the
   name of the file, not by a `ValueError`.
+- `list_views` no longer fails whole where Notion refuses one of the views, as it does one of a
+  wiki database: that view is in `unread` by its id, with the reason, and the others come as
+  they do elsewhere (#165).
 
 ## [0.4.0] - 2026-12-25
 

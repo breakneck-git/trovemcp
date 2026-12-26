@@ -30,7 +30,7 @@ from test_server_write import CALLER, _config, _session
 from test_write_broken_look import _logged
 
 from trove.notion import Stopped
-from trove.sync import passes, writes_admin
+from trove.sync import passes, writes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
 from trove.write_base import (
@@ -1334,6 +1334,168 @@ def test_list_views_gives_the_ids_a_configuration_names_properties_by(
     assert ids["Status"] == "\\`Sj"
     assert ids["Amount"] == "eamt"
     assert set(ids) == set(held["properties"])
+
+
+# What Notion answers for a view of a type its API does not support, as a wiki database has.
+UNSUPPORTED = json.dumps({"object": "error", "status": 400, "code": "validation_error",
+                          "message": "Unsupported view type: page"}).encode()
+
+
+def add_views(fake: FakeNotion, n: int) -> list[str]:
+    """`n` views more of the collection; the ids of all it has, as Notion lists them."""
+    for i in range(n):
+        fake._new_view({"data_source_id": DS_MAIN, "database_id": DB_MAIN,
+                        "name": f"View {i}", "type": "table"})
+    return [v["id"] for v in views_of(fake)]
+
+
+def turn_round(fake: FakeNotion) -> None:
+    """Notion lists the views in another order from now on."""
+    views = fake.views()
+    held = list(views.items())[::-1]
+    views.clear()
+    views.update(held)
+
+
+def list_views(daemon: Daemon, **more: object) -> dict:
+    return daemon.call(op="list_views", profile="owner", collection="example_db", **more)
+
+
+def test_a_view_notion_refuses_is_unread_and_the_others_come(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    first, refused, last = add_views(fake, 2)
+    fake.fail(f"/v1/views/{refused}", 400, 1, method="GET", raw=UNSUPPORTED)
+
+    answer = list_views(daemon)
+
+    assert answer["ok"] is True, answer
+    assert [v["id"] for v in answer["views"]] == [first, last]
+    assert answer["unread"] == [
+        {"id": refused, "error": "HTTP 400 validation_error: Unsupported view type: page"}]
+    assert "next" not in answer
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_view_gone_or_not_shared_is_unread_too(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    first, refused, last = add_views(fake, 2)
+    fake.fail(f"/v1/views/{refused}", status, 1, method="GET")
+
+    answer = list_views(daemon)
+
+    assert answer["ok"] is True, answer
+    assert [v["id"] for v in answer["views"]] == [first, last]
+    (unread,) = answer["unread"]
+    assert unread["id"] == refused and unread["error"].startswith(f"HTTP {status} ")
+
+
+@pytest.mark.parametrize("status", [401, 408, 409, 429, 503])
+def test_a_failure_that_is_not_of_the_view_ends_list_views(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    _first, failed, _last = add_views(fake, 2)
+    fake.fail(f"/v1/views/{failed}", status, 50, method="GET")
+
+    answer = list_views(daemon)
+
+    assert answer["ok"] is False, answer
+    assert "views" not in answer and "unread" not in answer
+
+
+def test_a_view_notion_gives_only_the_type_of_is_unread(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The schema of the API allows such an answer: shown as a view, it would have no
+    filter and no sorts, as if it were known to have none."""
+    whole, partial = add_views(fake, 1)
+    view = fake.views()[partial]
+    # `data_source_id` is what the fake lists the views of a data source by.
+    for key in set(view) - {"object", "id", "parent", "type", "data_source_id"}:
+        del view[key]
+
+    answer = list_views(daemon)
+
+    assert [v["id"] for v in answer["views"]] == [whole]
+    assert answer["unread"] == [
+        {"id": partial, "error": "Notion gave only the type of the view: table"}]
+
+
+@pytest.mark.parametrize(("bound", "least"), [("VIEWS_S", 0.0), ("ANSWER_CHARS_MAX", 1)])
+def test_the_calls_of_list_views_together_give_each_view_once(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, bound: str, least: float
+) -> None:
+    """Though the view a call stopped at is deleted before the next one, and Notion then
+    lists the rest in another order."""
+    ids = add_views(fake, 4)
+    monkeypatch.setattr(writes_admin, bound, least)
+
+    seen: list[str] = []
+    answer = list_views(daemon)
+    for _ in ids:
+        seen += [v["id"] for v in answer["views"]]
+        if "next" not in answer:
+            break
+        del fake.views()[answer["next"]]
+        turn_round(fake)
+        answer = list_views(daemon, after=answer["next"])
+
+    assert "next" not in answer
+    assert sorted(seen) == sorted(ids)
+
+
+def test_list_views_goes_on_past_a_view_it_could_not_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused, other = add_views(fake, 1)
+    fake.fail(f"/v1/views/{refused}", 400, 5, method="GET", raw=UNSUPPORTED)
+    monkeypatch.setattr(writes_admin, "VIEWS_S", 0.0)
+
+    answer = list_views(daemon)
+    rest = list_views(daemon, after=answer["next"])
+
+    assert (answer["views"], [u["id"] for u in answer["unread"]]) == ([], [refused])
+    assert [v["id"] for v in rest["views"]] == [other]
+    assert "unread" not in rest and "next" not in rest
+
+
+def test_views_come_in_the_order_notion_lists_them(daemon: Daemon, fake: FakeNotion) -> None:
+    ids = add_views(fake, 3)
+    turn_round(fake)
+
+    assert [v["id"] for v in list_views(daemon)["views"]] == ids[::-1]
+
+
+def test_after_of_list_views_is_an_id(daemon: Daemon, fake: FakeNotion) -> None:
+    asked = len(fake.requests)
+
+    answer = list_views(daemon, after="x")
+
+    assert answer["code"] == "invalid_value" and "after must be the next" in answer["error"]
+    assert len(fake.requests) == asked
+
+
+def test_list_views_ends_before_a_write_waiting_for_it_is_refused() -> None:
+    assert writes_admin.VIEWS_S < writes.WRITE_WAIT_S
+
+
+@pytest.mark.parametrize("request_", [
+    {"op": "update_view", "name": "Open"}, {"op": "delete_view"},
+], ids=["update_view", "delete_view"])
+def test_a_view_notion_refuses_to_give_is_neither_changed_nor_deleted(
+    daemon: Daemon, fake: FakeNotion, request_: dict
+) -> None:
+    """Which collection it shows is not known, nor then whether the profile may."""
+    _first, refused = add_views(fake, 1)
+    fake.fail(f"/v1/views/{refused}", 400, 5, method="GET", raw=UNSUPPORTED)
+
+    answer = daemon.call(profile="owner", view_id=refused, **request_)
+
+    assert answer["code"] == "notion_error", answer
+    assert "HTTP 400 validation_error: Unsupported view type: page" in answer["error"]
+    assert view_requests(fake) == []
+    assert [(r["op"], r["state"]) for r in daemon.writes()] == [(request_["op"], "failed")]
 
 
 @pytest.mark.parametrize(("profile", "collection", "code"), [
