@@ -150,17 +150,34 @@ def _allowed(folders: Sequence[str]) -> list[Directory]:
         raise Refused("forbidden", "the profile names no folder in upload_from: no file is "
                                    "read from this machine")
     homes = list(_homes())
-    allowed = []
+    return [_folder(spelled, homes) for spelled in folders]
+
+
+def _folder(spelled: str, homes: Sequence[Directory]) -> Directory:
+    """A folder named; Refused where it is none to send from, whatever is there."""
+    if not _askable(spelled):
+        raise Refused("forbidden", f"upload_from names {spelled!r}, no absolute path (nor "
+                                   "one under ~/)")
+    folder = Directory.of(spelled)
+    if any(folder.holds(home) is not None for home in homes):
+        raise Refused("forbidden", f"upload_from names {spelled!r}, the home folder or one "
+                                   "that holds it: name a folder inside it")
+    return folder
+
+
+def folder_problems(folders: Sequence[str]) -> Iterator[str]:
+    """Why files cannot be sent from the folders named, a line each: one that is none to send
+    from, which stops the others too, or one that is not there now."""
+    homes = list(_homes())
     for spelled in folders:
-        if not _askable(spelled):
-            raise Refused("forbidden", f"upload_from names {spelled!r}, no absolute path (nor "
-                                       "one under ~/)")
-        folder = Directory.of(spelled)
-        if any(folder.holds(home) is not None for home in homes):
-            raise Refused("forbidden", f"upload_from names {spelled!r}, the home folder or one "
-                                       "that holds it: name a folder inside it")
-        allowed.append(folder)
-    return allowed
+        try:
+            folder = _folder(spelled, homes)
+        except Refused as exc:
+            yield f"{exc.message}; until then attach_file sends nothing by this profile"
+            continue
+        if not folder.path.is_dir():
+            yield (f"upload_from names {spelled!r}: no folder is there now, and attach_file "
+                   "sends nothing from it")
 
 
 def _homes() -> Iterator[Directory]:

@@ -1720,7 +1720,8 @@ What can be sent:
 
 - a file in one of those folders, or in a folder under one. Write a folder as an absolute path
   or from `~/`. `/`, your home folder and any folder that holds it are not taken: with one of
-  them in the list the profile sends nothing;
+  them in the list the profile sends nothing. `problems` in `inspect_sync` names such a folder,
+  and one that is not there now: it may be made later, so neither stops the server;
 - under a name whose extension is in [Notion's
   list](https://developers.notion.com/guides/data-apis/working-with-files-and-media), up to 900
   bytes long, or 100 characters in a property, an emoji counted as two;

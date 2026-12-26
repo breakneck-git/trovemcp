@@ -390,7 +390,7 @@ class Tools:
             "sync_state": states,
             "sync_runs": answer.runs(RUNS_IN_STATUS),
             "sync_meta": answer.meta(),
-            "problems": answer.problems(),
+            "problems": [*answer.problems(), *self.access.problems()],
             "access": self.access.state(),
         })
 
@@ -1071,7 +1071,8 @@ def build_server(tools: Tools) -> MCPServer:
             "its own 'freshness'. It only reads the copy and starts no sync.\n"
             "\n"
             "Look first at 'freshness' (the age of the copy, 'stale', the last error) and at "
-            "'problems', which says in words what else degrades answers now. For detail, "
+            "'problems', which says in words what else degrades answers now, or keeps a "
+            "profile from what it allows. For detail, "
             "'sync_state' has the last attempt, success and full pass of each collection, and "
             "its queue of page bodies where the sync keeps them; 'sync_runs' has the latest "
             f"{RUNS_IN_STATUS} passes, and 'sync_meta' what the sync records of itself.\n"

@@ -54,7 +54,7 @@ from trove.profiles import (
 )
 from trove.settings import Settings
 from trove.tool_names import INSPECT_SYNC, LIST_WRITES
-from trove.upload_files import read_upload
+from trove.upload_files import folder_problems, read_upload
 from trove.write_base import (
     Refused,
 )
@@ -359,19 +359,37 @@ class Access:
             self._last = frozenset()
             return self._last
         try:
-            standing = self._standing()
-            if standing.reason == "env":
-                profiles = [self._store.load().profile(self._env_profile or "")]
-            elif standing.reason == "per_call":
-                profiles = [p for p in (self._profiles() or {}).values() if p.roots]
-            else:  # a file that lets no root decide, or has no root to decide by
-                profiles = []
+            profiles = self._may_decide()
         except TroveError:
             if self._env_profile is not None:
                 return self._last or frozenset()
             profiles = []
         self._last = frozenset(name for p in profiles for name in _tools_of(p))
         return self._last
+
+    def _may_decide(self) -> list[Profile]:
+        """The profiles a write of this server may go by as the file is now: the
+        launcher's, or else each with roots. ConfigInvalid where the file cannot be used
+        under the launcher's profile, or lacks it."""
+        if self._store is None:
+            return []
+        standing = self._standing()
+        if standing.reason == "env":
+            return [self._store.load().profile(self._env_profile or "")]
+        if standing.reason == "per_call":
+            return [p for p in (self._profiles() or {}).values() if p.roots]
+        return []  # a file that lets no root decide, or has no root to decide by
+
+    def problems(self) -> list[str]:
+        """What a profile a write may go by (`_may_decide`) names that is not there now, a
+        line each, for `inspect_sync`. It is no fault of the file: it may come later. A
+        file that cannot be used is told of by `state`."""
+        try:
+            profiles = self._may_decide()
+        except ConfigInvalid:
+            return []
+        return [f"[profiles.{p.name}] {line}" for p in profiles
+                for line in folder_problems(p.upload_from)]
 
     @property
     def reads_live(self) -> bool:
