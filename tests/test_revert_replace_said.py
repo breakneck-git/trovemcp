@@ -94,15 +94,25 @@ def test_a_revert_refused_among_its_appends_says_to_revert_again(
     assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
 
 
+def _in_words(message: str) -> bytes:
+    return json.dumps({"object": "error", "status": 400, "code": "validation_error",
+                       "message": message}).encode()
+
+
+@pytest.mark.parametrize("words", [
+    "body failed validation: body.children[0].paragraph.rich_text.length should be \u2264 `100`.",
+    "Nested block depth exceeded.",
+    "Invalid URL for link.",
+])
 @pytest.mark.parametrize("landed", [0, 1])
 def test_a_body_before_notion_does_not_take_is_left_to_the_page_history(
-    daemon: Daemon, fake: FakeNotion, landed: int
+    daemon: Daemon, fake: FakeNotion, landed: int, words: str
 ) -> None:
     """Its answer is the same however often it is asked."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
     done = _replace(daemon, "new\n")
     assert done["ok"] is True, done
-    fake.fail(APPENDS, 400, 2, method="PATCH", after=landed, code="validation_error")
+    fake.fail(APPENDS, 400, 2, method="PATCH", after=landed, raw=_in_words(words))
 
     answer = daemon.revert(done["write_id"])
 
@@ -112,6 +122,43 @@ def test_a_body_before_notion_does_not_take_is_left_to_the_page_history(
         "and a revert again would be refused so too; put the body back by hand from the page " \
         "history in Notion" in answer["error"], answer
     assert "revert write" not in answer["error"], answer
+
+
+@pytest.mark.parametrize("landed", [0, 1])
+def test_a_page_in_the_trash_as_its_body_before_is_written_is_reverted_once_it_is_back(
+    daemon: Daemon, fake: FakeNotion, landed: int
+) -> None:
+    """Notion refuses the edit of the page, not what the body before holds."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    done = _replace(daemon, "new\n")
+    sent = []
+
+    def trash() -> None:
+        sent.append(1)
+        if len(sent) == landed + 1:
+            fake.trash(P1)
+
+    fake.slow("PATCH", trash)
+    stopped = daemon.revert(done["write_id"])
+    fake.slow("PATCH", lambda: None)
+
+    assert "Can't edit block that is archived" in stopped["error"], stopped
+    assert f"{100 * landed} of 102 blocks were written" in stopped["error"], stopped
+    assert "would be refused so too" not in stopped["error"], stopped
+    assert "page history" not in stopped["error"], stopped
+    fake.restore(P1)
+    assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
+
+
+def test_a_refusal_that_does_not_name_what_the_body_holds_says_to_revert_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
+    fake.fail(APPENDS, 400, 1, method="PATCH", raw=_in_words("Something of the page."))
+
+    stopped = daemon.revert(write_id)
+
+    assert AGAIN.format(write_id) in stopped["error"], stopped
 
 
 def test_an_append_of_the_body_before_lost_and_not_landed_says_to_revert_again(

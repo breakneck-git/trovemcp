@@ -662,13 +662,13 @@ class Reverts:
 
     @overload
     def left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
-                         by_hand: Callable[[list[str]], str], *, in_body: bool,
+                         by_hand: Callable[[list[str]], str], *, since: Came, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append") -> tuple[list[str], str, int]: ...
 
     @overload
     def left_by_reverts(self, write_id: int, page_id: str, made: None, version: str,
-                         by_hand: Callable[[list[str]], str], *, in_body: bool,
+                         by_hand: Callable[[list[str]], str], *, since: Came, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append", began: int | None = None,
                          lost_start: str | None = None,
@@ -676,7 +676,7 @@ class Reverts:
 
     def left_by_reverts(self, write_id: int, page_id: str, made: list[str] | None,
                          version: str, by_hand: Callable[[list[str]], str], *,
-                         in_body: bool,
+                         since: Came, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append", began: int | None = None,
                          lost_start: str | None = None,
@@ -693,8 +693,9 @@ class Reverts:
         and is passed over. Its body after `unknown`, the body is read now and
         taken up from where that revert can have left it (`_taken_up`); else, or
         its body after not known otherwise, refused: the caller is told what to do
-        by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to trash may be in the
-        trash already (`_gone`).
+        by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to
+        trash may be in the trash already (`_gone`). `since`: the call; the body read to close
+        a row is read by it alone, that of `_taken_up` by a call made again too.
 
         The last such revert of a replace may have stopped before the body before
         stood written back and read (`copied` false in its row:
@@ -786,14 +787,14 @@ class Reverts:
                 continue
             if isinstance(own, dict) and own.get("copied"):
                 moved, there = self._close_stopped(
-                    row["id"], page_id, own["left"], row["version_after"], in_body=True,
+                    since, row["id"], page_id, own["left"], row["version_after"], in_body=True,
                     unmoved=STOPPED, before=before)
             else:
                 earlier = self.last_revert(write_id, made is not None, below=row["id"])
                 left = made if earlier is None or earlier[1].get("left") is None \
                     else earlier[1]["left"]
                 moved, there = self._close_stopped(
-                    row["id"], page_id, left,
+                    since, row["id"], page_id, left,
                     version if earlier is None else earlier[0]["version_after"],
                     in_body=in_body, unmoved="not_landed", before=before,
                     kept_unmoved=None if left is None else {"left": left},
@@ -825,8 +826,9 @@ class Reverts:
             assert made is not None
             left = made
         if after == VERSION_UNKNOWN:
-            taken = self._taken_up(write_id, by, page_id, made or [], version, left, siblings,
-                                   in_body=in_body, whose=whose)
+            with since.reads_body(self._client):
+                taken = self._taken_up(write_id, by, page_id, made or [], version, left,
+                                       siblings, in_body=in_body, whose=whose)
             if taken is not None:
                 return (*taken, self._gone(by, taken[1], left))
         if after is None or after == VERSION_UNKNOWN:
@@ -846,7 +848,7 @@ class Reverts:
             )
         return left, after, self._gone(by, after, left)
 
-    def _close_stopped(self, row_id: int, page_id: str, blocks: list[str] | None,
+    def _close_stopped(self, since: Came, row_id: int, page_id: str, blocks: list[str] | None,
                        version: str | None, *, in_body: bool, unmoved: str,
                        before: str | None,
                        kept_unmoved: dict[str, Any] | None = None,
@@ -899,8 +901,9 @@ class Reverts:
         left none), is not that: it has no such end."""
         stopped = Journal(self._conn)
         stopped.id = row_id
-        still, there, now = still_there(
-            self._conn, self._client, page_id, blocks or [], version, in_body=in_body)
+        with since.once(self._client):  # the row closed, a call made again reads none for it
+            still, there, now = still_there(
+                self._conn, self._client, page_id, blocks or [], version, in_body=in_body)
         kept = kept_unmoved if still else kept_moved
         after = {} if kept is None else {"after_json": canonical_json(kept)}
         if still:

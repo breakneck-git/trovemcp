@@ -37,6 +37,9 @@ class Clock:
         self.reads += 1
         return self.now
 
+    def thread_time(self) -> float:
+        return self.now
+
 
 def priced(monkeypatch: pytest.MonkeyPatch, seconds: float, *, get: float = 1.0,
            patch: float = 1.0, delete: float = 1.0) -> Clock:

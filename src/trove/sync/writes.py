@@ -550,10 +550,14 @@ class WriteService:
             except Refused as exc:
                 return self._refused(call, journal, exc)
             # Before the turns: a large body takes seconds to parse, no other write waits.
+            # By the time of this thread: the work of others is no part of what a call made
+            # again spends on it.
+            began = time.thread_time()
             parse = body_write.parsed_ahead(call.op, call.args)
+            parsed = time.thread_time() - began
             with self._in_turn(call) as kept_by, journal.by_this_call(self._client):
                 return self._journaled(call, journal, kept_by=kept_by,
-                                       since=body_write.Came.now(self._client, arrived),
+                                       since=body_write.Came.now(self._client, arrived, parsed),
                                        parse=parse, receive=receive)
         except Exception as exc:  # noqa: BLE001 - logged and answered there
             if call.op in READ_OPS:

@@ -204,14 +204,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `warning` of a write of a body says that a list which starts at 1 right after another
   numbered list goes on with its count, and names the characters Notion does not keep, U+200B
   say, by the line of their block. Before, the answer was `ok` with no word of either. An
-  `append_body` says the first of a list it puts right after a numbered item of the page too.
+  `append_body` says the first of a list it puts right after a numbered item of the page too,
+  and says where the numbers of the page's own list after what it puts change.
 - The same characters are named in the `warning` of `add_comment`, and in that of `create_page`,
   `update_page` and `update_page_destructive` for a title or a text, by the name of the property.
   Before, they went with no word. A comment of such characters alone is refused as an empty one.
 - An `update_block` of the row of a table says that a U+00A0, or another blank of Unicode, outside
   its first and last `|` is not kept. Before, it was dropped with no word.
 - A write of a body is refused `busy`, to be called again, only where a call with no wait before it
-  has the time, and `body_too_large` elsewhere. The reads of the pages above are counted: on a page
+  has the time, and `body_too_large` elsewhere. The reads of the pages above and the parse of the
+  markdown are counted: on a page
   with nested blocks or deep below the root of the profile, a write near the bound could be
   refused `busy` for ever. Where those reads are fast, it could be `body_too_large` though made
   again it went through.

@@ -51,6 +51,8 @@ def test_a_write_says_what_of_the_markdown_it_changed(
 
 GOES_ON = ("body line {}: the list goes on with the count of the numbered items right before it, "
            "not from 1")
+NUMBERS = ("the numbers of the page's own list right after what is written change: it counts on "
+           "from the numbered items before it, or from 1 where another block stands there")
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -58,13 +60,18 @@ GOES_ON = ("body line {}: the list goes on with the count of the numbered items 
     ("1. next\n", "end", [GOES_ON.format(1)]),
     ("\n\n1. next\n\n```brainfudge\n+\n```\n", "end",
      [GOES_ON.format(3), LANGUAGE.replace("line 3", "line 5")]),
-    ("1. next\n", "after", [GOES_ON.format(1)]),
-    ("1. next\n", "after the head", []),
+    ("1. next\n", "after", [GOES_ON.format(1), NUMBERS]),
+    ("1. next\n", "after the head", [NUMBERS]),
+    ("words\n\n1. next\n", "after the head", [NUMBERS]),
+    ("words\n", "after", [NUMBERS]),
+    ("words\n\n1. next\n", "after", []),       # the item after it is the second still
+    ("words\n", "after the head", []),
     ("1. next\n", "start", []),
     ("5. next\n", "end", [START.replace("line 7", "line 1")]),
     ("- next\n\n1. one\n", "end", []),
     ("- next\n  1. one\n", "end", []),
-], ids=["end", "below", "after", "after-text", "start", "from-5", "not-first", "nested"])
+], ids=["end", "below", "after", "after-text", "text-list", "split", "same-number", "text",
+        "start", "from-5", "not-first", "nested"])
 def test_a_list_appended_after_a_numbered_item_is_said_to_go_on_with_its_count(
     daemon: Daemon, fake: FakeNotion, markdown: str, position: str, said: list[str],
     dry_run: bool

@@ -1889,8 +1889,8 @@ the files put in another order, with the files Notion hosts left there.
 | `ambiguous_retry` | a repeat with an `idempotency_key` found a page or comment that may be someone else's; nothing was made |
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
-| `body_too_large` | the body takes more blocks, requests or time than one call has, the reads of where the page is and of the pages above it among them, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, on reads before the write that took longer than they do, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
+| `body_too_large` | the body takes more blocks, requests or time than one call has, the reads of where the page is and of the pages above it and the parse of the markdown among them, or one block of it more bytes than one request: made again, the call is refused again |
+| `busy` | the call's time went on waiting for another write, on reads before the write that took longer than reckoned, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -2356,7 +2356,9 @@ A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. A list that starts at 1 right after another
 numbered list goes on with its count too, and so does one that `append_body` puts right
-after a numbered item of the page. Both are told by the same tools, but for
+after a numbered item of the page. What `append_body` puts before a numbered list of the
+page, or among its items, changes the numbers of those after it: its `warning` says so
+where it does. All of this is told by the same tools, but for
 `update_block`, which writes one item where it stands and leaves its number alone. Of
 more than ten such changes the first ten are named and the rest counted. A body with
 code in a language the API does not take reads as `lossless: false`, and `replace_body`

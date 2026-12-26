@@ -302,7 +302,7 @@ class PageReverts:
                 # the version the last write to take some of them left.
                 left, version, gone = self._reverts.left_by_reverts(
                     write_id, page_id, made, row["version_after"],
-                    partial(body_revert.left_by_hand, "append"), in_body=True)
+                    partial(body_revert.left_by_hand, "append"), since=since, in_body=True)
                 return body_revert.unappend(self._conn, self._client, journal, page_id, left,
                                            version, admit=admit, dry_run=dry_run,
                                            since=since, gone=gone)
@@ -339,7 +339,7 @@ class PageReverts:
                 left, version, _gone = self._reverts.left_by_reverts(
                     write_id, page_id, trashed, row["version_after"],
                     lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
-                    in_body=False, siblings=siblings)
+                    since=since, in_body=False, siblings=siblings)
                 left = body_revert.as_they_stood(left, siblings)
                 return body_revert.undelete(self._conn, self._client, journal, page_id, left,
                                            siblings, version, progress.get("reads"),
@@ -363,7 +363,7 @@ class PageReverts:
                 # one left: this one goes on with it, as that of an append does.
                 rest, version, gone = self._reverts.left_by_reverts(
                     write_id, page_id, None, row["version_after"],
-                    partial(body_revert.left_by_hand, whose), in_body=True,
+                    partial(body_revert.left_by_hand, whose), since=since, in_body=True,
                     whose=whose, began=began["id"], lost_start=lost_start)
                 if rest is not None:
                     return body_revert.unappend(self._conn, self._client, journal, page_id, rest,

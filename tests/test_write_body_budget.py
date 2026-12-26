@@ -7,17 +7,18 @@ Every id and text is invented.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, priced
+from test_append_body import _append, journaled_revert, priced
 from test_body import block
 from test_read_body import _put
 
-from trove import write_protocol
+from trove import body, write_protocol
 from trove.sync import body_write, write_place
 
 
@@ -249,6 +250,22 @@ def test_a_request_sent_again_is_not_of_what_a_call_made_again_spends(
     assert spent.again == pytest.approx(0.8)
 
 
+def test_what_a_call_asks_once_is_of_its_wait_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two reads asked once, of 3 s and sent again after 2 s, before one of 0.4 s."""
+    clock, client = priced(monkeypatch, 100), Asking()
+    since = body_write.Came.now(client)  # type: ignore[arg-type]
+    with since.once(client):  # type: ignore[arg-type]
+        clock.now += 3 + 2
+        client.count, client.lost = client.count + 2, client.lost + 2
+    clock.now += 0.4
+    client.count += 1
+
+    spent = since.spent(client)  # type: ignore[arg-type]
+
+    assert (spent.seconds, spent.own, spent.price, spent.place) == pytest.approx(
+        (5.4, 0.4, 1.0, 1.0))
+
+
 @pytest.mark.parametrize("what", CALLS)
 @pytest.mark.parametrize(("took", "code"), [(0.3, "busy"), (0.8, "body_too_large")])
 def test_the_read_of_where_the_page_is_counts_for_what_it_took_and_the_turn_for_nothing(
@@ -319,3 +336,104 @@ def test_no_piece_is_said_to_fit_that_leaves_no_time_to_read_where_the_page_is(
 
     assert answer["code"] == "body_too_large", answer
     assert "refuses even the smallest piece" in answer["error"], answer
+
+
+def _wide(daemon: Daemon, what: str) -> int:
+    """A page whose body takes seven reads, and the id of a write `what` to it."""
+    _put(daemon.fake, P1, [block("bulleted_list_item", f"i{n}", children=[block("paragraph", "u")])
+                           for n in range(6)])
+    base = {"profile": "wide", "page_id": P1,
+            "expected_body_version": daemon.read_ok()["body_version"]}
+    done = daemon.call(op="delete_blocks", block_ids=daemon.fake.block_ids(P1)[-1:], **base) \
+        if what == "delete_blocks" else daemon.call(op=what, markdown="x", **base)
+    assert done["ok"] is True, done
+    return done["write_id"]
+
+
+def _each_read_a_second(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, holds: float
+) -> None:
+    clock = priced(monkeypatch, holds)
+    daemon.fake.slow("GET", lambda: setattr(clock, "now", clock.now + 1))
+
+
+def _least(daemon: Daemon, monkeypatch: pytest.MonkeyPatch, write_id: int) -> int:
+    """The fewest seconds of a call in which the revert of the write goes through."""
+    for holds in range(3, 60):
+        _each_read_a_second(daemon, monkeypatch, holds)
+        if daemon.revert(write_id, profile="wide", dry_run=True)["ok"]:
+            return holds
+    raise AssertionError("no revert goes through")
+
+
+@pytest.mark.parametrize("what", ["append_body", "replace_body", "delete_blocks"])
+def test_a_revert_that_first_closes_one_its_daemon_was_stopped_in_is_busy_and_then_goes(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """The body read to close that row is not read by the call made again."""
+    write_id = _wide(daemon, what)
+    holds = _least(daemon, monkeypatch, write_id)
+    journaled_revert(daemon, write_id, "pending")
+    daemon.mark = len(daemon.fake.requests)
+
+    _each_read_a_second(daemon, monkeypatch, holds)
+    first = daemon.revert(write_id, profile="wide")
+    assert first.get("code") == "busy", first
+    assert first["error"].endswith("nothing was written: call again"), first
+    assert daemon.sent() == []
+
+    _each_read_a_second(daemon, monkeypatch, holds)
+    assert daemon.revert(write_id, profile="wide")["ok"] is True
+
+
+def test_a_revert_that_reads_what_one_before_it_left_is_refused_for_good_and_names_that_read(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That body is read in every call, as long as its version is not known; the page is under
+    no other."""
+    write_id = _wide(daemon, "append_body")
+    holds = _least(daemon, monkeypatch, write_id)
+    journaled_revert(
+        daemon, write_id, "unknown", reason="outcome_unknown", version_after="unknown",
+        after_json=json.dumps({"written": 0, "of": 0, "trashed": 0, "of_old": 1,
+                               "left": daemon.fake.block_ids(P1)[-1:],
+                               "versions": [daemon.read_ok()["body_version"], "other"]}))
+
+    for _again in range(2):
+        _each_read_a_second(daemon, monkeypatch, holds)
+        answer = daemon.revert(write_id, profile="wide")
+
+        assert answer.get("code") == "body_too_large", answer
+        assert "s before them to read where the page is, and the body the revert before it " \
+            "left; one call has" in answer["error"], answer
+        assert "pages above" not in answer["error"], answer
+
+
+@pytest.mark.parametrize(("op", "needs"), [
+    ("append_body", 5), ("replace_body", 6), ("update_block", 3)])
+def test_the_parse_of_the_markdown_is_of_what_a_call_made_again_spends(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, needs: int
+) -> None:
+    """It takes 1 s in every call, as does the read of where the page is; the requests of the
+    write leave a second and a half."""
+    line = block("paragraph", "line")
+    _put(fake, P1, [line])
+    version = daemon.read_ok()["body_version"]
+    clock = priced(monkeypatch, needs + 1.5)
+    real = body.parsed
+
+    def slow(markdown: str) -> body.Parsed:
+        clock.now += 1
+        return real(markdown)
+
+    monkeypatch.setattr(body, "parsed", slow)
+    fake.slow("GET", lambda: setattr(clock, "now", clock.now + fake.requests[-1][1].startswith(
+        "/v1/pages/")))
+
+    answer = daemon.call(op=op, profile="editor", page_id=P1, markdown="x",
+                         expected_body_version=version,
+                         **({"block_id": line["id"]} if op == "update_block" else {}))
+
+    assert answer.get("code") == "body_too_large", answer
+    assert "with 2.0 s before them to read where the page is, and to parse the markdown" \
+        in answer["error"], answer

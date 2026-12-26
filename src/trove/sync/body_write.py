@@ -107,6 +107,7 @@ level of those (`PageReverts.revert`).
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
@@ -661,10 +662,11 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], again: float
     goes. A piece is blocks of the top level, each whole with what is under it,
     so the smallest is one of them alone, weighed by all its requests: its
     appends, the reads that find the blocks to write under, and the two reads
-    of the body in a call, the body after one `read_body` reads, with the reads of
-    where the page is before them, of `again` seconds (`Spent.again`). Where none of
+    of the body in a call, the body after one `read_body` reads, with what goes before
+    them, of `again` seconds (`Spent.again`). Where none of
     them goes so (`blocks` being one alone, it is the append refused), nothing of them
-    goes by `append_body`, and it says so in the words the way by hand names that end by (`by_hand`)."""
+    goes by `append_body`, and it says so in the words the way by hand names that end by
+    (`by_hand`)."""
     # Blocks that take the same requests go or do not go together: one is asked.
     asked: set[tuple[tuple[int, int], Appends]] = set()
     for block in blocks:
@@ -762,19 +764,34 @@ def _after_open(
     answer = after_read(conn, client, journal, page_id, request, made.blocks, position,
                         expected, writer, live, replace=replace, admit=admit, waited=waited,
                         pace=pace)
-    goes_on = () if replace or made.goes_on is None or not _after_number(live, position) \
-        else (made.goes_on,)
-    return warned(answer, (*goes_on, *made.changed))
+    if replace:
+        return warned(answer, made.changed)
+    at = len(live) if position == "end" else 0 if position == "start" else 1 + next(
+        n for n, b in enumerate(live) if bare(b["id"]) == bare(position["after_block"]))
+    before, after = live[:at], live[at:]
+    goes_on = (made.goes_on,) if made.goes_on is not None and _counted(before) else ()
+    renumbers = (_RENUMBERS,) if (_counted(after[:1])
+                                  and _counted(before) != _counted([*before, *made.blocks])) else ()
+    return warned(answer, (*goes_on, *made.changed, *renumbers))
 
 
-def _after_number(live: list[dict[str, Any]], position: Any) -> bool:
-    """Whether what is appended to the body `live` at `position` stands right after an item
-    of a numbered list."""
-    if position == "start":
-        return False
-    before = live if position == "end" else [
-        b for b in live if bare(b["id"]) == bare(position["after_block"])]
-    return bool(before) and before[-1]["type"] == "numbered_list_item"
+# What is said of a numbered list of the page that what is appended is put before, or into.
+_RENUMBERS = ("the numbers of the page's own list right after what is written change: it counts "
+              "on from the numbered items before it, or from 1 where another block stands there")
+
+
+def _counted(blocks: list[dict[str, Any]]) -> int | None:
+    """The number of the last of `blocks` where it is an item of a numbered list, by which
+    the next goes on; None where it is another block, or there is none."""
+    number = None
+    for block in blocks:
+        if block["type"] != "numbered_list_item":
+            number = None
+        elif number is None:
+            number = block["numbered_list_item"].get("list_start_index") or 1
+        else:
+            number += 1
+    return number
 
 
 def after_read(
@@ -824,40 +841,77 @@ def after_read(
 class Spent:
     """What a call spent before the requests that read and write the body: `seconds`, all of
     it; `own`, that of its own requests, which a call made again sends too: neither the wait
-    for its turn nor a request sent again; `price`, what those take at their prices."""
+    for its turn nor a request sent again; `price`, what those take at their prices, `place`
+    of it all but the reads of a body (`Came.reads_body`); `parsed`, the parse of its
+    markdown."""
 
     seconds: float = 0.0
     own: float = 0.0
     price: float = 0.0
+    place: float = 0.0
+    parsed: float = 0.0
 
     def __add__(self, more: Spent) -> Spent:
-        return Spent(self.seconds + more.seconds, self.own + more.own, self.price + more.price)
+        return Spent(self.seconds + more.seconds, self.own + more.own, self.price + more.price,
+                     self.place + more.place, self.parsed + more.parsed)
 
     @property
     def again(self) -> float:
         """What a call made again, with no wait before it, spends so at the least."""
-        return min(self.own, self.price)
+        return min(self.own, self.price) + self.parsed
+
+    def what(self) -> str:
+        """What a call made again does in that time, for the words of a refusal."""
+        said = "read where the page is"
+        if self.place > write_protocol.GET_COST_S:
+            said += ", the pages above it with it"
+        if self.price > self.place:
+            said += ", and the body the revert before it left"
+        return said + (", and to parse the markdown" if self.parsed >= 0.05 else "")
 
 
-class Came(NamedTuple):
+@dataclass
+class Came:
     """A call at the moment its turn came, or a part of it as it began (`now`)."""
 
     at: float  # when the client's wait began (`time.monotonic`)
     turn: float
     asked: int  # `NotionClient.asked`
     lost_s: float  # `NotionClient.lost_s`
+    parsed: float = 0.0  # the seconds the parse of its markdown took, before its turn
+    body: int = 0  # of the requests since, those of `reads_body`
 
     def spent(self, client: NotionClient) -> Spent:
-        now = time.monotonic()
+        now, asked = time.monotonic(), client.asked() - self.asked
         return Spent(now - self.at,
                      max(0.0, now - self.turn - (client.lost_s() - self.lost_s)),
-                     write_protocol.call_seconds(client.asked() - self.asked))
+                     write_protocol.call_seconds(asked),
+                     write_protocol.call_seconds(asked - self.body), self.parsed)
 
     @classmethod
-    def now(cls, client: NotionClient, arrived: float | None = None) -> Came:
-        """From now on; of a call, `arrived`: when its client's wait began."""
+    def now(cls, client: NotionClient, arrived: float | None = None,
+            parsed: float = 0.0) -> Came:
+        """From now on; of a call, `arrived`: when its client's wait began, `parsed`: how long
+        its markdown took to parse."""
         now = time.monotonic()
-        return cls(now if arrived is None else arrived, now, client.asked(), client.lost_s())
+        return cls(now if arrived is None else arrived, now, client.asked(), client.lost_s(),
+                   parsed)
+
+    @contextmanager
+    def once(self, client: NotionClient) -> Iterator[None]:
+        """What is asked inside, a call made again does not ask: its time is of the wait."""
+        began, asked, lost_s = time.monotonic(), client.asked(), client.lost_s()
+        yield
+        self.turn += time.monotonic() - began
+        self.asked += client.asked() - asked
+        self.lost_s += client.lost_s() - lost_s
+
+    @contextmanager
+    def reads_body(self, client: NotionClient) -> Iterator[None]:
+        """What is asked inside, ahead of the requests the call is weighed by, is a body."""
+        asked = client.asked()
+        yield
+        self.body += client.asked() - asked
 
 
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
@@ -896,9 +950,7 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     back = "reading it back" if after is not None else ""
     doing = f"{writing}{trash}{back}".rstrip(", ")
     if seconds <= whole:  # They alone would fit.
-        doing += f", with {spent.again:.1f} s before them to read where the page is"
-        if spent.price > write_protocol.GET_COST_S:
-            doing += ", the pages above it with it"
+        doing += f", with {spent.again:.1f} s before them to {spent.what()}"
     raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
                   f"requests to Notion, about {seconds:.0f} s: reading the body, "
                   f"{doing}; one call has {whole:.0f} s; nothing was written")
@@ -1214,15 +1266,17 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
         landed=writer.landed, unknown=False, **done))
 
 
-# What Notion answers to a request it may take later: no right, or no page, as long as the
-# integration is not let to it; an edit that crossed it; too many.
-_FOR_NOW = frozenset({401, 403, 404, 409, 429})
+# The words of a 400 to blocks Notion does not take, as seen live: it names the place in
+# what was sent, or says what of them it does not take. Its other 400s may be of the page,
+# in the trash say, and pass.
+_OF_BLOCKS = re.compile(r"\bbody\.children\b|Nested block depth exceeded|Invalid URL for link")
 
 
 def _not_taken(exc: Failed | Unknown) -> bool:
-    """Whether Notion refused what the request holds: sent again, it is refused so again."""
-    return (isinstance(exc, Failed) and exc.status is not None
-            and 400 <= exc.status < 500 and exc.status not in _FOR_NOW)
+    """Whether Notion refused the blocks the request holds: sent again, they are refused so
+    again. A refusal not known for one of them is not told for that."""
+    return isinstance(exc, Failed) and (exc.status == 413 or (
+        exc.status == 400 and _OF_BLOCKS.search(exc.kept) is not None))
 
 
 def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknown: bool,
