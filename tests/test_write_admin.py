@@ -30,14 +30,14 @@ from fake_notion import FakeNotion, database_of
 from test_server_write import CALLER, _config, _session
 from test_write_broken_look import _logged
 
-from trove.notion import Stopped
-from trove.sync import passes, writes, writes_admin
+from trove.notion import REQUEST_S, Stopped
+from trove.sync import passes, writes_admin
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import schema_hash
 from trove.write_base import (
     TEXT_OBJECTS_MAX,
 )
-from trove.write_protocol import ANSWER_CHARS_MAX
+from trove.write_protocol import ANSWER_CHARS_MAX, ANSWER_TIMEOUT_S
 
 PROFILES_4 = PROFILES + """
 [profiles.owner]
@@ -1575,8 +1575,9 @@ def test_after_of_list_views_is_an_id(daemon: Daemon, fake: FakeNotion) -> None:
     assert len(fake.requests) == asked
 
 
-def test_list_views_ends_before_a_write_waiting_for_it_is_refused() -> None:
-    assert writes_admin.VIEWS_S < writes.WRITE_WAIT_S
+def test_list_views_ends_before_the_wait_for_its_answer_does() -> None:
+    """With the request under way as its time ran out."""
+    assert writes_admin.VIEWS_S + REQUEST_S < ANSWER_TIMEOUT_S
 
 
 @pytest.mark.parametrize("request_", [

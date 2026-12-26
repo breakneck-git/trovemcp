@@ -1892,7 +1892,8 @@ the daemon stopped is on no page.
 ### How writes behave
 
 Writes through Trove wait for each other in two lines, one write of each at a time, and
-reads wait for neither, but for `list_views`, which stands in the second:
+reads wait for neither. Nor does a write the account or the profile may not make: it is
+refused at once. The lines are:
 
 - writes of a body: `append_body`, `replace_body`, `update_block`, `delete_blocks`, and
   `attach_file` into a body;
@@ -2173,6 +2174,11 @@ as a view of a type its API does not support, is in `unread` with its `id` and N
 and the others come as they are. A call of `list_views` reads views for up to 30 seconds, about
 90 of them at the default pace, or up to 100,000 characters of them: where more are left, the
 answer has `next`, and the call made again with it as `after` goes on.
+
+A `list_views` holds up no write, but its requests go before those of the sync. Several
+such calls at once can nearly stop the sync for as long as they last, and slow an edit of a
+large body down until it is refused `busy`, as several `read_body` of large bodies read live
+can. Make them one after another.
 
 The `revert` of a `create_database` or a `restore_database` sends the database to the trash
 with every row in it, those that people made since too. Its answer, and that of its

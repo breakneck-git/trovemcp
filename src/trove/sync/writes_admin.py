@@ -163,8 +163,8 @@ COUNTED_SOURCES_MAX = 3
 # sent again and no other data source is asked, so that the count, with the request then
 # under way (`notion.REQUEST_S`), ends well within the wait for the answer to the call.
 COUNT_S = 10.0
-# How long one list_views goes on asking for views, a request each: it holds the turn of
-# the writes, which wait for theirs no longer than `writes.WRITE_WAIT_S`.
+# How long one list_views goes on asking for views, a request each: they go before those of
+# the sync (`NotionClient.priority`), and between those of a write under way.
 VIEWS_S = 30.0
 # Whether a relation is two-way, as writes of pages read it here: the plan's rule.
 two_way = schema_plan.two_way

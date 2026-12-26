@@ -584,9 +584,11 @@ class WriteService:
         while it uploads one: it takes the one of bodies itself, once that is done. A
         revert takes those of the reverse it carries out, told by its row before the turns
         are taken: what a row did never changes. Of a row that has no reverse, or that
-        there is none of, both: more than enough is safe."""
+        there is none of, both: more than enough is safe. A list_views, a read, takes none."""
         bodies, others = self._client.body_turn, self._client.write_turn
         op: str | None = call.op
+        if op in READ_OPS:
+            return ()
         if op == "attach_file":
             return (self._attachments.turn,)
         if op == "revert":
@@ -630,8 +632,8 @@ class WriteService:
             profile = self._allowed(call, loaded)
             if kept_by is not None:
                 raise Refused("busy", f"waited {self._write_wait_s:g} s for the writes before "
-                              f"it, the last of them {kept_by}; nothing was "
-                              f"{'read' if op in READ_OPS else 'written'}: call again")
+                              f"it, the last of them {kept_by}; nothing was written: "
+                              "call again")
             only(op, request, KEYS[op])
             # Below each is there, and true or false.
             request = {"dry_run": False, "allow_flatten": False, **request}

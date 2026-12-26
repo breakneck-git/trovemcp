@@ -37,13 +37,14 @@ TURNS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(("append_body", "replace_body", "update_block", "delete_blocks"),
                     (BODIES,)),
     **dict.fromkeys(("update_page", "update_page_destructive", "add_comment", "update_schema",
-                     "update_schema_destructive", "update_database", "list_views",
+                     "update_schema_destructive", "update_database",
                      "create_view", "update_view", "delete_view"), (OTHERS,)),
     **dict.fromkeys(("apply_template", "apply_template_destructive", "move_page",
                      "trash_page", "restore_page", "create_database", "trash_database",
                      "restore_database"), BOTH),
     # A turn of its own, and that of bodies once the file is uploaded (`test_attach_file`).
     "attach_file": (),
+    "list_views": (),  # a read
 }
 CASES: list[tuple[dict[str, Any], tuple[str, ...]]] = [
     *(({"op": op}, turns) for op, turns in TURNS.items()),
@@ -399,18 +400,38 @@ def test_a_write_refused_busy_names_the_operation_it_waited_for(
     assert calls.done("first")["ok"] is True, calls.answers
 
 
-def test_a_list_of_views_refused_busy_says_that_nothing_was_read(daemon: Daemon) -> None:
-    """It waits for its turn as the writes do, and writes nothing."""
-    daemon.service._write_wait_s = 0.05
-    turn = _turn(daemon, OTHERS)
-    assert turn.acquire(0, holder="update_page")
-    try:
-        answer = daemon.call(op="list_views", profile="wide", collection="example_db")
-    finally:
-        turn.release()
+OWNER = '[profiles.owner]\nadmin = ["*"]\n'
 
-    assert answer["error"] == ("busy: waited 0.05 s for the writes before it, the last of "
-                               "them update_page; nothing was read: call again"), answer
+
+def test_the_views_are_listed_while_a_write_of_each_kind_is_under_way(
+    daemon: Daemon, calls: Calls
+) -> None:
+    daemon.profiles_path.write_text(OWNER)
+    with _held_by_another(daemon):
+        calls.start("views", op="list_views", profile="owner", collection="example_db")
+        answer = calls.done("views")
+
+    assert answer["ok"] is True and answer["views"], answer
+
+
+def test_a_list_of_views_under_way_holds_up_no_write(
+    daemon: Daemon, calls: Calls, held: Callable[[str], threading.Event]
+) -> None:
+    daemon.service._write_wait_s = 0.05
+    daemon.profiles_path.write_text(OWNER)
+    asked = _done(daemon, P1) | {"profile": "owner"}
+    daemon.mark = len(daemon.fake.requests)
+    listed = held("/v1/views")
+    calls.start("views", op="list_views", profile="owner", collection="example_db")
+    _until(lambda: _reached(daemon, "GET", "/v1/views"), "the views are asked for")
+
+    calls.start("write", **asked)
+    answer = calls.done("write")
+    still = calls.waiting("views")
+    listed.set()
+
+    assert answer["ok"] is True and still, answer
+    assert calls.done("views")["ok"] is True, calls.answers
 
 
 @pytest.mark.parametrize("asked", [
