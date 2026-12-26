@@ -35,6 +35,7 @@ from trove.sync import body_queue, write
 from trove.sync.rewrite import rewrite
 from trove.version import canonical_json
 from trove.write_base import (
+    ABOVE,
     Refused,
     cut,
     refusal,
@@ -60,11 +61,6 @@ _BODY_READ_AFTER_S = {
     "attach_file": 0, "revert": 0,
     "apply_template": TEMPLATE_FILL_S, "apply_template_destructive": TEMPLATE_FILL_S,
 }
-# The key of `after_json` that names, before the request of a write goes and until it ends,
-# the pages whose bodies the write changes by what it does to the page or the database under
-# them (`Journal.under`). Not in the row of a create_page: Notion marks the page above edited
-# itself (seen live).
-ABOVE = "above"
 # The operations that may put pages in the trash, or take them out, with pages under them,
 # which only a sweep of the pages outside databases meets (`sweep_after`,
 # `Journal.carries_pages`). What the blocks of a delete_blocks held, and what a `revert`
@@ -736,7 +732,7 @@ class Journal:
         be (`Places.page_above`), and given here beside it. What the `after_json` of the row is
         to hold before the request goes, for the next daemon should this one stop
         (`close_stopped`); {} where no page is named."""
-        self._above.update(p["page_id"] for p in parents if p.get("page_id"))
+        self._above.update(p["page_id"] for p in parents if isinstance(p.get("page_id"), str))
         return {ABOVE: sorted(self._above)} if self._above else {}
 
     def note(self, **fields: Any) -> None:

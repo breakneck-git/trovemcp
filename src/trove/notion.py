@@ -1143,8 +1143,15 @@ class NotionClient:
         """How many times this thread has waited to send a request again, a read or a
         write, whatever the reason, or for the answer to a write in vain (WriteUncertain),
         whatever the write is found to have done: what it read before such a wait may have
-        changed meanwhile. Counted before the look that follows the wait."""
+        changed meanwhile. Counted before the look that follows the wait. Reads that take as
+        long as a wait are counted as one by their caller (`look_due`)."""
         return getattr(self._mine, "pauses", 0)
+
+    def look_due(self) -> None:
+        """What this thread read so far is looked at again before a write goes, as after a
+        pause (`look_if_paused`): said by a caller whose reads since, with no pause among them,
+        took long enough for it to change."""
+        self._mine.pauses = self.pauses() + 1
 
     def lost_s(self) -> float:
         """How many seconds of this thread, never zeroed, went on requests it sent again:

@@ -13,6 +13,7 @@ by the sync's own worker; Notion is the fake on 127.0.0.1. Every id and text is 
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 from collections.abc import Callable, Iterator
@@ -31,6 +32,7 @@ from test_write_stopped import _row, _stopped
 
 from trove import db, sources, write_protocol
 from trove.flatten import page_parent
+from trove.notion import REQUEST_S
 from trove.settings import BodySettings
 from trove.sync import bodies, body_queue, outside, page_values
 from trove.sync.write_journal import LANDED_THEN_FAILED
@@ -214,6 +216,41 @@ def test_a_write_that_wrote_nothing_queues_no_body(
 
     assert refused["ok"] is False and refused["code"] != "outcome_unknown", refused
     assert _queue(daemon) == {}
+    assert daemon.writes()[-2]["after_json"] is None  # the dry run names no page above
+
+
+def _refused(d: Daemon, fake: FakeNotion) -> None:
+    fake.fail(REQUEST["trash_page"][1], 400, times=1, method="PATCH")
+    assert _call(d, "trash_page")["code"] == "notion_error"
+
+
+def _lost(d: Daemon, fake: FakeNotion) -> None:
+    fake.fail(REQUEST["trash_page"][1], 503, times=1, method="PATCH", applied=True)
+    fake.slow("PATCH", lambda: fake.fail(f"/v1/pages/{UNDER}$", 500, times=9, method="GET"))
+    assert _call(d, "trash_page")["code"] == "outcome_unknown"
+
+
+def _under_way(d: Daemon, fake: FakeNotion) -> None:
+    _killed(d, fake, "PATCH", lambda: _call(d, "trash_page"), written=False)
+
+
+@pytest.mark.parametrize(("state", "end"), [
+    ("failed", _refused), ("unknown", _lost), ("pending", _under_way)])
+def test_list_writes_does_not_name_the_pages_above(
+    daemon: Daemon, fake: FakeNotion, state: str, end: Callable[[Daemon, FakeNotion], None]
+) -> None:
+    """The profile that reads the journal may hold no right to them."""
+    _kept(daemon, fake, "trash_page")
+    end(daemon, fake)
+    held = daemon.writes()[-1]
+    assert held["state"] == state and P1 in held["after_json"], held
+
+    async def body(s: Session) -> None:
+        for asked in ({}, {"id": held["id"]}):
+            (row,) = _payload(await s.call("list_writes", **asked))["writes"]
+            assert row["id"] == held["id"] and row["after"] is None, row
+
+    _session(_config(daemon), body, TROVE_PROFILE="whole", TROVE_CALLER=CALLER)
 
 
 @pytest.mark.parametrize("op", OPS)
@@ -544,6 +581,92 @@ def test_a_write_goes_on_where_the_block_does_not_tell_its_page(
     assert len([1 for m, p in daemon.since_mark() if m == method and re.search(path, p)]) == 1
 
 
+# A parent of a block that names no page, as Notion never gave one yet but for a database.
+NO_PAGE: dict[str, object] = {
+    "none": None, "a text": "x", "a kind of a list": {"type": []}, "an unknown kind":
+    {"type": "novel", "novel": P2}, "a page with no id": {"type": "page_id"},
+    "a page by a number": {"type": "page_id", "page_id": 7},
+    "a block with no id": {"type": "block_id"},
+    "a database": {"type": "database_id", "database_id": page_id(9)},
+}
+
+
+def _read_under(monkeypatch: pytest.MonkeyPatch, fake: FakeNotion, parent: object,
+                path_regex: str = "/v1/blocks/[^/]+") -> None:
+    """What is read by such a path, each block by its id, says it is under `parent`."""
+    route = fake._route
+
+    def answered(method: str, path: str, query: str, body: object) -> tuple[int, dict]:
+        status, payload = route(method, path, query, body)
+        if method == "GET" and re.fullmatch(path_regex, path):
+            payload = {**payload, "parent": parent}
+        return status, payload
+
+    monkeypatch.setattr(fake, "_route", answered)
+
+
+@pytest.mark.parametrize("what", NO_PAGE)
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_a_write_goes_on_where_the_parent_of_the_block_names_no_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, what: str
+) -> None:
+    """Nor does its row name one."""
+    _nested(daemon, fake, 1)
+    _kept(daemon, fake, op)
+    _read_under(monkeypatch, fake, NO_PAGE[what])
+    sent: list[dict] = []
+    fake.slow(REQUEST[op][0], lambda: sent.append(daemon.writes()[-1]))
+
+    answer = _call(daemon, op)
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == ABOVE[op] - {P1}
+    named = json.loads(sent[0]["after_json"] or "{}").get("above", [])
+    assert set(named) == ABOVE[op] - {P1}
+
+
+@pytest.mark.parametrize("what", NO_PAGE)
+def test_a_block_whose_parent_names_no_page_puts_its_page_in_no_area(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    _nested(daemon, fake, 1)
+    daemon.profiles_path.write_text(
+        PROFILES + f'\n[profiles.whole]\nadmin = ["page:{P1}"]\n')
+    assert _call(daemon, "trash_page", dry_run=True)["ok"] is True
+    _read_under(monkeypatch, fake, NO_PAGE[what])
+
+    assert _call(daemon, "trash_page")["code"] == "forbidden"
+
+
+@pytest.mark.parametrize("op", IN_BLOCKS)
+def test_a_stop_while_the_blocks_are_read_ends_the_write_as_a_stop(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    _nested(daemon, fake, 2)
+    _kept(daemon, fake, op)
+    daemon.mark = len(fake.requests)
+    stop = daemon.client._stop = threading.Event()
+    fake.slow("GET", lambda: stop.set() if _blocks_read(daemon) else None)
+
+    answer = _call(daemon, op)
+
+    assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
+    assert daemon.sent() == []
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"]) == ("failed", "sync_down"), row
+
+
+def test_a_trash_at_another_version_reads_no_block(daemon: Daemon, fake: FakeNotion) -> None:
+    _nested(daemon, fake, 1)
+    _kept(daemon, fake, "trash_page")
+    daemon.mark = len(fake.requests)
+
+    answer = _call(daemon, "trash_page", expected_version="0" * 16)
+
+    assert answer["code"] == "version_conflict", answer
+    assert _blocks_read(daemon) == []
+
+
 def test_a_page_deeper_in_blocks_than_is_followed_queues_no_body(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -557,20 +680,42 @@ def test_a_page_deeper_in_blocks_than_is_followed_queues_no_body(
     assert len(_blocks_read(daemon)) == BLOCKS_MAX
 
 
+def _short_of_time(monkeypatch: pytest.MonkeyPatch, left: float) -> None:
+    """A call that comes now has `left` seconds over all that its requests may take."""
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.CALL_SECONDS_MAX
+                        + write_protocol.ANSWER_MARGIN_S + left)
+
+
+# With no time left over, and with less than a read that hangs takes.
+@pytest.mark.parametrize("left", [0, REQUEST_S - 1])
 @pytest.mark.parametrize("op", IN_BLOCKS)
 def test_a_call_short_of_time_does_not_read_the_blocks(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, left: float
 ) -> None:
     """The client waits for the write: what is left is for it."""
     _nested(daemon, fake, 1)
     _kept(daemon, fake, op)
     daemon.mark = len(fake.requests)
-    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S",
-                        write_protocol.CALL_SECONDS_MAX + write_protocol.ANSWER_MARGIN_S)
+    _short_of_time(monkeypatch, left)
 
     assert _call(daemon, op)["ok"] is True
 
     assert _refreshed(daemon) == ABOVE[op] - {P1}
+    assert _blocks_read(daemon) == []
+
+
+@pytest.mark.parametrize("op", IN_BLOCKS[:2])
+def test_a_revert_short_of_time_does_not_read_the_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    _nested(daemon, fake, 1)
+    _kept(daemon, fake, op)
+    done = _call(daemon, op)
+    daemon.mark = len(fake.requests)
+    _short_of_time(monkeypatch, 0)
+
+    assert daemon.revert(done["write_id"], profile="whole")["ok"] is True
+
     assert _blocks_read(daemon) == []
 
 

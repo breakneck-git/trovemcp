@@ -114,7 +114,7 @@ from trove.schema_map import (
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
 from trove.version import schema_hash, stored_version
-from trove.write_base import CALLER_MAX, cut
+from trove.write_base import ABOVE, CALLER_MAX, cut
 from trove.write_values import page_id_of
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
@@ -732,9 +732,10 @@ class Answer:
     ) -> list[dict[str, Any]]:
         """Rows of the journal of writes, newest first; `before` and `after` are the
         raw property objects the row holds as JSON, by `strip_record`: a row an older
-        version wrote may not be cleaned yet. `row_id` is that row alone,
-        `before_id` the rows older than that one. A `before` or `after` of more than
-        `value_chars` characters is None, with `<key>_cut` and `<key>_chars`."""
+        version wrote may not be cleaned yet; `after` without the pages it names for the
+        daemon (`ABOVE`). `row_id` is that row alone, `before_id` the rows older than that
+        one. A `before` or `after` of more than `value_chars` characters is None, with
+        `<key>_cut` and `<key>_chars`."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -768,7 +769,11 @@ class Answer:
                 if raw is not None and value_chars is not None and len(raw) > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
                 else:
-                    item[key] = None if raw is None else strip_record(json.loads(raw))
+                    held = None if raw is None else strip_record(json.loads(raw))
+                    if key == "after" and isinstance(held, dict) and ABOVE in held:
+                        # None where the row says nothing else, as before the request went.
+                        held = {k: v for k, v in held.items() if k != ABOVE} or None
+                    item[key] = held
             out.append(item)
         return out
 

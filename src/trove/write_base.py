@@ -28,6 +28,13 @@ LINK_MAX = 2000
 # The most of the caller a write names that the journal keeps (`cut`); the
 # `list_writes` tool cuts the caller it looks for alike.
 CALLER_MAX = 200
+# The key of `after_json` of a row of the journal that names, from before the request of a
+# write goes, the pages whose bodies the write changes by what it does to the page or the
+# database under them (`Journal.under`). For the daemon alone, should it stop before the row
+# ends: a row that ends otherwise than `done` keeps it, and `list_writes` leaves it out, for
+# the profile that reads the journal may hold no right to those pages. Not in the row of a
+# create_page: Notion marks the page above edited itself (seen live).
+ABOVE = "above"
 
 
 def cut(text: str, most: int) -> str:

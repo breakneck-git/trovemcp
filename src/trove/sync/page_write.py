@@ -43,7 +43,7 @@ from trove.sync.write_journal import (
     sweep_after,
     whether_landed,
 )
-from trove.sync.write_place import Places
+from trove.sync.write_place import Places, parent_of
 from trove.version import CAPPED, canonical_json, normalize_whole, stored_version
 from trove.write_base import Refused
 from trove.write_values import Planned, hosted_names, landed, with_kept
@@ -168,7 +168,7 @@ class PageWrites:
         above: dict[str, Any] = {}
         if not dry_run and any(p.kind == "title" and diff[p.name][0] != diff[p.name][1]
                                for p in planned):
-            parent = page.get("parent") or {}
+            parent = parent_of(page)
             above = journal.under(parent, self._places.page_above(parent, arrived))
         # What the page held goes into the row before anything is sent: a write
         # that lands and a process that dies after it can still be undone.
@@ -384,9 +384,9 @@ class PageWrites:
             raise Refused("version_conflict", "cannot tell whether the body changed since "
                           f"write {body_since[0]}; {then}")
         moved = expected is not None and page_values.moved(page, read, expected)
-        # Before the body is read: the page is read again after it.
-        holder = {} if dry_run or moved else self._places.page_above(
-            page.get("parent") or {}, arrived)
+        # Before the body is read: the page is read again after it, below after its body, else
+        # by the look those reads make due (`Places.page_above`).
+        holder = {} if dry_run or moved else self._places.page_above(parent_of(page), arrived)
 
         # What goes to the trash with the page, for the answer. The version of a body holds
         # each page and database in it: every reading at the same version says the same.
@@ -403,6 +403,8 @@ class PageWrites:
             body_write.copy_behind(self._conn, page_id, now)
             return True
 
+        # All that is read from here to the PATCH is of one look, the page after its body.
+        since = None if body_since is None else self._client.pauses()
         edited = body_since is not None and body_edited(body_since)
         if body_since is not None and not (moved or edited):
             # The page was read before its body: a move, or a field changed, while
@@ -437,7 +439,7 @@ class PageWrites:
             raise Refused("version_conflict", conflict(read, moved, edited))
         was = flagged_gone(page)
         body = {"in_trash": trash}
-        above = {} if dry_run else journal.under(page.get("parent") or {}, holder)
+        above = {} if dry_run else journal.under(parent_of(page), holder)
         journal.update(before_json=canonical_json({"in_trash": was}), version_before=version,
                        **({"after_json": canonical_json(above)} if above else {}))
         diff = {"in_trash": [was, trash]}
@@ -465,7 +467,8 @@ class PageWrites:
         # edit time may be as it was, and no pass but a sweep meets it.
         with sweep_after(self._conn) if sources.is_pages(source) else nullcontext():
             patched, fetched_at = self._send(page_id, body, holds, expected, still=still,
-                                             conflict=lambda now: conflict(now, True, False))
+                                             conflict=lambda now: conflict(now, True, False),
+                                             since=since)
         with journal.failed_once_sent():
             fresh, version_after = self._take_flipped(source, schema, patched, stored, trash,
                                                       fetched_at, version)
@@ -542,6 +545,7 @@ class PageWrites:
         still: Callable[[dict | None, bool], None],
         conflict: Callable[[page_values.Read], str],
         once: bool = False,
+        since: int | None = None,
     ) -> tuple[dict, str | None]:
         """PATCH, and after an answer that leaves it open, look before going again; the
         page, as the PATCH or the look gave it, and when that answer came.
@@ -552,7 +556,8 @@ class PageWrites:
         `holds` may read more of the page, and raise as `still` does.
         `still` is called before the PATCH goes again, after a 429 too (in place of
         the look of `Places.held`), and before it goes the first time once the client paused
-        since the page was read (`look_if_paused`), and raises to stop it; it is given
+        since the page was read (`look_if_paused`): since `since`, a count of its pauses, where
+        all that `still` looks at was read after it; and raises to stop it; it is given
         the page where it was just read, and whether an answer was lost. What stops it
         is `failed`, not `refused`. A page not at `expected` after a lost answer
         is a version_conflict in the words `conflict` has for it, as read then.
@@ -563,7 +568,8 @@ class PageWrites:
         since that has not all that was sent, edited or not, leaves the outcome unknown, and so
         does one that had all of it before: the write may land yet, over an edit made since."""
         lost: str | None = None
-        since = self._client.looked_at()
+        if since is None:
+            since = self._client.looked_at()
         last_read: dict[str, Any] | None = None  # the page read after the last lost answer
 
         def there(page: dict) -> bool:

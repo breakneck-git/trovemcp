@@ -96,7 +96,7 @@ from trove.sync.write_journal import (
     whether_landed,
 )
 from trove.sync.write_journal import read as _read
-from trove.sync.write_place import Places
+from trove.sync.write_place import Places, parent_of
 from trove.version import canonical_json, schema_hash
 from trove.write_base import (
     Refused,
@@ -767,7 +767,7 @@ class AdminWrites:
                     "title" not in body
                     or _database_holds("title", database.get("title"), body["title"])):
                 return {}
-            parent = database.get("parent") or {}
+            parent = parent_of(database)
             return journal.under(parent, self._places.page_above(parent, arrived))
 
         with sweep_after(self._conn) if "in_trash" in body and not dry_run else nullcontext():

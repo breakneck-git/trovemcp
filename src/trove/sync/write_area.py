@@ -9,7 +9,8 @@ page under a row. A link of the chain the integration cannot read ends it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from trove import db
 from trove.body import DEPTH_MAX
@@ -65,7 +66,7 @@ def refusal(
         if seen is None:
             return (f"{head}: {kind} {oid} up its chain of parents cannot be read by the "
                     f"integration, so it is not known to be under {named}")
-        step = _parent(seen.get("parent") or {})
+        step = _parent(seen.get("parent"))
         if step is None:
             return f"{head}: it is not under {named}"
         kind, oid = step
@@ -82,7 +83,7 @@ def page_of(block_id: str, read: Callable[[str], dict | None], most: int) -> str
         seen = read(step[1])
         if seen is None or seen.get("in_trash"):
             return None
-        step = _parent(seen.get("parent") or {})
+        step = _parent(seen.get("parent"))
         if step is None or step[0] != "block":
             return step[1] if step is not None and step[0] == "page" else None
     return None
@@ -96,18 +97,20 @@ def in_body(page_id: str, block_id: str, read: Callable[[str], dict | None]) -> 
     return page is not None and bare(page) == bare(page_id)
 
 
-def _parent(parent: dict) -> tuple[str, str] | None:
-    """The next link up: a page, a block, a database; a row's data source by its
-    database when the parent gives one. None at the workspace or an agent."""
+_LINKS = {"page_id": "page", "block_id": "block", "database_id": "database",
+          "data_source_id": "data_source"}
+
+
+def _parent(parent: Any) -> tuple[str, str] | None:
+    """The next link up, `parent` as Notion gave it: a page, a block, a database; a row's data
+    source by its database when the parent gives one. None at the workspace or an agent, and
+    where it names no id, or is no object."""
+    if not isinstance(parent, Mapping):
+        return None
     kind = parent.get("type")
-    if kind == "page_id":
-        return "page", parent["page_id"]
-    if kind == "block_id":
-        return "block", parent["block_id"]
-    if kind == "database_id":
-        return "database", parent["database_id"]
-    if kind == "data_source_id":
-        if parent.get("database_id"):
-            return "database", parent["database_id"]
-        return "data_source", parent["data_source_id"]
-    return None
+    if kind == "data_source_id" and parent.get("database_id"):
+        kind = "database_id"
+    if not isinstance(kind, str) or kind not in _LINKS:
+        return None
+    oid = parent.get(kind)
+    return (_LINKS[kind], oid) if isinstance(oid, str) else None

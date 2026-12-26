@@ -25,8 +25,10 @@ from test_body_above_page import (  # noqa: F401 - two of them fixtures
     _killed,
     _listed,
     _nested,
+    _read_under,
     _refreshed,
     _restarted,
+    _short_of_time,
     daemon,
     daemons,
 )
@@ -296,3 +298,40 @@ def test_a_write_goes_on_where_the_block_does_not_tell_its_page(
     assert _blocks_read(daemon) == blocks[-1:]
     method, path = REQUEST[op]
     assert len([1 for m, p in daemon.since_mark() if m == method and re.search(path, p)]) == 1
+
+
+@pytest.mark.parametrize("op", [op for op in IN_BLOCKS if op != "restore_database"])
+def test_a_write_or_its_revert_short_of_time_reads_no_block(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str  # noqa: F811
+) -> None:
+    _kept(daemon, fake, op, 1)
+    _short_of_time(monkeypatch, 0)
+
+    done = _call(daemon, op)
+
+    assert done["ok"] is True, done
+    assert daemon.revert(done["write_id"], profile="whole")["ok"] is True
+    assert _refreshed(daemon) == set() and _blocks_read(daemon) == []
+
+
+# A parent of a data source, or of its database, that names no place.
+NO_PLACE: dict[str, object] = {
+    "none": None, "a text": "x", "no id": {"type": "database_id"},
+    "a number": {"type": "database_id", "database_id": 7},
+    "a block with no id": {"type": "block_id"},
+}
+
+
+@pytest.mark.parametrize("what", NO_PLACE)
+@pytest.mark.parametrize("whose", [f"data_sources/{DS_OTHER}", f"databases/{BASE}"])
+def test_a_title_of_a_collection_is_set_where_its_place_is_not_told(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, whose: str,  # noqa: F811
+    what: str,
+) -> None:
+    _kept(daemon, fake, "update_schema")
+    _read_under(monkeypatch, fake, NO_PLACE[what], f"/v1/{whose}")
+
+    answer = _call(daemon, "update_schema")
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == set()

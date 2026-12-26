@@ -305,11 +305,16 @@ class Places:
         no bodies, and where it is not known (`write_area.page_of`). The write it is asked for
         goes on without it: each block is asked for once, with no wait after a 429 or a
         failure, and only where the call, which came at `arrived`, would have time for all a
-        call may ask of Notion were that read to hang (`write_protocol.past_answer`)."""
-        if not self._settings.bodies.enabled or parent.get("type") != "block_id":
+        call may ask of Notion were that read to hang (`write_protocol.past_answer`).
+
+        What the write read before is old by then, however those reads ended: they make the
+        look it declares due before its request goes (`NotionClient.look_due`)."""
+        block_id = parent.get("block_id")
+        if (not self._settings.bodies.enabled or parent.get("type") != "block_id"
+                or not isinstance(block_id, str)):
             return {}
         page_id = write_area.page_of(
-            parent["block_id"],
+            block_id,
             lambda oid: self._asked_once(self._client.get_block, oid, arrived),
             write_area.MAX_DEPTH)
         return {} if page_id is None else {"page_id": page_id}
@@ -318,15 +323,17 @@ class Places:
         """The page whose body names the database that holds `data_source`, one read from
         Notion, as `page_above` names it: the database is read for where it is, by the same
         rule as a block."""
-        parent = data_source.get("parent") or {}
-        if not self._settings.bodies.enabled or parent.get("type") != "database_id":
+        parent = parent_of(data_source)
+        db_id = parent.get("database_id")
+        if (not self._settings.bodies.enabled or parent.get("type") != "database_id"
+                or not isinstance(db_id, str)):
             return {}
-        database = self._asked_once(self._client.get_database, parent["database_id"], arrived)
-        above = (database or {}).get("parent") or {}
+        above = parent_of(self._asked_once(self._client.get_database, db_id, arrived) or {})
         return above if above.get("page_id") else self.page_above(above, arrived)
 
     def _asked_once(self, get: Callable[[str], dict], oid: str, arrived: float) -> dict | None:
-        """What `get` gives of `oid`, asked for as `page_above` says; None where it is not."""
+        """What `get` gives of `oid`, asked for as `page_above` says; None where it is not.
+        The one place that asks for it, so the one that makes the look due."""
         if write_protocol.past_answer(time.monotonic() - arrived,
                                       REQUEST_S + write_protocol.CALL_SECONDS_MAX, 1.0):
             return None
@@ -335,6 +342,8 @@ class Places:
                 return get(oid)
         except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
             return None
+        finally:
+            self._client.look_due()
 
     def _parent_held(self, page_id: str) -> str | None:
         """The parent Trove holds the page under (`pages.parent_json`)."""
@@ -354,7 +363,7 @@ class Places:
         """The page as `allow_held` reads it, for a write sent inside: its place is
         looked at again, the page read anew, before each time a request of the write
         is sent again after a 429, and before any request once the client paused
-        since (`NotionClient.look_if_paused`). With it, `admit`: a write
+        since, or read as long as that (`NotionClient.look_if_paused`). With it, `admit`: a write
         that finds it needs another level too asks for it there, `forbidden` where the
         profile does not hold it, and from then on the look holds the page to that level
         as well."""
@@ -542,8 +551,8 @@ def _no_row(profile: Profile, level: str, source: Source, page_id: str, why: str
             f"under a page, and the right to a collection is one to its rows alone: {why}")
 
 
-def parent_of(page: dict) -> dict:
-    """The Notion parent of the page as read; {} when it names none."""
+def parent_of(page: Mapping[str, Any]) -> dict:
+    """The Notion parent of the page, database or data source as read; {} when it names none."""
     parent = page.get("parent")
     return parent if isinstance(parent, dict) else {}
 

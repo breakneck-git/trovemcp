@@ -612,6 +612,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "telling",
         "look_before_repeat",
         "look_if_paused",
+        "look_due",
         "looked_at",
         "pauses",
         "asked",

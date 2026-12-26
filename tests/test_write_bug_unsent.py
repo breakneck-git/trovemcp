@@ -38,14 +38,14 @@ from trove.write_base import (
 _ARMED: dict[str, str] = {}
 
 
-def heard(path: Any, request: dict) -> dict:
+def heard(path: Any, request: dict, within_s: float = write_daemon.ANSWER_S) -> dict:
     """The answer as the server hears it: a call whose connection the daemon closed is
     `outcome_unknown` there, and says so here."""
     op = str(request.get("op"))
     if op != "read_body" and "when" in _ARMED:
         _ARMED["now"] = _ARMED.pop("when")
     try:
-        return ask(path, request, reading=False, op=op)
+        return ask(path, request, reading=False, op=op, timeout=within_s)
     except Refused as exc:
         return {"ok": False, "code": exc.code, "error": f"{exc.code}: {exc.message}"}
     finally:

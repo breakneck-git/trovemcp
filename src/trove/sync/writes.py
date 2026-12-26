@@ -91,7 +91,8 @@ request passes anew (`writes_admin`). What stops it is `failed`, a request havin
 gone: `forbidden`, `unknown_collection`, `version_conflict`, or `notion_error` or
 `sync_down` for a look that fails or is stopped, unless an answer was lost before.
 The same look is taken before the first request of each of these writes where a read of
-the call had to wait since (`NotionClient.look_if_paused`).
+the call had to wait since (`NotionClient.look_if_paused`), or where it read which page the
+block is in that holds the page or the database (`Places.page_above`).
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
