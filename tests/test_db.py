@@ -900,9 +900,9 @@ def _files_beside(path: Path) -> dict[str, bytes]:
     return {file.name: file.read_bytes() for file in path.parent.glob(path.name + "*")}
 
 
-def _with_a_schema_of_its_own(path: Path, version: str = "'spring'") -> None:
-    _of_another(path, script="CREATE TABLE sync_meta (key TEXT, value);"
-                f"INSERT INTO sync_meta VALUES ('db_schema', {version});").close()
+def _with_a_schema_of_its_own(path: Path, version: str, more: str = "") -> None:
+    _of_another(path, script=f"CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value{more});"
+                f"INSERT INTO sync_meta(key, value) VALUES ('db_schema', {version});").close()
 
 
 @pytest.mark.parametrize("version", ["'spring'", "NULL", "x'00ff'", "0", "-1", "9e999"])
@@ -916,6 +916,25 @@ def test_a_sync_meta_whose_schema_is_no_version_of_ours_is_of_another_program(
         db.open_writer(db_path)
 
     assert db_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("more", [
+    "", ", updated_at TEXT", ", updated_at TEXT); CREATE TABLE pages (id TEXT"],
+    ids=["two columns", "our columns", "our columns and pages"])
+@pytest.mark.parametrize("version", ["'1'", "'5'", "13", "'14'"])
+def test_a_schema_that_could_be_ours_does_not_make_a_database_ours(
+    db_path: Path, version: str, more: str
+) -> None:
+    """Another program may keep its own `sync_meta (key, value)` and number its schema."""
+    _with_a_schema_of_its_own(db_path, version, more)
+    db_path.chmod(0o644)
+    before = _files_beside(db_path)
+
+    with pytest.raises(DatabaseUnfit, match="another program"):
+        db.open_writer(db_path)
+
+    assert _files_beside(db_path) == before
+    assert db_path.stat().st_mode & 0o777 == 0o644
 
 
 def _a_text(path: Path) -> None:

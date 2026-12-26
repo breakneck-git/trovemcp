@@ -128,6 +128,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ended with an error (`cannot join thread before it is started`, exit code 1) and left the
   file of its socket behind. The stop was on record all the same, and the next start put the
   socket right.
+- `trove-sync` refuses the database of another program that keeps a table `sync_meta` with a
+  number under `db_schema`, and leaves the file as it was. Before, it took such a file for its
+  own, changed it and ended with a traceback.
 
 ## [0.4.0] - 2026-12-25
 

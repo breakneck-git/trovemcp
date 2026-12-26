@@ -521,13 +521,19 @@ def _close_to_others(path: Path) -> int | None:
     return None
 
 
+# The tables a file of ours is told by, whatever its `db_schema` says: the first migration
+# makes them in one transaction, and every file since has them. Were a later one to take
+# one out, this code would call that file another program's, not newer than itself.
+_OURS = frozenset({"data_sources", "pages", "sync_state", "sync_runs", "sync_meta"})
+
+
 def _refuse_foreign(conn: sqlite3.Connection) -> None:
-    """DatabaseUnfit for a file that holds something and no schema of ours: the first
-    migration writes its version in one transaction with the tables it makes."""
+    """DatabaseUnfit for a file that holds something and not the tables of ours
+    (`_OURS`), or no version of our schema."""
     if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
         return
-    named = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info('sync_meta')")}
-    if not {"key", "value"} <= named or _current_version(conn) < 1:
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not tables >= _OURS or _current_version(conn) < 1:
         raise DatabaseUnfit("it is the database of another program: it holds tables, and "
                             "none of a Trove database; name another file, or a new one")
 
