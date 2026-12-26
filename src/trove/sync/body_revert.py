@@ -30,6 +30,10 @@ go to the trash (`_copy_then_trash`); the row says that it stands written
 before the first DELETE. That write and the read back must fit in one call, at
 their prices; the trashes need not: what a call leaves, a revert of the same
 write again takes up, and between the calls the page holds both bodies. A
+revert that could not read that body back keeps `copied` true all the same, with
+what tells the body it left (`left_as`), as an append and a replace do whose body
+after could not be read: the next revert reads the body and goes on from that one
+alone (`Reverts.settled`). A
 revert stopped while it wrote the body before keeps `copied` false: with the
 body it left known, the next writes the body before whole anew, the part among
 the blocks it then trashes; else none goes on from it
@@ -91,6 +95,7 @@ from trove.sync.body_write import (
     kept_before,
     or_else,
     pruned,
+    read_after,
     read_before,
     read_paced,
     sized,
@@ -105,6 +110,7 @@ from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
     Journal,
+    LookBroke,
     Unknown,
     after_of,
     before_repeat,
@@ -432,7 +438,10 @@ def _copy_then_trash(
     hand (`by_hand`); the trashes do not: as many as
     the call still holds are sent, by the price and then by the clock, and the
     rest is left for a call again (`unappend`). A stop while the body before is
-    being written leaves a part of it at the end: its row says `copied` false.
+    being written leaves a part of it at the end: its row says `copied` false. All of it
+    written and the read back failed, the body is read once more: failed so too, the row says
+    `copied` true, the body it left told by `left_as`, and a revert again, once it reads that
+    body, only trashes (`Reverts.settled`).
     With the body it left read as that, a revert again comes here anew, that part
     among the blocks of `live`; else none takes it up
     (`Reverts.left_by_reverts`)."""
@@ -453,9 +462,11 @@ def _copy_then_trash(
     # All of them are still to erase: before a request is sent again each must be
     # in the body as it was read (`body_kept`), as for a replace.
     writer.old = ours
+    whole, now, seen = False, None, None
     try:
         with body_kept(conn, client, page_id, expected, writer, live):
             writer.append(page_id, blocks, {"type": "end"}, writer.tree)
+        whole = True
         with once_sent():
             now = body_read.tree(conn, client, page_id, body_read.Reader(client, known=known))
         if not body.alike([*live, *writer.tree], now):
@@ -466,9 +477,14 @@ def _copy_then_trash(
         # Only a block that is in the body just read goes to the trash from it.
         _to_trash(now, ours, 0, told=True)
     except (Failed, Unknown) as exc:
+        left = [*live, *writer.tree]
+        if whole and now is None and not isinstance(exc, LookBroke):
+            seen = read_after(conn, client, page_id, left, known=known)
+            if seen == (VERSION_UNKNOWN, True):  # not read this time either
+                writer.old, writer.rest, writer.copied = ours[:taken], ours[taken:], True
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
-                      told=writer.sent or isinstance(exc, Unknown),
-                      left=[*live, *writer.tree], known=known)
+                      told=writer.sent or isinstance(exc, Unknown), left=left, known=known,
+                      seen=seen, told_later=True)
     version = body.render(now).version
     writer.old, writer.rest = ours[:taken], ours[taken:]
     writer.copied = True
@@ -760,7 +776,8 @@ class Reverts:
         the body after them (a request whose answer was lost may have landed), or
         failed after one was sent; one that did none of these stopped before any,
         and is passed over. Its body after `unknown`, the body is read now and
-        taken up from where that revert can have left it (`_taken_up`); else, or
+        taken up from where that revert can have left it: where its row tells the one it
+        left, from that one (`settled`), else by `_taken_up`; or
         its body after not known otherwise, refused: the caller is told what to do
         by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to
         trash may be in the trash already (`_gone`). `since`: the call; the body read to close
@@ -873,6 +890,8 @@ class Reverts:
         last = self.last_revert(write_id, made is not None)
         if last is None:
             return made, version, 0
+        last = self.settled(last[0], page_id, since, way=None if began is None else
+                            _back_by_hand(*last, began, kept=lost_start is None)), last[1]
         left, after, by = last[1].get("left"), last[0]["version_after"], last[0]["id"]
         if last[1].get("copied") is False:
             if after not in (None, VERSION_UNKNOWN):

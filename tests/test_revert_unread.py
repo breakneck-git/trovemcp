@@ -3,7 +3,8 @@ read, so the row of the write says `unknown` for the body it left, and keeps wha
 tells that body (`left_as`). The revert reads the body then: it goes on from the body
 the write left, and from any other is `version_conflict`, nothing sent.
 
-- `append_body` and `replace_body`, one that failed part way too.
+- `append_body` and `replace_body`, one that failed part way too; the revert of a
+  `replace_body` broken off where it read back the body before.
 - A body that was read and is another, and a write whose answer was lost, keep none.
 
 Notion is the fake on 127.0.0.1; every id and text is invented.
@@ -244,3 +245,114 @@ def test_the_journal_as_answered_does_not_show_what_tells_the_body(
     (row,) = catalog.answer().writes(None, None, None, 1, row_id=done["write_id"])
 
     assert row["after"] == {k: v for k, v in kept.items() if k != "left_as"}
+
+
+# -- the revert of a replace_body, broken off at the read of the body before --
+
+
+def _broken_off(daemon: Daemon, fake: FakeNotion) -> tuple[int, dict, str]:
+    """A replace_body, the answer of its revert that wrote the body before and could
+    not read it back, and that body."""
+    _paragraphs(fake, "a", "b", "c")
+    before = _markdown(daemon)
+    done = _replace(daemon, "new\n\nmore\n")
+    assert done["ok"], done
+    broke = _unread(fake, lambda: daemon.revert(done["write_id"]))
+    assert broke["code"] == "partial_write", broke
+    return done["write_id"], broke, before
+
+
+def test_a_revert_that_did_not_read_back_the_body_before_goes_on_by_trashes_alone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, broke, before = _broken_off(daemon, fake)
+    assert f"revert write {write_id} again to trash them" in broke["error"], broke
+    daemon.mark = len(fake.requests)
+
+    again = daemon.revert(write_id)
+
+    assert again["ok"] and again["left"] == [], again
+    assert [m for m, _p in daemon.sent()] == ["DELETE", "DELETE"]
+    assert _markdown(daemon) == before
+    forth = daemon.revert(again["write_id"])
+    assert forth["ok"], forth
+    assert _markdown(daemon) == "new\n\nmore\n"
+
+
+def test_a_revert_reads_back_the_body_before_twice_at_most(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _paragraphs(fake, "a", "b")
+    done = _replace(daemon, "new\n")
+    daemon.mark = len(fake.requests)
+
+    _unread(fake, lambda: daemon.revert(done["write_id"]))
+
+    reads = [p for m, p in daemon.since_mark()
+             if m == "GET" and p.startswith(f"/v1/blocks/{P1}/children")]
+    assert len(reads) == 3, reads  # the body before the write, then the two
+
+
+def test_an_edit_after_the_body_before_was_not_read_back_is_not_trashed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, broke, _before = _broken_off(daemon, fake)
+    assert _append(daemon, "mine\n")["ok"]
+
+    error = _refused(daemon, write_id)
+
+    by = broke["write_id"]
+    assert error.startswith(
+        NOT_LEFT.format(id=by)
+        + f"write {by}, a revert of write {write_id} broken off, left all of the body before at "
+        "the end of the page, to trash with the blocks that stood before it: the body before is "
+        f"in 'before' of write {write_id} "), error
+
+
+def test_a_revert_that_did_not_read_back_the_body_before_is_itself_reverted(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _write_id, broke, _before = _broken_off(daemon, fake)
+
+    back = daemon.revert(broke["write_id"])
+
+    assert back["ok"], back
+    assert _markdown(daemon) == "new\n\nmore\n"
+
+
+def _part_broken_off(daemon: Daemon, fake: FakeNotion) -> tuple[int, dict, str]:
+    """As `_broken_off`, where only a part of the body before was written."""
+    _paragraphs(fake, *(f"p{n}" for n in range(102)))
+    before = _markdown(daemon)
+    done = _replace(daemon, "new\n")
+    fake.fail(BODY, 401, 99, method="PATCH", after=1)
+    broke = _unread(fake, lambda: daemon.revert(done["write_id"]))
+    assert broke["code"] == "partial_write", broke
+    return done["write_id"], broke, before
+
+
+def test_a_revert_that_wrote_a_part_of_the_body_before_and_did_not_read_it_goes_on(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, broke, before = _part_broken_off(daemon, fake)
+    assert f"revert write {write_id} again to write the body before back anew" \
+        in broke["error"], broke
+
+    answer = daemon.revert(write_id)
+    while answer["ok"] and answer["left"]:
+        answer = daemon.revert(write_id)
+
+    assert answer["ok"], answer
+    assert _markdown(daemon) == before
+
+
+def test_a_part_of_the_body_before_not_read_then_an_edit_is_called_a_part(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id, broke, _before = _part_broken_off(daemon, fake)
+    assert _append(daemon, "mine\n")["ok"]
+
+    error = _refused(daemon, write_id)
+
+    assert (f"write {broke['write_id']}, a revert of write {write_id} broken off, left a part "
+            "of the body before at the end of the page") in error, error

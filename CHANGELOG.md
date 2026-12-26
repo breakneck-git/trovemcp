@@ -244,6 +244,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `append_body` or a `replace_body` whose body could not be read after it, one that failed part
   way too, has a `revert`: it reads the body, and goes on where that is the body the write left.
   Before, it was refused though nobody edited the page. A write made by an older version still is.
+- The `revert` of a `replace_body` that wrote the body before back and could not read it goes on
+  when called again: it trashes what is left. Before, it was refused `invalid_value`, both bodies
+  left on the page.
 
 ## [0.4.0] - 2026-12-25
 
