@@ -240,6 +240,69 @@ def test_a_schema_change_with_another_type_where_a_text_goes_is_refused(
     assert source_patches(fake) == []
 
 
+def _changes(*changes: dict, op: str = SAFE) -> Callable[[Daemon], dict]:
+    return lambda d: {"op": op, "collection": "example_db", "changes": list(changes),
+                      "expected_schema_hash": stored_hash(d)}
+
+
+def _on_the_view(**request: object) -> Callable[[Daemon], dict]:
+    return lambda d: {"op": "update_view", "view_id": views_of(d.fake)[0]["id"], **request}
+
+
+def _on_the_collection(op: str, **request: object) -> Callable[[Daemon], dict]:
+    return lambda _d: {"op": op, "collection": "example_db", **request}
+
+
+@pytest.mark.parametrize(("asked", "says"), [
+    (_changes(), "changes must be a list of {op: ..., ...}"),
+    (_changes({"op": "set_title", "title": "A"}, {"op": "set_title", "title": "B"}),
+     "set_title is given twice"),
+    (_changes({"op": "set_icon", "icon": None}, {"op": "set_icon", "icon": None}),
+     "set_icon is given twice"),
+    (_changes({"op": "set_title"}), "set_title takes the title as text"),
+    (_changes({"op": "rename_property", "name": "A"}),
+     "property must be a property name or id"),
+    (_changes({"op": "add_property", "name": " ", "type": "number"}),
+     "add_property takes a name"),
+    (_changes({"op": "add_property", "name": "Size"}), "add_property 'Size' takes a type"),
+    (_changes({"op": "rename_property", "property": "Notes", "name": " "}),
+     "rename_property of Notes takes the new name"),
+    (_changes({"op": "change_type", "property": "Notes"}, op=DESTRUCTIVE),
+     "change_type of Notes takes the new type"),
+    (_on_the_collection("create_view", name="Open", type="table", position="start"),
+     "position must be {type: start|end|after_view}"),
+    (_on_the_collection("update_database", description=5), "description must be text"),
+    (_on_the_view(name=" "), "name of a view must be a text, and not an empty one"),
+], ids=["no changes", "two titles", "two icons", "no title", "no property", "no name", "no type",
+        "no new name", "no new type", "position", "description", "name of a view"])
+def test_a_request_that_misses_what_it_is_of_is_told_what_to_give(
+    daemon: Daemon, asked: Callable[[Daemon], dict], says: str
+) -> None:
+    answer = daemon.call(profile="owner", **asked(daemon))
+
+    assert (answer["code"], answer["error"]) == ("invalid_value", f"invalid_value: {says}")
+    assert daemon.sent() == []
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["to the limit", "one past it"])
+def test_options_are_added_up_to_as_many_as_notion_takes(
+    daemon: Daemon, fake: FakeNotion, over: int
+) -> None:
+    held = len(fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"])
+    new = [{"name": f"Option {n}"} for n in range(100 - held + over)]
+
+    answer = schema_call(daemon, [{"op": "add_options", "property": "Status", "options": new}])
+
+    now = len(fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"])
+    if over:
+        assert answer["code"] == "invalid_value", answer
+        assert "Status would hold 101 options; Notion takes at most 100" in answer["error"]
+        assert (now, source_patches(fake)) == (held, [])
+    else:
+        assert answer["ok"] is True, answer
+        assert now == 100
+
+
 @pytest.mark.parametrize("spelled", [DS_PEOPLE.replace("-", ""), DS_PEOPLE.upper()],
                          ids=["no dashes", "capitals"])
 def test_a_relation_pointed_where_it_points_is_the_safe_change_in_any_spelling(
@@ -1678,6 +1741,29 @@ def test_a_daemon_stopping_in_a_list_views_is_sync_down(
 
     assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
     assert "written" not in answer["error"] and daemon.writes() == [], answer
+
+
+def test_a_daemon_stopping_between_two_views_is_no_failure_of_the_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    """Told as any stop, and not logged as a call that broke."""
+    add_views(fake, 1)
+    get_view, given = daemon.client.get_view, list[str]()
+
+    def stopped(view_id: str) -> dict:
+        if given:
+            raise Stopped
+        given.append(view_id)
+        return get_view(view_id)
+
+    monkeypatch.setattr(daemon.client, "get_view", stopped)
+
+    answer = list_views(daemon)
+
+    assert len(given) == 1
+    assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
+    assert [r for r in caplog.records if r.exc_info] == []
 
 
 def test_list_views_takes_no_dry_run(daemon: Daemon, fake: FakeNotion) -> None:

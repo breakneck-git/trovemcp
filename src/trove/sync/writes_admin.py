@@ -1088,14 +1088,13 @@ def _title(title: Any) -> str:
 
 def _database_body(request: dict) -> dict[str, Any]:
     """The PATCH of update_database from its request."""
-    if "title" in request:
-        _title(request["title"])
     body: dict[str, Any] = {}
-    for key in ("title", "description"):
-        if key in request:
-            if not isinstance(request[key], str):
-                raise Refused("invalid_value", f"{key} must be text")
-            body[key] = rich_text(key, request[key])
+    if "title" in request:
+        body["title"] = rich_text("title", _title(request["title"]))
+    if "description" in request:
+        if not isinstance(request["description"], str):
+            raise Refused("invalid_value", "description must be text")
+        body["description"] = rich_text("description", request["description"])
     if "icon" in request:
         icon = request["icon"]
         body["icon"] = None if icon is None else emoji_icon(icon)
@@ -1143,7 +1142,7 @@ def _view_body(request: Mapping[str, Any], *, empty_ok: bool = False) -> dict[st
     body: dict[str, Any] = {k: request[k] for k in _VIEW_FIELDS if k in request}
     _cleared(request, body, _VIEW_CLEARED)
     if "name" in body and (not isinstance(body["name"], str) or not body["name"].strip()):
-        raise Refused("invalid_value", "name of a view must be text")
+        raise Refused("invalid_value", "name of a view must be a text, and not an empty one")
     for key, kind in (("filter", dict), ("sorts", list), ("quick_filters", dict),
                       ("configuration", dict)):
         if body.get(key) is not None and not isinstance(body[key], kind):

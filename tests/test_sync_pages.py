@@ -447,6 +447,62 @@ def test_a_page_read_by_id_answered_403_is_not_gone_and_the_search_goes_on(
             if rec.levelno == logging.WARNING and refused_id in rec.getMessage()]
 
 
+def test_pages_gone_before_they_are_read_by_id_are_no_refusals(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """However many in a row are gone between the search and the read: none is told as
+    refused, and the pages after them are read."""
+    made = [loose(n, T0 - timedelta(minutes=n)) for n in range(REFUSALS_IN_A_ROW + 2)]
+    for one in made:
+        fake.put_loose_page(one)
+    fake.partial_search()
+    for one in made[:-1]:
+        fake.fail(rf"^/v1/pages/{one['id']}$", 404, times=100, code="object_not_found")
+    caplog.set_level(logging.WARNING, logger="trove.sync")
+
+    sweep(conn, fake, path, T0)
+
+    assert in_pages(conn) == [made[-1]["id"]]
+    assert last_run(conn)["ok"] == 1
+    assert [rec for rec in caplog.records if "is not read" in rec.getMessage()] == []
+
+
+def test_a_page_read_by_id_is_as_new_as_that_read_and_not_as_the_search(
+    conn: sqlite3.Connection, fake: FakeNotion, path: Path
+) -> None:
+    """After the search the daemon writes the page, and someone edits it again in the same
+    minute, all before the pass reads it by id: what the pass read is the newer."""
+    def named(name: str) -> dict:
+        one = loose(1, T0)
+        one["properties"]["title"]["title"] = title(name)
+        return one
+
+    fake.put_loose_page(named("As found"))
+    fake.partial_search()
+    settings = settings_for(db_path=path)
+    pages = sources.named(conn, settings, db.PAGES)
+    assert pages is not None
+    client, daemon = client_for(fake), client_for(fake)
+    get_page = client.get_page
+
+    def written_first(page_id: str) -> dict:
+        fake.put_loose_page(named("As the daemon wrote it"))
+        assert passes.write_through(conn, daemon, settings, pages, {}, daemon.get_page(page_id),
+                                    daemon.received_at(), None) is not None
+        fake.put_loose_page(named("As edited since"))
+        return get_page(page_id)
+
+    ticks = itertools.count()
+    clock = lambda: db.stamp(T0 + timedelta(milliseconds=next(ticks)))
+    with (mock.patch.object(client, "get_page", written_first),
+          mock.patch.object(db, "utc_now", clock)):
+        outside.outside_pass(conn, client, settings, pages, db.stamp(T0))
+
+    (props,) = conn.execute("SELECT props_json FROM pages WHERE id = ?",
+                            (loose(1, T0)["id"],)).fetchone()
+    assert "As edited since" in props
+
+
 def test_pages_gone_between_refusals_start_their_count_anew(
     conn: sqlite3.Connection, fake: FakeNotion, path: Path
 ) -> None:
@@ -573,8 +629,8 @@ def test_a_cut_sweep_is_read_from_both_ends_and_is_whole_where_they_meet(
     assert st["full_error"] is None and st["attempt_error"] is None
     run = last_run(conn)
     assert (run["kind"], run["ok"], run["error"]) == ("full", 1, None)
-    # A page both searches gave is one page read.
-    assert run["pages_read"] <= count + 2
+    # A page both searches gave is one page read; the two more are rows of a database.
+    assert run["pages_read"] == count + 2
 
 
 def test_the_second_search_stops_where_the_first_one_ended(

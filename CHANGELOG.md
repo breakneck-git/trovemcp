@@ -301,6 +301,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original back. Any other write made while the original was found is refused
   `version_conflict` by `revert`. Before, `read_body`, each write of the body and its `revert`
   were refused `notion_error` with a 404, and the sync kept the body as it was before, or none.
+- `update_view` with an empty `name`, or one of spaces alone, says that a name is not to be empty.
+  It said "must be text".
 
 ## [0.4.0] - 2026-12-25
 
