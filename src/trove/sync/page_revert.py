@@ -201,6 +201,9 @@ class PageReverts:
         with self._places.held(profile, REVERSE_LEVEL[reverse], source,
                                page_id) as (live, admit):
             journal.reverts = write_id
+            if self._reverts.last_revert(write_id, True) is None:
+                # The body is as the write left it, or edited since: no revert moved it.
+                row = self._reverts.settled(row, page_id, since)
             u = _Undo(journal, profile, row, done, reverse, page_id, source, stored, live, admit,
                       after_of(row), request["dry_run"], since)
             if reverse == TAKE_OFF:
@@ -240,8 +243,11 @@ class PageReverts:
             raise Refused("invalid_value", f"journal row {write_id} past writes_keep_days: "
                           "what it overwrote is no longer kept")
         partly = _body_partly_written(row, done)
-        if partly and row["version_after"] in (None, VERSION_UNKNOWN) \
-                and done == "delete_blocks":
+        # The body it left is not known, nor told by its row once it is read
+        # (`Reverts.settled`).
+        lost = partly and row["version_after"] in (None, VERSION_UNKNOWN) \
+            and body_write.LEFT_AS not in after_of(row)
+        if lost and done == "delete_blocks":
             progress = after_of(row)
             raise Refused(
                 "invalid_value",
@@ -251,7 +257,7 @@ class PageReverts:
                 f"({', '.join(progress.get('trashed_ids') or [])}); "
                 f"it left {', '.join(progress.get('left') or [])}",
             )
-        if partly and row["version_after"] in (None, VERSION_UNKNOWN):
+        if lost:
             # An edit of someone else's, a trash of its own that landed late, or a body
             # not read after: the row does not tell.
             progress = after_of(row)
@@ -423,7 +429,7 @@ class PageReverts:
         # written: that part stands at the end, at the version it left. All of
         # it, where only the read of it back was not made.
         last = self._reverts.last_revert(write_id, False)
-        part_by = (last[0]["id"], last[1]["written"] == last[1].get("of")) \
+        part_by = (last[0]["id"], body_revert.written_whole(last[1])) \
             if last is not None and last[1].get("copied") is False \
             and last[1].get("written") else None
         if lost_start is not None:

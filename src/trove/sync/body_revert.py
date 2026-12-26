@@ -54,7 +54,7 @@ again refuses, `delete_blocks` (`left_by_hand`).
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Container, Iterator, Mapping
 from functools import partial
 from typing import Any, overload
 
@@ -64,6 +64,7 @@ from trove.settings import bare
 from trove.sync import body_read, body_write
 from trove.sync.body_write import (
     FROM_HISTORY,
+    LEFT_AS,
     BodyChanged,
     Came,
     Pace,
@@ -217,6 +218,21 @@ def left_by_hand(whose: str, left: list[str]) -> str:
             f"trashed: {', '.join(left)}")
 
 
+def broken_off(by: int, whole: bool, write_id: int | None, way: str) -> str:
+    """What the refusal of a revert says where revert `by` of write `write_id`, broken off,
+    left the body before, all of it (`whole`) or a part, at the end of a page edited since.
+    `way`: how the body before is put back by hand."""
+    return (f"write {by}, a revert of write {write_id} broken off, left "
+            f"{'all' if whole else 'a part'} of the body before at the end of the page, to trash "
+            f"with the blocks that stood before it: {way}")
+
+
+def written_whole(progress: Mapping[str, Any]) -> bool:
+    """Whether the `after_json` of a revert that wrote the body before back says that all of
+    it was written."""
+    return bool(progress.get("written") == progress.get("of"))
+
+
 def left_at_the_end(write_id: int, by: int, whole: bool) -> str:
     """What the refusal of a revert of write `write_id` says where the body before is no
     longer kept, and revert `by`, broken off, left a part of it, or all (`whole`), at
@@ -318,11 +334,8 @@ def _unreplace_open(
     except Failed as exc:
         if exc.code != "version_conflict" or part_by is None:
             raise
-        by, whole = part_by
-        raise Failed(exc.code, (
-            f"{exc.message}; write {by}, a revert of write {journal.reverts} broken "
-            f"off, left {'all' if whole else 'a part'} of the body before at the end of the "
-            f"page, to trash with the blocks that stood before it: {by_hand(began)}")) from None
+        raise Failed(exc.code, f"{exc.message}; "
+                     f"{broken_off(*part_by, journal.reverts, by_hand(began))}") from None
     put_back = None if row_out is None else _row_out(live, request["markdown"], row_out)
     if put_back is not None:
         row, position = put_back
@@ -612,6 +625,18 @@ def moved_blocks(progress: Any) -> bool:
         progress.get("written") or progress.get("trashed"))
 
 
+def _back_by_hand(row: sqlite3.Row, progress: dict[str, Any], began: int, *,
+                  kept: bool) -> str:
+    """How the body before is put back by hand after `row`, a write of a body edited since:
+    by row `began`, which holds that body, with what a revert broken off left of it named;
+    from the page history where no row holds it any more (not `kept`)."""
+    if not kept:
+        return FROM_HISTORY
+    if "copied" in progress and progress.get("written"):
+        return broken_off(row["id"], written_whole(progress), row["reverts"], by_hand(began))
+    return by_hand(began)
+
+
 class Reverts:
     """The rows of the reverts of one write in the journal: what of the write is
     still to carry back, and at which version of the body (`left_by_reverts`),
@@ -620,6 +645,52 @@ class Reverts:
     def __init__(self, conn: sqlite3.Connection, client: NotionClient) -> None:
         self._conn = conn
         self._client = client
+
+    def settled(self, row: sqlite3.Row, page_id: str, since: Came, *,
+                way: str | None = None) -> sqlite3.Row:
+        """`row`, of a write whose body after could not be read (`left_as`), with the version
+        of that body, where the body as read now is the one the write left; any other row as
+        it is. The version is kept in the row: a call again reads nothing for it. A body that
+        is another is `version_conflict`; one Notion does not read, `Failed`; the row stays,
+        and nothing is sent. `way`: how to go on by hand; None, by the blocks a write of
+        a body made, or by the body before it.
+
+        The row of a create_page has the version of the body in `after_json`
+        (`body_version`), its `version_after` being that of the fields."""
+        progress = after_of(row)
+        if not isinstance(progress, dict) or LEFT_AS not in progress:
+            return row
+        of_a_page = "body_version" in progress
+        held = progress["body_version"] if of_a_page else row["version_after"]
+        if held not in (None, VERSION_UNKNOWN):
+            return row
+        with since.once(self._client):
+            live = body_read.tree(self._conn, self._client, page_id)
+        version = body.render(live).version
+        if body.kept_as(live) != progress[LEFT_AS]:
+            body_write.copy_behind(self._conn, page_id, version)
+            raise Failed(
+                "version_conflict",
+                f"the body is not the one write {row['id']} left: it could not be read then, and "
+                "someone edited it since, or Notion keeps the text in another form; nothing was "
+                f"written; {way or self._by_hand_after(row, progress)}")
+        kept = Journal(self._conn)
+        kept.id = row["id"]
+        if of_a_page:
+            kept.update(after_json=canonical_json({**progress, "body_version": version}))
+        else:
+            kept.update(version_after=version)
+        settled: sqlite3.Row = self._conn.execute(
+            "SELECT * FROM writes WHERE id = ?", (row["id"],)).fetchone()
+        return settled
+
+    def _by_hand_after(self, row: sqlite3.Row, progress: dict[str, Any]) -> str:
+        """How the write of a body `row` is undone by hand, its body edited since."""
+        if "made" in progress:
+            return left_by_hand("append", progress["made"])
+        first = self.began(row)
+        return _back_by_hand(row, progress, first["id"],
+                             kept=self.lost_start(row, first) is None)
 
     def _taken_up(self, write_id: int, by: int, page_id: str, made: list[str], version: str,
                   left: list[str], siblings: dict[str, list[str]] | None, *,

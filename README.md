@@ -2417,10 +2417,12 @@ in Notion.
 After an `append_body`, a `replace_body`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
 Notion keeps the text in another form — the write has landed, but its answer has
-`body_version` null and a `warning` (null and no `warning` where that body could
-not be read), and its `revert` is refused
+`body_version` null and a `warning`, and its `revert` is refused
 `version_conflict`, so that it does not erase the edit: read the body before
-writing again. A page in the body renamed meanwhile, by an `update_page` through Trove
+writing again. Where the body could not be read after the write, `body_version` is null with no
+`warning`. The `revert` of an `append_body` or a `replace_body` reads the body then: it goes on
+if the body is the one the write left, and is refused if anybody edited it since. That of a
+`delete_blocks` is refused, for `revertible` is false. A page in the body renamed meanwhile, by an `update_page` through Trove
 too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body` or a

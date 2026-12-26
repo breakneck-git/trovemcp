@@ -77,6 +77,7 @@ from trove.flatten import (
     SHOWN_KEYS,
     PageMeta,
     Person,
+    answered_record,
     flatten_page,
     flatten_value,
     ids_in,
@@ -84,7 +85,6 @@ from trove.flatten import (
     person_of,
     persons,
     shows_pages,
-    strip_record,
 )
 from trove.join import Path as JoinPath
 from trove.join import parse_path
@@ -731,7 +731,7 @@ class Answer:
         value_chars: int | None = None,
     ) -> list[dict[str, Any]]:
         """Rows of the journal of writes, newest first; `before` and `after` are the
-        raw property objects the row holds as JSON, by `strip_record`: a row an older
+        raw property objects the row holds as JSON, by `answered_record`: a row an older
         version wrote may not be cleaned yet. `row_id` is that row alone,
         `before_id` the rows older than that one. A `before` or `after` of more than
         `value_chars` characters is None, with `<key>_cut` and `<key>_chars`."""
@@ -768,7 +768,7 @@ class Answer:
                 if raw is not None and value_chars is not None and len(raw) > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
                 else:
-                    item[key] = None if raw is None else strip_record(json.loads(raw))
+                    item[key] = None if raw is None else answered_record(json.loads(raw))
             out.append(item)
         return out
 

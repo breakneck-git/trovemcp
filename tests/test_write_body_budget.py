@@ -20,7 +20,7 @@ from test_body import block
 from test_read_body import _put
 
 from trove import body, write_protocol
-from trove.sync import body_write, write_place
+from trove.sync import body_read, body_write, write_place
 from trove.write_base import Refused
 
 
@@ -381,9 +381,29 @@ def test_a_revert_that_first_closes_one_its_daemon_was_stopped_in_is_busy_and_th
     _each_read_a_second(daemon, monkeypatch, holds)
     first = daemon.revert(write_id, profile="wide")
     assert first.get("code") == "busy", first
-    assert "its turn and the reads of where the page is and of what a revert before it left; " \
+    assert "its turn and the reads of where the page is and of what a write before it left; " \
         "nothing was written: call again" in first["error"], first
     assert daemon.sent() == []
+
+    _each_read_a_second(daemon, monkeypatch, holds)
+    assert daemon.revert(write_id, profile="wide")["ok"] is True
+
+
+def test_a_revert_that_first_reads_a_body_not_read_after_the_write_is_busy_and_then_goes(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The version that read tells is kept: the call made again does not read for it."""
+    write_id = _wide(daemon, "append_body")
+    holds = _least(daemon, monkeypatch, write_id)
+    left_as = body.kept_as(body_read.tree(daemon.conn, daemon.client, P1))
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET version_after = 'unknown', "
+            "after_json = json_set(after_json, '$.left_as', ?) WHERE id = ?", (left_as, write_id))
+
+    _each_read_a_second(daemon, monkeypatch, holds)
+    first = daemon.revert(write_id, profile="wide")
+    assert first.get("code") == "busy", first
 
     _each_read_a_second(daemon, monkeypatch, holds)
     assert daemon.revert(write_id, profile="wide")["ok"] is True
@@ -525,7 +545,7 @@ def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
     (0.0, False, "its turn and the reads of where the page is"),
     (1.0, False, "its turn, the parse of the markdown and the reads of where the page is"),
     (0.0, True,
-     "its turn and the reads of where the page is and of what a revert before it left"),
+     "its turn and the reads of where the page is and of what a write before it left"),
 ])
 def test_a_busy_names_what_the_time_of_the_call_went_on(
     monkeypatch: pytest.MonkeyPatch, parsed: float, closed: bool, went: str

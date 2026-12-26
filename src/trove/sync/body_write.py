@@ -879,7 +879,7 @@ class Spent:
 
     def went(self) -> str:
         """What `seconds` went on, or may have, for the words of a refusal."""
-        left = " and of what a revert before it left" \
+        left = " and of what a write before it left" \
             if self.closing >= _TOLD_S or self.price > self.place else ""
         parse = ", the parse of the markdown" if self.parsed >= _TOLD_S else ""
         return f"its turn{parse} and the reads of where the page is{left}"
@@ -1218,7 +1218,8 @@ def carried_out(
     trashes: bool = False,
 ) -> dict:
     """`kept`: the body read before, of a write that only trashes. `left`: the body
-    any other leaves, by what of it landed, asked once it ended (`_read_after`).
+    any other leaves, by what of it landed, asked once it ended (`read_after`), and
+    told in its row where it could not be read (`left_as`).
     `trashes`: the write is one that trashes the blocks before it (a replace),
     and says how many, though the body had none."""
     try:
@@ -1229,9 +1230,9 @@ def carried_out(
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc),
                       versions=_either(kept, writer) if isinstance(exc, Unknown) else None,
-                      left=left and left())
+                      left=left and left(), told_later=True)
     after = finished(conn, client, journal, page_id, writer.progress(),
-                      _reckoned(kept, writer), left=left and left())
+                      _reckoned(kept, writer), left=left and left(), told_later=True)
     return {"ok": True, "write_id": journal.id, "written": writer.written,
             # A replace, and a revert that trashes, say how many, none too; that
             # revert, what it left.
@@ -1244,7 +1245,8 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
            exc: Failed | Unknown, writer: Writer, progress: dict[str, Any], *, told: bool,
            version: str | None = None, versions: list[str] | None = None,
            left: list[dict[str, Any]] | None = None,
-           known: Mapping[str, list[dict]] | None = None, unwritten: bool = False) -> dict:
+           known: Mapping[str, list[dict]] | None = None, unwritten: bool = False,
+           seen: tuple[str, bool] | None = None, told_later: bool = False) -> dict:
     """The row of a write that failed, or whose outcome is not known, once it
     was under way: what landed in `after_json`, the version of the body after
     (read when `version` is None), and the refusal, with what landed and the
@@ -1263,13 +1265,20 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     after any other (`guarded`); with nothing landed the row says nothing of the body
     after, as that of a write stopped before its first request: a revert called again
     passes it over (`body_revert.Reverts.last_revert`). Nor does it of a write known to
-    have written nothing (`unwritten`)."""
+    have written nothing (`unwritten`). `seen`: that read of the body after, where the
+    caller made it (`read_after`). `told_later`: a revert can go on from a body that could
+    not be read, once it is: the row keeps what tells the one of `left` (`left_as`), where
+    all that landed is known."""
     broke = isinstance(exc, LookBroke)
     changed = isinstance(exc, BodyChanged) or broke
     away = found_changed(exc) and not writer.landed
-    after = version or (
-        VERSION_UNKNOWN if changed or away
-        else _read_after(conn, client, page_id, left, known=known)[0])
+    after, unread = version or VERSION_UNKNOWN, False
+    if version is None and not (changed or away):
+        after, own = seen or read_after(conn, client, page_id, left, known=known)
+        unread = own and after == VERSION_UNKNOWN
+    if unread and told_later and left is not None and writer.landed \
+            and not isinstance(exc, Unknown):
+        progress = {**progress, LEFT_AS: body.kept_as(left)}
     if versions:
         # Kept also where the body is at one of them: at the second, the block that
         # trash was sent for is in the trash, and the revert again passes over it
@@ -1280,7 +1289,8 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     done = {"after_json": canonical_json(progress),
             **({} if unwritten or broke and not writer.landed else {"version_after": after})}
     said = writer.told(journal, lost=isinstance(exc, Unknown), taken=_taken(exc),
-                       known=(after != VERSION_UNKNOWN or away) and not changed) if told else (
+                       known=(after != VERSION_UNKNOWN or away or LEFT_AS in progress)
+                       and not changed) if told else (
                            "; nothing was written" if broke else "")
     if isinstance(exc, Unknown):
         return then_queued(conn, journal, page_id, partial(
@@ -1293,6 +1303,10 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
         landed=writer.landed, unknown=False, **done))
 
 
+# The key of `after_json` that tells the body a write left, where that body could not be
+# read after it (`body.kept_as`): its revert reads the body then, and goes on from that
+# one alone (`body_revert.Reverts.settled`).
+LEFT_AS = "left_as"
 # The words of a 400 to blocks Notion does not take, as seen live: it names the place in
 # what was sent, or says what of them it does not take. And those to an edit of a page in the
 # trash, which pass once it is back.
@@ -1327,7 +1341,8 @@ def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknow
 def finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
               progress: dict[str, Any], version: str | None = None, *,
               left: list[dict[str, Any]] | None = None,
-              back: dict[str, list[str]] | None = None, own: bool = True) -> dict[str, Any]:
+              back: dict[str, list[str]] | None = None, own: bool = True,
+              told_later: bool = False) -> dict[str, Any]:
     """The row of a write done, with the version of the body after (read when
     `version` is None), and what its answer says of that body: `body_version`, None
     when not known. `left`: the body the write leaves, reckoned from the one read
@@ -1337,9 +1352,12 @@ def finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, p
     the answer says why (`warning`). `back`: the blocks the revert of a delete_blocks
     took out of the trash, by parent (`by_parent`), which `left` is without; it has no
     revert of its own to warn of. `own`: False with a `version` not known for the edit the
-    answer of the write itself shows (`_as_left`), warned of so too."""
+    answer of the write itself shows (`_as_left`), warned of so too. `told_later`: as for
+    `ended`."""
     if version is None:
-        version, own = _read_after(conn, client, page_id, left, back or {})
+        version, own = read_after(conn, client, page_id, left, back or {})
+        if told_later and left is not None and own and version == VERSION_UNKNOWN:
+            progress = {**progress, LEFT_AS: body.kept_as(left)}
     then_queued(conn, journal, page_id, partial(
         journal.end, "done", after_json=canonical_json(progress), version_after=version))
     return {"body_version": None if version == VERSION_UNKNOWN else version,
@@ -1483,14 +1501,14 @@ def _either(kept: list[dict[str, Any]] | None, writer: Writer) -> list[str] | No
 
 def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
     """The version of the page's body read after a write, for its row; `unknown`
-    when it cannot be read (`_read_after`)."""
-    return _read_after(conn, client, page_id, None)[0]
+    when it cannot be read (`read_after`)."""
+    return read_after(conn, client, page_id, None)[0]
 
 
-def _read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
-                left: list[dict[str, Any]] | None,
-                back: dict[str, list[str]] | None = None, *,
-                known: Mapping[str, list[dict]] | None = None) -> tuple[str, bool]:
+def read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+               left: list[dict[str, Any]] | None,
+               back: dict[str, list[str]] | None = None, *,
+               known: Mapping[str, list[dict]] | None = None) -> tuple[str, bool]:
     """The version of the page's body read after a write, and whether that body is
     the one the write `left` (True with none given), the blocks `back` besides, each at
     the end of its parent (`at_the_end`), what is in them not known: the version of

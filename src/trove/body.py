@@ -723,7 +723,14 @@ def alike(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any]]) 
     with its children: what moves the version of a body (`_normal`) tells them apart,
     but for the forms Notion keeps an address or a text in (`_as_kept`). For this
     comparison alone: the version holds the body as read."""
-    return [_normal(_as_kept(b)) for b in sent] == [_normal(_as_kept(b)) for b in read]
+    return kept_as(sent) == kept_as(read)
+
+
+def kept_as(blocks: Sequence[Mapping[str, Any]]) -> str:
+    """What tells `blocks` from others by the rule of `alike`, short enough to keep in a
+    row of the journal: a hash of all that comparison looks at."""
+    told = canonical_json([_normal(_as_kept(b)) for b in blocks])
+    return hashlib.sha256(told.encode()).hexdigest()
 
 
 def holds(block: Mapping[str, Any], sent: Mapping[str, Any]) -> bool:

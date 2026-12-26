@@ -241,6 +241,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blocks, as it says. Before, it wrote the whole body anew and sent the blocks around them to the
   trash, their comments and the links to them with them; beside a block markdown does not carry,
   a table say, it was refused `invalid_value`.
+- An `append_body` or a `replace_body` whose body could not be read after it, one that failed part
+  way too, has a `revert`: it reads the body, and goes on where that is the body the write left.
+  Before, it was refused though nobody edited the page. A write made by an older version still is.
 
 ## [0.4.0] - 2026-12-25
 

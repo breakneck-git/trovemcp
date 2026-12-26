@@ -286,7 +286,7 @@ def test_a_revert_done_before_reverts_was_kept_is_found_by_reverted_by(
     assert daemon.read_ok()["markdown"] == "new\n"
 
 
-def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_it(
+def test_a_body_write_that_failed_part_way_its_body_not_read_then_an_edit_says_how_to_undo_it(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
@@ -295,12 +295,28 @@ def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_
     failed = _replace(daemon, "new")
     assert _rows(daemon)[0]["version_after"] == "unknown", failed
     fake.clear_failures()
+    fake.put_children(P1, [*fake._children[P1], block("paragraph", "mine")])
 
     answer = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
 
-    assert answer["code"] == "invalid_value", answer
-    assert "partly written: read_body, then replace_body with this row's before_json" \
-        in answer["error"]
+    assert answer["code"] == "version_conflict", answer
+    assert f"the body is not the one write {failed['write_id']} left" in answer["error"]
+    assert f"the body before is in 'before' of write {failed['write_id']}" in answer["error"]
+
+
+def test_a_body_write_that_failed_part_way_its_body_not_read_then_is_reverted(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    old = _old(fake)
+    fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE")
+    fake.fail(f"/v1/blocks/{P1}/children", 500, 99, method="GET", after=2)
+    failed = _replace(daemon, "new")
+    fake.clear_failures()
+
+    answer = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == OLD
 
 
 def test_a_body_write_that_failed_before_it_wrote_has_nothing_to_revert(
