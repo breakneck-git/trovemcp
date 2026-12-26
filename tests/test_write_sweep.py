@@ -3,7 +3,8 @@
 Notion carries the trash down: to the pages under a page, those in the body of a page, those
 under the rows of a database. Search gives none of them as edited, so only a sweep of the
 pages outside databases meets them, and the write asks for one: they go a minute after it and
-`full_interval_s` after the last sweep, not a day later.
+`full_interval_s` after the last sweep, not a day later. So does the start of a daemon, where
+the one before it stopped between such a write and its sweep.
 
 The daemon writes over its socket and a `Runner` syncs beside it, on the one connection and
 client, over the fake Notion, all on one clock. Every id, name and value is invented.
@@ -137,10 +138,13 @@ def lose_the_answer(fake: FakeNotion, path: str) -> None:
 # -- a page, trashed and restored --------------------------------------------------
 
 
+@pytest.mark.parametrize("restarted", [False, True], ids=["one process", "a restart after it"])
 def test_the_pages_under_a_page_trove_trashed_go_with_the_next_sweep(
-    stand: Stand
+    stand: Stand, restarted: bool
 ) -> None:
     stand.call("trash_page", page_id=TOP)
+    if restarted:
+        stand.restart()
 
     stand.next_sweep()
 
@@ -148,12 +152,15 @@ def test_the_pages_under_a_page_trove_trashed_go_with_the_next_sweep(
     assert stand.sweeps() == 2
 
 
+@pytest.mark.parametrize("restarted", [False, True], ids=["one process", "a restart after it"])
 def test_the_pages_under_a_page_trove_restored_come_with_the_next_sweep(
-    stand: Stand
+    stand: Stand, restarted: bool
 ) -> None:
     stand.call("trash_page", page_id=TOP)
     stand.next_sweep()
     stand.call("restore_page", page_id=TOP)
+    if restarted:
+        stand.restart()
 
     stand.next_sweep()
 
@@ -204,8 +211,9 @@ def test_a_row_trashed_as_its_daemon_stopped_goes_with_the_second_tick(stand: St
 # -- the body of a page ------------------------------------------------------------
 
 
+@pytest.mark.parametrize("restarted", [False, True], ids=["one process", "a restart after it"])
 def test_a_page_in_the_blocks_trove_trashed_goes_and_comes_back_with_the_next_sweep(
-    stand: Stand
+    stand: Stand, restarted: bool
 ) -> None:
     inside = block("toggle", "outer", children=[sub_page(UNDER_ROW)])
     stand.fake.put_children(P1, [block("paragraph", "p"),
@@ -213,12 +221,16 @@ def test_a_page_in_the_blocks_trove_trashed_goes_and_comes_back_with_the_next_sw
     stand.fake.put_children(inside["id"], inside["children"])
     deleted = stand.delete_blocks(P1, inside)
     stand.fake.trash(UNDER_ROW)
+    if restarted:
+        stand.restart()
 
     stand.next_sweep()
     assert UNDER_ROW not in stand.live()
 
     stand.call("revert", write_id=deleted["write_id"])
     stand.fake.restore(UNDER_ROW)
+    if restarted:
+        stand.restart()
 
     stand.next_sweep()
     assert UNDER_ROW in stand.live()
@@ -256,9 +268,10 @@ def test_blocks_trashed_with_no_page_in_them_have_no_list_read(stand: Stand) -> 
 # -- a database --------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("restarted", [False, True], ids=["one process", "a restart after it"])
 @pytest.mark.parametrize("lost", [False, True], ids=["answered", "its answer lost"])
 def test_a_page_under_a_row_goes_and_comes_back_with_the_database(
-    stand: Stand, lost: bool
+    stand: Stand, lost: bool, restarted: bool
 ) -> None:
     def written(op: str) -> None:
         if lost:
@@ -266,6 +279,8 @@ def test_a_page_under_a_row_goes_and_comes_back_with_the_database(
         answer = stand.daemon.call(op=op, profile="all", collection="example_db")
         assert answer.get("code") == ("outcome_unknown" if lost else None), answer
         stand.fake.clear_failures()
+        if restarted:
+            stand.restart()
 
     written("trash_database")
     for pid in (P1, UNDER_ROW):  # Notion carries the trash down to them
@@ -278,3 +293,54 @@ def test_a_page_under_a_row_goes_and_comes_back_with_the_database(
         stand.fake.restore(pid)
     stand.next_sweep()
     assert UNDER_ROW in stand.live()
+
+
+# -- the start of a daemon ---------------------------------------------------------
+
+
+def test_a_start_after_writes_that_take_no_page_along_has_no_list_read(stand: Stand) -> None:
+    stand.call("update_page", page_id=P1, properties={"Amount": 5},
+               expected_version=stand.daemon.version(P1))
+    stand.call("trash_page", page_id=TOP, dry_run=True)
+    assert stand.daemon.call(op="trash_page", profile="bystander", page_id=TOP)["ok"] is False
+    stand.restart()
+
+    stand.next_sweep()
+
+    assert stand.sweeps() == 1
+
+
+def test_a_start_after_the_sweep_that_met_the_trash_has_no_list_read(stand: Stand) -> None:
+    stand.call("trash_page", page_id=TOP)
+    stand.next_sweep()
+    assert stand.sweeps() == 2
+    stand.restart()
+
+    stand.next_sweep()
+
+    assert stand.sweeps() == 2
+
+
+def test_starts_one_after_another_have_the_list_read_once(stand: Stand) -> None:
+    stand.call("trash_page", page_id=TOP)
+    for _ in range(3):
+        stand.restart()
+        stand.wait(60)
+
+    stand.next_sweep()
+
+    assert stand.sweeps() == 2
+
+
+def test_a_start_after_a_sweep_that_failed_asks_for_one_all_the_same(stand: Stand) -> None:
+    """The sweep met nothing: the last that read the list is the one before the trash."""
+    stand.call("trash_page", page_id=TOP)
+    stand.fake.fail("/v1/search$", 403, times=10**6, code="restricted_resource")
+    stand.next_sweep()
+    assert stand.sweeps() == 2 and CHILD in stand.live()
+    stand.fake.clear_failures()
+    stand.restart()
+
+    stand.next_sweep()
+
+    assert stand.live() == {BESIDE, UNDER_ROW, *SPARE}

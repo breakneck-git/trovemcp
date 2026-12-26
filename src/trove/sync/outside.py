@@ -325,6 +325,13 @@ def _sweeps(conn: sqlite3.Connection, source: Source) -> list[tuple[str, int, st
     ).fetchall()
 
 
+def list_read_at(conn: sqlite3.Connection, source: Source) -> str | None:
+    """When the last sweep that read the whole list (`_read_list`) began; None when there is
+    none among the last ones: the next that is due reads it whatever was written since."""
+    return next((started for started, ok, error in _sweeps(conn, source)
+                 if started is not None and (ok or _read_list(error))), None)
+
+
 def _waited(started: str, wait: float, now: str) -> bool:
     """Whether `wait` has passed since `started`; when `started` is after `now`, the
     clock was ahead, and when is not known: it has."""

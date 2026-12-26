@@ -641,22 +641,24 @@ from `pages` says too that no full pass has passed, and why.
 
 A page outside databases goes with what is above it late, and comes back with it late.
 Read by id, Notion serves a page under a row in the trash while the row is; whether search
-lists it so has not been checked, and Trove takes what search lists, so it learns that
-the page went from the row: once the row is marked gone in the trash (a full pass of the database finds it there, or
-a `trash_page` of Trove's sent it), the next sweep of the pages outside databases marks
-the pages under it gone. That sweep waits a minute after the row was found gone (search
-lists the change only some seconds later) and `full_interval_s` after the last sweep,
-longer after failed ones, and as long, up to a day, while the pages of the paragraph above
-cannot be read; a restart of `trove-sync` in between leaves it to the daily
-sweep. Until then those pages are answered as live.
+lists it so has not been checked, and Trove takes what search lists, so it learns that the
+page went from the row: once the row is marked gone in the trash (a full pass of the
+database finds it there, or a `trash_page` of Trove's sent it), the next sweep of the
+pages outside databases marks the pages under it gone. That sweep waits a minute after the
+row was found gone (search lists the change only some seconds later) and `full_interval_s`
+after the last sweep, longer after failed ones, and as long, up to a day, while the pages
+of the paragraph above cannot be read; a restart of `trove-sync` in between leaves it to
+the daily sweep, unless Trove itself sent the row to the trash. Until then those pages are
+answered as live.
 
 The pages under a page outside databases, those in blocks of a body, and those under the
 rows of a whole database go and come back with a sweep as soon as that where Trove itself
 wrote it: a `trash_page`, a `restore_page`, a `delete_blocks` of a page or a database, a
-`trash_database`, a `restore_database`, or the `revert` of one, its answer lost too. Where a
-person trashed the page above in Notion, they go at the daily sweep instead, a day after the
-last one and longer after failed ones: search does not list them again, and that sweep finds
-the page above in the trash and marks the pages under it in the same pass.
+`trash_database`, a `restore_database`, or the `revert` of one, its answer lost too, and
+with `trove-sync` restarted since. Where a person trashed the page above in Notion, they
+go at the daily sweep instead, a day after the last one and longer after failed ones:
+search does not list them again, and that sweep finds the page above in the trash and
+marks the pages under it in the same pass.
 
 A page moved in Notion into a database Trove has not found yet, one made since the last
 full pass, may be in no answer for a time: Trove learns that the page left its old place

@@ -425,8 +425,9 @@ def _upsert_row(
 # when it began to read the whole list and made before it, not one a write made while it
 # read (the writer's lock is held for a transaction, not a pass), and only once it has
 # read the list; one that failed on its way leaves them. A process that stops between
-# the note and the pass loses it (a restart of the daemon): the daily sweep is left, a
-# day at most.
+# the note and the pass loses it (a restart of the daemon). The next one makes it anew where
+# a write of Trove's asked for it, by the journal (`write_journal.sweep_after_start`); of what
+# a pass found, the daily sweep is left, a day at most.
 _SWEEP = ("CREATE TEMP TABLE IF NOT EXISTS sweep_needed("
           "n INTEGER PRIMARY KEY AUTOINCREMENT, due_at TEXT NOT NULL)")
 # How long after a change search lists the pages under it: 17-20 s measured, three

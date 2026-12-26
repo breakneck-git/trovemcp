@@ -116,7 +116,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from trove import body as body_blocks
-from trove import sources, write_protocol
+from trove import db, sources, write_protocol
 from trove.errors import ConfigInvalid
 from trove.notion import (
     NotionClient,
@@ -142,6 +142,7 @@ from trove.sync import (
     body_read,
     body_write,
     comments,
+    outside,
     page_values,
     people_ids,
     write_place,
@@ -160,6 +161,7 @@ from trove.sync.write_journal import (
     as_failures,
     close_stopped,
     outcome_unknown,
+    sweep_after_start,
 )
 from trove.sync.write_journal import Ambiguous as _Ambiguous
 from trove.sync.write_journal import Failed as _Failed
@@ -442,11 +444,16 @@ class WriteService:
         """Called by `WriteServer.start`, the socket bound by this process and no
         call taken yet: the rows an earlier daemon left pending are closed
         (`close_stopped`). Before the socket is held they may be a live daemon's
-        writes under way."""
+        writes under way. The sweep of the pages outside databases an earlier daemon was
+        to make for its writes is asked for again (`sweep_after_start`)."""
         stopped = close_stopped(self._conn)
         if stopped:
             log.warning("journal: %d writes an earlier daemon stopped in are unknown",
                         stopped)
+        pages = sources.named(self._conn, self._settings, db.PAGES)
+        swept_at = outside.list_read_at(self._conn, pages) if pages is not None else None
+        if swept_at is not None:
+            sweep_after_start(self._conn, swept_at)
 
     def handle(self, request: dict, peer_uid: int | None, receive: Receive = no_file) -> dict:
         """One call; `peer_uid` is the uid the kernel gave for the connection

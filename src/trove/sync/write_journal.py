@@ -60,6 +60,14 @@ _BODY_READ_AFTER_S = {
     "attach_file": 0, "revert": 0,
     "apply_template": TEMPLATE_FILL_S, "apply_template_destructive": TEMPLATE_FILL_S,
 }
+# The operations that may put pages in the trash, or take them out, with pages under them,
+# which only a sweep of the pages outside databases meets (`sweep_after`,
+# `Journal.carries_pages`). What the blocks of a delete_blocks held, and what a `revert`
+# reverts, is not looked at: a sweep once too often is safe. Not those that take the whole
+# body away (replace_body, apply_template_destructive): they refuse one with a page or a
+# database in it.
+_CARRY_PAGES = ("trash_page", "restore_page", "delete_blocks", "trash_database",
+                "restore_database", "revert")
 # The key of `after_json` a revert of a body, and an attach_file whose file is still
 # on its way to Notion, open their row with: no request that changes the page has gone
 # yet. Taken off before the first goes (`Journal.sending`): a row stopped with it
@@ -501,6 +509,22 @@ def sweep_after(conn: sqlite3.Connection) -> Iterator[None]:
         note()
         raise
     note()
+
+
+def sweep_after_start(conn: sqlite3.Connection, swept_at: str) -> None:
+    """Ask anew for the sweep the writes of earlier daemons asked for (`write.note_sweep`):
+    a note is in memory alone, and went with its process. Once, where a write of
+    `_CARRY_PAGES` that may have landed ended after `swept_at`, when the last sweep that read
+    the whole list began, or so little before that search may not have listed what went with
+    it yet. Called after `close_stopped`, which ends the rows left `pending`."""
+    since = datetime.fromisoformat(swept_at) - timedelta(seconds=write.SEARCH_LAG_S)
+    ended_at = conn.execute(
+        f"SELECT max(finished_at) FROM writes WHERE op IN ({', '.join('?' * len(_CARRY_PAGES))}) "
+        "AND state NOT IN ('refused', 'dry_run') AND finished_at > ?",
+        (*_CARRY_PAGES, db.stamp(since))).fetchone()[0]
+    if ended_at is not None:
+        with write.transaction(conn):
+            write.note_sweep(conn, ended_at)
 
 
 def close_stopped(conn: sqlite3.Connection) -> int:
