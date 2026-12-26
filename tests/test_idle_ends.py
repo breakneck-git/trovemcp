@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from db_fixtures import host_settings, upsert_one
+from failing_database import FULL, disk_full
 from fake_notion import FakeNotion
 from support import FakeClock, client_for
 
@@ -167,7 +168,7 @@ def test_a_tick_ended_by_a_failure_of_the_process_keeps_the_marks_before_it(
 
     def failing(conn, client, settings, source, *args, **kwargs):
         if source.name == "shelf_1":
-            raise sqlite3.OperationalError("disk I/O error")
+            raise disk_full()
         return real(conn, client, settings, source, *args, **kwargs)
 
     monkeypatch.setattr(passes, "incremental_pass", failing)
@@ -382,7 +383,7 @@ def test_an_end_that_could_not_be_recorded_is_no_success_later(stand, monkeypatc
     def failing(conn, collection, *args):
         if collection == "shelf_1" and not failed:
             failed.append(collection)
-            raise sqlite3.OperationalError("disk I/O error")
+            raise disk_full()
         return real(conn, collection, *args)
 
     monkeypatch.setattr(write, "record_idle", failing)
@@ -391,7 +392,7 @@ def test_an_end_that_could_not_be_recorded_is_no_success_later(stand, monkeypatc
 
     assert failed == ["shelf_1"]
     assert at.marks() == [db.stamp(at.clock.now), before[1], before[2]]
-    assert "disk I/O error" in at.marks("attempt_error")[1]
+    assert FULL in at.marks("attempt_error")[1]
 
 
 def test_a_sweep_that_writes_is_still_told_of_as_a_full_pass(stand) -> None:
