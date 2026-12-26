@@ -888,8 +888,8 @@ def undetermined_fields(
 ) -> list[str]:
     """For an item that satisfies `where`, which is `prepared`: the fields whose `not`,
     `not_in` or `exists` it passed though a page a link leads to is unknown, so that it might
-    not pass if the page were held. Empty when what is known is enough, as when any one alternative of `any_of`
-    that the item satisfies needs no unknown page."""
+    not pass if the page were held. Empty when what is known is enough, as when any one
+    alternative of `any_of` that the item satisfies needs no unknown page."""
     found: list[str] = []
     for field, test in where.items():
         if field == ANY_OF:

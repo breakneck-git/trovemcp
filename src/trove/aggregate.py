@@ -123,7 +123,7 @@ def aggregate(
     several = 0
     for item in items:
         axes: list[list[Any]] = []
-        missing = lost = half = spread = False
+        missing = lost = half = spread = flagged = False
         for field, resolver in zip(fields, resolvers):
             raw = _group_value(item, field, collection, bucket if field == cut else None, calendar)
             keys = _keys(raw, resolver)
@@ -138,6 +138,7 @@ def aggregate(
             spread = spread or (isinstance(raw, Reached) and len(keys) > 1)
             for key in keys:
                 _check_groupable(field, key, in_list=isinstance(raw, list))
+                flagged = flagged or key is True or key is False
             axes.append(keys)
         unresolved += lost
         without_value += missing and not lost
@@ -146,7 +147,11 @@ def aggregate(
         for combo in itertools.product(*axes):
             if None in combo and not include_empty:
                 continue
-            buckets.setdefault(apart(combo), (combo, []))[1].append(_value(item, value_field))
+            mark = apart(combo) if flagged else combo  # one with no true or false is itself
+            group = buckets.get(mark)
+            if group is None:
+                group = buckets[mark] = (combo, [])
+            group[1].append(_value(item, value_field))
 
     if cut is not None:
         # A series is read in calendar order, not by size: the cut axis first.
@@ -304,7 +309,8 @@ def _keys(value: Any, resolve: Callable[[Any], list[str]] | None) -> list[Any]:
         compared: list[Any] = []  # not a dict's keys: a composite value is refused after
         for one in value:
             one = None if one == "" and not isinstance(value, Reached) else one
-            if (mark := apart(one)) not in compared:
+            mark = one if isinstance(one, str) else apart(one)  # a text is no true or false
+            if mark not in compared:
                 compared.append(mark)
                 once.append(one)
         return once or [None]

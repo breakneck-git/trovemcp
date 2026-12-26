@@ -296,6 +296,14 @@ def test_an_object_that_shows_as_no_one_text_takes_no_text(
         ask(tools, field, {operator: [value] if "in" in operator.split("_") else value})
 
 
+@everywhere
+def test_a_place_with_a_state_is_no_verification(tmp_path: Path, ask: Ask) -> None:
+    tools = _tools_over(tmp_path / "places.db", {
+        "A": {"Place": {**_place(10), "state": "verified"}}})
+    with pytest.raises(BadCondition, match="Place.*as the items give it"):
+        ask(tools, "Place", {"eq": "verified"})
+
+
 @pytest.mark.parametrize("field", [*_NO_LOOK, "Verified"])
 @everywhere
 def test_an_object_is_asked_whole_or_whether_it_is_there(

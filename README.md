@@ -1474,7 +1474,8 @@ character or as two).
 - A verification goes by its state, `verified`, `expired` or `unverified`:
   `{"Verification": "verified"}`. A part is looked for in it as in any text, so
   `{"contains": "verified"}` finds `unverified` too. Who verified the page, and until when, no
-  condition asks.
+  condition asks. A verification expires by the clock, which is no edit of the page: until the
+  next full pass (`full_interval_s`), or an edit, the page is found as `verified` still.
 - A value that is no one text, such as a place or a date that a formula or a rollup gives,
   takes `exists`, `null` and the whole object as the items give it. Write the object under an
   operator, `eq` or `in`: alone, its keys are read as operators and refused.

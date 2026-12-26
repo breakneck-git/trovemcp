@@ -488,3 +488,21 @@ def test_ids_beside_values_that_are_none_go_by_the_names(sync: SyncDb) -> None:
     names = ordered(led(sync), "Counts")
 
     assert names.index("of Ada") < names.index("of Zoe")
+
+
+@pytest.mark.parametrize("kind, value", [
+    ("rich_text", [{"plain_text": "written before"}]), ("number", 7), ("checkbox", False),
+    ("date", {"start": "2026-10-10", "end": None, "time_zone": None}),
+], ids=["text", "number", "checkbox", "date"])
+@pytest.mark.parametrize("field, prop", [("Member", "p003"), ("Owner", "p201")])
+@BOTH_WAYS
+def test_a_value_of_before_a_field_held_ids_stands_after_the_names(
+    sync: SyncDb, order: str, field: str, prop: str, kind: str, value: Any
+) -> None:
+    """The column was of another type, and the page has not been read since."""
+    put(sync, {"none": (), "of Ada": (ADA,), "of Zoe": (ZOE,)}, field)
+    sync.put("loans", 14, Name="of before", raw={
+        **crew(), **_counts(), prop: {"id": prop, "type": kind, kind: value}})
+
+    named = ["of Ada", "of Zoe"] if order == "asc" else ["of Zoe", "of Ada"]
+    assert ordered(tools_for(sync), field, order) == [*named, "of before", "none"]

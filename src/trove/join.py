@@ -402,9 +402,11 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
 
     Where the field has no names at all the ids order the items, as they are, and `degraded`
     says why. A field of any other value is left to `run_query`, and so is an item with any other
-    in a field said to hold ids (`[sources.relations]`)."""
+    in a rollup or a formula said to hold ids (`[sources.relations]`). In a relation or a field of
+    people another value is one of before the field held ids: no name is known of it."""
     if not (answer.by_id_alone(name, field_name) or _by_name(answer, name, field_name)):
         return Ordering()
+    ids_only = answer.kind(name, field_name) == "relation" or answer.holds_people(name, field_name)
     held: dict[str, list[str]] = {}
     keys: dict[str, Any] = {}
     for item in narrowed.items:
@@ -412,8 +414,11 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
         ids = ids_in(value)
         if any(map(canonical_id, ids)):
             held[item["id"]] = ids
-        elif isinstance(value, list) and all(each in (None, "") for each in leaves(value)):
-            keys[item["id"]] = None
+        elif all(each in (None, "") for each in leaves(value)):
+            if isinstance(value, list):
+                keys[item["id"]] = None
+        elif ids_only:
+            held[item["id"]] = ids or [str(value)]
     if not held:
         return Ordering(keys)
     why = _no_names(answer, name, field_name)

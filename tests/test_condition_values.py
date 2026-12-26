@@ -372,12 +372,13 @@ def test_a_part_of_a_time_says_that_it_is_of_the_text_in_utc(
 
 @pytest.mark.parametrize("timezone, lines", [
     *[(name, 0) for name in ("Etc/UTC", "GMT", "Etc/GMT", "Zulu", "+00:00", "Africa/Abidjan")],
-    ("Europe/London", 1), ("Africa/Casablanca", 1),
+    ("Europe/London", 1), ("Africa/Casablanca", 1), ("Africa/Sao_Tome", 1),
 ])
 def test_a_part_of_a_time_says_nothing_where_the_clock_is_always_that_of_utc(
     tmp_path: Path, timezone: str, lines: int
 ) -> None:
-    """Whatever the zone is called; that of London is not in summer."""
+    """Whatever the zone is called; that of London is not in summer, and that of Sao Tome was
+    an hour ahead in 2018 alone."""
     sync = _late(tmp_path)
     tools = Tools(Catalog(settings_for(sync.path, timezone=timezone), now=lambda: NOW_DT))
 

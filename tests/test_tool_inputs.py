@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, spellings
+from test_roles_from_schema import _excluded, tools_of, undeclared
 
 from trove.catalog import Catalog
 from trove.errors import BadCondition, NothingRegistered
@@ -86,15 +87,20 @@ def test_an_argument_out_of_its_values_is_refused_by_its_own_name(
     assert str(refused.value) == f"invalid_value: {said}"
 
 
-@pytest.mark.parametrize(("path", "said"), [
-    ("Member.Nope", "Nope in members: no such field"),
-    ("Name.Nope", "Name is not a relation of loans"),
-    ("Member..Name", "a path is field names joined by dots"),
-])
+@pytest.mark.parametrize(("path", "said", "lacks"), [
+    ("Member.Nope", "Nope in members: no such field", "members"),
+    ("Nope.Name", "Nope in loans: no such field", "loans"),
+    ("Name.Nope", "Name is not a relation of loans", None),
+    ("Member..Name", "a path is field names joined by dots", None),
+    ("Member.Name", "Member in loans points at a database Trove does not sync", None),
+], ids=["end", "middle", "no relation", "empty name", "not synced"])
 def test_a_path_that_cannot_be_followed_is_refused_by_the_argument_it_was_given_in(
-    sync_db: SyncDb, path: str, said: str
+    sync_db: SyncDb, path: str, said: str, lacks: str | None
 ) -> None:
-    tools = tools_for(sync_db)
+    settings = settings_for(sync_db.path)
+    if "does not sync" in said:
+        settings = _excluded(sync_db, undeclared(settings), "members")
+    tools = tools_of(settings)
     for named, call in {
         "condition on": lambda: tools.query("loans", {path: 1}),
         "sort by": lambda: tools.query("loans", sort=path),
@@ -106,7 +112,7 @@ def test_a_path_that_cannot_be_followed_is_refused_by_the_argument_it_was_given_
             call()
         assert str(refused.value).startswith(f"{named} '{path}': {said}")
         # What the copy may have to read the schema of anew for (`checked`), as before.
-        assert refused.value.lacks == ("members" if path == "Member.Nope" else None)
+        assert refused.value.lacks == lacks
 
 
 # -- limit: one refusal in every tool -----------------------------------------------
