@@ -75,6 +75,11 @@ def names_original(block: dict) -> bool:
     return is_copy(block) and isinstance(payload, dict) and "synced_from" in payload
 
 
+def original_of(copy: dict) -> str | None:
+    """The id of the original of `copy` of a synced block; None where it names none."""
+    return ((copy.get("synced_block") or {}).get("synced_from") or {}).get("block_id")
+
+
 def own_blocks(blocks: list[dict], *, copies: bool = True) -> Iterator[dict]:
     """The blocks of `OWN_CONTENT` among `blocks` and in them, at any depth, in the order
     of the body. What is inside one of those is not this body, and not looked at. Without

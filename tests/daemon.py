@@ -151,6 +151,10 @@ def person_page(n: int, back: list[str]) -> dict:
     }
 
 
+# How long the answer to a call is waited for, where the test names no other.
+ANSWER_S = 30.0
+
+
 class Daemon:
     """The daemon's write side over a real socket, beside its sync: one writer
     connection and one client for both, as `trove-sync` has them."""
@@ -187,10 +191,11 @@ class Daemon:
         self.server.close()
         self.conn.close()
 
-    def call(self, **request: Any) -> dict:
+    def call(self, *, within_s: Any = ANSWER_S, **request: Any) -> dict:
+        """The answer to the request, which is to come `within_s`."""
         request.setdefault("op", "update_page")
         request.setdefault("caller", "test-caller")
-        return ask(self.socket_path, request)
+        return ask(self.socket_path, request, within_s)
 
     def revert(self, write_id: int, profile: str = "editor", **extra: Any) -> dict:
         return self.call(op="revert", profile=profile, write_id=write_id, **extra)
@@ -291,11 +296,11 @@ def writes_waiting(turn: WriteTurn) -> int:
         return len(turn._changed._waiters)  # type: ignore[attr-defined]
 
 
-def ask(path: Path, request: dict) -> dict:
+def ask(path: Path, request: dict, within_s: float = ANSWER_S) -> dict:
     """One call over the socket: a JSON line out, in UTF-8 as the server sends it (but that
-    half of a character goes too), a JSON line back."""
+    half of a character goes too), a JSON line back, no part of it later than `within_s`."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(30)
+        sock.settimeout(within_s)
         sock.connect(str(path))
         sock.sendall(json.dumps(request, ensure_ascii=False).encode(errors="surrogatepass")
                      + b"\n")

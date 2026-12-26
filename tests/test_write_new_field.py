@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -13,7 +14,10 @@ from fake_notion import FakeNotion
 from test_check_on_read import add_field, edit
 from test_write_create import age
 
+from trove.catalog import Catalog
+from trove.settings import Settings, SyncSettings
 from trove.sync.write_journal import trim_past_keep
+from trove.write_protocol import WRITE_VALUE_CHARS_MAX
 
 SCHEMA = ("GET", f"/v1/data_sources/{DS_MAIN}")
 
@@ -144,6 +148,46 @@ def test_a_create_done_says_again_what_it_said_though_the_field_is_renamed(
     assert again["ok"] is True and again["created"] is False, again
     assert again.get("warning") == first["warning"], again
     assert len(fake.posts()) == 1
+
+
+def test_a_lost_create_done_by_its_retry_says_again_what_the_retry_said(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    add_field(fake, "Term", kind="rich_text")
+    asked: dict[str, Any] = {"properties": {"Name": "Other", "Term": "a\u200bb"},
+                             "body": "c\u200bd", "idempotency_key": "k-term"}
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail("/query$", 503, times=99, method="POST")
+    lost = create(daemon, **asked)
+    assert lost["code"] == "outcome_unknown", lost
+    fake.clear_failures()
+    found = create(daemon, **asked)
+    assert found["ok"] is True and found["created"] is False, found
+    assert found["warning"].startswith(f"{LEFT}; body line 1: "), found
+    rename_field(daemon, fake, "Term", "Period")
+
+    again = create(daemon, **asked)
+
+    assert again["ok"] is True and again.get("warning") == found["warning"], again
+
+
+def test_a_create_that_said_much_is_listed_with_what_it_wrote(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row keeps what the answer said, the first ten and how many more."""
+    asked: dict[str, Any] = {"properties": {"Name": "Other"}, "idempotency_key": "k-much",
+                             "body": "\n\n".join(["a\u200bb"] * 90)}
+    first = create(daemon, **asked)
+    assert first["ok"] is True, first
+    assert first["warning"].endswith("; and 80 more such changes"), first
+    settings = Settings(sync=SyncSettings(), host=daemon.settings.host,
+                        sources=daemon.settings.sources)
+
+    (row,) = Catalog(settings, now=lambda: datetime.now(UTC)).answer().writes(
+        None, None, None, 10, value_chars=WRITE_VALUE_CHARS_MAX)
+
+    assert row["after"] is not None and row["after"]["body"] == len(asked["body"]), row
+    assert create(daemon, **asked)["warning"] == first["warning"]
 
 
 def test_a_create_that_said_nothing_says_nothing_again_whatever_has_the_name_of_its_field(

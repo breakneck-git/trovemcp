@@ -119,7 +119,7 @@ def _numbers(letters: str) -> list[int | None]:
     return counts
 
 
-@pytest.mark.parametrize("before", ["-", "p", "b", "n", "nn", "0", "0n", "5n"])
+@pytest.mark.parametrize("before", ["-", "p", "b", "n", "nn", "0", "0n", "n0", "5n"])
 @pytest.mark.parametrize("after", ["-", "p", "n", "0", "5"])
 def test_what_an_append_says_of_numbers_is_what_becomes_of_them(
     daemon: Daemon, fake: FakeNotion, before: str, after: str

@@ -300,12 +300,13 @@ def _delete_open(
     # The reads of the children its revert brings back with each block.
     writer.reads = {t["id"]: body_read.reads(t.get("children") or [])[0] - 1
                     for t in targets if body_read.holds_body(t)}
-    # A block left with no children may read otherwise: its body after is read.
-    emptied = any(parent is not None
-                  and all(bare(c["id"]) in gone for c in parent.get("children") or [])
-                  for parent in parents)
-    kept = None if emptied else live
-    within_one_call(live, pruned(live, gone) if emptied else None, 0, len(writer.old),
+    # A block left with no children may read otherwise, and so may a copy of a synced block
+    # left without its original: the body after is read.
+    otherwise = _orphans(live, gone) or any(
+        parent is not None and all(bare(c["id"]) in gone for c in parent.get("children") or [])
+        for parent in parents)
+    kept = None if otherwise else live
+    within_one_call(live, pruned(live, gone) if otherwise else None, 0, len(writer.old),
                      "delete_blocks", waited, above=above)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
@@ -445,9 +446,46 @@ def as_sent(api: dict[str, Any]) -> dict[str, Any]:
 
 
 def pruned(blocks: list[dict[str, Any]], gone: set[str]) -> list[dict[str, Any]]:
-    """The tree without the blocks of `gone` (bare ids), at any depth."""
-    return [{**b, "children": pruned(b.get("children") or [], gone)}
-            for b in blocks if bare(b["id"]) not in gone]
+    """The tree without the blocks of `gone` (bare ids), at any depth, as Notion gives it
+    then: a copy of a synced block whose original went with them lists nothing."""
+    lost = set(_originals(blocks, gone))
+
+    def left(level: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{**b, "children": [] if _copy_of(b, lost) else left(b.get("children") or [])}
+                for b in level if bare(b["id"]) not in gone]
+
+    return left(blocks)
+
+
+def _originals(blocks: list[dict[str, Any]], gone: set[str], *,
+               inside: bool = False) -> Iterator[str]:
+    """The bare ids of the originals of synced blocks among the blocks of `gone` and in
+    them; `inside`: `blocks` are in one. What is in a copy lives elsewhere and stays."""
+    for b in blocks:
+        if body_read.is_copy(b):
+            continue
+        goes = inside or bare(b["id"]) in gone
+        if goes and b.get("type") == "synced_block":
+            yield bare(b["id"])
+        yield from _originals(b.get("children") or [], gone, inside=goes)
+
+
+def _copy_of(block: dict[str, Any], originals: set[str]) -> bool:
+    """Whether the block is a copy of one of `originals` (bare ids)."""
+    source = body_read.original_of(block) if body_read.is_copy(block) else None
+    return source is not None and bare(source) in originals
+
+
+def _orphans(blocks: list[dict[str, Any]], gone: set[str]) -> bool:
+    """Whether a copy of a synced block stays in the tree whose original goes with the
+    blocks of `gone` (bare ids)."""
+    lost = set(_originals(blocks, gone))
+
+    def held(level: list[dict[str, Any]]) -> bool:
+        return any(_copy_of(b, lost) or held(b.get("children") or [])
+                   for b in level if bare(b["id"]) not in gone)
+
+    return bool(lost) and held(blocks)
 
 
 def _without_trashed(live: list[dict[str, Any]], writer: Writer, *,
@@ -493,7 +531,7 @@ def _anywhere(blocks: list[dict[str, Any]], block_id: str) -> bool:
 def inside_copy(copy: dict[str, Any], block_id: str) -> Refused:
     """The refusal of a write to `block_id`, inside `copy` of a synced block: it
     lives on the page of the original."""
-    source = ((copy.get("synced_block") or {}).get("synced_from") or {}).get("block_id")
+    source = body_read.original_of(copy)
     of = f"synced block {source}" if source else "a synced block"
     where = f"{source}'s page" if source else "the page of the original"
     return Refused("invalid_value", f"block {block_id} is inside copy {copy['id']} of {of}, "
@@ -572,15 +610,21 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None, markdown: 
 _CHANGES_NAMED = 10
 
 
+def named(changed: Sequence[str]) -> str:
+    """What is said of `changed`: the first of them, and how many more."""
+    said = "; ".join(changed[:_CHANGES_NAMED])
+    if len(changed) > _CHANGES_NAMED:
+        said += f"; and {len(changed) - _CHANGES_NAMED} more such changes"
+    return said
+
+
 def warned(answer: dict, changed: Sequence[str]) -> dict:
     """The answer of a write done, or of its dry run, that says in its `warning`
     what the write `changed` in what was given (`body.Parsed`, `write_base.left_out`), after
     what the warning says already. A refusal stays as it is."""
     if not changed or not answer.get("ok"):
         return answer
-    said = "; ".join(changed[:_CHANGES_NAMED])
-    if len(changed) > _CHANGES_NAMED:
-        said += f"; and {len(changed) - _CHANGES_NAMED} more such changes"
+    said = named(changed)
     if before := answer.get("warning"):
         said = f"{before}{'' if before.endswith('.') else ';'} {said}"
     return {**answer, "warning": said}
@@ -1184,12 +1228,15 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
         if writer is None or not writer.landed:
             _at_version(conn, page_id, body.render(now), expected,
                         told=writer is not None and writer.updated is None and writer.sent)
+        # The blocks as they were but for what of the write landed: a copy of a synced block
+        # it trashed the original of lists nothing.
+        was = live or [] if writer is None else _without_trashed(live or [], writer)
         for block_id in writer.ahead() if writer is not None else []:
             found = _version_of(now, block_id)
             if found is None:
                 what = "is no longer in the body, where it was read"
                 left = "; nothing more is sent"
-            elif found != _version_of(live or [], block_id):
+            elif found != _version_of(was, block_id):
                 what = "has changed since the body was read"
                 left = ", and is not sent to the trash"
             else:

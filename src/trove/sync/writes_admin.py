@@ -718,9 +718,9 @@ class AdminWrites:
         is left to the next pass, and the answer is the same. One put in the trash is no
         longer said to be back (`write.trashed_again`). Either way the pages under its rows
         go or come with it (`sweep_after`), those of a data source Trove does not sync too:
-        asked for once a call, not a data source. ASSUMPTION: Notion serves them in the trash
-        with the database; measured on a wiki database alone. Were one served live, the sweep
-        would leave it live."""
+        asked for once a call, not a data source. That Notion serves them in the trash with
+        the database was seen of a wiki database alone. Were one served live, the sweep would
+        leave it live."""
         def follow(database: dict) -> None:
             if "in_trash" not in body:
                 return

@@ -182,7 +182,8 @@ def in_one_write(name: str, rich: list[dict[str, Any]]) -> list[dict[str, Any]]:
             f"{name}: {length} characters in {len(rich)} text objects; one write carries "
             f"at most {TEXT_MAX} ({TEXT_OBJECTS_MAX} text objects of {TEXT_CHUNK}, an "
             "emoji counted as two), and fewer where an emoji or a flag written with tags "
-            "(that of England, say) would be cut",
+            "(that of England, say) would be cut; a mention takes an object, and so does each "
+            "stretch of text of other formatting or another link",
         )
     return rich
 

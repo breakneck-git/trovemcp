@@ -2,8 +2,9 @@
 children and answers 404 `object_not_found` to the listing of them. The copy is read
 as one with no children, and the page round it is read and written as any other.
 Only a copy that names its original, and only that answer: whatever else fails under
-a block refuses the read. What Notion answers of such a copy was not seen live. Notion is
-the fake on 127.0.0.1; every id and text is invented.
+a block refuses the read. So live Notion answers where the original was deleted; where the
+page of the original is in the trash it lists nothing under the copy, which is read the same.
+Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from test_sync_bodies import (
     stored,
 )
 from test_sync_bodies import fake as sync_fake  # noqa: F401
-from test_write_synced_copy import _copy, _setup, _version
+from test_write_synced_copy import ORIGINAL, _copy, _setup, _version
 
 
 def _lost(fake: FakeNotion, held: dict[str, Any], status: int = 404, **how: Any) -> None:
@@ -64,6 +65,24 @@ def test_read_body_gives_the_page_round_the_copy(
     assert "mine" in answer["markdown"] and copy["id"] in answer["markdown"]
     # The text of a copy is in no markdown: nothing of it is lost with the original.
     assert (answer["markdown"], answer["lossless"]) == (whole["markdown"], False)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_copy_listed_empty_is_read_as_one_not_found(
+    daemon: Daemon, fake: FakeNotion, nested: bool
+) -> None:
+    """Its block says `has_children` all the same."""
+    _inside, copy = _setup(fake, nested=nested)
+    whole = daemon.call(op="read_body", page_id=P1, with_ids=True)
+    fake.put_children(copy["id"], [])
+
+    empty = daemon.call(op="read_body", page_id=P1, with_ids=True)
+
+    _lost(fake, copy)
+    assert empty["ok"] is True, empty
+    assert empty == daemon.call(op="read_body", page_id=P1, with_ids=True)
+    assert (empty["markdown"], empty["lossless"]) == (whole["markdown"], False)
+    assert empty["body_version"] != whole["body_version"]
 
 
 def test_the_sync_keeps_the_body_round_the_copy(conn, sync_fake) -> None:  # noqa: F811
@@ -149,6 +168,157 @@ def test_the_page_round_the_copy_is_written_and_put_back(
         back = daemon.revert(made["write_id"])
         assert back["ok"] is True, (op, back)
         assert daemon.call(op="read_body", page_id=P1)["markdown"] == before, op
+
+
+@pytest.mark.parametrize("listed_first", [True, False])
+def test_a_write_made_in_one_state_of_the_copy_is_put_back_in_the_other(
+    daemon: Daemon, fake: FakeNotion, listed_first: bool
+) -> None:
+    """Listed empty, and not found."""
+    _inside, copy = _setup(fake)
+    [mine, _] = fake.block_ids(P1)
+    fake.put_children(copy["id"], [])
+
+    def listed(so: bool) -> None:
+        fake.clear_failures() if so else _lost(fake, copy)
+
+    for op, args in (("append_body", {"markdown": "added"}),
+                     ("update_block", {"block_id": mine, "markdown": "mine 2"}),
+                     ("delete_blocks", {"block_ids": [copy["id"]]})):
+        listed(listed_first)
+        made = _write(daemon, op, **args)
+        assert made["ok"] is True, (op, made)
+        listed(not listed_first)
+        back = daemon.revert(made["write_id"])
+        assert back["ok"] is True, (op, back)
+
+
+def _with_original(fake: FakeNotion, *, nested: bool = False) -> tuple[str, dict[str, Any]]:
+    """P1 holds a copy and, after it, its original (in a toggle when `nested`): the id of the
+    block of the top level that is or holds the original, and the copy."""
+    inside = block("paragraph", "inside the original")
+    original = {**other("synced_block", {"synced_from": None}), "id": ORIGINAL,
+                "has_children": True, "children": [inside]}
+    copy = _copy()
+    copy["children"] = [inside]
+    top = block("toggle", "around", children=[original]) if nested else original
+    _put(fake, P1, [block("paragraph", "mine"), copy, top])
+    return top["id"], copy
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_an_original_deleted_beside_its_copy_is_brought_back(
+    daemon: Daemon, fake: FakeNotion, nested: bool
+) -> None:
+    top, _held = _with_original(fake, nested=nested)
+    before = _version(daemon)
+
+    made = _write(daemon, "delete_blocks", block_ids=[top])
+
+    assert made["ok"] is True and made["revertible"] is True, made
+    assert "warning" not in made, made
+    assert made["body_version"] == _version(daemon) != before
+    back = daemon.revert(made["write_id"])
+    assert back["ok"] is True and "warning" not in back, back
+    assert back["body_version"] == _version(daemon) == before
+
+
+def test_a_delete_stopped_after_the_original_is_brought_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    top, _held = _with_original(fake)
+    [mine, *_] = fake.block_ids(P1)
+    before = _version(daemon)
+    fake.fail(f"/blocks/{mine}$", 400, times=1, method="DELETE", code="validation_error")
+
+    made = _write(daemon, "delete_blocks", block_ids=[top, mine])
+
+    assert made["code"] == "partial_write", made
+    back = daemon.revert(made["write_id"])
+    assert back["ok"] is True and "warning" not in back, back
+    assert _version(daemon) == before
+
+
+def test_a_revert_that_brought_the_original_back_with_its_answer_lost_is_taken_up(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    top, _held = _with_original(fake)
+    before = _version(daemon)
+    made = _write(daemon, "delete_blocks", block_ids=[top])
+    fake.fail(f"/blocks/{top}$", 502, times=1, method="PATCH", applied=True)
+    fake.fail(f"/blocks/{top}$", 502, times=9, method="GET")
+    fake.fail(f"/blocks/{P1}/children", 502, times=9, method="GET", after=1)
+    lost = daemon.revert(made["write_id"])
+    assert lost["code"] == "outcome_unknown", lost
+    fake.clear_failures()
+
+    again = daemon.revert(made["write_id"])
+
+    assert again["ok"] is True, again
+    assert _version(daemon) == before
+
+
+def test_a_copy_deleted_after_its_original_is_as_it_was_but_for_what_it_lists(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion asks to wait before the second: the body is read again, and the copy, which
+    lists nothing now, was changed by this write alone."""
+    top, held = _with_original(fake)
+    fake.fail(f"/blocks/{held['id']}$", 429, times=1, method="DELETE", retry_after="0")
+
+    made = _write(daemon, "delete_blocks", block_ids=[top, held["id"]])
+
+    assert made["ok"] is True and made["trashed"] == 2, made
+
+
+def test_a_copy_that_lists_what_it_did_with_its_original_deleted_is_not_told_for_known(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Notion was not seen to answer so: the body after is read, not reckoned."""
+    top, _held = _with_original(fake)
+    monkeypatch.setattr(fake, "_original_in_trash", lambda block_id: False)
+
+    made = _write(daemon, "delete_blocks", block_ids=[top])
+
+    assert made["ok"] is True and made["revertible"] is False, made
+    assert made["body_version"] is None and "warning" in made, made
+
+
+def test_a_copy_deleted_with_an_original_in_it_takes_none_of_its_copies(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """What is in a copy lives on the page of its original, and stays there."""
+    inner = {**other("synced_block", {"synced_from": None}), "has_children": True,
+             "children": [block("paragraph", "deep")]}
+    _inside, _held = _setup(fake)
+    outer, of_inner = _copy(), _copy(inner["id"])
+    outer["children"], of_inner["children"] = [inner], inner["children"]
+    _put(fake, ORIGINAL, [inner])
+    _put(fake, P1, [block("paragraph", "mine"), of_inner, outer])
+    before = _version(daemon)
+
+    made = _write(daemon, "delete_blocks", block_ids=[outer["id"]])
+
+    assert made["ok"] is True and made["revertible"] is True, made
+    assert made["body_version"] == _version(daemon), made
+    back = daemon.revert(made["write_id"])
+    assert back["ok"] is True and back["body_version"] == before, back
+
+
+def test_an_original_deleted_with_no_copy_of_it_left_costs_no_read_after(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    top, held = _with_original(fake)
+    version = _version(daemon)
+    daemon.mark = len(fake.requests)
+
+    made = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                       block_ids=[top, held["id"]], expected_body_version=version)
+
+    read = [path for method, path in daemon.since_mark()
+            if method == "GET" and path.startswith(f"/v1/blocks/{P1}/children")]
+    assert len(read) == 1, daemon.since_mark()
+    assert made["ok"] is True and made["body_version"] == _version(daemon), made
 
 
 def test_replace_body_is_refused_for_the_copy_and_not_for_the_404(

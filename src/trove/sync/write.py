@@ -443,7 +443,7 @@ def _upsert_row(
 _SWEEP = ("CREATE TEMP TABLE IF NOT EXISTS sweep_needed("
           "n INTEGER PRIMARY KEY AUTOINCREMENT, due_at TEXT NOT NULL)")
 # How long after a change search lists the pages under it: 17-20 s measured, three
-# times that. ASSUMPTION: Notion promises no bound on the lag of its index; a page
+# times that. Notion is not known to promise a bound on the lag of its index; a page
 # search lists later still is met by the daily sweep.
 SEARCH_LAG_S = 60
 

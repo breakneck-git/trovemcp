@@ -162,8 +162,8 @@ class PageMoves:
                      "page is where it was: the move did not land when last read; call again")
 
 
-# A formula is not carried: seen live. A unique id and a verification:
-# ASSUMPTION, not seen live (Notion's documentation of the move says so).
+# A formula is not carried: seen live. A unique id and a verification: not seen live,
+# Notion's documentation of the move says so.
 _NOT_CARRIED = frozenset({"formula", "unique_id", "verification"})
 
 
@@ -190,10 +190,9 @@ def _move_effects(
     the chosen options a property of the name and type has not, for Notion does
     not add them to it; "option_replaced", of a status, with `options` and
     `becomes`, the option the page takes instead: the status's default option
-    (seen live), None where the schema names none (ASSUMPTION, not seen live:
-    what Notion gives then); "omitted", without `add`,
-    what the collection has no
-    property of the name and type of. The title is always kept."""
+    (seen live), None where the schema names none (what Notion gives then was not
+    seen live); "omitted", without `add`, what the collection has no property of the
+    name and type of. The title is always kept."""
     have = entered.get("properties") or {}
     known = left.get("properties") or {}
     added: list[dict] = []

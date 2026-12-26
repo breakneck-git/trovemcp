@@ -1964,3 +1964,19 @@ def test_a_lost_comment_with_a_character_notion_leaves_out_is_as_asked(
     assert again["ok"] is True and again["created"] is False, again
     assert "not_as_asked" not in again, again
     assert _comment_posts(fake) == 1
+
+
+@pytest.mark.parametrize("left", ["no write", "a lost one", "one done"])
+def test_a_dry_run_of_a_comment_says_what_of_it_notion_leaves_out(
+    daemon: Daemon, fake: FakeNotion, left: str
+) -> None:
+    if left != "no write":
+        if left == "a lost one":
+            fake.fail("/v1/comments$", 502, 1, method="POST")
+        _comment(daemon, "wo\u200brd", idempotency_key="note-cut")
+
+    shown = _comment(daemon, "wo\u200brd", idempotency_key="note-cut", dry_run=True)
+
+    assert shown["ok"] is True, shown
+    assert shown["warning"].endswith("text line 1: U+200B: not kept, for Notion leaves such a "
+                                     "character out of a text"), shown

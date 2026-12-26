@@ -668,7 +668,9 @@ class PageCreates:
             if made:
                 after["options_created"] = made
             if not differed:  # else `create` is of what the row keeps, which has no markdown
-                after["told"] = list(create.changed)
+                # As the answer says it: all of a long body, listed, `writes` would cut away
+                # with the rest of the row.
+                after["told"] = [body_write.named(create.changed)] if create.changed else []
             answer = {
                 "ok": True, "write_id": journal.id, "id": page_id, "url": page_url(page_id),
                 "parent": create.parent, "created": created, "page": shown, "version": version,

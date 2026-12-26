@@ -231,10 +231,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and says where the numbers of the page's own list after what it puts change.
 - The same characters are named in the `warning` of `add_comment`, and in that of `create_page`,
   `update_page` and `update_page_destructive` for a title, a text, a `url`, an `email` or a
-  `phone_number`, by the name of the property. A `create_page` called again with its
-  `idempotency_key` says what the first call said, though the property is renamed since.
-  Before, they went with no word. A comment of such characters alone is refused as an empty one;
-  where an earlier version sent it, a call with its `idempotency_key` still answers that comment.
+  `phone_number`, by the name of the property. Before, they went with no word. A `create_page`
+  called again with its `idempotency_key` says what the first call said, though the property is
+  renamed since; where an earlier version made the page, or `[sync] writes_keep_days` have passed
+  since, it says what the request reads as now. A comment of such characters alone is refused as
+  an empty one; where an earlier version sent it, a call with its `idempotency_key` still answers
+  that comment.
 - So they are in the name of a file of `attach_file` and of a link in a files property, and in
   the title and the description `update_schema`, `create_database` and `update_database` give a
   database. Before, they went with no word there too.
@@ -285,12 +287,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name before the write was read back: it is refused now, and names that property.
 - One name given to two properties in one `update_schema` is refused as that. Before, the refusal
   said that it was a property already.
-- A page that holds a copy of a synced block whose original Notion does not find, deleted or not
-  shared with the integration, has its body read, kept by the sync and written as any other; the
-  copy is read as empty, and `lossless` is false, as with any copy. Before, `read_body`, each
-  write of the body and its `revert` were refused `notion_error` with a 404, and the sync kept
-  the body as it was before, or none. A write made while the original was found is refused
-  `version_conflict` by `revert`.
+- A page that holds a copy of a synced block whose original was deleted, which Notion then does
+  not find, has its body read, kept by the sync and written as any other; the copy is read as
+  empty, and `lossless` is false, as with any copy. A `delete_blocks` of an original whose copy
+  is on the same page answers the `body_version` the page then has, and its `revert` brings the
+  original back. Any other write made while the original was found is refused
+  `version_conflict` by `revert`. Before, `read_body`, each write of the body and its `revert`
+  were refused `notion_error` with a 404, and the sync kept the body as it was before, or none.
 
 ## [0.4.0] - 2026-12-25
 

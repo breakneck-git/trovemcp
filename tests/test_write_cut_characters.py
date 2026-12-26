@@ -7,7 +7,7 @@ Notion is the fake on 127.0.0.1; every id and text is invented."""
 from __future__ import annotations
 
 import pytest
-from daemon import DS_MAIN, Daemon
+from daemon import DS_MAIN, P1, Daemon
 from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION
 from test_body_after_write import CUT
@@ -15,7 +15,7 @@ from test_check_on_read import add_field
 from test_write_create import create, daemon  # noqa: F401
 
 from trove import body
-from trove.notion import NotionClient
+from trove.notion import NotionClient, NotionHTTPError
 from trove.write_base import (
     TEXT_MAX,
     kept_text,
@@ -143,7 +143,21 @@ def test_the_refusal_of_a_text_a_flag_makes_one_object_too_long_says_so(
     assert "in 101 text objects" in answer["error"]
     assert "fewer where an emoji or a flag written with tags (that of England, say) would be cut" \
         in answer["error"]
+    assert "a mention takes an object, and so does each stretch of text of other formatting or " \
+        "another link" in answer["error"]
     assert fake.patches() == []
+
+
+def test_the_fake_counts_a_text_object_in_utf_16_as_live_notion_does(
+    daemon: Daemon,  # noqa: F811
+) -> None:
+    """1001 signs, 2001 units."""
+    with pytest.raises(NotionHTTPError) as refused:
+        daemon.client.patch_page(P1, {"properties": {"Notes": {"rich_text": [
+            {"type": "text", "text": {"content": "\U0001f4c4" * 1000 + "x"}}]}}})
+
+    assert refused.value.status == 400
+    assert "instead was `2001`" in (refused.value.message or "")
 
 
 def _text(content: str, **marks: bool) -> dict:

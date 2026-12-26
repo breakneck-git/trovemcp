@@ -497,6 +497,28 @@ def test_one_block_too_large_by_its_parse_is_not_said_to_have_a_smaller_piece(
     assert "append_body refuses even the smallest piece" in answer["error"], answer
 
 
+def test_one_of_two_blocks_too_large_by_their_parse_is_said_to_fit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How much of the parse is of one of them is not known, and it is not counted."""
+    _put(fake, P1, [block("paragraph", "line")])
+    version = daemon.read_ok()["body_version"]
+    clock = priced(monkeypatch, 5 + 0.5)
+    real = body.parsed
+
+    def slow(markdown: str) -> body.Parsed:
+        clock.now += 1
+        return real(markdown)
+
+    monkeypatch.setattr(body, "parsed", slow)
+
+    answer = daemon.call(op="append_body", profile="editor", page_id=P1, markdown="x\n\ny",
+                         expected_body_version=version)
+
+    assert answer.get("code") == "body_too_large", answer
+    assert "a smaller piece of it still fits" in answer["error"], answer
+
+
 def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -521,24 +543,24 @@ def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
     assert "parse" not in answer["error"], answer
 
 
-@pytest.mark.parametrize(("parsed", "closed", "went"), [
-    (0.0, False, "its turn and the reads of where the page is"),
-    (1.0, False, "its turn, the parse of the markdown and the reads of where the page is"),
-    (0.0, True,
+@pytest.mark.parametrize(("parsed", "during", "went"), [
+    (0.0, None, "its turn and the reads of where the page is"),
+    (1.0, None, "its turn, the parse of the markdown and the reads of where the page is"),
+    (0.0, "once",
+     "its turn and the reads of where the page is and of what a revert before it left"),
+    (0.0, "reads_body",
      "its turn and the reads of where the page is and of what a revert before it left"),
 ])
 def test_a_busy_names_what_the_time_of_the_call_went_on(
-    monkeypatch: pytest.MonkeyPatch, parsed: float, closed: bool, went: str
+    monkeypatch: pytest.MonkeyPatch, parsed: float, during: str | None, went: str
 ) -> None:
     clock, client = priced(monkeypatch, 100), Asking()
     arrived = clock.now
     clock.now += 60
     since = body_write.Came.now(client, arrived, parsed)  # type: ignore[arg-type]
-    with since.once(client) if closed else nullcontext():  # type: ignore[arg-type]
-        clock.now += 40 if closed else 0
-        client.count += closed
-    if not closed:
+    with nullcontext() if during is None else getattr(since, during)(client):
         clock.now += 40
+        client.count += during is not None
 
     with pytest.raises(Refused) as busy:
         body_write.within_one_call([], None, 1, 0, "append", since.spent(client))  # type: ignore[arg-type]

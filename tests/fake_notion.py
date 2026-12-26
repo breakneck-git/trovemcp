@@ -1621,11 +1621,31 @@ class FakeNotion:
         if block_id not in self._children and block_id not in self._pages \
                 and block_id not in self._blocks:
             raise _Rejected(404, "object_not_found", "no such block")
+        if self._original_in_trash(block_id):
+            raise _Rejected(404, "object_not_found", "no such block")
         if self._above_in_trash(block_id):
             # As live Notion answers a page under one in the trash: its body
             # listed empty (read by id, the page is in the trash too).
             return self._without_cursor(_listed([], query))
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
+
+    def _original_in_trash(self, block_id: str) -> bool:
+        """Whether the block is a copy of a synced block whose original was deleted: live
+        Notion answers 404 to the listing of the copy at once, and lists it as before once the
+        original is back. ASSUMPTION: so too where a block round the original was deleted."""
+        if not self._trashed_blocks:
+            return False
+        above = self._copied(block_id)
+        while above is not None and above not in self._trashed_blocks:
+            above = next((oid for oid, blocks in self._children.items()
+                          if any(b["id"] == above for b in blocks) and not self._copied(oid)),
+                         None)
+        return above is not None
+
+    def _copied(self, block_id: str) -> str | None:
+        """The id of the original where the block is a copy of a synced block."""
+        payload = (self._block_in_body(block_id) or {}).get("synced_block") or {}
+        return (payload.get("synced_from") or {}).get("block_id")
 
     def _above_in_trash(self, page_id: str, *, rows: bool = False) -> bool:
         """Whether a page above this one, at any depth, is in the trash: a page

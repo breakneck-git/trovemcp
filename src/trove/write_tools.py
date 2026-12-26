@@ -791,10 +791,10 @@ def register(tool: Register, tools: Tools) -> None:
             "editing in the Notion app). Notion does not remove the icon or the cover "
             "of a database: 'clear' naming icon or cover is refused api_unsupported; "
             "remove them in Notion. An empty title is refused. "
-            "Level admin on every collection of that database: a database holding a data source Trove does not sync is "
-            "refused. revert puts back what it changed, but not an icon or a cover "
-            "put where none was: 'revertible' in the answer says so before. "
-            "'dry_run' returns the request it would send and 'revertible'."
+            "Level admin on every collection of that database: a database holding a "
+            "data source Trove does not sync is refused. revert puts back what it changed, "
+            "but not an icon or a cover put where none was: 'revertible' in the answer says "
+            "so before. 'dry_run' returns the request it would send and 'revertible'."
         ),
         annotations=WRITES,
     )
