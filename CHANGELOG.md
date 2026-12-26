@@ -58,8 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serve now (a 429, a 5xx, no network), once it has read one. Before, a collection of some
   hundreds of views, or a 429 on the way, kept other writes waiting until they were refused
   `busy`, or passed the wait for the answer.
-- The refusal of a condition on `body` where page bodies are not kept says that `[bodies]` was
-  off when the server started: turned on since, it takes a restart of the client.
+- The refusal of a condition on `body` where page bodies are not kept says that `trove.toml` had
+  no `enabled = true` under `[bodies]` when the server started: turned on since, it takes a
+  restart of the client.
+- The description of `create_page` says that its `revert` takes the level `delete`, and that of
+  `offset` in `query` that the counts of `outside_window` of several pieces are not to be added up.
 
 ### Fixed
 
@@ -373,7 +376,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A repeat of a `create_page` or an `add_comment` by its `idempotency_key` after a lost answer, in
   which Trove itself fails before it sends anything, is `outcome_unknown`, and its row in `writes`
   is `unknown`: the first call may have made the page or the comment. It was `internal_error`,
-  "nothing was written", and `failed`.
+  "nothing was written", and `failed`. One that fails before it looks for the row of the first
+  call is still `internal_error`, and says that the first may have landed: retry with the same key.
 - The bodies not read for a week are looked for at the start and then once an hour, not
   between any two passes: one is read again up to an hour after its week is over. Each look
   reads every body kept and holds up the writes through the daemon meanwhile, on 100,000
@@ -389,7 +393,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one of more than 62 was refused. An edit made in Notion during the call elsewhere in the
   body is no longer said in the answer: the next write by that `body_version`, or the
   `revert`, is refused `version_conflict`, and the edit stays. One seen in the block itself
-  is said as before (`body_version` null and a `warning`).
+  is said as before (`body_version` null and a `warning`). Where the answer is lost, the
+  `version_after` of the row in `writes` is `unknown`, also when Notion did not take the edit:
+  it was the version of the body read then.
 - A write of a body whose requests take all the time of one call, with none left to read where
   the page is before them, is refused `body_too_large` and no longer `busy: call again`: made
   again, it was refused again.

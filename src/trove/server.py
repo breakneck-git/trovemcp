@@ -684,7 +684,9 @@ Sort = Annotated[str | None, Field(description=(
 Order = Annotated[str, Field(description="asc or desc.")]
 QueryLimit = Annotated[int, Field(description=(
     f"The most items to list, 0 to {answers.LIMIT_MAX}. 0 gives 'count' alone."))]
-Offset = Annotated[int, Field(description="How many of the matched items to skip.")]
+Offset = Annotated[int, Field(description=(
+    "How many of the matched items to skip. Do not add up the counts of 'outside_window' of "
+    "several such answers: they may count the same pages."))]
 GroupBy = Annotated[str | list[str], Field(description=(
     "The field to group by, or a list of two: [\"Imprint\", \"Stage\"] gives keys such as "
     "{\"Imprint\": \"Greywether\", \"Stage\": \"Editing\"}, and an item with either one empty "

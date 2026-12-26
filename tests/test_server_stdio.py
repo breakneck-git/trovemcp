@@ -227,8 +227,8 @@ def test_bodies_turned_on_while_the_server_runs_are_refused_by_what_it_read_at_i
     assert names == TOOLS
     assert refused.is_error
     assert refused.content[0].text.endswith(
-        "page bodies are not kept on this host ([bodies] enabled was false in trove.toml when "
-        "this server started)")
+        "page bodies are not kept on this host (trove.toml had no enabled = true under [bodies] "
+        "when this server started)")
     # The next server reads the file anew.
     names_then, _ = _call(server_config, "describe")
     assert set(names_then) == TOOLS | {"search", "read_body"}

@@ -80,7 +80,8 @@ Then for each release:
 
 1. Set the new version in `pyproject.toml` and in both places of `server.json`,
    and run `uv lock`.
-2. In `README.md` change every `v<old version>` to the new one (the commands that
+2. In `README.md` change the version of every `v<old version>` and of every
+   `trovemcp@<old version>`, which has no `v`, to the new one (the commands that
    install a release and the "Upgrading" section; check that what that section
    says of the schema still holds), and in `site/index.html` every place the
    version is named. For a new minor version, name it in the table of
@@ -93,7 +94,9 @@ Then for each release:
    "CI (lowest versions)" on that commit succeeded: the release does not run it.
 5. Push the tag `v<version>` on that commit: `.github/workflows/release.yml` runs
    the tests of CI, checks that the tag, `pyproject.toml` and both versions of
-   `server.json` agree, builds from a fresh checkout and publishes to PyPI. Then,
+   `server.json` agree, builds from a fresh checkout and publishes to PyPI. If the
+   environment `pypi` has required reviewers, the run stops before it publishes until
+   one of them approves it on the page of the run. Then,
    with no token of the repository, it publishes `server.json` to the MCP Registry
    (`mcp-publisher` signed in by GitHub OIDC) and makes a GitHub Release of the tag
    with the version's section of `CHANGELOG.md` and the files built. When the
