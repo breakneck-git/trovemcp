@@ -279,3 +279,22 @@ def test_a_wrong_create_options_is_an_error(value: str, said: str) -> None:
         parse(f'[profiles.a]\nwrite = ["example_db"]\ncreate_options = {value}\n',
               {"example_db"}, "p.toml")
     assert said in str(caught.value)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+@pytest.mark.parametrize(("field", "value"), [
+    ("Status", "Ga\u200bmma"), ("Labels", ["x", "Ga\u200bmma"]),
+])
+def test_a_character_notion_leaves_out_of_the_name_of_an_option_made_is_said(
+    daemon: Daemon, field: str, value: Any, dry_run: bool
+) -> None:
+    def written() -> dict:
+        return daemon.call(profile="maker", page_id=P1, expected_version=daemon.version(P1),
+                           properties={field: value}, dry_run=dry_run)
+
+    answer = written()
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == (f"{field}: U+200B: not kept, for Notion leaves such a "
+                                 "character out of a text")
+    if not dry_run:  # The schema holds it by that name: nothing is left out of one it has.
+        assert "warning" not in written()

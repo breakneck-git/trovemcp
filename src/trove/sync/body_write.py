@@ -574,14 +574,16 @@ _CHANGES_NAMED = 10
 
 def warned(answer: dict, changed: Sequence[str]) -> dict:
     """The answer of a write done, or of its dry run, that says in its `warning`
-    what the write `changed` in the markdown given (`body.Parsed`), after what the
-    warning says already. A refusal stays as it is."""
+    what the write `changed` in what was given (`body.Parsed`, `write_base.left_out`), after
+    what the warning says already. A refusal stays as it is."""
     if not changed or not answer.get("ok"):
         return answer
     said = "; ".join(changed[:_CHANGES_NAMED])
     if len(changed) > _CHANGES_NAMED:
         said += f"; and {len(changed) - _CHANGES_NAMED} more such changes"
-    return {**answer, "warning": " ".join(filter(None, (answer.get("warning"), said)))}
+    if before := answer.get("warning"):
+        said = f"{before}{'' if before.endswith('.') else ';'} {said}"
+    return {**answer, "warning": said}
 
 
 def _write(

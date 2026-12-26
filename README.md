@@ -2349,9 +2349,13 @@ opens the code (`title="a.py"`, say) are not written, and the same tools say so.
 put them in the caption: a caption shows on the page, and a body with one reads as
 `lossless: false`. A character Notion does not keep is left out, and the same tools say so;
 `add_comment` says it of the comment by its line; `create_page`, `update_page` and
-`update_page_destructive` say it of a title or a text by the name of the property. A comment
-with nothing else in it is refused as empty. A blank outside the first and the last `|` of
-the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
+`update_page_destructive` say it of a title, a text, the name of a link in a files property
+or of an option the write makes, by the name of the property; `attach_file` says it of the
+name of the file. So it is with the names and the descriptions a schema is given, which
+`update_schema` and `update_schema_destructive` name by the change and `create_database` by
+the property, with the title and the description of a database, and with the name of a view.
+A comment with nothing else in it is refused as empty. A blank outside the first and the
+last `|` of the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
 A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. A list that starts at 1 right after another

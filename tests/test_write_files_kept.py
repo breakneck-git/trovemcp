@@ -160,6 +160,7 @@ def test_a_name_is_compared_as_notion_keeps_it_composed_and_without_the_blanks_a
 
     assert answer["ok"] is True, answer
     assert held_now(fake) == [NEW["url"], was] and _names(fake) == ["New", called]
+    assert "warning" not in answer  # the file is found by the name, not given it
 
 
 # -- what is not named is lost ----------------------------------------------------------------

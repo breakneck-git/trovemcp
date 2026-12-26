@@ -213,6 +213,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The same characters are named in the `warning` of `add_comment`, and in that of `create_page`,
   `update_page` and `update_page_destructive` for a title or a text, by the name of the property.
   Before, they went with no word. A comment of such characters alone is refused as an empty one.
+- So they are in the name of a file of `attach_file`, of a link in a files property and of an
+  option a write makes, and in what `update_schema`, `update_schema_destructive`,
+  `create_database`, `update_database`, `create_view` and `update_view` give a name, a title or
+  a description. Before, they went with no word there too.
 - An `update_block` of the row of a table says that a U+00A0, or another blank of Unicode, outside
   its first and last `|` is not kept. Before, it was dropped with no word.
 - A write of a body is refused `busy`, to be called again, only where a call with no wait before it

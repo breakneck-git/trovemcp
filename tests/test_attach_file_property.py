@@ -511,3 +511,15 @@ def test_the_tool_tells_a_refusal_by_its_code(daemon: Daemon, folder: Path) -> N
     assert said.startswith("invalid_value: ") and "Amount" in said
     assert write_protocol.COMMON_KEYS and _uploads(daemon) == []
     assert "property" not in _described()
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+@pytest.mark.parametrize("place", [None, FIELD], ids=["body", "property"])
+def test_a_character_notion_leaves_out_of_the_name_of_a_file_is_said(
+    daemon: Daemon, sender: Any, place: str | None, dry_run: bool  # noqa: F811
+) -> None:
+    answer, _ = _put(daemon, sender, name="q\u200b3.pdf", property=place, dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == ("name: U+200B: not kept, for Notion leaves such a character "
+                                 "out of a text")

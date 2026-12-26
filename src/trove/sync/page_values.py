@@ -36,7 +36,15 @@ from trove.version import (
     page_version,
 )
 from trove.write_base import Refused, kept_text, left_out, line_breaks, option_key
-from trove.write_values import Planned, landed, plain, plan, resolve, with_kept
+from trove.write_values import (
+    MADE_BY_A_WRITE,
+    Planned,
+    landed,
+    plain,
+    plan,
+    resolve,
+    with_kept,
+)
 
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 KEEP = object()
@@ -390,9 +398,26 @@ def cut_signs(properties: Mapping[str, Any], schema: Mapping[str, Any]) -> list[
     leaves out of its texts, each by the name of its property. Nothing is refused here:
     a create done before is answered whatever became of the schema since."""
     return [said for name, prop in (schema.get("properties") or {}).items()
-            if prop.get("type") in ("title", "rich_text")
-            for key in (name, prop.get("id")) if isinstance(text := properties.get(key), str)
-            for said in left_out(name, line_breaks(text))]
+            for key in (name, prop.get("id")) if key in properties
+            for said in left_out(name, "".join(_texts_given(prop, properties[key])))]
+
+
+def _texts_given(prop: Mapping[str, Any], value: Any) -> list[str]:
+    """What a `value`, as asked, has Notion keep as a text: a title or a text, the names of
+    the links of a list of files, those of the options it makes. A file Notion hosts and an
+    option there already are found by their names, not given them."""
+    kind = prop.get("type")
+    given = value if isinstance(value, list) else [value]
+    if kind in ("title", "rich_text"):
+        return [line_breaks(value)] if isinstance(value, str) else []
+    if kind == "files":
+        return [one["name"] for one in given if isinstance(one, dict)
+                and one.get("url") is not None and isinstance(one.get("name"), str)]
+    if kind in MADE_BY_A_WRITE:
+        held = {option_key(str(o.get("name", "")))
+                for o in (prop.get(kind) or {}).get("options") or [] if isinstance(o, dict)}
+        return [one for one in given if isinstance(one, str) and option_key(one) not in held]
+    return []
 
 
 def to_make(planned: list[Planned]) -> dict[str, list[str]]:

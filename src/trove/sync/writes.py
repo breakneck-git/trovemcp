@@ -178,6 +178,7 @@ from trove.write_base import (
     CALLER_MAX,
     Refused,
     cut,
+    left_out,
     refusal,
     required_text,
 )
@@ -662,10 +663,11 @@ class WriteService:
             if op == "move_page":
                 return self._move_page(journal, profile, call)
             if op == "attach_file":
-                return self._attachments.attach(journal, profile, call.page(), request,
-                                                allowed=allowed, receive=receive,
-                                                arrived=since.at,
-                                                wait_s=self._write_wait_s)
+                answer = self._attachments.attach(journal, profile, call.page(), request,
+                                                  allowed=allowed, receive=receive,
+                                                  arrived=since.at,
+                                                  wait_s=self._write_wait_s)
+                return body_write.warned(answer, left_out("name", request["name"]))
             page_id = call.page()
             source, stored = self._places.stored(
                 page_id, gone_too=op not in ("update_page", "update_page_destructive",

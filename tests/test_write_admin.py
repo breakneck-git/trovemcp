@@ -2480,3 +2480,115 @@ def test_trash_database_says_a_database_inline_in_a_body_goes_with_its_page(
     said = tools["trash_database"].description or ""
     assert "inline in the body of a page" in said and "delete_blocks" in said \
         and "trash_page" in said, said
+
+
+# -- a character Notion leaves out of a text ---------------------------------------
+
+
+CUT = "U+200B: not kept, for Notion leaves such a character out of a text"
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+@pytest.mark.parametrize(("change", "where"), [
+    ({"op": "add_property", "name": "Te\u200brm", "type": "number"},
+     r"add_property 'Te\u200brm'"),
+    ({"op": "add_property", "name": "Term", "type": "select",
+      "config": {"options": [{"name": "One"}, {"name": "Tw\u200bo"}]}}, "add_property 'Term'"),
+    ({"op": "rename_property", "property": "eamt", "name": "Cou\u200bnt"},
+     "rename_property of Amount"),
+    ({"op": "add_options", "property": "Status", "options": [{"name": "Ga\u200bmma"}]},
+     "add_options of Status"),
+    ({"op": "add_options", "property": "Status",
+      "options": [{"name": "Gamma", "description": "a\u200bb"}]}, "add_options of Status"),
+    ({"op": "update_options", "property": "Status",
+      "options": [{"name": "Alpha", "description": "a\u200bb"}]}, "update_options of Status"),
+    ({"op": "change_type", "property": "Amount", "type": "select",
+      "config": {"options": [{"name": "On\u200be"}]}}, "change_type of Amount"),
+    ({"op": "set_title", "title": "Boo\u200bks"}, "set_title"),
+], ids=["property", "option of a new property", "new name", "option", "description of an option",
+        "description put on an option", "option of another type", "title"])
+def test_a_character_notion_leaves_out_of_a_name_in_a_schema_is_said(
+    daemon: Daemon, change: dict, where: str, dry_run: bool
+) -> None:
+    op = "update_schema_destructive" if change["op"] == "change_type" else "update_schema"
+
+    answer = schema_call(daemon, [change], op=op, dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == f"{where}: {CUT}"
+
+
+def test_a_character_left_out_of_the_name_of_the_other_side_of_a_relation_is_said(
+    daemon: Daemon
+) -> None:
+    answer = schema_call(daemon, [
+        {"op": "add_property", "name": "Second", "type": "relation", "config": {
+            "data_source_id": DS_PEOPLE, "type": "dual_property",
+            "dual_property": {"synced_property_name": "Ba\u200bck"}}},
+    ], profile="owner_and_people", dry_run=True)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == f"add_property 'Second': {CUT}"
+
+
+def test_a_name_given_to_find_what_is_there_is_not_said_to_be_cut(daemon: Daemon) -> None:
+    """An option goes by its name in update_options and in remove_options, and gets none; a
+    line break of a title is kept; a revert puts back what was there."""
+    made = schema_call(daemon, [{"op": "add_options", "property": "Status",
+                                 "options": [{"name": "Ga\u200bmma"}]}])
+    assert made["ok"] is True, made
+    for change in ({"op": "update_options", "property": "Status",
+                    "options": [{"name": "Ga\u200bmma", "color": "green"}]},
+                   {"op": "set_title", "title": "Two\rlines"},
+                   {"op": "remove_options", "property": "Status", "options": ["Ga\u200bmma"]}):
+        op = "update_schema_destructive" if change["op"] == "remove_options" else "update_schema"
+        answer = schema_call(daemon, [change], op=op)
+        assert answer["ok"] is True and "warning" not in answer, answer
+
+    renamed_ = schema_call(daemon, [{"op": "rename_property", "property": "Amount",
+                                     "name": "Cou\u200bnt"}])
+    back = daemon.revert(renamed_["write_id"], profile="owner")
+    assert back["ok"] is True and "warning" not in back, back
+
+
+def test_what_is_left_out_is_said_after_what_the_warning_says_already(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.fail(f"/v1/data_sources/{DS_MAIN}$", 503, times=1, method="PATCH", applied=True)
+
+    answer = schema_call(daemon, [{"op": "rename_property", "property": "Amount",
+                                   "name": "Cou\u200bnt"}])
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"].startswith("the change landed, but ")
+    assert answer["warning"].endswith(
+        f"revert does not undo this change; rename_property of Amount: {CUT}")
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+@pytest.mark.parametrize("key", ["title", "description"])
+def test_a_character_notion_leaves_out_of_a_text_of_a_database_is_said(
+    daemon: Daemon, key: str, dry_run: bool
+) -> None:
+    def written(text: str) -> dict:
+        return daemon.call(op="update_database", profile="owner", collection="example_db",
+                           dry_run=dry_run, **{key: text})
+
+    answer = written("Boo\u200bks")
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == f"{key}: {CUT}"
+    assert "warning" not in written("Two\rlines")
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+@pytest.mark.parametrize("op", ["create_view", "update_view"])
+def test_a_character_notion_leaves_out_of_the_name_of_a_view_is_said(
+    daemon: Daemon, fake: FakeNotion, op: str, dry_run: bool
+) -> None:
+    asked = ({"collection": "example_db", "type": "table"} if op == "create_view"
+             else {"view_id": add_views(fake, 1)[-1]})
+
+    answer = daemon.call(op=op, profile="owner", name="Op\u200ben", dry_run=dry_run, **asked)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == f"name: {CUT}"

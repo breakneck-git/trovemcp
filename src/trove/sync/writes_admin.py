@@ -78,6 +78,7 @@ from trove.notion import (
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
+from trove.sync.body_write import warned
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
@@ -98,6 +99,8 @@ from trove.sync.write_journal import read as _read
 from trove.version import canonical_json, schema_hash
 from trove.write_base import (
     Refused,
+    left_out,
+    line_breaks,
     rich_text,
 )
 from trove.write_protocol import ANSWER_CHARS_MAX, COMMON_KEYS, SERVER_KEYS
@@ -262,9 +265,9 @@ class AdminWrites:
         if op == "update_database":
             body = _database_body(request)
             look = self._database(journal, profile, op, request.get("collection"))
-            return self._write_database(journal, look, body, None,
-                                        dry_run=request["dry_run"],
-                                        says_revertible=True)
+            return warned(self._write_database(journal, look, body, None,
+                                               dry_run=request["dry_run"],
+                                               says_revertible=True), _texts_cut(request))
         if op in ("trash_database", "restore_database"):
             look = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, look, {"in_trash": op == "trash_database"}, None,
@@ -278,8 +281,9 @@ class AdminWrites:
             if op == "delete_view":
                 return self._delete_view(journal, look, None,
                                          dry_run=request["dry_run"])
-            return self._write_view(journal, look, _view_body(request), None,
-                                    dry_run=request["dry_run"])
+            return warned(self._write_view(journal, look, _view_body(request), None,
+                                           dry_run=request["dry_run"]),
+                          left_out("name", request.get("name", "")))
         raise Refused("invalid_value", f"no admin operation {op!r}")
 
     # -- the schema ---------------------------------------------------------
@@ -383,8 +387,8 @@ class AdminWrites:
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
-            return journal.dry_run(schema_hash=expected, notion_request=notion_request,
-                                   **_lost_shown(plan))
+            return warned(journal.dry_run(schema_hash=expected, notion_request=notion_request,
+                                          **_lost_shown(plan)), plan.cut)
 
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
@@ -417,7 +421,7 @@ class AdminWrites:
                     + ("" if destructive else ". revert does not undo this change"))
             journal.end("done", after_json=canonical_json(after),
                         version_after=after_hash or VERSION_UNKNOWN)
-            return answer
+            return warned(answer, plan.cut)
 
     # -- revert -------------------------------------------------------------
 
@@ -562,10 +566,15 @@ class AdminWrites:
             "initial_data_source": {"properties": properties},
         }
         check_size("the database asked for", body)
+        cut = [*_texts_cut(request), *(
+            said for name, config in properties.items()
+            for said in schema_plan.names_cut(f"property {name!r}", name, {**config, **{
+                key: value for held in config.values() if isinstance(held, dict)
+                for key, value in held.items()}}))]
         journal.open("pending", before_json=canonical_json({}))
         if request["dry_run"]:
-            return journal.dry_run(
-                notion_request={"method": "POST", "path": "/v1/databases", "body": body})
+            return warned(journal.dry_run(
+                notion_request={"method": "POST", "path": "/v1/databases", "body": body}), cut)
         made = _send(self._client, lambda: self._client.create_database(body),
                      lambda: parent_of(parent_id), since, None, f"page {parent_id}").target
         with journal.failed_once_sent():
@@ -584,7 +593,7 @@ class AdminWrites:
             }
             journal.end("done", collection=name, after_json=canonical_json(
                 {"in_trash": False, "data_source_id": ds_id}))
-            return answer
+            return warned(answer, cut)
 
     def _database(self, journal: Journal, profile: Profile, op: str, name: Any) -> _Look:
         """The look at the database that holds the collection, its first one taken."""
@@ -880,16 +889,17 @@ class AdminWrites:
             body["position"] = position if not isinstance(follows, str) else {
                 **position, "view_id": hyphenated(follows)}
         check_size("the view asked for", body)
+        cut = left_out("name", name)
         if request["dry_run"]:
-            return journal.dry_run(
-                notion_request={"method": "POST", "path": "/v1/views", "body": body})
+            return warned(journal.dry_run(
+                notion_request={"method": "POST", "path": "/v1/views", "body": body}), cut)
         made = _send(self._client, lambda: self._client.create_view(body),
                      lambda: self._database_id(source, db_id), since, None,
                      "the views; see list_views for whether the view was made").target
         with journal.failed_once_sent():
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
             journal.end("done", target_id=made["id"], after_json=canonical_json(made))
-            return answer
+            return warned(answer, cut)
 
     def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> _Look:
         """The look at the view, its first one taken: the level of `op` on the
@@ -1064,6 +1074,12 @@ class AdminWrites:
                     f"a two-way relation changes the schema of its other side, collection "
                     f"{other.name!r}: {exc.message}",
                 ) from None
+
+
+def _texts_cut(request: Mapping[str, Any]) -> list[str]:
+    """`left_out` of the title and the description a request gives a database."""
+    return [said for key in ("title", "description") if key in request
+            for said in left_out(key, line_breaks(request[key]))]
 
 
 def _database_body(request: dict) -> dict[str, Any]:

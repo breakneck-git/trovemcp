@@ -68,6 +68,24 @@ def test_a_database_longer_than_one_request_is_refused_unsent(d: Daemon) -> None
     assert "500000 bytes" in answer["error"] and posted(d) == [], str(answer)[:300]
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+def test_a_character_notion_leaves_out_of_a_name_in_a_new_database_is_said(
+    d: Daemon, dry_run: bool
+) -> None:
+    answer = d.call(
+        op="create_database", profile="star_admin", parent={"page_id": ROOT}, dry_run=dry_run,
+        title="Rea\u200bding", properties={
+            "Title": {"title": {}, "description": "a\u200bb"},
+            "Au\u200bthor": {"rich_text": {}},
+            "State": {"type": "select", "select": {"options": [{"name": "Re\u200bad"}]}}})
+
+    cut = "U+200B: not kept, for Notion leaves such a character out of a text"
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == (
+        rf"title: {cut}; property 'Title': {cut}; property 'Au\u200bthor': {cut}; "
+        f"property 'State': {cut}")
+
+
 def test_a_database_is_made_under_a_page_and_taken_into_trove(d: Daemon) -> None:
     answer = make(d, "star_admin")
 

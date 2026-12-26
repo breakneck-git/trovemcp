@@ -80,3 +80,24 @@ def test_an_update_of_a_text_whose_answer_was_lost_is_done(
     assert answer.get("warning") == (None if sign == "\r" else (
         f"Notes: U+{ord(sign):04X}: not kept, for Notion leaves such a character out of a text"))
     assert len([r for r in fake.requests if r[0] == "PATCH"]) == 1
+
+
+FILE = {"name": "pl\u200ban.pdf", "url": "https://files.example.org/plan.pdf"}
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+@pytest.mark.parametrize("op", ["create_page", "update_page"])
+def test_a_character_left_out_of_the_name_of_a_link_in_a_files_property_is_said(
+    daemon: Daemon, op: str, dry_run: bool  # noqa: F811
+) -> None:
+    properties = {"Files": [{**FILE, "name": "a.pdf"}, FILE]}
+    if op == "create_page":
+        answer = create(daemon, properties={"Name": "Mine", **properties}, dry_run=dry_run)
+    else:
+        page = create(daemon, properties={"Name": "Mine"})["id"]
+        answer = daemon.call(op=op, profile="editor", page_id=page, dry_run=dry_run,
+                             expected_version=daemon.version(page), properties=properties)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == ("Files: U+200B: not kept, for Notion leaves such a character "
+                                 "out of a text")
