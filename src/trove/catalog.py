@@ -415,13 +415,14 @@ class Catalog:
                 read = {bare(r[0]): r[0] for r in stored if r[2]}
                 targets = _targets(known, states, read)
                 schemas = self._schemas_of(conn, targets, states, read)
+            cache = self._cache
         # One whose schema cannot be read is no more followed into than one with none.
         targets = {key: name for key, name in targets.items() if key in schemas}
         leads = {name: _Leads(targets, rollup_targets(schemas[key], schemas, targets),
                               rollup_sources(schemas[key], schemas))
                  if key in schemas else _Leads(targets, {})
                  for name, key in ((s.name, bare(s.data_source_id)) for s in known)}
-        return Answer(self, states, {s.name: s for s in known}, leads)
+        return Answer(self, states, {s.name: s for s in known}, leads, cache)
 
     def _schemas_of(
         self, conn: sqlite3.Connection, targets: dict[str, str],
@@ -481,8 +482,8 @@ class Catalog:
                 conn.close()
                 raise self._refusal(exc) from None
             # Another file may be at the path by now, its `data_rev` counted from its own start.
-            self._cache.clear()
-            self._schemas.clear()
+            # Not emptied: an answer begun before holds the pages of its file (`Answer`).
+            self._cache, self._schemas = {}, {}
             self._conn = conn
         return self._conn
 
@@ -562,9 +563,11 @@ class Answer:
 
     def __init__(
         self, catalog: Catalog, states: dict[str, dict[str, Any]], known: dict[str, Source],
-        leads: dict[str, _Leads],
+        leads: dict[str, _Leads], cache: dict[str, _Cached],
     ) -> None:
         self._catalog = catalog
+        # The pages held of the file `states` is of: another may be opened meanwhile.
+        self._cache = cache
         self._states = states
         self._known = known
         self._leads = leads
@@ -1215,7 +1218,7 @@ class Answer:
             raise CollectionUnavailable(
                 name, self._advised(_gone(status, state["attempt_error"])))
         with self._catalog._lock:
-            cache = self._catalog._cache
+            cache = self._cache
             cached = cache.get(name)
             wanted, leads = self.source(name), self._leads[name]
             if cached is None or cached.data_rev != state["data_rev"] or cached.source != wanted:

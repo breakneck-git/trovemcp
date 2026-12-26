@@ -155,9 +155,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reading, and each call says what is wrong. Before, the client said only `Connection closed`.
   With a profile or without, the refusal over a damaged database says to keep the file, for the
   journal of writes is nowhere else, and names the part of README to follow. A server whose last
-  look at the damaged database was refused answers from the whole one put in its place. Any other
-  holds the damaged file and answers from it until it is restarted, so stop the clients before
-  you move the file, as README says.
+  look at the damaged database was refused with `cannot be read` answers from the whole one put
+  in its place. Any other, one that was only told `is busy` too, holds the damaged file and
+  answers from it until it is restarted, so stop the clients before you move the file, as README
+  says.
 - `inspect_sync` says in `problems`, for seven days, that the database was made anew, and the
   journal of writes with it, where the one before was gone or empty. Before, only the log of
   `trove-sync` said so.

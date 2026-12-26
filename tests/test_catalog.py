@@ -557,6 +557,32 @@ def test_a_database_put_in_the_place_of_another_is_read_anew(
     assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "After"
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["read before", "not read"])
+def test_an_answer_begun_before_another_database_is_in_place_is_of_one_file(
+    cat: Catalog, sync: SyncDb, tmp_path: Path, held: bool
+) -> None:
+    """The pages it gives and the stamps beside them: another call may have opened the new
+    file, and read the collection from it, meanwhile."""
+    sync.put("loans", 11, Name="Before")
+    whole = build(tmp_path / "whole.db")
+    whole.put("loans", 11, Name="After")
+    whole.full("loans", "2026-10-18T07:00:00.000Z")
+    assert whole.data_rev("loans") == sync.data_rev("loans")
+    if held:
+        cat.answer().load("loans")
+    begun = cat.answer()
+
+    cat.close()
+    put_in_place(whole, sync)
+    cat.answer().load("loans")
+
+    name = by_id(begun.load("loans").items)[page_id(11)]["Name"]
+    read_whole = begun.freshness(["loans"]).full_success_at
+    assert (name, read_whole) == (
+        ("Before", NOW) if held else ("After", "2026-10-18T07:00:00.000Z"))
+    assert by_id(cat.answer().load("loans").items)[page_id(11)]["Name"] == "After"
+
+
 def test_every_read_goes_through_an_answer() -> None:
     # Separate selections for the items and the freshness could disagree.
     for name in ("load", "freshness", "window_start", "state", "collection", "titles"):
