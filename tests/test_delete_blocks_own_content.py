@@ -69,6 +69,20 @@ NEEDS = [("child_page", "delete", "a page"), ("child_database", "admin", "a data
 # -- the level before the first request ------------------------------------------
 
 
+@pytest.mark.parametrize(("kind", "level", "what"), NEEDS)
+def test_what_a_copy_of_a_synced_block_shows_takes_the_level_too(
+    daemon: Daemon, fake: FakeNotion, kind: str, level: str, what: str
+) -> None:
+    """It lives on the page of the original; the level is asked for all the same."""
+    copy = {**other("synced_block", {"synced_from": {"block_id": "x"}}), "has_children": True}
+    _put(fake, P1, [copy])
+    fake.put_children(copy["id"], [_own(kind)])
+
+    answer = _delete(daemon, [copy["id"]], "editor")
+
+    _assert_refused(daemon, answer, level, what)
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize(("kind", "level", "what"), NEEDS)
 def test_a_profile_without_delete_does_not_send_a_sub_page_or_database_to_the_trash(

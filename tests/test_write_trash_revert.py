@@ -605,6 +605,18 @@ def test_a_page_in_a_copy_of_a_synced_block_is_not_listed(
     assert answer["warning"] == INSIDE_WARNING.format("1 page or database")
 
 
+def test_a_page_in_a_copy_of_a_synced_block_deeper_in_the_body_is_not_listed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    own = inner("Own")
+    copy = holding(fake, "synced_block", {"synced_from": {"block_id": "x"}}, inner("Elsewhere"))
+    write_id = restored(daemon, fake, holding(fake, "toggle", {"rich_text": []}, own, copy))
+
+    answer = daemon.revert(write_id, "keeper", dry_run=True)
+
+    assert [each["id"] for each in answer["inside"]] == [own["id"]], answer
+
+
 def test_inside_costs_no_request(daemon: Daemon, fake: FakeNotion) -> None:
     toggle = holding(fake, "toggle", {"rich_text": []}, inner("Deep"))
     write_id = restored(daemon, fake, inner("Sub"), toggle)
@@ -714,6 +726,25 @@ def test_revert_puts_the_icon_back(daemon: Daemon, fake: FakeNotion) -> None:
     assert fake.patches()[-1][1] == {"properties": {"eamt": {"number": 1}},
                                      "icon": {"type": "emoji", "emoji": "🌱"}}
     assert fake.page(P1)["icon"] == {"type": "emoji", "emoji": "🌱"}
+
+
+def test_an_icon_put_there_since_is_written_over_by_the_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """As the description of `revert` and README say; the dry run says nothing of it."""
+    before = {"type": "emoji", "emoji": "🌵"}
+    fake.page(P1)["icon"] = dict(before)
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+    fake.page(P1)["icon"] = {"type": "emoji", "emoji": "🔥"}
+    dry = daemon.revert(done["write_id"], dry_run=True)
+    assert dry["ok"] is True and "🔥" not in json.dumps(dry, ensure_ascii=False), dry
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert fake.page(P1)["icon"] == before
 
 
 def test_revert_of_an_icon_set_on_a_page_without_one_clears_it(

@@ -2331,9 +2331,16 @@ signed link of an image Notion hosts. A `dry_run` shows neither key.
 ### What a revert does
 
 `revert` takes the `write_id` of one write that is done and does the reverse of it. Where
-someone changed since what the write left, it is refused `version_conflict`. It does no more
-than this table says, and what goes to the trash may hold the work of others: call it with
-`dry_run` first.
+someone changed since what the write left, it is refused `version_conflict`. These do not
+stop it:
+
+- the icon of a page that an `update_page` wrote: one put there since is written over, unless
+  Notion hosts it, and the `dry_run` does not say so;
+- a new name, schema or rows of a database that a `create_database` made or a
+  `restore_database` brought back: it goes to the trash all the same.
+
+It does no more than the table below says, and what goes to the trash may hold the work of
+others: call it with `dry_run` first.
 
 | The write | Its revert | Level |
 |---|---|---|

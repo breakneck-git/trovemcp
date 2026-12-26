@@ -650,6 +650,8 @@ def register(tool: Register, tools: Tools) -> None:
             "- move_page: the page goes back to the parent it left as any move does: into a "
             "collection it may add properties to the schema and lose values. A dry_run lists "
             "both.\n"
+            "- update_page that wrote the icon: one put there since is written over, unless "
+            "Notion hosts it.\n"
             "- Any write: an edit made in Notion at the same moment, after the last look, is "
             "written over or goes to the trash too.\n"
             "A dry_run names neither the comments nor such an edit.\n"
