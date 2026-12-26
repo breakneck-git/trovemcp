@@ -1827,9 +1827,10 @@ changed it meanwhile.
 **After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
 Where it cannot tell, the answer is `outcome_unknown` again and says why. A block that someone
 moved into another block is not looked for, and one that appeared more than two minutes after the
-answer was lost is not taken for the file: the answer stays `outcome_unknown`. Look at the page; to
-send the file again, give it another name. Look at it whatever the second answer was, for the first
-request may still land:
+answer was lost is not taken for the file: the answer stays `outcome_unknown`. So it does in a body
+after a later `delete_blocks` on the page, whose `revert` would hide that a person had changed the
+block. Look at the page; to send the file again, give it another name. Look at it whatever the
+second answer was, for the first request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for

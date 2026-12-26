@@ -139,6 +139,27 @@ def _spelled_anew(fake: FakeNotion, block_id: str) -> None:
     shown["file"] = {**shown["file"], "url": f"{FILES_HOST}/v2{urlsplit(shown['file']['url']).path}"}
 
 
+def _on_the_page(daemon: Daemon, op: str, block_id: str, page: str = P1,
+                 **changed: Any) -> dict[str, Any]:
+    """The answer to a write of Trove's to one block of the body of `page`."""
+    of = {"block_ids": [block_id]} if op == "delete_blocks" else {
+        "block_id": block_id, "markdown": "anew"}
+    return daemon.call(**{"op": op, "profile": "sender", "page_id": page, **of,
+                          "expected_body_version": daemon.read_ok(page)["body_version"], **changed})
+
+
+def _off_and_back(daemon: Daemon, fake: FakeNotion, block_id: str, *,
+                  dry_run: bool = False) -> None:
+    """Trove takes the block off the page and brings it back, which makes the token's user its
+    last editor; a dry run does neither."""
+    gone = _on_the_page(daemon, "delete_blocks", block_id, dry_run=dry_run)
+    assert gone["ok"] is True, gone
+    if not dry_run:
+        back = daemon.revert(gone["write_id"], profile="sender")
+        assert back["ok"] is True, back
+        _block(fake, block_id)["last_edited_by"] = {"object": "user", "id": BOT_ID}
+
+
 def _moved(fake: FakeNotion, block_id: str, parent: str) -> None:
     """A person drags the block under another parent. Notion names them as the one who edited
     it last, though what it holds is as it was (probe T3)."""
@@ -341,18 +362,31 @@ def test_a_later_write_of_ours_to_the_block_does_not_make_the_file_in_it_ours(
         _replaced(fake, first["block_id"])
     else:
         _spelled_anew(fake, first["block_id"])
-    gone = daemon.call(op="delete_blocks", profile="sender", page_id=P1,
-                       block_ids=[first["block_id"]], dry_run=later == "a dry run",
-                       expected_body_version=daemon.read_ok()["body_version"])
-    assert gone["ok"] is True, gone
+    _off_and_back(daemon, fake, first["block_id"], dry_run=later == "a dry run")
     if later == "a dry run":
         assert _again(daemon, sender) == ({**first, "created": False}, False)
         return
-    back = daemon.revert(gone["write_id"], profile="sender")
-    assert back["ok"] is True, back
-    _block(fake, first["block_id"])["last_edited_by"] = {"object": "user", "id": BOT_ID}
 
     _cannot_be_told(daemon, sender, first, "q3.pdf")
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["answered", "lost"])
+def test_a_write_that_brought_no_block_back_leaves_the_file_known(
+    daemon: Daemon, fake: FakeNotion, sender: Any, lost: bool  # noqa: F811
+) -> None:
+    """An `update_block` takes no block with a file."""
+    beside = block("paragraph", "beside")
+    _put(fake, P1, [beside, block("paragraph", "left")])
+    write_id = _lost(daemon, fake, sender)["id"] if lost else _sent(sender)["write_id"]
+    *_, ours = fake.block_ids(P1)
+    if not lost:
+        _spelled_anew(fake, ours)
+    assert _on_the_page(daemon, "update_block", beside["id"])["ok"] is True
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer, asked) == ({"ok": True, "write_id": write_id, "created": False,
+                                "block_id": ours}, False)
 
 
 ONE_OF_EACH = pytest.mark.parametrize("name", ["notes.txt", "q3.pdf"], ids=["file", "pdf"])
@@ -1425,6 +1459,32 @@ def test_a_block_found_that_a_person_edited_since_is_not_said_to_show_the_file(
     assert block_id in answer["error"] and "under another name" in answer["error"]
     assert daemon.sent() == [] and fake.block_ids(P1) == [block_id]
     assert daemon.writes() == [row]
+
+
+@pytest.mark.parametrize("later", ["the block", "a dry run"])
+def test_a_later_write_of_ours_does_not_make_the_file_in_the_block_of_a_lost_answer_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any, later: str  # noqa: F811
+) -> None:
+    """Were the file of the person taken for ours, the row would keep its path, and the revert
+    of the write would take it off. A dry run touches no block: the file is found."""
+    row = _lost(daemon, fake, sender)
+    [block_id] = fake.block_ids(P1)
+    if later == "the block":
+        _replaced(fake, block_id)
+    _off_and_back(daemon, fake, block_id, dry_run=later == "a dry run")
+
+    answer, asked = _again(daemon, sender)
+
+    if later == "a dry run":
+        assert (answer["ok"], answer["write_id"], answer["block_id"], asked) == (
+            True, row["id"], block_id, False), answer
+        return
+    assert (answer.get("code"), answer["write_id"], asked) == (
+        "outcome_unknown", row["id"], False), answer
+    assert block_id in answer["error"] and "under another name" in answer["error"]
+    assert daemon.sent() == [] and daemon.writes()[0] == row
+    assert daemon.revert(row["id"], profile="sender")["ok"] is False
+    assert fake.block_ids(P1) == [block_id]
 
 
 @pytest.mark.parametrize("person", ["put a block of their own", "edited ours"])
