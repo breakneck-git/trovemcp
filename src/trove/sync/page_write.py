@@ -425,6 +425,7 @@ class PageWrites:
         was = flagged_gone(page)
         body = {"in_trash": trash}
         journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
+        journal.under(page.get("parent") or {})
         diff = {"in_trash": [was, trash]}
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}

@@ -73,8 +73,13 @@ class PageMoves:
         body: dict[str, Any] = {"parent": to}
         if missing is not None:
             body["missing_properties"] = missing
+        # Where it goes is in the row before the POST too: of a daemon stopped in it, that
+        # page's body may have changed (`write_journal.close_stopped`).
         journal.update(before_json=canonical_json({"parent": was}),
-                       version_before=self._page_writes.version(page))
+                       version_before=self._page_writes.version(page),
+                       **({} if dry_run else
+                          {"after_json": canonical_json({"asked": {"parent": to}})}))
+        journal.under(was, to)
         moved = {"from": self._places.named(was), "to": self._places.named(to)}
         if dry_run:
             planned = journal.dry_run(

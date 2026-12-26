@@ -60,6 +60,10 @@ _BODY_READ_AFTER_S = {
     "attach_file": 0, "revert": 0,
     "apply_template": TEMPLATE_FILL_S, "apply_template_destructive": TEMPLATE_FILL_S,
 }
+# The operations that may take a page out of the body of the page above it, or put it there:
+# that body is read anew too (`Journal.under`). Not create_page: its row does not tell the
+# page above, and Notion marks that one edited itself (seen live).
+_CHANGE_ABOVE = ("trash_page", "restore_page", "move_page", "revert")
 # The operations that may put pages in the trash, or take them out, with pages under them,
 # which only a sweep of the pages outside databases meets (`sweep_after`,
 # `Journal.carries_pages`). What the blocks of a delete_blocks held, and what a `revert`
@@ -551,21 +555,42 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     the database then, and no row of this process is pending yet; once more
     closes none. The body of a page such a write may have changed is queued with it to be
     read anew, as at the end of any write of a body (`body_write.then_queued`): Notion may
-    not mark the page edited by it. The number closed."""
+    not mark the page edited by it. So are the bodies of the pages above one that may have
+    been moved, trashed or brought back (`Journal.under`). The number closed."""
     now = db.now_utc()
     with write.transaction(conn):
         stopped = conn.execute(
-            "SELECT op, target_id FROM writes WHERE state = 'pending' ORDER BY id").fetchall()
+            "SELECT w.op, w.target_id, w.before_json, w.after_json, p.parent_json "
+            "FROM writes w LEFT JOIN pages p ON p.id = w.target_id "
+            "WHERE w.state = 'pending' ORDER BY w.id").fetchall()
         conn.execute(
             f"UPDATE writes SET state = '{UNKNOWN}', reason = ?, finished_at = ? "
             "WHERE state = 'pending'", (STOPPED, db.utc_now()))
-        for op, page_id in stopped:
+        for row in stopped:
+            op, page_id = row["op"], row["target_id"]
+            for above in _above(row):
+                body_queue.refresh(conn, above, db.stamp(now))
             after_s = _BODY_READ_AFTER_S.get(op)
             if after_s is not None and page_id is not None:
                 body_queue.refresh(
                     conn, page_id, db.stamp(now),
                     db.stamp(now + timedelta(seconds=after_s)) if after_s else None)
     return len(stopped)
+
+
+def _above(row: sqlite3.Row) -> set[str]:
+    """The pages whose bodies the write of the `pending` row may have changed by what it did
+    to the page under them: the one Trove holds it under, and of a move the one it left and
+    the one it was to go to."""
+    if row["op"] not in _CHANGE_ABOVE:
+        return set()
+    held = json.loads(row["parent_json"] or "{}")
+    # The `before_json` of the revert of a body is its markdown.
+    before, after = before_of(row), after_of(row)
+    moved = [(kept.get("parent") or {}).get("page_id")
+             for kept in (before, after.get("asked")) if isinstance(kept, dict)]
+    return {page_id for page_id in (*moved, held.get("id") if held.get("type") == "page_id"
+                                    else None) if page_id}
 
 
 def outcome_unknown(journal: Journal, exc: Unknown) -> dict:
@@ -609,6 +634,9 @@ class Journal:
         # this write of a body is to put there or take out: asked for, not landed
         # (`body_write.then_queued`).
         self.carries_pages = False
+        # The pages whose bodies the write changes by what it does to the page under them
+        # (`under`).
+        self._above: set[str] = set()
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
         self.keeps_lost_at = False
@@ -700,6 +728,16 @@ class Journal:
         self.sent_before = False
         self._was_by = {}
 
+    def under(self, *parents: Mapping[str, Any]) -> None:
+        """The write puts its page under `parents`, or takes it from there, each as Notion
+        names a parent: the body of a page among them names the pages under it, so once the
+        write landed, or may have, it is queued to be read anew with the end of the row
+        (`close`). Notion marks that page edited when a page is made under it, and not when
+        one goes to the trash, comes back or is moved (seen live). A page whose body the sync
+        does not keep is not queued (`body_queue.refresh`). One in a block (`block_id`) does
+        not say whose body it is in."""
+        self._above.update(p["page_id"] for p in parents if p.get("page_id"))
+
     def note(self, **fields: Any) -> None:
         """Fields of the row learnt along the way, written with it."""
         self._fields.update(fields)
@@ -779,7 +817,8 @@ class Journal:
         if not (state == UNKNOWN and self.keeps_lost_at):
             row["finished_at"] = db.utc_now()
         # What tells a file from those of its name while the outcome is not known, no longer.
-        known = self.sends_list and state == "failed" and not broke_once_sent(row)
+        may_be = state in ("done", UNKNOWN) or (state == "failed" and broke_once_sent(row))
+        known = self.sends_list and state == "failed" and not may_be
         with write.transaction(self._conn):
             self._conn.execute(
                 f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)}"
@@ -792,6 +831,8 @@ class Journal:
                 self._conn.execute(
                     "UPDATE writes SET reverted_by = ? WHERE id = ?", (self.id, self.reverts)
                 )
+            for page_id in self._above if may_be else ():
+                body_queue.refresh(self._conn, page_id, db.utc_now())
 
     def end(self, state: str, **fields: Any) -> int:
         """Close the open row, or write the call's only row when none is open."""

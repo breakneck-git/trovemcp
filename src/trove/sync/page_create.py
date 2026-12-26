@@ -471,6 +471,7 @@ class PageCreates:
         again, no longer saying so: the row it posts into says nothing of it."""
         journal.keeps_lost_at = False
         journal.lost_at = None
+        journal.under(create.api["parent"])
         try:
             with before_repeat(self._client, lambda: self._allow_parent(profile, create),
                                since=create.since):
