@@ -531,8 +531,8 @@ _COMMON_NAMES = frozenset({"pages", "sync_meta"})
 
 def _refuse_unfit(conn: sqlite3.Connection) -> None:
     """DatabaseUnfit for a file that holds something and no table that is ours alone, and
-    for one of ours that lost a table of `_OURS` or its version: a new file in its place
-    would be without its journal of writes."""
+    for one of ours that lost a table of `_OURS` or its version, or whose version is older
+    than its tables: a new file in its place would be without its journal of writes."""
     if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None:
         return
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -542,8 +542,37 @@ def _refuse_unfit(conn: sqlite3.Connection) -> None:
     lost = ", ".join(f"`{name}`" for name in sorted(_OURS - tables))
     if lost:
         raise _damaged(f"these tables of a Trove database are not in it: {lost}")
-    if _current_version(conn) < 1:
+    version = _current_version(conn)
+    if version < 1:
         raise _damaged("`db_schema` in its table `sync_meta` is no version of a Trove database")
+    if version < SCHEMA_VERSION and _is_ahead_of_its_version(conn):
+        raise _damaged(f"`db_schema` in its table `sync_meta` says {version}, and its tables are "
+                       "of a later version")
+
+
+def _is_ahead_of_its_version(conn: sqlite3.Connection) -> bool:
+    """Whether the file has a column that a migration after its version makes: that
+    migration would fail on it."""
+    held = _columns(conn)
+    # Read after the columns: another writer may be migrating the file.
+    version = _current_version(conn)
+    model = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        for step in range(1, version + 1):
+            _apply(model, step)
+        then = _columns(model)
+        for step in range(version + 1, SCHEMA_VERSION + 1):
+            _apply(model, step)
+        return not held.isdisjoint(_columns(model) - then)
+    finally:
+        model.close()
+
+
+def _columns(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """The columns of the tables, those of a virtual one left out: SQLite may lack its module."""
+    return {(table, column) for table, column in conn.execute(
+        "SELECT t.name, c.name FROM sqlite_master t, pragma_table_info(t.name) c "
+        "WHERE t.type = 'table' AND t.rootpage > 0")}
 
 
 def _damaged(how: str) -> DatabaseUnfit:
@@ -585,7 +614,8 @@ def open_writer(path: Path) -> WriterConnection:
     SQLite gives the WAL and shared-memory files the mode of the database.
 
     The database of another program is refused (DatabaseUnfit), and so is a damaged one
-    of ours (`_refuse_unfit`), the file as it was; a file that cannot be told for ours
+    of ours (`_refuse_unfit`), the file as it was, but for a journal its program left to
+    roll back: SQLite does that as it opens the file. A file that cannot be told for ours
     (locked, no database) keeps its mode too.
     """
     if str(path) == ":memory:":  # no file: nothing to close
@@ -806,16 +836,21 @@ def _migrate_one(conn: sqlite3.Connection) -> int:
         version = _check_not_newer(_current_version(conn))
         if version < SCHEMA_VERSION:
             version += 1
-            step = _MIGRATIONS[version]
-            if isinstance(step, str):
-                # executescript would COMMIT first; run statements one by one.
-                for statement in _statements(step):
-                    conn.execute(statement)
-            else:
-                step(conn)
+            _apply(conn, version)
             set_meta(conn, "db_schema", str(version), utc_now())
             set_meta(conn, "db_read_schema", str(reader_needs(version)), utc_now())
     return version
+
+
+def _apply(conn: sqlite3.Connection, version: int) -> None:
+    """The migration to `version`, inside the caller's transaction."""
+    step = _MIGRATIONS[version]
+    if isinstance(step, str):
+        # executescript would COMMIT first; run statements one by one.
+        for statement in _statements(step):
+            conn.execute(statement)
+    else:
+        step(conn)
 
 
 def _statements(script: str) -> list[str]:

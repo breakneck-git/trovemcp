@@ -940,7 +940,9 @@ def test_a_schema_that_could_be_ours_does_not_make_a_database_ours(
 
 @pytest.mark.parametrize("damage, named", [
     *((f"UPDATE sync_meta SET value = {value} WHERE key = 'db_schema'", "`db_schema`")
-      for value in ("'spring'", "''", "x'00ff'", "'0'", "'-1'")),
+      for value in ("'spring'", "''", "x'00ff'", "'0'", "'-1'",
+                    # Versions, but older than the tables: a migration would run again.
+                    "'1'", "'3'", "'4'", "'5 '", "'9'", "'12'")),
     ("DELETE FROM sync_meta WHERE key = 'db_schema'", "`db_schema`"),
     *((f"DROP TABLE {table}", f"`{table}`")
       for table in ("data_sources", "pages", "sync_state", "sync_runs", "sync_meta"))])
