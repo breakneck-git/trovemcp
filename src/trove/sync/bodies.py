@@ -288,6 +288,7 @@ class Worker:
         with db.transaction(self._conn):
             body_queue.forget_unkept(self._conn, keeping)
             body_search.ensure(self._conn, now)
+            body_queue.unmoved(self._conn)
             body_queue.render(self._conn, body.RENDER_REV, now)
             body_queue.bounds(self._conn, body_read.TREE_BLOCKS_MAX,
                               body_read.TREE_GETS_MAX, now)

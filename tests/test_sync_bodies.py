@@ -4251,7 +4251,7 @@ def test_a_new_render_queues_every_body_made_by_an_older_one_at_the_start(
     clock = FakeClock(T0, stop_after=1)
     kept(conn, fake, clock, 1, 2)
     conn.execute("UPDATE bodies SET render_rev = ? WHERE page_id = ?",
-                 (body.RENDER_REV - 1, page_id(1)))
+                 (1, page_id(1)))
 
     for _ in range(2):  # a second start adds none
         runner_for(conn, fake, clock, settings_for())
@@ -4261,6 +4261,31 @@ def test_a_new_render_queues_every_body_made_by_an_older_one_at_the_start(
     runner_for(conn, fake, clock, settings_for())
     assert {k: v["reason"] for k, v in queued(conn).items()} == {
         page_id(1): "render", page_id(2): "render"}
+
+
+@pytest.mark.parametrize(("markdown", "lossless", "anew"), [
+    ("plain\n", 1, False),
+    ("**bold**, ~~gone~~ and 1.5\n", 1, False),
+    ("<!-- notion:table_of_contents x -->\n", 0, False),
+    (None, None, False),  # kept too large, with no text
+    ("text\n\n- a\n\n  1. b\n", 1, True),
+    ("1.\n", 1, True),
+    ("**a***b*\n", 0, True),
+    ("~~a~~b\n", 0, True),
+])
+def test_of_the_bodies_of_render_4_only_those_render_5_may_write_otherwise_are_read_anew(
+    conn, fake, markdown: str | None, lossless: int | None, anew: bool
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    kept(conn, fake, clock, 1)
+    conn.execute("UPDATE bodies SET markdown = ?, lossless = ?, render_rev = 4", (markdown, lossless))
+
+    for _ in range(2):  # a second start changes nothing more
+        runner_for(conn, fake, clock, settings_for())
+        assert {k: v["reason"] for k, v in queued(conn).items()} == (
+            {page_id(1): "render"} if anew else {})
+        assert stored(conn, 1)["render_rev"] == (4 if anew else 5)
+        assert stored(conn, 1)["markdown"] == markdown
 
 
 def test_a_new_render_leaves_a_page_queued_as_edited_as_it_is(

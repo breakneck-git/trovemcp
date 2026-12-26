@@ -53,6 +53,7 @@ import sys
 import unicodedata
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import combinations
 from typing import Any, NamedTuple
 from urllib.parse import quote
 
@@ -72,12 +73,12 @@ from trove.write_base import (
 
 # The version of `render` the sync's stored bodies were made by: raised when
 # a change to it changes the markdown or the version of a tree already
-# rendered, so the stored ones are read and rendered again. Not raised when the start and
-# the format of a numbered list went into the version: that moved the few bodies that
-# hold such a list, and raising it reads every body from Notion again. A stored copy of one
-# of the few gives the version from before: a write by it is refused `version_conflict`,
-# which has that copy read anew, as the weekly look at the bodies does the rest.
-RENDER_REV = 4
+# rendered, so the stored ones are read and rendered again. That is a request to Notion or
+# more for each body: where the stored markdown tells which bodies a change leaves as they
+# are, those are marked with the new version instead, before the rest are queued. So it is
+# with 5 (`body_queue.unmoved`): the start and the format of a numbered list, which went
+# into the version and `lossless` under 4, and the marks that do not read back, left out.
+RENDER_REV = 5
 # The version of `visible`: raised when a change to it changes the text of a
 # markdown already read, or the way an index spells it (`naming.folded`), so an index of
 # that text is built again.
@@ -135,6 +136,9 @@ class Body:
     markdown: str
     version: str
     lossless: bool
+    # The first block that made `lossless` false, by its id and type: the block itself, not
+    # one it is under.
+    lost: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -176,7 +180,7 @@ def render(blocks: Sequence[Mapping[str, Any]], *, with_ids: bool = False) -> Bo
     lines = out.blocks(blocks)
     tree = [_normal(b) for b in blocks]
     digest = hashlib.sha256(canonical_json(tree).encode()).hexdigest()
-    return Body("".join(line + "\n" for line in lines), digest, out.lossless)
+    return Body("".join(line + "\n" for line in lines), digest, out.lossless, out.lost)
 
 
 # -- the normalized text --------------------------------------------------------
@@ -339,28 +343,40 @@ def carried(block: Mapping[str, Any]) -> bool:
 class _Out:
     def __init__(self, with_ids: bool = False) -> None:
         self.lossless = True
+        # The block being written, and the first one markdown does not carry (`Body.lost`).
+        self.at: Mapping[str, Any] | None = None
+        self.lost: tuple[str, str] | None = None
         self.with_ids = with_ids
         # The level of the blocks being written, the top one being 1.
         self.depth = 0
         # In a cell of a GFM table, where a `|` anywhere ends the cell.
         self.in_cell = False
 
+    def loses(self) -> None:
+        """What is being written is not all in the markdown."""
+        if self.lossless and self.at is not None:
+            self.lost = (str(self.at.get("id")), str(self.at.get("type")))
+        self.lossless = False
+
     def blocks(self, blocks: Sequence[Mapping[str, Any]]) -> list[str]:
         lines: list[str] = []
         self.depth += 1
-        if blocks and self.depth > DEPTH_MAX:
-            self.lossless = False
+        around = self.at
         for block in blocks:
+            self.at = block
+            if self.depth > DEPTH_MAX:
+                self.loses()
             # Not in `block`: `own`, the block alone, carries all of it, for
             # update_block leaves the start and the format as they are.
             if _counted(block):
-                self.lossless = False
+                self.loses()
             part = self.block(block)
             if self.with_ids:
                 part = [_anchor(block), *part]
             if lines and part:
                 lines.append("")
             lines += part
+        self.at = around
         self.depth -= 1
         return lines
 
@@ -368,27 +384,27 @@ class _Out:
         kind = block.get("type", "")
         payload = block.get(kind) or {}
         if not carried(block):
-            self.lossless = False
+            self.loses()
             read = self.to_read(block)
             return [f"<!-- notion:{kind} {block.get('id')} -->"] if read is None else read
         if (payload.get("color") or "default") != "default":
-            self.lossless = False
+            self.loses()
         if kind == "divider":
             return ["---"]
         if kind == "code":
             return self.code(payload)
         lines = _lines(payload.get("rich_text") or [])
         if not _fits(kind, lines, payload):
-            self.lossless = False
+            self.loses()
         text = [self.line(line) for line in lines]
         if len(text) > 1 and not all(text):
             # An empty line ends a paragraph: markdown holds no empty line in one.
-            self.lossless = False
+            self.loses()
         if kind == "paragraph":
             return text if any(text) else [EMPTY_PARAGRAPH]
         if kind in HEADINGS:
             if len(text) > 1:
-                self.lossless = False
+                self.loses()
             # A run of `#` at the end after a space would close the heading.
             title = _HEADING_CLOSE.sub(r"\1\\\2", " ".join(text))
             return [("#" * HEADINGS[kind] + " " + title).rstrip()]
@@ -396,7 +412,7 @@ class _Out:
         if kind == "quote":
             inner = text + ([""] + children if children else [])
             if children and not any(text) and _begins_with_text(block):
-                self.lossless = False
+                self.loses()
             return ["> " + line if line else ">" for line in inner]
         marker = {"bulleted_list_item": "- ", "numbered_list_item": "1. "}.get(kind)
         if marker is None:
@@ -410,7 +426,7 @@ class _Out:
             if any(text) or kind == "to_do":
                 out.append("")
             elif _begins_with_text(block):
-                self.lossless = False
+                self.loses()
             out += [indent + line if line else "" for line in children]
         return out
 
@@ -492,25 +508,25 @@ class _Out:
     def code(self, payload: Mapping[str, Any]) -> list[str]:
         runs = _runs(payload.get("rich_text") or [])
         if any(r.key() != _Run("").key() for r in runs) or payload.get("caption"):
-            self.lossless = False
+            self.loses()
         content = "".join(r.text for r in runs)
         if not _fits("code", [[_Run(content)]], payload):
-            self.lossless = False
+            self.loses()
         longest = max((len(m) for m in _BACKTICKS.findall(content)), default=0)
         fence = "`" * max(3, longest + 1)
         language = payload.get("language") or PLAIN_CODE
         if language not in LANGUAGES:
-            self.lossless = False  # `parsed` writes it as plain text
+            self.loses()  # `parsed` writes it as plain text
         info = "" if language == PLAIN_CODE else language
         return [fence + info, *content.split("\n"), fence]
 
     def line(self, runs: list[_Run]) -> str:
         for run in runs:
             if not run.plain_marks():
-                self.lossless = False
+                self.loses()
             # `parse` writes back only a link Notion takes.
             if run.href and not (_LINK.match(run.href) and units(run.href) <= LINK_MAX):
-                self.lossless = False
+                self.loses()
         # Each run in its own signs; where that does not read back (`**a****b**`
         # is no bold), a sign the next run shares stays open over both, and where
         # that does not either, a letter beside a sign is written as a character
@@ -521,8 +537,25 @@ class _Out:
             out = next((p for p in (joined, _bared(joined), _bared(out)) if _flanking(p)),
                        joined)
             if not _flanking(out):
-                self.lossless = False
+                self.loses()
+                out = self.readable(runs)
         return "".join(p if isinstance(p, str) else p[0] for p in out)
+
+    def readable(self, runs: list[_Run]) -> list[str | tuple[str, bool]]:
+        """The line without a kind of its marks, or as few kinds as let the rest be read:
+        a sign that is no mark to the reader would stand in the text as a word of it."""
+        def without(gone: Sequence[str]) -> list[_Run]:
+            left = runs
+            for mark in gone:
+                left = [_without(run, mark) for run in left]
+            return _merged(left)
+
+        tried = (self.pieces(without(gone), shared=shared)
+                 for n in range(1, len(_EMPHASIS) + 1)
+                 for gone in combinations(reversed(_EMPHASIS), n)
+                 for shared in (False, True))
+        # The last ones hold no mark at all, and nothing there can fail to be read.
+        return next(one for out in tried for one in (out, _bared(out)) if _flanking(one))
 
     def pieces(self, runs: list[_Run], *, shared: bool) -> list[str | tuple[str, bool]]:
         """A line as text pieces (strings) and emphasis delimiters (sign, opens),
@@ -967,17 +1000,25 @@ class Parsed(NamedTuple):
     says, each a text naming its line: code in a language Notion does not have,
     written as plain text; words after the language of code, not written; a list that
     starts elsewhere than 1, written without its start, so that Notion numbers it from 1
-    or on from the numbered items right before it (which of the two is not looked at).
+    or on from the numbered items right before it (which of the two is not looked at); a
+    list that starts at 1 right after another, which goes on with the count of that one;
+    a character Notion leaves out of a text.
     Notion answers 400 to `list_start_index` and `list_format`, and the whole request
     with them is lost: neither is ever sent."""
 
     blocks: list[dict[str, Any]]
     fences: tuple[str, ...] = ()
     starts: tuple[str, ...] = ()
+    cut: tuple[str, ...] = ()
+
+    @property
+    def of_text(self) -> tuple[str, ...]:
+        """Those of the text of a block, whatever stands before it."""
+        return self.fences + self.cut
 
     @property
     def changed(self) -> tuple[str, ...]:
-        return self.fences + self.starts
+        return self.fences + self.starts + self.cut
 
 
 def parsed(markdown: str) -> Parsed:
@@ -989,7 +1030,7 @@ def parsed(markdown: str) -> Parsed:
     tokens = _tokens(markdown, _BODY)
     parser = _Parser(tokens, _BODY)
     blocks = parser.blocks(0, len(tokens))[0]
-    return Parsed(blocks, tuple(parser.fences), tuple(parser.starts))
+    return Parsed(blocks, tuple(parser.fences), tuple(parser.starts), tuple(parser.cut))
 
 
 def parse(markdown: str) -> list[dict[str, Any]]:
@@ -1034,8 +1075,9 @@ _CELL = _Where("cell", "a cell takes text: bold, italic, strikethrough, code spa
 _CELL_BREAK = "<br>"
 
 
-def row(markdown: str, width: int) -> list[list[dict[str, Any]]]:
-    """The `cells` of a row of a table `width` cells wide from one line of a
+def row(markdown: str, width: int) -> tuple[list[list[dict[str, Any]]], tuple[str, ...]]:
+    """The `cells` of a row of a table `width` cells wide, and what Notion leaves out of
+    them (`Parsed.cut`), from one line of a
     GFM table, `| a | b |`, as `render` writes it: in a cell `\\|` is a `|`,
     `<br>` a line break, the rest the marks and links of `inline`, a sign that
     would start a block only text. Anything else is `invalid_value`."""
@@ -1049,11 +1091,14 @@ def row(markdown: str, width: int) -> list[list[dict[str, Any]]]:
         raise Refused("invalid_value", f"the table is {width} cells wide; the row has "
                       f"{len(cells)} cells")
     out = []
+    cut: list[str] = []
     for cell in cells:
         # Read whole: a `<br>` inside a code span is the span's text.
         tokens = _reader().parseInline(cell.strip(), {})
-        out.append(rich_text("cell", _Parser(tokens, _CELL).inline(tokens[0]) if tokens else []))
-    return out
+        parser = _Parser(tokens, _CELL)
+        out.append(rich_text("cell", parser.inline(tokens[0]) if tokens else []))
+        cut += parser.cut
+    return out, tuple(cut)
 
 
 def _cells(line: str) -> list[str]:
@@ -1071,9 +1116,15 @@ def _cells(line: str) -> list[str]:
     return pieces
 
 
+# The characters `_entities` writes at the edge of a line that the reader takes for no
+# character: it gives U+FFFD for a reference to one.
+_TAKEN_FOR_NONE = frozenset({0x1C, 0x1D, 0x1E, 0x1F, 0x85})
+
+
 def _reader() -> Any:
     from markdown_it import MarkdownIt
     from markdown_it.rules_block import reference
+    from markdown_it.rules_inline import entity
 
     def definition(state: Any, start: int, end: int, silent: bool) -> bool:
         # Noted, not taken: its text goes on to be read as a paragraph, and
@@ -1081,6 +1132,16 @@ def _reader() -> Any:
         if reference(state, start, end, True):
             state.env.setdefault(_DEFINED, []).append(start)
         return False
+
+    def character(state: Any, silent: bool) -> bool:
+        # The reader's own rule, but for the characters it holds for none.
+        found: bool = entity(state, silent)
+        if found and not silent and (said := state.tokens[-1].markup).startswith("&#"):
+            number = said[2:-1].lower()
+            code = int(number[1:], 16) if number.startswith("x") else int(number)
+            if code in _TAKEN_FOR_NONE:
+                state.tokens[-1].content = chr(code)
+        return found
 
     # The table rule too, though no table is written: one read_body gives is
     # refused by its line, not taken for a paragraph of its pipes.
@@ -1094,6 +1155,7 @@ def _reader() -> Any:
     # item are two of its levels. `_Parser.block` refuses well before.
     reader.options["maxNesting"] = 2 * READER_DEPTH + 1
     reader.block.ruler.at("reference", definition)
+    reader.inline.ruler.at("entity", character)
     return reader
 
 
@@ -1139,6 +1201,7 @@ class _Parser:
         # What is written otherwise than the markdown says (`Parsed`).
         self.fences: list[str] = []
         self.starts: list[str] = []
+        self.cut: list[str] = []
 
     def line(self, tok: Any) -> str:
         return f"{self.where.name} line {tok.map[0] + 1}: " if tok.map else f"{self.where.name}: "
@@ -1150,6 +1213,11 @@ class _Parser:
         out: list[dict[str, Any]] = []
         self.depth += 1
         while i < stop:
+            tok = self.t[i]
+            if (tok.type == "ordered_list_open" and tok.attrGet("start") is None
+                    and out and out[-1]["type"] == "numbered_list_item"):
+                self.starts.append(f"{self.line(tok)}the list goes on with the count of the "
+                                   "numbered items right before it, not from 1")
             block, i = self.block(i)
             out += block
         self.depth -= 1
@@ -1247,6 +1315,7 @@ class _Parser:
             self.fences.append(f"{self.line(tok)}the words after the language of code, "
                                f"{words[:40]!r}, are not written: Notion keeps none")
         content = tok.content.removesuffix("\n")
+        self.leaves_out(tok, content)
         return _block("code", [Span(content)], **_beside_text("code", {"language": language}))
 
     def inline(self, tok: Any) -> list[Span]:
@@ -1304,7 +1373,13 @@ class _Parser:
             raise self.refused(tok, "an empty line inside a block (a line of spaces, or of "
                                "signs Notion does not keep, such as U+200B): take it out, or "
                                "begin a new block")
+        self.leaves_out(tok, "".join(s.text for s in spans))
         return [Span(s.text, {m: True for m in s.marks}, s.href) for s in spans if s.text]
+
+    def leaves_out(self, tok: Any, text: str) -> None:
+        if gone := sorted(set(text) - set(kept_text(text))):
+            self.cut.append(f"{self.line(tok)}{', '.join(f'U+{ord(c):04X}' for c in gone)}: not "
+                            "kept, for Notion leaves such a character out of a text")
 
 
 def _without_task(tok: Any) -> Any:

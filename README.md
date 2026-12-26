@@ -2312,8 +2312,9 @@ the body of the page, and the write stops at one that is not; with no such wait 
 block was made this is not looked at, and a block moved to another page meanwhile gets
 the rest there.
 
-No text is left out of a write with an `ok` and no `warning`, but for the characters Notion
-does not keep, named below where `revert` is told of. A link of `file:`, `javascript:`,
+No text of a body is left out of a write with an `ok` and no `warning`: of the characters
+Notion does not keep, named below where `revert` is told of, the `warning` gives the line of
+the block and the code of each. A link of `file:`, `javascript:`,
 `vbscript:` or `data:` (an image's `data:` of a GIF, PNG, JPEG or WebP aside), or one
 longer than 2000 signs, is refused before any request that writes, by its line, in a
 comment too, and so is an empty line inside a block (one of spaces, or of signs Notion does
@@ -2338,16 +2339,17 @@ database or a view of more than 500 KB is refused `invalid_value` before it is s
 `create_page` sends the page and its body in one request, and refuses more: create the page
 without the body, then `append_body` it.
 
-Three things are written otherwise than the markdown says, and the answer's `warning`
+Some things are written otherwise than the markdown says, and the answer's `warning`
 names each by its line, that of a `dry_run` too. Code in a language Notion does not have
 is written as plain text: `append_body`, `replace_body`, `create_page`, `update_block`
 and a `revert` that writes markdown back say so. Words after the language on the line that
-opens the code (`title="a.py"`, say) are not written, for Notion has no place for them, and
-the same tools say so. A numbered list that starts elsewhere
+opens the code (`title="a.py"`, say) are not written, and the same tools say so. Trove does not
+put them in the caption: a caption shows on the page, and a body with one reads as
+`lossless: false`. A character Notion does not keep is left out, and the same tools say so.
+A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. A list that starts at 1 right after another
-numbered list goes on with its count too, and no warning says so. The start not kept is
-told by the same tools, but for
+numbered list goes on with its count too. Both are told by the same tools, but for
 `update_block`, which writes one item where it stands and leaves its number alone. Of
 more than ten such changes the first ten are named and the rest counted. A body with
 code in a language the API does not take reads as `lossless: false`, and `replace_body`

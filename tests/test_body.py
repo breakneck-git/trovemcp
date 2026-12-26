@@ -9,7 +9,7 @@ from __future__ import annotations
 import itertools
 from typing import Any
 
-from trove.body import render
+from trove.body import DEPTH_MAX, render
 
 _N = itertools.count(1)
 
@@ -438,3 +438,54 @@ def test_emphasis_inside_a_word_flanks_and_is_lossless() -> None:
     ):
         body = render([block("paragraph", *runs)])
         assert (body.markdown, body.lossless) == (expected, True), runs
+
+
+# -- the first block markdown does not carry ----------------------------------------
+
+
+def _lost(*blocks: dict[str, Any]) -> tuple[str, str] | None:
+    body = render(blocks)
+    assert body.lossless is (body.lost is None)
+    return body.lost
+
+
+def _named(one: dict[str, Any]) -> tuple[str, str]:
+    return one["id"], one["type"]
+
+
+def test_a_lossless_body_names_no_block() -> None:
+    assert _lost(block("paragraph", "a"), block("quote", "b", children=[
+        block("to_do", "c", checked=True)])) is None
+
+
+def test_the_first_block_markdown_does_not_carry_is_named() -> None:
+    first, second = block("callout", "note"), other("image")
+    assert _lost(block("paragraph", "a"), first, second) == _named(first)
+
+
+def test_the_block_named_is_the_one_that_is_not_carried_not_the_one_around_it() -> None:
+    deep = block("paragraph", text("u", underline=True))
+    around = block("quote", "q", children=[
+        block("bulleted_list_item", "fine", children=[block("paragraph", "x"), deep])])
+    assert _lost(around, block("callout", "later")) == _named(deep)
+
+
+def test_a_block_not_carried_itself_is_named_and_not_its_children() -> None:
+    for own in (block("quote", "q", color="red", children=[block("paragraph", "fine")]),
+                block("toggle", "t", children=[block("paragraph", "fine")]),
+                # Markdown would read the paragraph under it as its own text.
+                block("quote", children=[block("paragraph", "fine")]),
+                block("bulleted_list_item", children=[block("paragraph", "fine")])):
+        assert _lost(block("paragraph", "a"), own) == _named(own)
+
+
+def test_an_item_that_says_where_its_list_starts_is_named() -> None:
+    item = block("numbered_list_item", "n", list_start_index=4)
+    assert _lost(block("numbered_list_item", "a"), item) == _named(item)
+
+
+def test_the_first_block_too_deep_is_named() -> None:
+    tree = deepest = block("bulleted_list_item", "x")
+    for _ in range(DEPTH_MAX):
+        tree = block("bulleted_list_item", "x", children=[tree])
+    assert _lost(tree) == _named(deepest)

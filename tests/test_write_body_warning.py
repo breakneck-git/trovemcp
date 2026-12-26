@@ -1,7 +1,7 @@
 """What a write of a body changes in the markdown it is given, and writes all the
 same, is said in the `warning` of its answer, by line: code in a language Notion
 does not have goes as plain text, words after the language are not written, the start
-of a numbered list is not kept.
+of a numbered list is not kept, a character Notion leaves out is gone.
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
@@ -11,7 +11,7 @@ import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append
-from test_body import block, text
+from test_body import block, other, text
 from test_body_after_write import WARNING, _before_the_read_after
 from test_read_body import _put
 from test_replace_body import _replace
@@ -86,6 +86,43 @@ def test_words_after_the_language_of_code_are_said_not_to_be_written(
     if not dry_run:
         written = fake._children[answer.get("id", P1)][-1]["code"]
         assert written["language"] == language and written["caption"] == [], written
+
+
+LEFT_OUT = "{} line 1: U+200B: not kept, for Notion leaves such a character out of a text"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("op", ["append_body", "replace_body", "create_page", "update_block"])
+def test_a_character_notion_leaves_out_is_said(
+    daemon: Daemon, fake: FakeNotion, op: str, dry_run: bool
+) -> None:
+    stood = block("paragraph", "p0")
+    _put(fake, P1, [stood])
+    markdown = "a\u200bb\n"
+
+    if op == "create_page":
+        answer = create(daemon, properties={"Name": "New"}, body=markdown, dry_run=dry_run)
+    elif op == "update_block":
+        answer = _update(daemon, stood["id"], markdown, dry_run=dry_run)
+    else:
+        answer = (_append if op == "append_body" else _replace)(daemon, markdown, dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer.get("warning") == LEFT_OUT.format("body"), answer
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_character_notion_leaves_out_of_a_cell_is_said(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
+) -> None:
+    row = other("table_row", {"cells": [[text("a")], [text("b")]]})
+    _put(fake, P1, [{**other("table", {"table_width": 2}), "has_children": True,
+                     "children": [row]}])
+
+    answer = _update(daemon, row["id"], "| a | c\u200bd |", dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer.get("warning") == LEFT_OUT.format("cell"), answer
 
 
 def test_the_warning_of_an_edit_met_after_the_write_is_kept_beside_it(

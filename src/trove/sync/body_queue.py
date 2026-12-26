@@ -219,6 +219,20 @@ def count(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) ->
     )
 
 
+def unmoved(conn: sqlite3.Connection) -> None:
+    """Mark as made by version 5 of `body.render` the bodies of version 4 that it writes the
+    same, so that `render`, run next, does not have them read from Notion again: those with
+    no numbered item, whose version and `lossless` hold where its list starts, and, of
+    those not lossless, with no sign of a mark. An item is `1.` before a space or at the end
+    of a line, wherever it stands. Inside the caller's transaction; run again, it changes
+    none. A body it marks keeps its text, and SQLite writes only the page of the file that
+    holds the number, not the text."""
+    conn.execute(
+        "UPDATE bodies SET render_rev = 5 WHERE render_rev = 4 AND (markdown IS NULL OR NOT ("
+        "instr(markdown, '1. ') OR instr(markdown, '1.' || char(10)) "
+        "OR (lossless = 0 AND (instr(markdown, '*') OR instr(markdown, '~~')))))")
+
+
 def render(conn: sqlite3.Connection, render_rev: int, now: str) -> None:
     """Queue `render` every body made by another version of `body.render`, not
     queued yet; inside the caller's transaction; run again, it adds none."""

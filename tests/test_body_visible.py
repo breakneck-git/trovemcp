@@ -213,3 +213,38 @@ def test_the_text_of_a_random_block_is_in_it_wherever_it_stands() -> None:
                 if run["href"] and run["plain_text"].strip(" \t\n"):
                     assert run["href"] in found, markdown
     assert carried > 250
+
+
+# -- marks that cannot be read back ------------------------------------------------
+
+
+@pytest.mark.parametrize(("runs", "markdown"), [
+    # Without the slant alone the rest reads: neither the bold nor the strike is lost.
+    ((text("word", bold=True), text("1,", italic=True, strikethrough=True)),
+     "**word**~~1,~~\n"),
+    ((text(".", bold=True, italic=True), text("y", bold=True, strikethrough=True),
+      text("  x", bold=True), text("(q)", bold=True, italic=True)), None),
+])
+def test_marks_that_do_not_read_back_are_left_out_and_not_shown_as_signs(
+    runs: tuple, markdown: str | None
+) -> None:
+    body = render([block("paragraph", *runs)])
+    assert body.lossless is False
+    assert markdown is None or body.markdown == markdown
+    assert visible(body.markdown) == "".join(r["plain_text"] for r in runs)
+
+
+def test_random_marks_show_no_sign_of_their_own_in_the_text() -> None:
+    rng = random.Random(20261226)
+    kinds = ("bold", "italic", "strikethrough")
+    unread = 0
+    for _ in range(4000):
+        runs = []
+        for _ in range(rng.randint(2, 5)):
+            marks: dict[str, Any] = {k: rng.random() < 0.5 for k in kinds}
+            runs.append(text("".join(rng.choice("ab1.,()!") for _ in range(rng.randint(1, 3))),
+                             **marks))
+        body = render([block("paragraph", *runs)])
+        unread += not body.lossless
+        assert seen(block("paragraph", *runs)) == "".join(r["plain_text"] for r in runs), runs
+    assert unread > 100

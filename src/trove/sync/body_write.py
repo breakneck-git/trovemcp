@@ -549,7 +549,8 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
     if kind == "table_row":
         width = ((parent or {}).get("table") or {}).get("table_width") \
             or len((target.get("table_row") or {}).get("cells") or [])
-        return {"table_row": {"cells": body.row(markdown, width)}}, ()
+        cells, cut = body.row(markdown, width)
+        return {"table_row": {"cells": cells}}, cut
     made = body.parsed(markdown)
     blocks = made.blocks
     if len(blocks) != 1:
@@ -563,7 +564,7 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None,
         raise Refused("invalid_value", f"block {block_id} is a {kind} and the markdown a "
                       f"{new['type']}: update_block does not change the type of a block; "
                       "delete_blocks it and append_body the new one after_block")
-    return {kind: new[kind]}, made.fences
+    return {kind: new[kind]}, made.of_text
 
 
 # The changes to a markdown one answer names, each by its line; more are counted.

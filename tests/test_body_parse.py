@@ -236,6 +236,66 @@ def test_a_list_that_starts_elsewhere_is_written_without_its_start_and_said(
     assert "list_start_index" not in str(made.blocks) and "list_format" not in str(made.blocks)
 
 
+@pytest.mark.parametrize(("markdown", "lines"), [
+    ("1. a\n\n1) b\n", (3,)),
+    ("ok\n\n- x\n\n  1. a\n\n  1) b\n\n  1. c\n", (7, 9)),
+    ("1. a\n\nbetween\n\n1) b\n", ()),
+    ("1. a\n\n   1) under it\n", ()),
+    ("- a\n\n1. b\n", ()),
+    ("1. a\n\n- b\n", ()),
+])
+def test_a_list_from_one_right_after_a_numbered_one_is_said_to_go_on_with_its_count(
+    markdown: str, lines: tuple[int, ...]
+) -> None:
+    assert parsed(markdown).changed == tuple(
+        f"body line {line}: the list goes on with the count of the numbered items right before "
+        "it, not from 1" for line in lines)
+
+
+def test_a_list_that_starts_elsewhere_after_a_numbered_one_is_said_once() -> None:
+    (said,) = parsed("1. a\n\n5) b\n").changed
+    assert "the start of the list, 5, is not kept" in said
+
+
+@pytest.mark.parametrize(("markdown", "said"), [
+    ("ok\n\na\u200bb\n", ("body line 3: U+200B",)),
+    ("a\u2028b \x07c, a\u200b**d\u200b**\n", ("body line 1: U+0007, U+200B, U+2028",)),
+    ("```python\nx\u200b = 1\n```\n", ("body line 1: U+200B",)),
+    ("# a\u200bb\n\n- c\u200bd\n\n  > e\x0cf\n",
+     ("body line 1: U+200B", "body line 3: U+200B", "body line 5: U+000C")),
+    ("a&#x200B;b\n", ("body line 1: U+200B",)),
+    ("a\tb \x7f \x85 \u00a0 c\r\nd\n", ()),
+])
+def test_a_character_notion_leaves_out_is_said_by_its_line_and_code(
+    markdown: str, said: tuple[str, ...]
+) -> None:
+    assert parsed(markdown).changed == tuple(
+        f"{one}: not kept, for Notion leaves such a character out of a text" for one in said)
+
+
+@pytest.mark.parametrize("sign", ["\x85", "\x1c", "\x1d", "\x1e", "\x1f"])
+@pytest.mark.parametrize("words", ["{}", "{}a", "a{}", "a\n{}\nb"])
+def test_a_control_character_at_the_edge_of_a_line_comes_back(sign: str, words: str) -> None:
+    said = words.format(sign)
+    for run in (text(said), text(said, bold=True)):
+        blocks = [block("paragraph", run)]
+        assert _back(blocks) == (True, True)
+        (back,) = parse(render(blocks).markdown)
+        assert "".join(r["text"]["content"] for r in back["paragraph"]["rich_text"]) == said
+
+
+@pytest.mark.parametrize(("reference", "read"), [
+    ("&#x85;", "\x85"), ("&#X1f;", "\x1f"), ("&#133;", "\x85"), ("&#0031;", "\x1f"),
+    ("&#x1B;", "\ufffd"), ("&#x86;", "\ufffd"), ("&#x110000;", "\ufffd"), ("&#9999999;", "\ufffd"),
+    ("&#x41;", "A"), ("&amp;", "&"), ("&nothing;", "&nothing;"),
+])
+def test_a_character_reference_is_read_as_commonmark_reads_it_but_for_the_five(
+    reference: str, read: str
+) -> None:
+    (back,) = parse(f"a{reference}b\n")
+    assert back["paragraph"]["rich_text"][0]["text"]["content"] == f"a{read}b"
+
+
 def test_long_text_is_cut_into_objects_of_two_thousand() -> None:
     (para,) = parse("x" * 4500 + "\n")
     assert [len(r["text"]["content"]) for r in para["paragraph"]["rich_text"]] == [2000, 2000, 500]

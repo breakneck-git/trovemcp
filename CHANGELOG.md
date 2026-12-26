@@ -177,6 +177,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An answer that tells of an internal error names its kind alone, and so do the errors kept in the
   database. Before, the text of some of them could hold a value of a page. The log has the text,
   and the words of SQLite itself, `database or disk is full` say, are told as before.
+- A body with U+0085 or one of U+001C to U+001F at the edge of a line comes back from its
+  markdown as it was. Before, `read_body` called it `lossless`, and `replace_body` with that
+  markdown, or a `revert`, wrote U+FFFD in place of the character.
+- The markdown of a body with `lossless: false` shows no `*` or `~~` that stands for no mark.
+  Where the bold, italics and strikethrough of a line cannot all be read back, the marks of one
+  kind, or of as few kinds as it takes, are left out of the line, and `search` finds a phrase
+  there.
+  Before, the signs stood among the words.
+- After the update `trove-sync` reads anew, once, the bodies whose markdown or `lossless` this
+  version or 0.4.0 may give otherwise: those with a numbered list, and those with
+  `lossless: false` that hold a `*` or `~~`. The others are not read again. Before, a body kept
+  since 0.3.2 with a list that starts elsewhere than 1 had the old `lossless` until its page was
+  read again, and the first write to it was refused `version_conflict`.
+- The `warning` of a write of a body says that a list which starts at 1 right after another
+  numbered list goes on with its count, and names the characters Notion does not keep, U+200B
+  say, by the line of their block. Before, the answer was `ok` with no word of either.
 
 ## [0.4.0] - 2026-12-25
 
