@@ -280,6 +280,22 @@ def test_a_sync_whose_lock_file_was_deleted_does_not_say_that_the_sync_was_stopp
             assert found is not None and found[0].failure() is None
 
 
+def test_a_sync_stopped_with_its_lock_file_deleted_is_not_said_to_have_ended_unasked(
+    tmp_path: Path, fake
+) -> None:
+    """It says nothing of the stop where another may be at work, so none knows of it."""
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    with syncing(env, path) as sync:
+        lock_of(path).unlink()
+        sync.terminate()
+        assert sync.wait(timeout=30) == 2
+
+    assert status(env)["warning"] == (
+        "the sync is not running, and left no word that it was stopped: its log, or the service "
+        "manager, may say why")
+
+
 def test_a_lock_is_lost_only_with_its_file(tmp_path: Path) -> None:
     """Not with a link set to another database since, nor by a look that fails."""
     link = tmp_path / "link.db"

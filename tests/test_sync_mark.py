@@ -45,8 +45,8 @@ from trove.errors import KEEP_DAMAGED, DatabaseUnreadable
 from trove.sync import write_journal
 from trove.sync.runner import Runner
 
-GONE = ("the sync is not running, and was not asked to stop: its log, or the service manager, "
-        "may say why")
+GONE = ("the sync is not running, and left no word that it was stopped: its log, or the "
+        "service manager, may say why")
 BEFORE = "2026-10-18T07:59:00.000Z"
 LATER, LAST = (db.stamp(NOW_DT + timedelta(minutes=n)) for n in (1, 2))
 STAMP = r"\d{4}-\d\d-\d\dT[\d:.]+Z"
@@ -259,7 +259,7 @@ def _left(sync_db: SyncDb, process: str = NOW) -> dict[str, Any]:
 
 @pytest.mark.parametrize("state", [
     "none", "", "no json", "[]", "7", "{}", '{"process": 7}', "of another shape",
-    "[" * 4000, "no text", "a directory"])
+    "of another flag", "[" * 4000, "no text", "a directory"])
 def test_with_no_state_to_read_the_answers_are_as_before(sync_db: SyncDb, state: str) -> None:
     whole = _left(sync_db)
     assert _said(sync_db) == (GONE, [GONE])
@@ -272,6 +272,8 @@ def test_with_no_state_to_read_the_answers_are_as_before(sync_db: SyncDb, state:
         file.write_bytes(b"\xa5" * sync_mark.SIZE)
     elif state == "of another shape":
         file.write_text(json.dumps({**whole, "why": ["a", "list"]}))
+    elif state == "of another flag":
+        file.write_text(json.dumps({**whole, "had_database": "yes"}))
     else:
         file.write_text(state)
 

@@ -94,7 +94,7 @@ def seen(database: Path) -> tuple[Mark, bool] | None:
 
 
 def told(found: tuple[Mark, bool] | None, meta: dict[str, str]) -> str | None:
-    """That the sync failed, or is gone without being asked to stop, by what was `seen` and
+    """That the sync failed, or is gone with no stop on record, by what was `seen` and
     then read of `sync_meta`: a stop is written there before the file is let go. One asked to
     stop before it went through a round leaves the failure before it, told with the stop.
     None where it works, or was asked to stop with no failure, or nothing is known: a process
@@ -112,8 +112,9 @@ def told(found: tuple[Mark, bool] | None, meta: dict[str, str]) -> str | None:
             else "it is not running"))
     if running or not mark.recorded or stopped_at:
         return None
-    return ("the sync is not running, and was not asked to stop: its log, or the service "
-            "manager, may say why")
+    # Not that it was not asked to: one that lost its lock file ends without a word of a stop.
+    return ("the sync is not running, and left no word that it was stopped: its log, or the "
+            "service manager, may say why")
 
 
 class Keeper:
