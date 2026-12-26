@@ -785,7 +785,8 @@ class FakeNotion:
             if stale is not None and stale[1] > 0:
                 self._stale[parts[1]] = (stale[0], stale[1] - 1)
                 source["properties"] = stale[0]
-            return 200, source
+            # Notion names each answer anew, in the object itself.
+            return 200, {**source, "request_id": str(uuid.uuid4())}
         if method == "PATCH" and len(parts) == 2 and parts[0] == "data_sources":
             with self._lock:
                 return 200, self._patch_data_source(parts[1], body)

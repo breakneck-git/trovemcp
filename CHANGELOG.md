@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds says what the call would: `created: false` with what that write made, a refusal
   `idempotency_mismatch`, or the request with a `warning` that what the earlier write may have
   made is looked for first. Before, it showed the request as if the key were free.
+- A full pass over a collection that did not change no longer writes its schema again. Before,
+  the id Notion gives each answer was kept with the schema, and made every one look new: with
+  20 collections, some 9 MB written to disk a day.
 
 ## [0.4.0] - 2026-12-25
 

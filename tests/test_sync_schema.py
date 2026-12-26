@@ -495,3 +495,27 @@ def test_a_journal_entry_whose_name_is_null_is_read_by_its_key(fake, conn) -> No
     run_full(fake, conn, LOANS, LATER)
 
     assert former_names(conn) == {"Old": "Old", "Fee": "Fee"}
+
+
+def test_a_pass_that_finds_nothing_changed_writes_no_schema(fake, conn) -> None:
+    # What Notion makes anew for each answer: its `request_id`, and the links of the
+    # files it hosts.
+    def signed(n: int) -> None:
+        for key in ("icon", "cover"):
+            fake.source(DS_LOANS)[key] = {"type": "file", "file": {
+                "url": f"https://files.example.com/{key}.png?signature={n}",
+                "expiry_time": f"2026-10-17T0{n}:00:00.000Z"}}
+
+    signed(7)
+    run_full(fake, conn, LOANS, NOW)
+    conn.execute("CREATE TEMP TABLE written(id TEXT)")
+    conn.execute("CREATE TEMP TRIGGER noted AFTER UPDATE ON main.data_sources "
+                 "BEGIN INSERT INTO written VALUES (NEW.id); END")
+    signed(8)
+
+    run_full(fake, conn, LOANS, LATER)
+
+    assert conn.execute("SELECT count(*) FROM written").fetchone()[0] == 0
+    held = write.stored_schema(conn, LOANS)
+    assert "request_id" not in held
+    assert held["icon"] == held["cover"] == {"type": "file", "file": {}}

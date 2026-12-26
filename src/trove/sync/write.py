@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 from trove import body_search, db
-from trove.flatten import capped, page_icon, page_parent, strip_people
+from trove.flatten import capped, page_icon, page_parent, strip_file, strip_people
 from trove.notion import BROUGHT_BACK, IN_TRASH, STOPPED, RequestStats
 from trove.schema_map import property_name
 from trove.settings import Source
@@ -120,8 +120,8 @@ def store_schema(conn: sqlite3.Connection, source: Source, schema: dict, at: str
 
     A change of properties adds the names it took away to the journal of former
     names in `schema_prev_json` (`_former_names`), stamps `schema_at` and moves
-    `data_rev`; the same properties again write nothing. A change of the
-    rest (title, description) is kept as the schema but moves none of those.
+    `data_rev`. A change of the rest (title, description) is kept as the schema but
+    moves none of those, and the same schema again writes nothing (`_kept_schema`).
     """
     return change_schema(conn, source, lambda _held: schema, at)
 
@@ -142,7 +142,7 @@ def change_schema(
         made = change(json.loads(old) if old is not None else None)
         if made is None:
             return False
-        schema = strip_people(made)  # a title or a description may mention one
+        schema = _kept_schema(made)
         if old is not None and json.loads(old).get("properties") == schema.get("properties"):
             if json.loads(old) != schema:
                 conn.execute(
@@ -162,6 +162,14 @@ def change_schema(
         )
         _touch_state(conn, source.data_source_id)
     return True
+
+
+def _kept_schema(made: dict) -> dict:
+    """A data source as the database keeps it: without what Notion makes anew for each
+    answer, the `request_id` and the signed link of an icon or a cover it hosts, and with
+    no more of a person, whom a title or a description may mention, than Trove keeps."""
+    kept = {key: value for key, value in strip_people(made).items() if key != "request_id"}
+    return {**kept, **{key: strip_file(kept[key]) for key in ("icon", "cover") if key in kept}}
 
 
 def _former_names(prev_json: str | None, old: Any, new: Any) -> str | None:
