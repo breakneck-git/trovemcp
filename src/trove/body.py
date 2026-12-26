@@ -326,7 +326,7 @@ def _normal(block: Mapping[str, Any]) -> dict[str, Any]:
         node["lines"] = [[run.dump() for run in line] for line in _lines(payload.get("rich_text") or [])]
     if _counted(block):
         # Of such an item alone: the version of any other body is as it was before.
-        node["counted"] = _number(block)
+        node["counted"] = number_of(block)
     if kind == "to_do":
         node["checked"] = bool(payload.get("checked"))
     if kind == "code":
@@ -682,10 +682,10 @@ def _counted(block: Mapping[str, Any]) -> bool:
     of the list alone, and takes neither field in a write: once gone it is not put back.
     They are the item's own: with it in the trash the next one has neither, and an update
     of its text leaves them, the answer to it holding both (as live Notion answered)."""
-    return _number(block) != [1, "numbers"]
+    return number_of(block) != [1, "numbers"]
 
 
-def _number(block: Mapping[str, Any]) -> list[Any]:
+def number_of(block: Mapping[str, Any]) -> list[Any]:
     """The start and the format of the numbered list the block begins, the usual ones
     where it says none."""
     item = block.get("numbered_list_item") or {}

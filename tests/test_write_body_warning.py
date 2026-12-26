@@ -8,6 +8,8 @@ Notion is the fake on 127.0.0.1; every id and text is invented.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
@@ -52,7 +54,7 @@ def test_a_write_says_what_of_the_markdown_it_changed(
 GOES_ON = ("body line {}: the list goes on with the count of the numbered items right before it, "
            "not from 1")
 NUMBERS = ("the numbers of the page's own list right after what is written change: it counts on "
-           "from the numbered items before it, or from 1 where another block stands there")
+           "from the numbered items before it, or begins anew where another block stands there")
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -86,6 +88,55 @@ def test_a_list_appended_after_a_numbered_item_is_said_to_go_on_with_its_count(
 
     assert answer["ok"] is True, answer
     assert answer.get("warning", "") == "; ".join(said), answer
+
+
+# The page's blocks by a letter: `-` none, `p` a paragraph, `b` a bulleted item, `n` a numbered
+# one, a digit one whose list starts there.
+PUT_BETWEEN = {"p": "w\n", "1": "1. a\n", "1p": "1. a\n\nw\n", "p1": "w\n\n1. a\n",
+               "p11": "w\n\n1. a\n2. b\n", "b": "- w\n  1. a\n", "11": "1. a\n2. b\n"}
+
+
+def _blocks_of(letters: str) -> list[dict]:
+    kinds = {"p": "paragraph", "b": "bulleted_list_item"}
+    starts: list[dict[str, Any]] = [{"list_start_index": int(one)} if one.isdigit() else {}
+                                    for one in letters.strip("-")]
+    return [block(kinds.get(one, "numbered_list_item"), "z", **start)
+            for one, start in zip(letters.strip("-"), starts, strict=True)]
+
+
+def _numbers(letters: str) -> list[int | None]:
+    """What each block counts: a start is of the first item of a run alone."""
+    counts: list[int | None] = []
+    last = None
+    for one in letters:
+        if one in "pb":
+            last = None
+        elif last is None:
+            last = int(one) if one.isdigit() else 1
+        else:
+            last += 1
+        counts.append(last)
+    return counts
+
+
+@pytest.mark.parametrize("before", ["-", "p", "b", "n", "nn", "0", "0n", "5n"])
+@pytest.mark.parametrize("after", ["-", "p", "n", "0", "5"])
+def test_what_an_append_says_of_numbers_is_what_becomes_of_them(
+    daemon: Daemon, fake: FakeNotion, before: str, after: str
+) -> None:
+    above, below = _blocks_of(before), _blocks_of(after)
+    _put(fake, P1, [*above, *below])
+    was = _numbers((before + after).replace("-", ""))[len(above):]
+    wrong = []
+    for put, markdown in PUT_BETWEEN.items():
+        answer = _append(daemon, markdown, dry_run=True,
+                         position={"after_block": above[-1]["id"]} if above else "start")
+        now = _numbers((before + put + after).replace("-", ""))[len(above) + len(put):]
+        said = answer.get("warning") or ""
+        goes_on = before[-1] in "n0" and put[0] == "1"
+        if (NUMBERS in said) != (was != now) or ("goes on with the count" in said) != goes_on:
+            wrong.append((put, was, now, said))
+    assert wrong == []
 
 
 def test_a_replace_by_a_list_says_nothing_of_the_numbered_items_it_erases(

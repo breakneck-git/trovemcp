@@ -168,7 +168,7 @@ def test_a_wait_and_a_price_past_one_call_are_busy_however_fast_the_read(
     answer = _update(daemon, line, "edited", expected_body_version=version)
 
     assert answer.get("code") == "busy", answer
-    assert "waiting for its turn" in answer["error"], answer
+    assert "on what goes before its read of the body: its turn" in answer["error"], answer
     assert daemon.sent() == []
 
 

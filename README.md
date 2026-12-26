@@ -1890,7 +1890,7 @@ the files put in another order, with the files Notion hosts left there.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, the reads of where the page is and of the pages above it and the parse of the markdown among them, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on waiting for another write, on reads before the write that took longer than reckoned, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
+| `busy` | the call's time went on what goes before its read of the body (its turn, the parse of the markdown, the reads of where the page is and of what a `revert` before it left), on reads that took longer than reckoned, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -2400,7 +2400,9 @@ empty. Between the calls the page holds both bodies. A `revert` that does not go
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it; where `append_body` refuses even the
-smallest piece of it with `body_too_large`, only the page history in Notion brings it back. An
+smallest piece of it with `body_too_large`, only the page history in Notion brings it back. Where
+Notion refuses to take the body before (HTTP 400) in words Trove does not know, the refusal names
+both: `revert` again, and, refused so again, the same way by hand. An
 `append_body` refused `body_too_large` says itself
 what is next: to append less in one call while a smaller piece still fits (a piece is
 blocks of the top level, each whole with what is under it), or that it refuses even the
