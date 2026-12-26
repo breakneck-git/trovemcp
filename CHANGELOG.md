@@ -96,6 +96,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `outcome_unknown`. For a file an earlier version put there it is still so: take it off with
   `delete_blocks`. A name of more than 100 characters, and that of an image, a PDF, a sound or
   a video, Notion still changes.
+- `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
+  piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
+  several, and takes no more than 2,000 characters in a piece: before, such a revert failed
+  with its 400, and nothing was put back.
 - The `dry_run` of `create_page` and `add_comment` with an `idempotency_key` an earlier write
   holds says what the call would: `created: false` with what that write made, a refusal
   `idempotency_mismatch`, or the request with a `warning` that what the earlier write may have

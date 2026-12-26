@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 from daemon import DS_MAIN, Daemon
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION
 from test_body_after_write import CUT
 from test_check_on_read import add_field
@@ -49,6 +49,31 @@ def test_the_fake_leaves_out_what_notion_does_and_keeps_the_rest(fake: FakeNotio
     (kept,) = fake.page(made["id"])["properties"]["Name"]["title"]
     assert kept["plain_text"] == "a" + "|" * (len(ALL) + 1) + "|".join([*HELD, "b"])
     assert kept_text(said) == kept["plain_text"]
+
+
+def test_the_fake_joins_the_objects_of_a_text_where_notion_does(fake: FakeNotion) -> None:
+    """Seen live: a title, a paragraph and a code block come back in one object, a rich text
+    property and the title of a database as sent, one that nothing is left of too."""
+    client = NotionClient("secret-xyz", version=NOTION_VERSION, base_url=fake.base_url)
+    two = [{"type": "text", "text": {"content": part}} for part in ("x" * 2000, "y")]
+    page = client.create_page({
+        "parent": {"data_source_id": DS_MAIN},
+        "properties": {"Name": {"title": two}, "Notes": {"rich_text": two}},
+        "children": [{"type": "paragraph", "paragraph": {"rich_text": two}},
+                     {"type": "code", "code": {"rich_text": two, "language": "python"}}],
+    })
+    database = client.patch_database(database_of(DS_MAIN), {
+        "title": [*two, {"type": "text", "text": {"content": "\u200b"}}]})
+
+    def lengths(rich: list[dict]) -> list[int]:
+        return [len(one["plain_text"]) for one in rich]
+
+    held = fake.page(page["id"])["properties"]
+    assert lengths(held["Name"]["title"]) == [2001]
+    assert lengths(held["Notes"]["rich_text"]) == [2000, 1]
+    blocks = client.block_children(page["id"])["results"]
+    assert [lengths(b[b["type"]]["rich_text"]) for b in blocks] == [[2001], [2001]]
+    assert lengths(database["title"]) == [2000, 1, 0]
 
 
 @pytest.mark.parametrize(("said", "kept", "codes"), [

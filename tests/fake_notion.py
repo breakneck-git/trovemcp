@@ -29,7 +29,7 @@ from typing import Any, Self
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from trove.write_base import kept_text
+from trove.write_base import kept_text, units
 
 MAX_PAGE_SIZE = 100
 # A property item list comes in pages of 100 when no page_size is asked for
@@ -1370,7 +1370,7 @@ class FakeNotion:
             children = payload.pop("children", [])
             of_file = self._file_block(kind, payload) if kind in _FILE_BLOCKS else {}
             if kind != "divider" and not of_file:
-                payload["rich_text"] = _rich_text(payload.get("rich_text"), kind)
+                payload["rich_text"] = _rich_text(payload.get("rich_text"), kind, joined=True)
                 payload.setdefault("color", "default")
             if kind == "code":
                 payload["caption"] = _rich_text(payload.get("caption") or [], "caption")
@@ -1506,8 +1506,8 @@ class FakeNotion:
             if "children" in asked:
                 raise _invalid("body.children should be not present")
             for key, value in asked.items():
-                payload[key] = _rich_text(value, key) if key in ("rich_text", "caption") \
-                    else value
+                payload[key] = _rich_text(value, key, joined=key == "rich_text") \
+                    if key in ("rich_text", "caption") else value
         block[kind] = payload
         return block
 
@@ -2269,7 +2269,10 @@ def _title_text(value: Any, name: str) -> list[dict]:
     out = []
     for n, part in enumerate(value):
         _only_named(part, f"{name}[{n}]")
-        part = {**part, "plain_text": (part.get("text") or {}).get("content", "")}
+        part = {**part, "plain_text": ""}
+        if "text" in part:  # One that nothing is left of is kept empty: seen live.
+            part["plain_text"] = _content_kept(part["text"], name)
+            part["text"] = {**part["text"], "content": part["plain_text"]}
         if user := (part.get("mention") or {}).get("user"):
             part["mention"] = {"type": "user", "user": {
                 **user, "name": PERSON_NAME, "type": "person"}}
@@ -2307,11 +2310,24 @@ def _name_kept(name: str) -> str:
                    if c not in _NOT_IN_A_FILENAME and unicodedata.category(c) != "So")
 
 
-def _rich_text(value: Any, name: str) -> list[dict]:
+def _content_kept(text: dict, name: str) -> str:
+    """The content of one text object of a write as live Notion keeps it: each "\r\n" as
+    "\n", without the characters it leaves out (`kept_text`). Refused past 2000 UTF-16
+    units, as seen live of the title and of a rich text of a page."""
+    if (length := units(text["content"])) > 2000:
+        raise _invalid(f"body failed validation: body.{name}.text.content.length should be "
+                       f"\u2264 `2000`, instead was `{length}`.")
+    return kept_text(text["content"].replace("\r\n", "\n"))
+
+
+def _rich_text(value: Any, name: str, *, joined: bool = False) -> list[dict]:
     """A rich text array as sent in a write, as a page object carries it back:
-    text objects with their annotations, each "\r\n" as "\n" and without the characters
-    live Notion leaves out (`kept_text`), those of the same marks side by side as one, and
-    mentions as they are."""
+    text objects with their annotations, each as `_content_kept`, and mentions as they are.
+    With `joined`, those of the same marks side by side come back as one, longer than an
+    object of a write may be too: seen live on 2026-12-26 of the title of a page, a
+    paragraph and a code block, and taken so of the text of any block. The other places
+    were seen to keep them apart: a rich text property, a caption, a cell, a comment, the
+    title and the description of a database."""
     if not isinstance(value, list):
         raise _invalid(f"{name} should be an array")
     if len(value) > 100:
@@ -2329,13 +2345,10 @@ def _rich_text(value: Any, name: str) -> list[dict]:
         text = item.get("text")
         if not isinstance(text, dict) or not isinstance(text.get("content"), str):
             raise _invalid(f"{name}: only text objects and mentions are understood here")
-        if len(text["content"]) > 2000:
-            raise _invalid(f"{name}: text.content.length should be <= 2000")
+        content = _content_kept(text, name)
         # Seen live on 2026-12-25: a link of 2000 UTF-16 units is taken, one of 2001 is not.
-        if len(((text.get("link") or {}).get("url") or "").encode("utf-16-le")) // 2 > 2000:
+        if units((text.get("link") or {}).get("url") or "") > 2000:
             raise _invalid(f"{name}: text.link.url.length should be <= 2000")
-        # Notion keeps a "\r\n" of a rich text as "\n" (seen live).
-        content = kept_text(text["content"].replace("\r\n", "\n"))
         if not content:  # Seen live on 2026-12-25: an object nothing is left of is not kept.
             continue
         now: dict[str, Any] = {
@@ -2345,9 +2358,7 @@ def _rich_text(value: Any, name: str) -> list[dict]:
             "plain_text": content,
             "href": (text.get("link") or {}).get("url"),
         }
-        # Each object is cleaned by itself, and then those side by side of the same marks are
-        # one, longer than 2000 signs too: seen live on 2026-12-26 of a paragraph.
-        last: dict[str, Any] = out[-1] if out else {"type": None}
+        last: dict[str, Any] = out[-1] if joined and out else {"type": None}
         if last["type"] == "text" and (last["annotations"], last["text"]["link"]) == (
                 annotations, now["text"]["link"]):
             last["text"]["content"] = last["plain_text"] = last["plain_text"] + content
@@ -2359,7 +2370,7 @@ def _rich_text(value: Any, name: str) -> list[dict]:
 def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any) -> Any:
     """What a property of `kind` holds after a write of `value` (page-property-values)."""
     if kind in ("title", "rich_text"):
-        return _rich_text(value, name)
+        return _rich_text(value, name, joined=kind == "title")
     if kind == "number":
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
             raise _invalid(f"{name} is expected to be number")

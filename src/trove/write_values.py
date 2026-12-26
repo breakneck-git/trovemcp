@@ -29,9 +29,10 @@ from trove.upload_files import FIELD_NAME_MAX
 from trove.version import verification_state
 from trove.write_base import (
     LINK_MAX,
-    TEXT_OBJECTS_MAX,
     Refused,
     as_compared,
+    chunks,
+    in_one_write,
     kept_text,
     line_breaks,
     named_by,
@@ -162,12 +163,7 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
     kind = raw["type"]
     value = raw.get(kind)
     if kind in ("title", "rich_text"):
-        api: Any = [_rich_item(item) for item in value or []]
-        if len(api) > TEXT_OBJECTS_MAX:
-            raise Refused(
-                "invalid_value", f"{name}: {len(api)} text objects to put back; "
-                f"one write carries at most {TEXT_OBJECTS_MAX}",
-            )
+        api: Any = in_one_write(name, [one for item in value or [] for one in _rich_items(item)])
     elif kind in ("number", "checkbox", "url", "email", "phone_number"):
         api = value
     elif kind in ("select", "status"):
@@ -265,21 +261,25 @@ def _present(value: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]:
 _PERSON_SENT = ("object", "id")
 
 
-def _rich_item(item: Mapping[str, Any]) -> dict[str, Any]:
+def _rich_items(item: Mapping[str, Any]) -> list[dict[str, Any]]:
     """A rich text object as a page holds it, without what only a read carries
-    (`plain_text`, `href`, more of a mentioned person than `_PERSON_SENT`)."""
+    (`plain_text`, `href`, more of a mentioned person than `_PERSON_SENT`). A text longer
+    than an object of a write may be goes in several (`chunks`), each with its marks and its
+    link: the title of a page and a rich text property were seen to hold one, and Notion
+    refuses it in a write of either."""
     kind = item.get("type")
     out: dict[str, Any] = {"type": kind}
     if isinstance(kind, str):
         out[kind] = item.get(kind)
-    if kind == "text":
-        text = item.get("text") or {}
-        out["text"] = {"content": text.get("content", ""), "link": text.get("link")}
     if kind == "mention" and isinstance(user := (item.get("mention") or {}).get("user"), Mapping):
         out["mention"] = {**item["mention"], "user": _present(user, _PERSON_SENT)}
     if item.get("annotations"):
         out["annotations"] = item["annotations"]
-    return out
+    if kind != "text":
+        return [out]
+    text = item.get("text") or {}
+    return [{**out, "text": {"content": piece, "link": text.get("link")}}
+            for piece in chunks(text.get("content", ""))]
 
 
 def _option_ref(option: Mapping[str, Any]) -> dict[str, Any]:

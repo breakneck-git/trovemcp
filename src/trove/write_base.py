@@ -17,8 +17,8 @@ from trove.errors import TroveError
 OPTION_KINDS = ("select", "multi_select", "status")
 # A text object holds at most 2000 characters, and a property or a
 # block at most 100 of them: 200 000 characters is the most one write
-# carries. Notion does not say in what it counts a character; a chunk is cut by
-# the strictest count, UTF-16 units, which holds under any other.
+# carries. A character is counted in UTF-16 units (`units`): seen live of the title of a
+# page and of a rich text property.
 TEXT_CHUNK = 2000
 TEXT_OBJECTS_MAX = 100
 TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
@@ -97,8 +97,10 @@ _LEFT_OUT = re.compile(
 def kept_text(text: str) -> str:
     """The text without the characters Notion leaves out of one: what was sent and what is
     read back are compared so. It is sent as asked. Notion was seen to take each text object
-    by itself, and only then to make one of those of the same marks side by side: a flag two
-    of them divide loses its tags, those before the cut too."""
+    by itself: a flag two of them divide loses its tags, those before the cut too. Only then
+    does it make one object of those of the same marks side by side, in a paragraph, a code
+    block and the title of a page; it was seen to keep them apart in a rich text property, a
+    caption, a cell, a comment, and the title and the description of a database."""
     return _LEFT_OUT.sub(lambda found: found[1] or "", text)
 
 
@@ -111,9 +113,10 @@ def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
 
 def left_out(where: str, *texts: str) -> list[str]:
     """`told_codes` of the characters Notion leaves out of the texts (`kept_text`), each sent
-    in text objects of its own (`_chunks`)."""
-    return told_codes(where, (one[0] for text in texts for chunk in _chunks(text)
-                              for one in _LEFT_OUT.finditer(chunk) if not one[1]),
+    in text objects of its own. The tags of a flag too long for one object, which is cut
+    (`chunks`), are not told of: no flag there is comes near it."""
+    return told_codes(where, (one[0] for text in texts for one in _LEFT_OUT.finditer(text)
+                              if not one[1]),
                       "Notion leaves such a character out of a text")
 
 
@@ -153,12 +156,12 @@ def line_breaks(value: str) -> str:
 def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
     """Plain text, or spans, as the rich text of one property or one block: text
     objects of at most `TEXT_CHUNK` UTF-16 units, a code point and a flag never
-    split (`_chunks`), at most `TEXT_OBJECTS_MAX` of them in all, each line break as
-    "\n" (`line_breaks`); Refused past that."""
+    split (`chunks`), at most `TEXT_OBJECTS_MAX` of them in all (`in_one_write`), each line
+    break as "\n" (`line_breaks`)."""
     spans = [Span(value)] if isinstance(value, str) else value
     out: list[dict[str, Any]] = []
     for span in spans:
-        for chunk in _chunks(line_breaks(span.text)):
+        for chunk in chunks(line_breaks(span.text)):
             text: dict[str, Any] = {"content": chunk}
             if span.href is not None:
                 text["link"] = {"url": span.href}
@@ -166,16 +169,22 @@ def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
             if span.marks:
                 item["annotations"] = dict(span.marks)
             out.append(item)
-    if len(out) > TEXT_OBJECTS_MAX:
-        length = sum(len(line_breaks(span.text)) for span in spans)
+    return in_one_write(name, out)
+
+
+def in_one_write(name: str, rich: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rich text to send as `name`; Refused where it is of more objects than one write
+    carries."""
+    if len(rich) > TEXT_OBJECTS_MAX:
+        length = sum(len(item["text"]["content"]) for item in rich if item["type"] == "text")
         raise Refused(
             "invalid_value",
-            f"{name}: {length} characters in {len(out)} text objects; one write carries "
+            f"{name}: {length} characters in {len(rich)} text objects; one write carries "
             f"at most {TEXT_MAX} ({TEXT_OBJECTS_MAX} text objects of {TEXT_CHUNK}, an "
             "emoji counted as two), and fewer where an emoji or a flag written with tags "
             "(that of England, say) would be cut",
         )
-    return out
+    return rich
 
 
 def units(value: str) -> int:
@@ -184,20 +193,20 @@ def units(value: str) -> int:
     return len(value.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def _chunks(value: str) -> list[str]:
+def chunks(value: str) -> list[str]:
     """The text in pieces of at most `TEXT_CHUNK` units, cut before a flag (`_LEFT_OUT`)
     that does not fit: Notion leaves the tags out of the halves of one (`kept_text`). A
     longer one than a piece is cut as any text."""
     flags = {one.start(): width for one in _LEFT_OUT.finditer(value)
              if one[1] and (width := units(one[1])) <= TEXT_CHUNK}
-    chunks: list[str] = []
+    pieces: list[str] = []
     start = held = 0
     for i, char in enumerate(value):
         width = units(char)
         if held + flags.get(i, width) > TEXT_CHUNK:
-            chunks.append(value[start:i])
+            pieces.append(value[start:i])
             start, held = i, 0
         held += width
     if start < len(value):
-        chunks.append(value[start:])
-    return chunks
+        pieces.append(value[start:])
+    return pieces
