@@ -662,6 +662,30 @@ def test_a_revert_sent_again_that_fails_leaves_the_one_before_it_unknown(
     assert settled["write_id"] == lost and daemon.sent() == []
 
 
+@pytest.mark.parametrize("fails", [
+    {"status": 400}, {"status": 429, "retry_after": "1"},
+], ids=["refused", "asked to wait"])
+def test_a_page_trashed_as_a_revert_is_sent_again_leaves_the_one_before_it_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any, fails: dict[str, Any]  # noqa: F811
+) -> None:
+    """The look at what became of the first DELETE is refused, for the page is in the trash:
+    that does not end `failed` a write whose request may land yet."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+
+    def trashed() -> None:
+        fake.trash(P1)
+        fake.fail("/blocks/", 404, times=99, method="GET", code="object_not_found")
+
+    fake.fail("/blocks/", times=1, method="DELETE", then=trashed, **fails)
+
+    answer = _undo(daemon, made["write_id"])
+
+    may_have_landed(answer)
+    assert answer["write_id"] == lost, answer
+    assert [row["state"] for row in daemon.writes()] == ["done", "unknown"]
+
+
 def test_a_revert_that_lands_as_the_one_after_it_waits_is_told_by_that_one(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:
