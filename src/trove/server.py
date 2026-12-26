@@ -205,7 +205,8 @@ class Tools:
             if value is not None and (isinstance(value, bool) or not isinstance(value, int)
                                       or value < 1):
                 raise Refused("invalid_value",
-                              f"{name} is the id of a row of writes, 1 or more, not {value!r}")
+                              f"{name} is the id of a row of `{LIST_WRITES}`, 1 or more, "
+                              f"not {value!r}")
         if id is not None and before_id is not None:
             raise Refused("invalid_value", "id names one row: give it without before_id")
         answers.check_limit(limit, 1, WRITES_MAX)

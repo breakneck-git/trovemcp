@@ -111,6 +111,7 @@ from trove.sync.write_journal import (
     once_sent,
     past_keep,
 )
+from trove.tool_names import LIST_WRITES
 from trove.version import canonical_json
 from trove.write_base import Refused
 
@@ -227,7 +228,7 @@ def left_at_the_end(write_id: int, by: int, whole: bool) -> str:
             f"left {'all' if whole else 'a part'} of that body at the end of the page: "
             + ("if nobody edited the page since, read_body with_ids, then "
                f"delete_blocks the blocks that stood before it, those in 'before' of write {by} "
-               f"(tool writes); else {FROM_HISTORY}" if whole else FROM_HISTORY))
+               f"(tool {LIST_WRITES}); else {FROM_HISTORY}" if whole else FROM_HISTORY))
 
 
 def unreplace(

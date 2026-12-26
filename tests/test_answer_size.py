@@ -182,6 +182,11 @@ def test_id_and_before_id_together_are_refused(sync_db: SyncDb) -> None:
     assert caught.value.code == "invalid_value"
 
 
+def test_an_id_no_row_has_is_refused_by_the_tool_that_gives_the_ids(sync_db: SyncDb) -> None:
+    with pytest.raises(Refused, match=": id is the id of a row of `list_writes`, 1 or more, not 0$"):
+        tools_for(sync_db).list_writes(id=0)
+
+
 def test_writes_past_the_bound_of_characters_stop_and_page_on_by_before_id(
     sync_db: SyncDb,
 ) -> None:

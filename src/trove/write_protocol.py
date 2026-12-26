@@ -160,7 +160,7 @@ COMMON_KEYS = SERVER_KEYS | {"dry_run"}
 # decides them, no row of `writes` is made. A profile or caller named is let be.
 READ_KEYS: Mapping[str, frozenset[str]] = {
     "read_body": SERVER_KEYS | {"page_id", "with_ids"},
-    LIST_COMMENTS: SERVER_KEYS |{"page_id", "anchor", "after"},
+    LIST_COMMENTS: SERVER_KEYS | {"page_id", "anchor", "after"},
     "list_templates": SERVER_KEYS | {"collection", "after"},
     # The edits of the collections of a question read now, with `schema` their schemas
     # too: no tool of a client.

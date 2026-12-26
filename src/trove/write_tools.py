@@ -460,7 +460,7 @@ def register(tool: Register, tools: Tools) -> None:
             "Erase the body of one page of a collection and apply a template in its "
             "place, through the sync daemon (level write). A person confirms each call. "
             "There is no revert: Notion cannot bring an erased body back through its API; "
-            "the journal keeps the body as it was as markdown ('before' in writes). "
+            f"the journal keeps the body as it was as markdown ('before' in {LIST_WRITES}). "
             "The erase takes everything in the body, sub-pages and databases in it "
             f"too, so a body holding what markdown does not carry ({NOT_CARRIED}) is refused "
             "(invalid_value), as by replace_body. 'expected_body_version' is the "
@@ -1033,7 +1033,8 @@ def register(tool: Register, tools: Tools) -> None:
         name="delete_view",
         description=(
             "Delete a view (level admin on the collection it shows). A person "
-            "confirms each call. There is no revert: the journal keeps the view as it was ('before' in writes), from "
+            "confirms each call. There is no revert: the journal keeps the view as it "
+            f"was ('before' in {LIST_WRITES}), from "
             "which create_view can make it again. Notion refuses to delete a "
             "database's last view. 'dry_run' returns the request it would send."
         ),

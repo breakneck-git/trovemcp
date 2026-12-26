@@ -32,7 +32,7 @@ AGAIN = "revert write {} again to write the body before back anew"
 
 
 def _the_way_by_hand(error: str, write_id: int) -> None:
-    assert f"the body before is in 'before' of write {write_id} (tool writes): " in error, error
+    assert f"the body before is in 'before' of write {write_id} (tool list_writes): " in error, error
     assert "in several calls if there are many; where append_body refuses even the " in error, error
     assert error.endswith("put the body back by hand from the page history in Notion"), error
 

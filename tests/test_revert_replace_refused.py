@@ -35,7 +35,7 @@ from trove.sync import body_read
 
 def _names_the_way_by_hand(answer: dict, write_id: int) -> None:
     assert answer["code"] == "body_too_large", answer
-    assert f"'before' of write {write_id} (tool writes)" in answer["error"], answer
+    assert f"'before' of write {write_id} (tool list_writes)" in answer["error"], answer
     assert "append_body it at the end, in pieces" in answer["error"], answer
     assert "then delete_blocks the blocks that stood before it" in answer["error"], answer
 

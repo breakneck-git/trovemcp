@@ -638,7 +638,7 @@ def test_a_part_of_the_body_before_left_at_the_end_then_an_edit_names_the_part_a
         assert (f"write {stopped['write_id']}, a revert of write {done['write_id']} broken "
                 "off, left a part of the body before at the end of the page"
                 ) in answer["error"], answer
-        assert f"'before' of write {done['write_id']} (tool writes)" in answer["error"], answer
+        assert f"'before' of write {done['write_id']} (tool list_writes)" in answer["error"], answer
         assert "append_body it at the end" in answer["error"], answer
         assert "then delete_blocks the blocks that stood before it" in answer["error"], answer
         assert {method for method, _path in daemon.sent(writes_only=False)} <= {"GET"}

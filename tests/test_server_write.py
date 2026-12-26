@@ -1830,7 +1830,7 @@ def test_a_comment_and_a_reply_are_added_and_read_back_through_the_tools(
         first = _payload(await s.call("add_comment", page_id=P1, text="a **note**"))
         reply = _payload(await s.call("add_comment", page_id=P1, text="reply",
                                       discussion_id=first["discussion_id"]))
-        return first, reply, _payload(await s.call("list_comments",page_id=P1))
+        return first, reply, _payload(await s.call("list_comments", page_id=P1))
 
     first, reply, listed = _session(_config(daemon), body, TROVE_PROFILE="editor")
 
@@ -1854,8 +1854,8 @@ def test_a_comment_on_a_block_is_added_and_read_back_by_its_anchor_through_the_t
     async def body(s: Session) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         made = _payload(await s.call("add_comment", page_id=P1, text="here",
                                      anchor="one line"))
-        on_block = _payload(await s.call("list_comments",page_id=P1, anchor="one line"))
-        return made, on_block, _payload(await s.call("list_comments",page_id=P1))
+        on_block = _payload(await s.call("list_comments", page_id=P1, anchor="one line"))
+        return made, on_block, _payload(await s.call("list_comments", page_id=P1))
 
     made, on_block, on_page = _session(_config(daemon), body, TROVE_PROFILE="editor")
 

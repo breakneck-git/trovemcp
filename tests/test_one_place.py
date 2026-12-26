@@ -129,6 +129,13 @@ def test_the_name_of_a_tool_that_refusals_and_descriptions_name_is_one_constant(
     assert _said(r"\b(inspect_sync|list_writes|list_comments)\b") == ["tool_names.py"] * 3
 
 
+def test_no_text_sends_the_reader_to_a_tool_by_the_name_it_had() -> None:
+    """The names before 0.5.0 are words too, and the journal is a table of one of them:
+    only the ways a text names a tool are looked for, not the words."""
+    had = r"(status|writes|comments)"
+    assert _said(rf"\(tool {had}\)|\b(in|row of) {had}\b|[`']{had}[`']") == []
+
+
 def _private_reaches() -> list[str]:
     """Every use in the package of another module's private name, imported by name
     or read off the imported module."""

@@ -144,6 +144,7 @@ from trove.sync.write_journal import (
     read,
     send_write,
 )
+from trove.tool_names import LIST_WRITES
 from trove.version import canonical_json
 from trove.write_base import (
     LINK_MAX,
@@ -642,7 +643,7 @@ def by_hand(write_id: int) -> str:
     (`after_read`), so the way ends where those two reads pass a call, however
     small the piece: the text says so, and what is left then (`FROM_HISTORY`).
     Where that is, `append_body` alone tells, by its refusal (`_less`)."""
-    where = f"the body before is in 'before' of write {write_id} (tool writes)"
+    where = f"the body before is in 'before' of write {write_id} (tool {LIST_WRITES})"
     names = "read_body with_ids names them"
     ends = (f"where {_REFUSES_ANY} of it with body_too_large (a call no longer reads the "
             f"body before the write and after it), {FROM_HISTORY}")
@@ -702,7 +703,7 @@ def kept_before(write_id: int) -> Iterator[None]:
         yield
     except Refused as exc:
         raise type(exc)(exc.code, f"{exc.message}; the text before is in 'before' of write "
-                        f"{write_id} (tool writes): put it back by hand, with that "
+                        f"{write_id} (tool {LIST_WRITES}): put it back by hand, with that "
                         "changed, or in Notion") from None
 
 

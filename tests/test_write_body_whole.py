@@ -400,8 +400,8 @@ def test_the_revert_of_a_replace_that_erased_such_a_list_before_goes_through(
 
 def _says_the_way_by_hand(back: dict, write_id: int) -> None:
     assert back["ok"] is False and back["code"] == "invalid_value", back
-    assert f"the body before is in 'before' of write {write_id} (tool writes): " in back["error"]
-    assert back["error"].count("(tool writes)") == 1, back
+    assert f"the body before is in 'before' of write {write_id} (tool list_writes): " in back["error"]
+    assert back["error"].count("(tool list_writes)") == 1, back
     assert "replace_body would" not in back["error"], back
 
 

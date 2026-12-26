@@ -517,7 +517,7 @@ def test_the_revert_of_an_append_journaled_without_its_blocks_is_refused_on_a_lo
     assert answer["code"] == "invalid_value", answer
     assert (f"write {done['write_id']} was journaled before the ids of its blocks were "
             "kept: its revert is by the body before it") in answer["error"]
-    assert f"'before' of write {done['write_id']} (tool writes)" in answer["error"]
+    assert f"'before' of write {done['write_id']} (tool list_writes)" in answer["error"]
     assert fake.deletes() == [] and daemon.read_ok()["markdown"] == after != before
 
 
