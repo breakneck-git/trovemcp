@@ -480,7 +480,8 @@ fewer requests a moment ago, the question is of more than three collections, `se
 names none, or it is of the pages outside databases, which no check reads. `read_body`
 reads the page in Notion instead, and gives its copy, with `body_stale: true` and the
 reason in `warning`, where that fails too, unless Notion refuses the page or a block in it
-(403 or 404).
+(403 or 404); for one in the trash the copy answers, unless Notion answers 403 for a page
+above it.
 
 After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
 wait for `quiet_interval_s`: it comes as without the key, until one goes through. So does
@@ -2544,12 +2545,12 @@ that part off as the whole.
 **A missing collection is not an empty one.** If the sync has not registered a
 collection, its schema cannot be read, or Notion answers 404 for its data source
 (deleted, or the integration has no access to it: Notion answers the same for both), the
-honest answer is "this source is unavailable", not `0`. The refusal says so and what to
+honest answer is "this source is unavailable", not `0`. That `0` would be worse than an
+error, because every other number in the response stays correct. The refusal says what to
 look at: that the database is there in Notion, that the integration is connected to it,
 and that the token is of that integration. A 403 (the token lacks a permission, or the
 workspace is past a limit) says nothing of the data source being gone: its rows are served
-as stale, with a warning that names the refusal and when the rows were read. The second one is worse than an error, because every
-other number in the response stays correct.
+as stale, with a warning that names the refusal and when the rows were read.
 
 A database that is gone does not hold back the rest. One the sync found by itself, put
 in the trash or no longer shared with the integration, is refused by its name as above,

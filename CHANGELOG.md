@@ -109,11 +109,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comes too slowly, gets that refusal on macOS too. Before, such a write now and then said
   `outcome_unknown`, though nothing was written.
 - Where Notion answers 404 for the data source of a database, the refusal of a read, `problems`
-  in `inspect_sync`, the refusal of a write in the database itself (`update_database`) and the
-  log of `trove-sync` say that it is deleted or the integration has no access to it, for Notion
-  answers the same for both, and what to look at: that the database is there, that the
-  integration is connected to it and that the token is of that integration. Before, a read said
-  `the data source is gone` for both. One in the trash is told of as before.
+  in `inspect_sync`, the refusal of a write in the database itself (`update_database`), that of
+  `list_templates` and the log of `trove-sync` say that it is deleted or the integration has no
+  access to it, for Notion answers the same for both, and what to look at: that the database is
+  there, that the integration is connected to it and that the token is of that integration.
+  Before, a read said `the data source is gone` for both. One in the trash is told of as before.
 - `create_page` and `add_comment` called again with their `idempotency_key` after a lost answer
   find what the first call made where the clock of the host is up to two minutes ahead of
   Notion's. Before, with a clock more than a minute ahead, a second one could be made.

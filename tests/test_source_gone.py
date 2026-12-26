@@ -217,7 +217,8 @@ def test_the_refusal_names_both_causes_and_what_to_look_at(sync, fake, cat) -> N
     lambda client: client.get_data_source(PROJECTS_DS),
     lambda client: client.query_data_source(PROJECTS_DS, filter=None),
     lambda client: client.patch_data_source(PROJECTS_DS, {"title": []}),
-], ids=["schema", "rows", "write"])
+    lambda client: client.list_templates(PROJECTS_DS),
+], ids=["schema", "rows", "write", "templates"])
 def test_a_404_of_a_data_source_carries_what_to_look_at(fake, ask) -> None:
     fake.fail("", 404, times=1, code="object_not_found")
 
