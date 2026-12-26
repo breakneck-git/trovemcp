@@ -266,6 +266,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   killed in.
 - The `revert` of an `update_block` or a `delete_blocks` that left a body Trove does not know says
   so, and what to do by hand. Before, it said that the body had changed.
+- The `revert` of a `delete_blocks` is refused `version_conflict`, its `dry_run` too, where a block
+  of it was brought back since, moved to another page or under another block, and deleted there.
+  Before, that block came out of the trash there, on a page the profile may have no `write` on.
 
 ## [0.4.0] - 2026-12-25
 

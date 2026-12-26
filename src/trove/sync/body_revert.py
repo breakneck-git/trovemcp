@@ -144,7 +144,8 @@ def undelete(
     {"in_trash": false}`), the body read first at `expected`, the version the last
     write to it left. `siblings`: where the blocks stood, as the delete kept it.
     `reads`: the requests reading the children of each block takes, by id, as
-    the delete kept them (None: it kept none)."""
+    the delete kept them (None: it kept none). None is brought back where one of them
+    is not in the trash where the delete left it (`_not_where_it_went`)."""
     journal.open_unsent()
     writer = Writer(client, 0)
     writer.unsent = journal
@@ -153,6 +154,24 @@ def undelete(
     return guarded(conn, journal, page_id, writer, partial(
         _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
         reads or {}, writer, dry_run=dry_run, since=since))
+
+
+def _not_where_it_went(client: NotionClient, block_ids: list[str],
+                       siblings: dict[str, list[str]]) -> str | None:
+    """Why the first of `block_ids`, blocks of a delete that are not in the body, that is not
+    in the trash of the parent it stood in (`siblings`) is not to be brought back; None where
+    all are there. Each is read: a block moved and trashed there comes out of the trash where
+    it was moved to, on a page the profile may hold nothing of. The version of the body does
+    not tell: it is as the delete left it."""
+    under = {bare(c): parent_id for parent_id, stood in siblings.items() for c in stood}
+    for block_id in block_ids:
+        now = read(client.get_block, block_id, unreadable_none=True)
+        if now is None or not now.get("in_trash"):
+            return f"block {block_id} is neither in the body nor in the trash"
+        parent = now.get("parent") or {}
+        if bare(str(parent.get(parent.get("type")))) != bare(under[bare(block_id)]):
+            return f"block {block_id} went to the trash from another place"
+    return None
 
 
 def _undelete_open(
@@ -177,6 +196,11 @@ def _undelete_open(
     children = sum(reads.get(block_id, 0) for block_id in writer.old)
     body_read.readable(live, "revert", more=children)
     within_one_call(live, live, len(writer.old), 0, "revert", waited, more=children)
+    # Not in that price: what these reads take of the call is left for a revert again.
+    if (why := _not_where_it_went(client, writer.old, siblings)) is not None:
+        raise BodyChanged(f"{why}: someone moved or restored it since; nothing was written; "
+                          "read_body, and bring back from the page history in Notion those of "
+                          f"the delete's blocks that are missing: {', '.join(writer.old)}")
     if dry_run:
         return journal.dry_run(restore=len(writer.old))
     try:
@@ -772,7 +796,8 @@ class Reverts:
     def _known_delete(self, row: sqlite3.Row, page_id: str, progress: dict[str, Any],
                       ) -> tuple[bool, dict[str, Any] | None]:
         """Of `known`: whether all the blocks are in the trash, and what the row is to say;
-        None where none is. The blocks not in the body are read one by one; the rest must
+        None where none is. The blocks not in the body are read one by one
+        (`_not_where_it_went`); the rest must
         stand as the delete found them, at the end of their parents, where Notion brings those
         back; where a parent has none of the rest, it must end with the block that stood
         before them. An edit elsewhere in the body does not matter."""
@@ -783,11 +808,8 @@ class Reverts:
         asked = [*(progress.get("trashed_ids") or []), *left]
         live = body_read.tree(self._conn, self._client, page_id)
         trashed = [b for b in asked if found_block(live, b, None) is None]
-        for block_id in trashed:
-            now = read(self._client.get_block, block_id, unreadable_none=True)
-            if now is None or not now.get("in_trash"):
-                raise _delete_not_told(row, asked, f"block {block_id} is neither in the body "
-                                       "nor in the trash")
+        if (why := _not_where_it_went(self._client, trashed, siblings)) is not None:
+            raise _delete_not_told(row, asked, why)
         if not trashed:
             return False, None
         gone = set(map(bare, trashed))

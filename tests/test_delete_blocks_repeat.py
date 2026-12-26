@@ -383,16 +383,18 @@ def test_a_request_is_not_sent_again_past_the_seconds_of_one_call(
 
     for sent in ("GET", method):
         fake.slow(sent, takes(sent))
-    # The page and the body read by 3 s, the first block by 4, the 429 at 5.
+    # The page and the body read by 3 s, of a restore each block by 6 too; then the first
+    # block, and a second after it the 429.
+    first = 7 if method == "PATCH" else 4
     daemon.client._sleep = lambda s: setattr(clock, "now", clock.now + (s if s >= 1 else 0))
     fake.fail(f"^/v1/blocks/{named[1]}$", 429, 1, method=method, code="rate_limited",
-              retry_after=str(until - 5 + late))
+              retry_after=str(until - first - 1 + late))
 
     answer = daemon.call(profile="editor", **asked)
 
     assert answer["ok"] is True, answer
     assert answer["left"] == named[1 if late else 2:], answer
-    assert ended == ([4, 5] if late else [4, 5, 30]), ended
+    assert ended == [first, first + 1, *([] if late else [30])], ended
     assert answer["body_version"] == daemon.read_ok()["body_version"]
     assert daemon.writes()[-1]["state"] == "done"
 
@@ -434,8 +436,10 @@ def test_a_request_lost_at_the_end_of_the_call_is_not_said_to_have_written_nothi
     clock = priced(monkeypatch, 30)
     fake.fail(f"^/v1/blocks/{named[1]}$", 500, 1, method=method,
               then=lambda: setattr(clock, "now", 29.5))
-    # Read once after the lost answer, as it was; the read past the look fails.
-    fake.fail(f"^/v1/blocks/{named[1]}$", 400, 99, method="GET", after=1)
+    # Read once after the lost answer, as it was, and once before a restore; the read past
+    # the look fails.
+    fake.fail(f"^/v1/blocks/{named[1]}$", 400, 99, method="GET",
+              after=2 if method == "PATCH" else 1)
 
     answer = daemon.call(profile="editor", **asked)
 

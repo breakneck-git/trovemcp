@@ -2495,7 +2495,7 @@ others: call it with `dry_run` first.
 | `append_body` | sends the blocks it made to the trash | `write`, and more for blocks that hold a page or a database |
 | `replace_body` | puts back the body before | the same |
 | `update_block` | puts back the markdown of the block | `write` |
-| `delete_blocks` | takes the blocks out of the trash, where each stood at the end of its parent with only blocks of the same call after it; Notion brings a block back to the end, so any other delete is refused | as for the delete |
+| `delete_blocks` | takes the blocks out of the trash, where each stood at the end of its parent with only blocks of the same call after it; Notion brings a block back to the end, so any other delete is refused; so is one a block of which is not in the trash where the delete left it, moved to another place and deleted there say: it would come back there | as for the delete |
 | `attach_file` | takes the file off the page or out of the property | `write` |
 | `move_page` | moves the page back to the parent it left | `admin` on both places |
 | `update_schema` | puts back names, configurations, the title and the icon | `admin` |

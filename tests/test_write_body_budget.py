@@ -178,8 +178,10 @@ def test_a_call_is_busy_only_where_made_again_it_may_go_through(
     daemon.mark = len(fake.requests)
     assert send()["ok"] is True
     methods = [m for m, _p in daemon.sent(writes_only=False, prefix="/v1/blocks/")]
-    # The trashes of the revert of a replace are left for a call again.
-    needs = len(methods) - (methods.count("DELETE") if what == "revert of replace_body" else 0)
+    # The trashes of the revert of a replace are left for a call again, and the look at the
+    # block a restore takes out of the trash is in no price.
+    needs = len(methods) - (methods.count("DELETE") if what == "revert of replace_body" else
+                            1 if what == "revert of delete_blocks" else 0)
     waits = [0.0]
     clock = priced(monkeypatch, 100)
 

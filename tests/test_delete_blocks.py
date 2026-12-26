@@ -169,7 +169,7 @@ def test_a_lost_restore_of_a_block_that_cannot_be_read_says_it_was_a_restore(
     done = _delete(daemon, [blocks[4]["id"]])
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 1, method="PATCH")
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 400, 1, method="GET",
-              code="validation_error")
+              code="validation_error", after=1)  # the look before the restore goes through
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
@@ -377,7 +377,8 @@ def test_a_block_brought_back_by_a_request_whose_answer_was_lost_is_not_counted_
     done = _delete(daemon, ids)
     assert done["ok"] is True, done
     fake.fail(rf"^/v1/blocks/{ids[1]}$", 502, 1, method="PATCH", applied=True)
-    fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="GET", code="validation_error")
+    fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="GET", code="validation_error",
+              after=1)  # the look before the restores goes through
     lost = daemon.revert(done["write_id"])
     assert lost["code"] == "outcome_unknown", lost
     assert fake.block_ids(P1)[-2:] == ids[:2]
@@ -955,7 +956,7 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
     """Each PATCH out of the trash takes longer than its price: the revert sends
     none that would end past the seconds of one call, names those it left, and
     a revert again takes them out of the trash."""
-    clock = priced(monkeypatch, 11)  # a read 1 s, a PATCH 1 s; the page read first
+    clock = priced(monkeypatch, 14)  # a read 1 s, a PATCH 1 s; the page read first
     blocks = [block("paragraph", f"p{n}") for n in range(10)]
     _put(fake, P1, blocks)
     gone = [b["id"] for b in blocks[7:]]
@@ -976,8 +977,9 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    # Read by 3 s, PATCHes end at 6.75 and 10.5: a third would end past 11.
-    assert [t - start for t in ended] == [6.75, 10.5], ended
+    # The body read by 3 s and the three blocks by 6, PATCHes end at 9.75 and 13.5: a third
+    # would end past 14.
+    assert [t - start for t in ended] == [9.75, 13.5], ended
     assert answer["ok"] is True and answer["restored"] == 2, answer
     assert answer["left"] == gone[2:], answer
     assert _restores(fake) == gone[:2]
@@ -985,6 +987,33 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
     again = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert again["ok"] is True and again["restored"] == 1 and again["left"] == [], again
+    assert _restores(fake) == gone
+    assert daemon.read_ok()["markdown"] == "".join(f"p{n}\n\n" for n in range(10))[:-1]
+
+
+def test_a_delete_whose_restores_alone_fill_a_call_is_reverted_by_calls_made_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reads of the blocks before the first is restored are in no price: the most blocks
+    whose restores fit in a call are not refused, and each call brings back what it can."""
+    clock = priced(monkeypatch, 11)  # a read 1 s, a PATCH 1 s
+    blocks = [block("paragraph", f"p{n}") for n in range(10)]
+    _put(fake, P1, blocks)
+    gone = [b["id"] for b in blocks[4:]]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True and done["trashed"] == 6, done
+
+    def takes() -> None:
+        clock.now += 1
+
+    fake.slow("GET", takes)
+    fake.slow("PATCH", takes)
+    left = gone
+    while left:
+        answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+        assert answer["ok"] is True and answer["restored"] > 0, answer
+        left = answer["left"]
+
     assert _restores(fake) == gone
     assert daemon.read_ok()["markdown"] == "".join(f"p{n}\n\n" for n in range(10))[:-1]
 
