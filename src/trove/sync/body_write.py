@@ -1329,8 +1329,8 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     done = {"after_json": canonical_json(progress),
             **({} if unwritten or broke and not writer.landed else {"version_after": after})}
     said = writer.told(journal, lost=isinstance(exc, Unknown), taken=_taken(exc),
-                       known=(after != VERSION_UNKNOWN or away or LEFT_AS in progress)
-                       and not changed) if told else (
+                       known=(after != VERSION_UNKNOWN or away or LEFT_AS in progress
+                              or writer.mode == "restore") and not changed) if told else (
                            "; nothing was written" if broke else "")
     if isinstance(exc, Unknown):
         return then_queued(conn, journal, page_id, partial(
@@ -1610,8 +1610,8 @@ class Writer:
         # What ended a request that landed all the same (`_twice`): the next is
         # not sent.
         self.stopped: Failed | Unknown | None = None
-        # Why the last answer lost was lost (`_twice`), None with none: a request that
-        # did not land when last read may yet.
+        # Why the answer to the last request was lost, the write not there when last read
+        # (`_twice`): it may land yet. None with none lost, and once it landed.
         self.lost: str | None = None
         # delete_blocks ("delete") and its revert ("restore"): `old` are the
         # blocks to trash or to take out of the trash, `trashed` how many are.
@@ -1722,8 +1722,9 @@ class Writer:
              taken: bool | None = True) -> str:
         """What to do next once part of the call may have landed: the revert
         that takes up what it left, while the body it left is `known` (a revert
-        reads the body first at that version) and the revert goes through,
-        else read the body before writing again.
+        reads the body first at that version; that of a delete_blocks tells it from the
+        body, `body_revert.undeleted_at`) and the revert goes through, else read the body
+        before writing again.
 
         A revert stopped while it wrote the body before back (`copied` false): a
         revert of the same write again writes that body whole anew, with the
@@ -1837,7 +1838,10 @@ class Writer:
 
         sent = send_write(send, there, times=2, again=self._client.look_before_repeat,
                           going=self._going, stopped=stop)
-        return sent.lost if isinstance(sent, NotLanded) else None
+        if isinstance(sent, NotLanded):
+            return sent.lost
+        self.lost = None
+        return None
 
     def update(self, target: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
         """PATCH a block with `sent`, its own content; the block as Notion gives it after,

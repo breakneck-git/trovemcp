@@ -226,7 +226,10 @@ def _undelete_open(
         raise BodyChanged(f"{why}: someone moved or restored it since; nothing was written; "
                           "read_body, and bring back from the page history in Notion those of "
                           f"the delete's blocks that are missing: {', '.join(writer.old)}")
-    if writer.old and not (looked and writer.in_time(write_protocol.PATCH_COST_S)):
+    # The last read may have taken longer than the ones before it told.
+    while looked and not writer.in_time(write_protocol.PATCH_COST_S * len(looked)):
+        looked.pop()
+    if writer.old and not looked:
         raise Refused("busy", _no_time(_BRING_ONE_BACK))
     if dry_run:
         left = len(writer.old) - len(looked)
@@ -235,21 +238,32 @@ def _undelete_open(
         with before_repeat(client, partial(writer.repeat_in_time, write_protocol.PATCH_COST_S),
                            also=True):
             writer.restore_old(looked)
+        if writer.lost is not None:
+            raise Unknown(f"the answer to taking block {writer.old[writer.trashed]} out of the "
+                          f"trash was lost ({writer.lost}), the block was still there when read, "
+                          "and the call has no time left to send it again")
         if writer.old and not writer.trashed:  # a wait Notion asked for took the time
-            raise OutOfTime() if writer.lost else OutOfTime(_no_time(_BRING_ONE_BACK))
+            raise OutOfTime(_no_time(_BRING_ONE_BACK))
     except (Failed, Unknown) as exc:
-        if isinstance(exc, OutOfTime) and not writer.lost:
+        if isinstance(exc, OutOfTime):
             return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                           told=False, unwritten=True)
-        # No `left`: what the blocks back hold is not known here. A version with an
-        # edit in it erases nothing: the revert again only takes blocks out of the trash.
+        # A request whose answer was lost may land after any read: the body is read by the
+        # revert again, which finds how far this one came (`undeleted_at`). Else no `left`:
+        # what the blocks back hold is not known here. A version with an edit in it
+        # erases nothing: the revert again only takes blocks out of the trash.
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
-                      told=writer.sent or isinstance(exc, Unknown))
+                      told=writer.sent or isinstance(exc, Unknown),
+                      version=VERSION_UNKNOWN if writer.lost is not None else None)
     after = finished(conn, client, journal, page_id, writer.progress(), left=live,
                       back=by_parent(writer.old[:writer.trashed], siblings))
     if writer.astray:
-        after["warning"] = ("; ".join(writer.astray) + "; move it back in Notion, or trash it "
-                            "there; read_body before writing again")
+        # The revert again looks for it where it stood, before those it is to bring back.
+        way = ("move it back in Notion to where it stood, and then revert write "
+               f"{journal.reverts} again for the blocks left"
+               if writer.trashed < len(writer.old) else
+               "move it back in Notion, or trash it there; read_body before writing again")
+        after["warning"] = "; ".join([*writer.astray, way])
     return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
             "left": writer.old[writer.trashed:], **after}
 

@@ -272,6 +272,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each block is read first, those one call has the time to bring back: the rest are in `left`, as
   they are where the requests take the time. With no time for one, it is `busy`. One moved after
   it was read is named in `warning`, with the place it came back in.
+- The `revert` of a `delete_blocks` goes on when called again after one whose request, its answer
+  lost, brought a block back only once the call had ended. Before, it was refused
+  `version_conflict` each time. One with no time left to send such a request again is
+  `outcome_unknown`; before, it was `busy`, or done with that block in `left`.
 - The `revert` of a `delete_blocks` brings a page inside the body back. Before, Notion refused
   it, and the refusal said to revert again, which was refused so too; the blocks after the page
   stayed in the trash with it.

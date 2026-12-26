@@ -2554,8 +2554,10 @@ no `revert`, nor has a write that an older version of `trove-sync` was killed in
 **After an answer that was lost.** A revert of an `append_body` or a `delete_blocks` whose
 outcome is not known does not stop the next one: call `revert` again with the same `write_id`.
 It reads the body and goes on from there, or is refused `version_conflict`, nothing sent, where
-that body is not one the first could have left. After a wait the revert of a `delete_blocks`
-does not read the body again: a block taken out of the trash twice takes no edit away.
+that body is not one the first could have left. For a `delete_blocks` it could have left one with
+a block that came out of the trash only once the call had ended. After a wait the revert of a
+`delete_blocks` does not read the body again: a block taken out of the trash twice takes no edit
+away.
 
 **What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
 file, `name` with `block_id`, or with `property` and `beside`, the files that stay. For blocks,

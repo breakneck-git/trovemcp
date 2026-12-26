@@ -181,6 +181,48 @@ def test_a_block_moved_after_it_was_read_is_named_with_where_it_came_back(
     assert ids["c"] not in answer["warning"] and "Notion keeps the text" not in answer["warning"]
     assert _restores(fake) == [ids["c"], ids["d"]]
     assert ids["d"] not in fake._trashed_blocks  # it is not sent to the trash again
+    assert "move it back in Notion, or trash it there" in answer["warning"], answer
+
+
+def test_a_block_that_came_back_in_another_place_with_blocks_left_is_to_be_moved_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Trashed where it is, it would be in neither place the revert again looks for it."""
+    write_id, gone = _twenty(daemon, fake)
+    clock = _slow_looks(fake, monkeypatch, [3])
+
+    def moved() -> None:
+        clock.now += 1
+        if fake.requests[-1][1].endswith(gone[0]):
+            _moved(fake, gone[0], ANOTHER_PAGE)
+
+    fake.slow("PATCH", moved)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["left"], answer
+    assert f"block {gone[0]} came back on page {ANOTHER_PAGE}" in answer["warning"], answer
+    assert "move it back in Notion to where it stood" in answer["warning"], answer
+    assert "trash it" not in answer["warning"], answer
+    fake._children[P1].insert(1, fake._children[ANOTHER_PAGE].pop())
+    again = daemon.revert(write_id)
+    assert again["ok"] is True and again["restored"] > 0, again
+
+
+@pytest.mark.parametrize("parent", [None, {}], ids=["no parent", "a parent of no type"])
+def test_an_answer_that_names_no_parent_says_nothing_of_another_place(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, parent: dict | None
+) -> None:
+    ids = _nested(fake)
+    write_id = _delete(daemon, [ids["d"]])["write_id"]
+    update = fake._update_block
+    monkeypatch.setattr(fake, "_update_block",
+                        lambda block_id, body: {**update(block_id, body), "parent": parent})
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["restored"] == 1, answer
+    assert "warning" not in answer, answer
 
 
 def test_a_block_that_came_back_in_another_place_is_named_where_the_revert_then_failed(
@@ -205,10 +247,11 @@ def test_a_block_that_came_back_in_another_place_is_named_where_the_revert_then_
 # -- the time those reads take ---------------------------------------------------------
 
 
-def _slow_looks(fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, look: list[float]) -> Clock:
+def _slow_looks(fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, look: list[float],
+                seconds: float = 30) -> Clock:
     """A call has 30 s, a request 1 s, the read of a block by its id the first of `look`, the
     last of them once they are out."""
-    clock = priced(monkeypatch, 30)
+    clock = priced(monkeypatch, seconds)
 
     def got() -> None:
         alone = re.fullmatch(r"/v1/blocks/([^/?]+)", fake.requests[-1][1])
@@ -263,6 +306,35 @@ def test_a_dry_run_says_what_one_call_has_no_time_for(
     assert dry["left"] > 0 and _restores(fake) == gone[:dry["restore"]]
 
 
+@pytest.mark.parametrize("looks", [[1] * 5 + [18, 1], [1] * 8 + [15, 1]],
+                         ids=["the sixth", "the ninth"])
+def test_a_dry_run_counts_the_time_a_long_read_of_a_block_took(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, looks: list[float]
+) -> None:
+    write_id, _gone = _twenty(daemon, fake)
+    _slow_looks(fake, monkeypatch, list(looks))
+    dry = daemon.revert(write_id, dry_run=True)
+    _slow_looks(fake, monkeypatch, list(looks))
+
+    done = daemon.revert(write_id)
+
+    assert (dry["restore"], dry["left"]) == (done["restored"], len(done["left"])), dry
+
+
+@pytest.mark.parametrize("seconds", [30, 31])
+def test_a_revert_of_a_delete_takes_the_call_to_its_last_second(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, seconds: int
+) -> None:
+    write_id, gone = _twenty(daemon, fake)
+    _slow_looks(fake, monkeypatch, [1], seconds)
+    mark = len(fake.requests)
+
+    restore = daemon.revert(write_id, dry_run=True)["restore"]
+
+    spent = [r[1] for r in fake.requests[mark:]].index(f"/v1/blocks/{gone[0]}")
+    assert restore == (seconds - spent) // 2  # a second to read a block, one to bring it back
+
+
 def test_a_block_there_was_no_time_to_read_is_read_by_the_revert_again(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,6 +368,7 @@ def test_a_revert_of_a_delete_with_no_time_to_bring_one_block_back_is_busy(
 
     assert busy["code"] == "busy" and "nothing was written: call again" in busy["error"], busy
     assert not {b for b in gone if b not in fake._trashed_blocks}
+    assert _row(daemon, busy["write_id"])["version_after"] is None  # it left no body of its own
     again = daemon.revert(write_id)
     assert again["ok"] is True and again["restored"] > 0, again
 
