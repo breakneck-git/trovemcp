@@ -1066,8 +1066,7 @@ def inline(text: str) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """The `rich_text` of a comment, and what Notion leaves out of it (`Parsed.cut`):
     markdown of one paragraph,
     the marks and links `parse` reads inside one; a block, a second paragraph
-    or what the subset lacks is `invalid_value` naming its line, and so is a text
-    Notion would leave nothing of but blanks."""
+    or what the subset lacks is `invalid_value` naming its line."""
     tokens = _tokens(text, _COMMENT)
     parser = _Parser(tokens, _COMMENT)
     if tokens and tokens[0].type != "paragraph_open":
@@ -1077,9 +1076,12 @@ def inline(text: str) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
         raise parser.refused(extra, "a second paragraph" if extra.type == "paragraph_open"
                              else f"a {_kind(extra)}")
     spans = parser.inline(tokens[1]) if tokens else []
-    if not kept_text("".join(span.text for span in spans)).strip(BLANK):
-        raise Refused("invalid_value", "text must be the comment, not empty")
     return rich_text("the comment", spans), tuple(parser.cut)
+
+
+def nothing_kept(rich: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether Notion would keep nothing of the text but blanks."""
+    return not plain_of(rich).strip(BLANK)
 
 
 class _Where(NamedTuple):

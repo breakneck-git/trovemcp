@@ -101,22 +101,26 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     text = request.get("text")
     if not isinstance(text, str):
         raise Refused("invalid_value", "text must be the comment, a text")
-    rich, cut = body.inline(text)
+    asked = _text_asked(text)
     discussion = request.get("discussion_id")
     if discussion is not None and (not isinstance(discussion, str) or not discussion):
         raise Refused("invalid_value", "discussion_id must be the id of a discussion of the "
                       f"page, as {LIST_COMMENTS} gives it")
     key = key_checked(request.get("idempotency_key"))
+    earlier = None if key is None else conn.execute(
+        "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
+    if earlier is None and asked.refused is not None:
+        raise asked.refused
     anchor = request.get("anchor")
     block_id = None if anchor is None else _anchored(conn, client, page_id, anchor)
     on = page_id if block_id is None else block_id
     if discussion is None:
         parent = {"page_id": page_id} if block_id is None else {"block_id": block_id}
-        payload: dict[str, Any] = {"parent": parent, "rich_text": rich}
+        payload: dict[str, Any] = {"parent": parent, "rich_text": asked.rich}
     else:
         named = f"page {page_id}" if block_id is None else f"block {block_id} of page {page_id}"
         payload = {"discussion_id": _discussion(client, on, named, discussion),
-                   "rich_text": rich}
+                   "rich_text": asked.rich}
     check_size("the comment", payload)
     where = {} if block_id is None else {"block_id": block_id, "anchor": anchor}
     request_hash = hashlib.sha256(canonical_json({
@@ -124,24 +128,44 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         "discussion_id": payload.get("discussion_id"), "text": text,
     }).encode()).hexdigest()
     journal.note(request_hash=request_hash)
-    post = _Post(client, journal, page_id, payload, where, text, keyed=key is not None)
-    earlier = None if key is None else conn.execute(
-        "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
+    post = _Post(client, journal, page_id, payload, where, text, asked.refused,
+                 keyed=key is not None)
     if request["dry_run"]:
         return warned(post.dry_run() if earlier is None else dry_run_keyed(
             journal, earlier, request_hash, op="add_comment", made="comment",
             done=partial(_done, earlier), other=partial(_kept_request, earlier, page_id),
-            shown=post.dry_run), cut)
+            shown=post.dry_run), asked.cut)
     if earlier is not None:
         answer = _again(conn, client, earlier, request_hash, on, bot, post)
         # The comment of another request does not hold this one's text.
-        return answer if answer.get("input_differed") else warned(answer, cut)
+        return answer if answer.get("input_differed") else warned(answer, asked.cut)
     journal.open("pending", after_json=canonical_json(post.asked()), idempotency_key=key)
-    return warned(post.send(), cut)
+    return warned(post.send(), asked.cut)
+
+
+class _Text(NamedTuple):
+    """The text of a comment as asked: the `rich_text` it is sent as, what Notion leaves out
+    of it, and why it is not sent, where it is not. A version before may have sent such a
+    text: what it made is looked for and answered all the same, and it is refused only where
+    it would be sent (`_Post`)."""
+
+    rich: list[dict[str, Any]]
+    cut: tuple[str, ...]
+    refused: Refused | None
+
+
+def _text_asked(text: str) -> _Text:
+    try:
+        rich, cut = body.inline(text)
+    except Refused as exc:
+        return _Text([], (), exc)
+    empty = Refused("invalid_value", "text must be the comment, not empty")
+    return _Text(rich, cut, empty if body.nothing_kept(rich) else None)
 
 
 class _Post(NamedTuple):
-    """The POST of one comment, and what its row keeps once it is made."""
+    """The POST of one comment, and what its row keeps once it is made; `refused`, why its
+    text is not sent (`_Text`)."""
 
     client: NotionClient
     journal: Journal
@@ -149,10 +173,13 @@ class _Post(NamedTuple):
     payload: dict
     where: dict
     text: str
+    refused: Refused | None
     keyed: bool
 
     def dry_run(self) -> dict:
         """The request `send` would make, and nothing sent."""
+        if self.refused is not None:
+            raise self.refused
         self.journal.open("pending", after_json=canonical_json(self.asked()))
         return self.journal.dry_run(notion_request={
             "method": "POST", "path": "/v1/comments", "body": self.payload})
@@ -160,7 +187,11 @@ class _Post(NamedTuple):
     def send(self) -> dict:
         """POST the comment into the open row, never twice on its own. The look at the
         page declared around the call takes in the block the comment is on
-        (`_on_page`)."""
+        (`_on_page`). A text that is not sent leaves the key free, as a refusal of
+        Notion's does."""
+        if self.refused is not None:
+            self.journal.update(idempotency_key=None)
+            raise self.refused
         self.journal.keeps_lost_at = False
         self.journal.lost_at = None
         try:
@@ -295,7 +326,8 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     One that another add_comment on `on` left without an outcome may have made
     (`open_before`) is `Ambiguous`, else a comment is answered as another's and the
     text asked is never sent. The one found is then held to the plain text of `text`,
-    the markdown asked (`held_to_asked`): with what it holds not as asked, or None.
+    the markdown asked (`held_to_asked`): with what it holds not as asked, or None. A
+    text this version does not read is not known to be the one it holds: `text`.
     Notion lists only unresolved comments: one resolved since is not found."""
     assert journal.created_at is not None
     since = made_from(journal.created_at)
@@ -324,7 +356,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     if found is None:
         return None
     differs = [] if as_compared(body.plain_of(found.get("rich_text") or [])) \
-        == as_compared(body.plain_of(body.inline(text)[0])) else ["text"]
+        == as_compared(body.plain_of(_text_asked(text).rich)) else ["text"]
     return found, held_to_asked(found, differs, journal.lost_at, "comment")
 
 

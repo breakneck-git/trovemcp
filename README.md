@@ -2342,19 +2342,21 @@ database or a view of more than 500 KB is refused `invalid_value` before it is s
 without the body, then `append_body` it.
 
 Some things are written otherwise than the markdown says, and the answer's `warning`
-names each by its line, that of a `dry_run` too. Code in a language Notion does not have
+names each by the first line of the paragraph or other block it is in, that of a `dry_run`
+too. Code in a language Notion does not have
 is written as plain text: `append_body`, `replace_body`, `create_page`, `update_block`
 and a `revert` that writes markdown back say so. Words after the language on the line that
 opens the code (`title="a.py"`, say) are not written, and the same tools say so. Trove does not
 put them in the caption: a caption shows on the page, and a body with one reads as
 `lossless: false`. A character Notion does not keep is left out, and the same tools say so;
-`add_comment` says it of the comment by its line; `create_page`, `update_page` and
+`add_comment` says it of the comment by its first line; `create_page`, `update_page` and
 `update_page_destructive` say it of a title, a text, the name of a link in a files property
 or of an option the write makes, by the name of the property; `attach_file` says it of the
 name of the file. So it is with the names and the descriptions a schema is given, which
 `update_schema` and `update_schema_destructive` name by the change and `create_database` by
 the property, with the title and the description of a database, and with the name of a view.
-A comment with nothing else in it is refused as empty. A blank outside the first and the
+A comment with nothing else in it is refused as empty, unless its `idempotency_key` finds
+the one an earlier version made of it. A blank outside the first and the
 last `|` of the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
 A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or

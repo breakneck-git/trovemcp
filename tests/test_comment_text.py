@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from test_body_after_write import CUT
 
-from trove.body import inline
+from trove.body import inline, nothing_kept
 from trove.write_base import (
     Refused,
 )
@@ -36,24 +36,21 @@ def test_a_line_break_inside_the_text_is_kept() -> None:
 
 
 @pytest.mark.parametrize("text", ["", "   \n"])
-def test_an_empty_text_is_refused(text: str) -> None:
-    with pytest.raises(Refused) as refused:
-        inline(text)
-    assert refused.value.code == "invalid_value" and "text" in refused.value.message
+def test_nothing_is_kept_of_an_empty_text(text: str) -> None:
+    assert nothing_kept(inline(text)[0])
 
 
 @pytest.mark.parametrize("sign", CUT, ids=ascii)
 @pytest.mark.parametrize("text", ["{}", " {}\n", "{} {}", "`{}`"])
-def test_a_text_notion_leaves_nothing_of_is_refused_as_an_empty_one(text: str, sign: str) -> None:
-    with pytest.raises(Refused, match="text must be the comment, not empty"):
-        inline(text.replace("{}", sign))
+def test_nothing_is_kept_of_a_text_of_what_notion_leaves_out(text: str, sign: str) -> None:
+    assert nothing_kept(inline(text.replace("{}", sign))[0])
 
 
 @pytest.mark.parametrize("text", ["\u00a0", "\u3000", "\x85"], ids=ascii)
 def test_a_text_of_a_blank_notion_keeps_is_a_comment(text: str) -> None:
     (run,), cut = inline(text)
 
-    assert run["text"]["content"] == text and cut == ()
+    assert run["text"]["content"] == text and cut == () and not nothing_kept([run])
 
 
 @pytest.mark.parametrize(("text", "codes"), [
