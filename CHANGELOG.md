@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edited since their body was read, where the text of before decides the answer, and `search` gives
   `body_behind`, their number by collection. Before, such a page was missed, or found by a text it
   no longer has, with no word of it.
+- A condition takes the state of a verification: `{"Verification": "verified"}`, with `not`, `in`,
+  `not_in` and `contains` too. Before, only the whole object or `exists` was taken.
 
 ### Changed
 

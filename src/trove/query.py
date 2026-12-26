@@ -763,14 +763,16 @@ _NO_EQ = object()
 
 # --- what a value the database holds as an object is compared by ---
 
-# The keys of an ID and of a file, as `flatten_value` gives them.
+# The keys of an ID, a file and a verification, as `flatten_value` gives them.
 _ID, _FILE = {"prefix", "number"}, {"name", "url"}
+_VERIFICATION = {"state", "verified_by", "date"}
 
 
 def shown(value: Any) -> Any:
     """The text the cell shows where the database holds an object: `TK-10` for an ID of
-    {prefix, number}, `10` for one with no prefix, the name of a file. None where it shows
-    none; any other value, an object that is no one text among them, as it is."""
+    {prefix, number}, `10` for one with no prefix, the name of a file, the state of a
+    verification. None where it shows none; any other value, an object that is no one text
+    among them, as it is."""
     if not isinstance(value, dict):
         return value
     if value.keys() == _ID:
@@ -780,6 +782,8 @@ def shown(value: Any) -> Any:
         return f"{prefix}-{number}" if prefix else str(number)
     if value.keys() == _FILE:
         return value["name"]
+    if value.keys() == _VERIFICATION:
+        return value["state"]
     return value
 
 

@@ -1471,9 +1471,13 @@ character or as two).
   too.
 - A file goes by its name, and `contains` takes the whole of it:
   `{"Files": {"contains": "plan.pdf"}}`.
-- A value that is no one text, such as a place, a verification or a date that a formula or a
-  rollup gives, takes `exists`, `null` and the whole object as the items give it. Write the
-  object under an operator, `eq` or `in`: alone, its keys are read as operators and refused.
+- A verification goes by its state, `verified`, `expired` or `unverified`:
+  `{"Verification": "verified"}`. A part is looked for in it as in any text, so
+  `{"contains": "verified"}` finds `unverified` too. Who verified the page, and until when, no
+  condition asks.
+- A value that is no one text, such as a place or a date that a formula or a rollup gives,
+  takes `exists`, `null` and the whole object as the items give it. Write the object under an
+  operator, `eq` or `in`: alone, its keys are read as operators and refused.
 - `id` is the page's id, with dashes or without, in either case, in braces or after
   `urn:uuid:`. What is no page id is refused.
 

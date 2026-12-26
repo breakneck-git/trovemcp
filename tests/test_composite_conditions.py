@@ -27,7 +27,7 @@ _KINDS = {
     "Fx mixed": "formula", "Fx none": "formula",
     "Sum": "rollup", "Latest": "rollup", "Rl number": "rollup", "Rl text": "rollup",
     "Rl check": "rollup", "Rl date": "rollup", "Rl made": "rollup", "Rl file": "rollup",
-    "Rl ticket": "rollup", "Rl place": "rollup",
+    "Rl ticket": "rollup", "Rl place": "rollup", "Rl verified": "rollup",
 }
 _EXTRA = {name: (f"z{n:03}", kind) for n, (name, kind) in enumerate(_KINDS.items())}
 
@@ -53,6 +53,10 @@ def _place(number: int) -> dict[str, Any]:
     return {"lat": 1.5, "lon": 2.5, "name": f"Hill {number}", "address": None}
 
 
+def _checked(state: str) -> dict[str, Any]:
+    return {"state": state, "verified_by": None, "date": None}
+
+
 def _row(number: int, day: str, file: str, *, text: str, check: bool) -> dict[str, Any]:
     """The API's value of every field, for a row told apart by its number, day and file."""
     made = f"{day}T09:00:00.000Z"
@@ -60,7 +64,7 @@ def _row(number: int, day: str, file: str, *, text: str, check: bool) -> dict[st
         "Ticket": {"prefix": "TK", "number": number}, "Bare": {"prefix": None, "number": number},
         "Files": [_file(file), _file("all.txt", "https://example.test/all.txt")],
         "Place": _place(number),
-        "Verified": {"state": "verified" if check else "expired", "verified_by": None, "date": None},
+        "Verified": _checked("verified" if check else "expired"),
         "Made": made,
         "Fx text": _given("string", text), "Fx number": _given("number", number),
         "Fx check": _given("boolean", check), "Fx date": _given("date", _day(day)),
@@ -75,7 +79,8 @@ def _row(number: int, day: str, file: str, *, text: str, check: bool) -> dict[st
         "Rl made": _rolled(_given("created_time", made)),
         "Rl file": _rolled(_given("files", [_file(file)])),
         "Rl ticket": _rolled(_given("unique_id", {"prefix": "TK", "number": number})),
-        "Rl place": _rolled(_given("place", _place(number)))
+        "Rl place": _rolled(_given("place", _place(number))),
+        "Rl verified": _rolled(_given("verification", _checked("verified" if check else "expired"))),
     }
 
 
@@ -232,11 +237,51 @@ def test_the_items_still_give_an_id_and_a_file_as_the_database_holds_them(tools:
     assert item["Files"][0] == {"name": "plan.pdf", "url": None}
 
 
+# --- a verification by its state ---------------------------------------------------
+
+
+@pytest.mark.parametrize("field, test, names", [
+    ("Verified", "verified", "A"), ("Verified", {"eq": "expired"}, "B"),
+    ("Verified", {"not": "verified"}, "BC"), ("Verified", {"in": ["verified", "expired"]}, "AB"),
+    ("Verified", {"not_in": ["verified"]}, "BC"), ("Verified", {"contains": "VERI"}, "A"),
+    ("Verified", None, "C"), ("Verified", {"exists": True}, "AB"), ("Verified", "Verified", ""),
+    ("Verified", {"in": [_checked("expired"), "verified"]}, "AB"),
+    ("Rl verified", {"contains": "verified"}, "A"), ("Rl verified", {"in": ["expired"]}, "B"),
+    ("Rl verified", {"not": "verified"}, "BC"), ("Rl verified", {"contains": "veri"}, ""),
+], ids=str)
+@everywhere
+def test_a_verification_is_compared_by_its_state(
+    tools: Tools, ask: Ask, field: str, test: Any, names: str
+) -> None:
+    assert ask(tools, field, test) == names
+
+
+def test_a_part_of_a_state_finds_unverified_by_verified_and_the_whole_does_not(
+    tmp_path: Path
+) -> None:
+    tools = _tools_over(tmp_path / "states.db", {
+        "V": {"Verified": _checked("verified")}, "U": {"Verified": _checked("unverified")}})
+    for ask in (_of_field, _of_path, _of_alternative):
+        assert ask(tools, "Verified", {"contains": "verified"}) == "VU"
+        assert ask(tools, "Verified", "verified") == "V"
+
+
+def test_the_items_still_give_a_verification_as_the_database_holds_it(tools: Tools) -> None:
+    (item,) = tools.query("members", {"Verified": "verified"}, ["Verified"])["items"]
+    assert item["Verified"] == _checked("verified")
+
+
+@everywhere
+def test_a_verification_takes_no_number(tools: Tools, ask: Ask) -> None:
+    with pytest.raises(BadCondition, match="Verified holds a text"):
+        ask(tools, "Verified", {"not": 1})
+
+
 # --- an object with no text of its own --------------------------------------------
 
 
-_NO_LOOK = {"Place": "Hill 10", "Verified": "verified", "Fx date": "2026-10-10",
-            "Latest": "2026-10-10", "Rl date": "2026-10-10"}
+_NO_LOOK = {"Place": "Hill 10", "Fx date": "2026-10-10", "Latest": "2026-10-10",
+            "Rl date": "2026-10-10"}
 
 
 @pytest.mark.parametrize("field", _NO_LOOK)
@@ -251,7 +296,7 @@ def test_an_object_that_shows_as_no_one_text_takes_no_text(
         ask(tools, field, {operator: [value] if "in" in operator.split("_") else value})
 
 
-@pytest.mark.parametrize("field", _NO_LOOK)
+@pytest.mark.parametrize("field", [*_NO_LOOK, "Verified"])
 @everywhere
 def test_an_object_is_asked_whole_or_whether_it_is_there(
     tools: Tools, ask: Ask, field: str
@@ -426,7 +471,7 @@ def _forms(said: str) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize("field, test, form", [
-    ("Place", "Hill 10", "eq"), ("Verified", {"contains": "verified"}, "eq"),
+    ("Place", "Hill 10", "eq"), ("Rl verified", "verified", "contains"),
     ("Rl place", "Hill 10", "contains"), ("Fx number", {"contains": 10}, "eq"),
     ("Place", {"contains": {"name": "Hill 10"}}, "eq"),
     ("Ticket", {"contains": {"prefix": "TK", "number": 10}}, "eq"),
@@ -452,7 +497,7 @@ def test_what_a_refusal_says_to_write_is_taken(
 
 @pytest.mark.parametrize("field, test", [
     ("Made", "2026-10-10"), ("Made", "2026-99-99"), ("Made", {"contains": "today"}),
-    ("Place", "Hill 10"), ("Rl place", "Hill 10"), ("Verified", {"not": "verified"}),
+    ("Place", "Hill 10"), ("Rl place", "Hill 10"), ("Place", {"not": "Hill 10"}),
 ], ids=str)
 def test_what_a_refusal_at_the_end_of_a_path_says_to_write_finds_the_page(
     tools: Tools, field: str, test: Any
