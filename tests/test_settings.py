@@ -54,6 +54,13 @@ def write(tmp_path: Path, *parts: str) -> Path:
     return path
 
 
+def load_on(host: str, path: Path) -> settings.Settings:
+    """The settings of the file where TROVE_HOST names `host`."""
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("TROVE_HOST", host)
+        return settings.load_settings(path)
+
+
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("TROVE_HOST", "TROVE_DB", "TROVE_NOTION_TOKEN", "TEST_NOTION_TOKEN"):
@@ -92,9 +99,9 @@ def test_host_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert [s.name for s in loaded.sources] == ["loans", "members"]
 
 
-def test_host_argument_wins_and_token_env_defaults(tmp_path: Path) -> None:
+def test_the_variable_of_the_token_has_a_default(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
-    loaded = settings.load_settings(path, host="example-replica")
+    loaded = load_on("example-replica", path)
     assert loaded.host.token_env == "TROVE_NOTION_TOKEN"
 
 
@@ -125,14 +132,14 @@ def test_a_host_named_wrong_is_refused_though_there_is_one(
 def test_unknown_host_names_it(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
     with pytest.raises(ConfigInvalid) as caught:
-        settings.load_settings(path, host="nowhere")
+        load_on("nowhere", path)
     assert "nowhere" in str(caught.value)
     assert "example-replica" in str(caught.value) and "example-host" in str(caught.value)
 
 
 def test_source_fields_are_read(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
-    loans = settings.load_settings(path, host="example-replica").source("loans")
+    loans = load_on("example-replica", path).source("loans")
     assert loans.data_source_id == "00000000-0000-4000-8000-0000000000e1"
     assert loans.coverage == "full"
     assert loans.window_field is None
@@ -150,7 +157,7 @@ def log_source(*lines: str, name: str = "example_log", n: int = 3) -> str:
 
 
 def test_a_source_is_kept_whole_unless_it_names_a_window(tmp_path: Path) -> None:
-    loaded = settings.load_settings(write(tmp_path, HOSTS, log_source()), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, log_source()))
     log = loaded.source("example_log")
     assert (log.coverage, log.window_field, log.window_days) == ("full", None, None)
 
@@ -161,7 +168,7 @@ def test_window_field_and_window_days_make_a_window_of_each_source(tmp_path: Pat
         log_source('window_field = "exStart"', "window_days = 90"),
         log_source('window_field = "exSeen"', "window_days = 1", name="example_visits", n=4),
     )
-    loaded = settings.load_settings(path, host="example-replica")
+    loaded = load_on("example-replica", path)
     log, visits = loaded.source("example_log"), loaded.source("example_visits")
     assert (log.coverage, log.window_field, log.window_days) == ("window", "exStart", 90)
     assert (visits.coverage, visits.window_field, visits.window_days) == ("window", "exSeen", 1)
@@ -193,7 +200,7 @@ def test_window_days_must_be_a_whole_number_in_range(tmp_path: Path, value: str)
 
 def test_window_days_may_reach_back_a_hundred_years(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, log_source('window_field = "exStart"', "window_days = 36500"))
-    loaded = settings.load_settings(path, host="example-replica")
+    loaded = load_on("example-replica", path)
     assert loaded.source("example_log").window_days == 36500
 
 
@@ -287,7 +294,7 @@ def test_a_window_field_alone_of_0_2_2_says_it_did_nothing(tmp_path: Path) -> No
 
 
 def test_a_config_of_0_2_2_without_a_window_loads_as_it_was(tmp_path: Path) -> None:
-    loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
     assert [s.coverage for s in loaded.sources] == ["full", "full"]
 
 
@@ -307,27 +314,27 @@ window_days = 7
 [sources.relations]
 "{spelling}" = "log"
 """
-    log = settings.load_settings(write(tmp_path, HOSTS, sources), host="example-replica").source("log")
+    log = load_on("example-replica", write(tmp_path, HOSTS, sources)).source("log")
     assert log.window_field == "%3AUPp"
     assert dict(log.date_fields) == {"%3AUPp": "start"}
     assert dict(log.relations) == {"%3AUPp": "log"}
 
 
 def test_plain_property_ids_stay_as_written(tmp_path: Path) -> None:
-    loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
     assert dict(loaded.source("loans").relations) == {"p_member": "members"}
 
 
 def test_a_relation_may_point_at_a_collection_not_in_sources(tmp_path: Path) -> None:
     """[[sources]] are overrides: the target may be a discovered collection."""
     bad = SOURCES.replace('p_member = "members"', 'p_member = "discovered_one"')
-    loaded = settings.load_settings(write(tmp_path, HOSTS, bad), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, bad))
     assert loaded.source("loans").relations == {"p_member": "discovered_one"}
 
 
 def test_without_sources_the_settings_load(tmp_path: Path) -> None:
     """No [[sources]]: every data source the integration sees is synced."""
-    loaded = settings.load_settings(write(tmp_path, HOSTS), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS))
     assert loaded.sources == ()
     assert loaded.sync.exclude == ()
 
@@ -338,16 +345,19 @@ def test_exclude_is_read_as_bare_ids(tmp_path: Path) -> None:
         '[sync]\nexclude = ["00000000-0000-4000-8000-0000000000F9", "000000000000400080000000000000f8"]\n',
         HOSTS,
     )
-    assert settings.load_settings(path, host="example-replica").sync.exclude == (
+    assert load_on("example-replica", path).sync.exclude == (
         "000000000000400080000000000000f9", "000000000000400080000000000000f8",
     )
 
 
-@pytest.mark.parametrize("value", ['"00000000-0000-4000-8000-0000000000f9"', "[1]", '[""]'])
-def test_exclude_must_be_a_list_of_ids(tmp_path: Path, value: str) -> None:
+@pytest.mark.parametrize(("value", "says"), [
+    ('"abc"', "[sync] exclude must be a list of data source ids"),
+    ("[1]", "[sync] exclude must be a list of data source ids"),
+    ('[""]', "[sync] exclude '' is no Notion id (32 hex digits) nor 'pages'"),
+])
+def test_exclude_must_be_a_list_of_ids(tmp_path: Path, value: str, says: str) -> None:
     path = write(tmp_path, f"[sync]\nexclude = {value}\n", HOSTS)
-    with pytest.raises(ConfigInvalid, match="exclude"):
-        settings.load_settings(path, host="example-replica")
+    assert load_error(path) == f"config {path} is not usable: {says}"
 
 
 def test_a_source_that_is_also_excluded_is_refused(tmp_path: Path) -> None:
@@ -355,13 +365,13 @@ def test_a_source_that_is_also_excluded_is_refused(tmp_path: Path) -> None:
         tmp_path, '[sync]\nexclude = ["000000000000400080000000000000E2"]\n', HOSTS, SOURCES
     )
     with pytest.raises(ConfigInvalid, match="members.*exclude|exclude.*members"):
-        settings.load_settings(path, host="example-replica")
+        load_on("example-replica", path)
 
 
 def test_broken_toml_is_config_error(tmp_path: Path) -> None:
     path = write(tmp_path, "[hosts.example-replica\nrole =")
     with pytest.raises(ConfigInvalid):
-        settings.load_settings(path, host="example-replica")
+        load_on("example-replica", path)
 
 
 def test_a_number_python_does_not_read_is_a_config_error_of_the_file(tmp_path: Path) -> None:
@@ -378,7 +388,7 @@ def test_toml_not_in_utf8_is_config_error(tmp_path: Path) -> None:
     path = tmp_path / "trove.toml"
     path.write_bytes((HOSTS + '\n# r\xe9sum\xe9\n').encode("latin-1"))
     with pytest.raises(ConfigInvalid, match="UTF-8"):
-        settings.load_settings(path, host="example-replica")
+        load_on("example-replica", path)
 
 
 @pytest.mark.parametrize("text", ["", "[sync]\nrps = 1.0\n", "[hosts]\n"])
@@ -397,34 +407,34 @@ def test_a_file_with_no_db_path_is_told_to_put_one_in_sync(
 def test_a_data_source_id_that_is_no_id_is_refused(tmp_path: Path, value: str) -> None:
     path = write(tmp_path, HOSTS, f'[[sources]]\nname = "loans"\ndata_source_id = "{value}"\n')
     with pytest.raises(ConfigInvalid, match=r"source 'loans' data_source_id .* is no Notion id"):
-        settings.load_settings(path, host="example-replica")
+        load_on("example-replica", path)
 
 
 def test_an_exclude_that_is_no_id_is_refused_but_pages_is_taken(tmp_path: Path) -> None:
     typo = write(tmp_path, '[sync]\nexclude = ["00000000-0000-4000-8000-0000000000x9"]\n',
                  HOSTS, SOURCES)
     with pytest.raises(ConfigInvalid, match="exclude.*0000000000x9"):
-        settings.load_settings(typo, host="example-replica")
+        load_on("example-replica", typo)
     pages = write(tmp_path, '[sync]\nexclude = ["pages"]\n', HOSTS, SOURCES)
-    assert settings.load_settings(pages, host="example-replica").sync.exclude == ("pages",)
+    assert load_on("example-replica", pages).sync.exclude == ("pages",)
 
 
 def test_sync_table_overrides_defaults_and_rejects_typos(tmp_path: Path) -> None:
     path = write(tmp_path, "[sync]\nruns_keep_days = 3\n", HOSTS, SOURCES)
-    assert settings.load_settings(path, host="example-replica").sync.runs_keep_days == 3
+    assert load_on("example-replica", path).sync.runs_keep_days == 3
 
     path = write(tmp_path, "[sync]\nruns_keep_day = 3\n", HOSTS, SOURCES)
     with pytest.raises(ConfigInvalid, match="runs_keep_day"):
-        settings.load_settings(path, host="example-replica")
+        load_on("example-replica", path)
 
 
 def test_db_path_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
-    assert settings.load_settings(path, host="example-replica").host.db_path == Path(
+    assert load_on("example-replica", path).host.db_path == Path(
         "/tmp/trove-test-example-replica.db"
     )
     monkeypatch.setenv("TROVE_DB", str(tmp_path / "other.db"))
-    assert settings.load_settings(path, host="example-replica").host.db_path == tmp_path / "other.db"
+    assert load_on("example-replica", path).host.db_path == tmp_path / "other.db"
 
 
 def test_a_wrong_db_path_is_refused_though_trove_db_replaces_it(
@@ -439,7 +449,7 @@ def test_a_wrong_db_path_is_refused_though_trove_db_replaces_it(
 def test_token_is_read_from_the_named_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    host = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-host").host
+    host = load_on("example-host", write(tmp_path, HOSTS, SOURCES)).host
     monkeypatch.setenv("TEST_NOTION_TOKEN", "synthetic-value")
     assert settings.token(host) == "synthetic-value"
 
@@ -447,7 +457,7 @@ def test_token_is_read_from_the_named_variable(
 def test_token_missing_names_variable_not_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    host = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-host").host
+    host = load_on("example-host", write(tmp_path, HOSTS, SOURCES)).host
     # A token under another name must not leak into the message.
     monkeypatch.setenv("TROVE_NOTION_TOKEN", "synthetic-other-value")
     with pytest.raises(ConfigInvalid) as caught:
@@ -488,7 +498,7 @@ def test_relative_paths_of_the_config_are_read_from_its_folder_not_the_cwd(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(elsewhere)
 
-    loaded = settings.load_settings(config, host="example-host")
+    loaded = load_on("example-host", config)
 
     assert loaded.host.db_path == folder / "data" / "trove.db"
     assert loaded.write is not None
@@ -504,7 +514,7 @@ def test_a_db_path_from_the_environment_is_taken_as_given_with_the_tilde_expande
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("TROVE_DB", "~/mine.db")
 
-    assert settings.load_settings(config, host="example-host").host.db_path == (
+    assert load_on("example-host", config).host.db_path == (
         tmp_path / "home" / "mine.db"
     )
 
@@ -548,7 +558,7 @@ def test_example_toml_window_works_once_uncommented(tmp_path: Path) -> None:
 
 def load_error(path: Path, host: str = "example-replica") -> str:
     with pytest.raises(ConfigInvalid) as caught:
-        settings.load_settings(path, host=host)
+        load_on(host, path)
     return str(caught.value)
 
 
@@ -585,7 +595,7 @@ def test_each_way_a_date_is_read_is_taken_as_written(tmp_path: Path, kind: str) 
     said = SOURCES.replace('p_deadline = "start"', f'p_deadline = "{kind}"')
 
     path = write(tmp_path, HOSTS, said)
-    loans = settings.load_settings(path, host="example-replica").source("loans")
+    loans = load_on("example-replica", path).source("loans")
 
     assert loans.date_fields["p_deadline"] == kind
 
@@ -660,11 +670,11 @@ def test_a_key_of_a_host_that_does_nothing_is_taken_with_a_warning(
 ) -> None:
     """Every trove.toml of 0.3 has the one or the other: a refusal would stop them all."""
     path = write(tmp_path, HOSTS, SOURCES)
-    without = settings.load_settings(path, "example-host")
+    without = load_on("example-host", path)
     (of_hosts,) = told(caplog)
 
     path = write(tmp_path, HOSTS.replace("db_path", f"{key} = {value}\ndb_path"), SOURCES)
-    assert settings.load_settings(path, "example-host") == without
+    assert load_on("example-host", path) == without
 
     said, rest = told(caplog)
     assert said.startswith(f"{path}: what does nothing any more, to delete once you will "
@@ -699,7 +709,9 @@ def test_hosts_are_taken_with_a_word_of_what_to_write_in_their_place(
 ) -> None:
     path = write(tmp_path, f"[sync]\n{sync}", hosts)
 
-    assert settings.load_settings(path, "a").host.db_path == tmp_path / "t.db"
+    # With no host in the file the variable is told of too: that is another test's.
+    loaded = load_on("a", path) if "[hosts.a]" in hosts else settings.load_settings(path)
+    assert loaded.host.db_path == tmp_path / "t.db"
 
     assert told(caplog) == [f"{path}: {says}"]
 
@@ -827,7 +839,7 @@ def test_trove_db_does_not_settle_a_key_in_sync_and_in_the_chosen_host(
 def test_a_host_not_chosen_is_not_compared_with_sync(tmp_path: Path) -> None:
     path = write(tmp_path, '[sync]\ntoken_env = "OTHER_TOKEN"', HOSTS)
 
-    assert settings.load_settings(path, "example-replica").host.token_env == "OTHER_TOKEN"
+    assert load_on("example-replica", path).host.token_env == "OTHER_TOKEN"
     assert "token_env is both in" in load_error(path, "example-host")
 
 
@@ -851,14 +863,14 @@ def test_a_token_missing_with_no_host_to_name_is_told_of_the_file(tmp_path: Path
 
 
 def test_unknown_source_name_lists_the_known_ones(tmp_path: Path) -> None:
-    loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
     with pytest.raises(UnknownCollection) as caught:
         loaded.source("nowhere")
     assert caught.value.available == ["loans", "members"]
 
 
 def test_empty_token_counts_as_not_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    host = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-host").host
+    host = load_on("example-host", write(tmp_path, HOSTS, SOURCES)).host
     monkeypatch.setenv("TEST_NOTION_TOKEN", "")
     with pytest.raises(ConfigInvalid, match="TEST_NOTION_TOKEN"):
         settings.token(host)
@@ -883,7 +895,7 @@ def test_timezone_must_be_an_offset_or_a_zone_name(tmp_path: Path, value: str) -
 )
 def test_timezone_offset_is_accepted(tmp_path: Path, value: str, hours: float) -> None:
     path = write(tmp_path, f'[sync]\ntimezone = "{value}"\n', HOSTS, SOURCES)
-    loaded = settings.load_settings(path, host="example-replica").sync
+    loaded = load_on("example-replica", path).sync
     assert loaded.timezone == value
     offset = settings.zone_of(value).utcoffset(None)
     assert offset is not None and offset.total_seconds() == hours * 3600
@@ -891,7 +903,7 @@ def test_timezone_offset_is_accepted(tmp_path: Path, value: str, hours: float) -
 
 def test_timezone_name_is_accepted_with_the_offset_of_each_date(tmp_path: Path) -> None:
     path = write(tmp_path, '[sync]\ntimezone = "Europe/Athens"\n', HOSTS, SOURCES)
-    loaded = settings.load_settings(path, host="example-replica").sync
+    loaded = load_on("example-replica", path).sync
     assert loaded.timezone == "Europe/Athens"
     zone = settings.zone_of(loaded.timezone)
     assert datetime(2026, 1, 10, tzinfo=zone).isoformat() == "2026-01-10T00:00:00+02:00"
@@ -1026,7 +1038,7 @@ def test_a_notion_version_that_is_no_date_is_refused(tmp_path: Path, value: str)
 
 def test_writes_keep_days_is_read_from_the_sync_table(tmp_path: Path) -> None:
     path = write(tmp_path, "[sync]\nwrites_keep_days = 30\n", HOSTS, SOURCES)
-    assert settings.load_settings(path, host="example-replica").sync.writes_keep_days == 30
+    assert load_on("example-replica", path).sync.writes_keep_days == 30
 
 
 def test_backoff_cap_may_not_be_below_the_floor(tmp_path: Path) -> None:
@@ -1040,7 +1052,7 @@ WRITES = '[write]\nsocket = "/tmp/trove-test-w.sock"\nprofiles = "p.toml"\n'
 
 def test_a_quiet_interval_is_read_beside_a_write_table(tmp_path: Path) -> None:
     path = write(tmp_path, "[sync]\nquiet_interval_s = 600\n", WRITES, HOSTS, SOURCES)
-    assert settings.load_settings(path, host="example-replica").sync.quiet_interval_s == 600
+    assert load_on("example-replica", path).sync.quiet_interval_s == 600
 
 
 def test_a_quiet_interval_with_no_socket_to_ask_by_is_refused(tmp_path: Path) -> None:
@@ -1063,14 +1075,14 @@ def test_a_warning_of_age_comes_after_two_quiet_intervals_at_the_least(tmp_path:
     message = load_error(write(tmp_path, text.format(29), WRITES, HOSTS, SOURCES))
     assert "quiet_interval_s (900)" in message and "stale_after_minutes (29)" in message
     path = write(tmp_path, text.format(30), WRITES, HOSTS, SOURCES)
-    assert settings.load_settings(path, host="example-replica").sync.stale_after_minutes == 30
+    assert load_on("example-replica", path).sync.stale_after_minutes == 30
 
 
 def test_zero_is_fine_where_it_means_none(tmp_path: Path) -> None:
     path = write(
         tmp_path, "[sync]\nreverse_reread_max = 0\ngone_check_max = 0\n", HOSTS, SOURCES
     )
-    sync = settings.load_settings(path, host="example-replica").sync
+    sync = load_on("example-replica", path).sync
     assert (sync.reverse_reread_max, sync.gone_check_max) == (0, 0)
 
 
@@ -1079,7 +1091,7 @@ def test_the_overlap_is_at_least_the_minute_notion_dates_edits_to(tmp_path: Path
     message = load_error(write(tmp_path, "[sync]\noverlap_s = 30\n", HOSTS, SOURCES))
     assert "[sync] overlap_s must be at least 60" in message
     path = write(tmp_path, "[sync]\noverlap_s = 60\n", HOSTS, SOURCES)
-    assert settings.load_settings(path, host="example-replica").sync.overlap_s == 60
+    assert load_on("example-replica", path).sync.overlap_s == 60
 
 
 @pytest.mark.parametrize("value", ["0", "-15", "nan"])
@@ -1115,7 +1127,7 @@ def test_config_and_sync_compare_ids_by_one_function() -> None:
 
 
 def test_a_source_hashes_and_its_mappings_are_read_only(tmp_path: Path) -> None:
-    loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
     assert hash(loaded.source("loans")) == hash(loaded.source("loans"))
     bare = settings.Source(name="x", data_source_id="y")
     assert isinstance(bare.date_fields, type(loaded.source("loans").date_fields))
@@ -1201,7 +1213,7 @@ def test_the_refusal_of_a_source_name_says_one_that_would_do(tmp_path: Path) -> 
 def test_a_slug_source_name_loads(tmp_path: Path) -> None:
     for name in ("loans_2", "_", "__loans__", "2026", "грядки", "日本", "हिन्दी_सूची", "straße"):
         named = SOURCES.replace('name = "loans"', f'name = "{name}"', 1)
-        loaded = settings.load_settings(write(tmp_path, HOSTS, named), host="example-replica")
+        loaded = load_on("example-replica", write(tmp_path, HOSTS, named))
         assert name in {s.name for s in loaded.sources}
 
 
@@ -1209,7 +1221,7 @@ def test_a_name_and_the_target_of_a_relation_are_one_in_either_spelling(tmp_path
     """`é` as two characters is `é` as one, wherever the file names a collection."""
     text = SOURCES.replace('name = "members"', 'name = "me\u0301lange"').replace(
         'p_member = "members"', 'p_member = "me\u0301lange"')
-    loaded = settings.load_settings(write(tmp_path, HOSTS, text), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, text))
     assert [s.name for s in loaded.sources] == ["loans", "m\u00e9lange"]
     assert dict(loaded.source("loans").relations) == {"p_member": "m\u00e9lange"}
 
@@ -1219,7 +1231,7 @@ def test_a_name_and_the_target_of_a_relation_are_one_in_either_spelling(tmp_path
 
 
 def test_bodies_are_off_unless_the_file_turns_them_on(tmp_path: Path) -> None:
-    loaded = settings.load_settings(write(tmp_path, HOSTS, SOURCES), host="example-replica")
+    loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
 
     assert (loaded.bodies.enabled, loaded.bodies.rpm) == (False, 60)
     assert loaded.source("loans").bodies is True
@@ -1230,7 +1242,7 @@ def test_the_bodies_table_and_a_source_left_out_of_it_are_read(tmp_path: Path) -
     path = write(tmp_path, HOSTS, "[bodies]\nenabled = true\nrpm = 30\n", text,
                  '[[sources]]\nname = "pages"\nbodies = false\n')
 
-    loaded = settings.load_settings(path, host="example-replica")
+    loaded = load_on("example-replica", path)
 
     assert (loaded.bodies.enabled, loaded.bodies.rpm) == (True, 30)
     assert loaded.source("loans").bodies is False
@@ -1246,14 +1258,14 @@ def test_the_bodies_table_and_a_source_left_out_of_it_are_read(tmp_path: Path) -
 ])
 def test_a_wrong_bodies_table_names_its_key(tmp_path: Path, table: str, words: str) -> None:
     with pytest.raises(ConfigInvalid) as caught:
-        settings.load_settings(write(tmp_path, HOSTS, table, SOURCES), host="example-replica")
+        load_on("example-replica", write(tmp_path, HOSTS, table, SOURCES))
     assert words in str(caught.value)
 
 
 def test_a_source_bodies_key_must_be_true_or_false(tmp_path: Path) -> None:
     text = SOURCES.replace('name = "loans"\n', 'name = "loans"\nbodies = "no"\n')
     with pytest.raises(ConfigInvalid) as caught:
-        settings.load_settings(write(tmp_path, HOSTS, text), host="example-replica")
+        load_on("example-replica", write(tmp_path, HOSTS, text))
     assert "source 'loans' bodies must be true or false" in str(caught.value)
 
 
@@ -1287,7 +1299,7 @@ OLD_KEYS = {
 
 def refused(path: Path) -> str:
     with pytest.raises(ConfigInvalid) as caught:
-        settings.load_settings(path, "example-host")
+        load_on("example-host", path)
     return str(caught.value)
 
 

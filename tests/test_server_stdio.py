@@ -109,7 +109,7 @@ def _payload(result: Any) -> dict[str, Any]:
 def test_the_test_config_reads_back_as_the_fixture_settings(
     server_config: Path, db_file: Path
 ) -> None:
-    assert load_settings(server_config, "example-host") == settings_for(db_file)
+    assert load_settings(server_config) == settings_for(db_file)
 
 
 def test_a_file_with_db_path_alone_serves(db_file: Path) -> None:

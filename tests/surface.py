@@ -87,7 +87,7 @@ def listed_tools(folder: Path, *, everything: bool, writing: bool = False) -> li
     config = folder / "trove.toml"
     config.write_text(text)
     with mock.patch.dict(os.environ, own_environment(), clear=True):
-        loaded = settings.load_settings(config, "example-host")
+        loaded = settings.load_settings(config)
     catalog = Catalog(loaded, now=now_utc)
     server = build_server(Tools(catalog, Access.from_env(loaded, environ, lambda: catalog.names)))
 

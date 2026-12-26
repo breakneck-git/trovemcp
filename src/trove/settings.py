@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from trove.db import PAGES
 from trove.errors import ConfigInvalid, UnknownCollection
 from trove.naming import is_name, lettered, spelled
-from trove.profiles import ALL, parsed_toml
+from trove.profiles import ALL, parsed_toml, strings
 
 log = logging.getLogger("trove.settings")
 
@@ -203,11 +203,11 @@ class Settings:
         raise UnknownCollection(name, [s.name for s in self.sources])
 
 
-def load_settings(path: Path, host: str | None = None) -> Settings:
+def load_settings(path: Path) -> Settings:
     """Read [sync], the chosen [hosts.*] entry, if the file has any, and every
     [[sources]] entry.
 
-    The host is the argument, else TROVE_HOST, else the only one there is; neither is
+    The host is the one TROVE_HOST names, else the only one there is; the variable is not
     read for a file without [hosts]. TROVE_DB replaces db_path.
     A path in the file is read from the file's folder (see _file_path); a path
     from the environment is the process's own: `~` expanded, relative to the cwd.
@@ -228,7 +228,7 @@ def load_settings(path: Path, host: str | None = None) -> Settings:
             )
     loaded = Settings(
         sync=sync,
-        host=_host(raw, host, where, path),
+        host=_host(raw, where, path),
         sources=sources,
         write=_write(raw["write"], where, path) if "write" in raw else None,
         bodies=_bodies(raw.get("bodies", {}), where),
@@ -375,10 +375,10 @@ def _accounts(raw: Any, where: str) -> Mapping[str, tuple[str, ...]]:
     """`[write.accounts]`: account name = list of profile names, `["*"]` or `[]`."""
     table = as_table(raw, "[write.accounts]", where)
     accounts: dict[str, tuple[str, ...]] = {}
-    for name in table:
+    for name, value in table.items():
         if not name:
             raise ConfigInvalid(where, "[write.accounts] names an empty account")
-        given = _strings(table, name, "[write.accounts]", where)
+        given = strings(value, f"[write.accounts] {name}", where)
         if "" in given:
             raise ConfigInvalid(where, f"[write.accounts] {name} names an empty profile")
         if ALL in given and len(given) > 1:
@@ -453,14 +453,6 @@ def text_value(entry: dict[str, Any], key: str, label: str, where: str, *, optio
     if not isinstance(value, str) or not value:
         raise ConfigInvalid(where, f"{label} {key} must be a non-empty string")
     return value
-
-
-def _strings(entry: dict[str, Any], key: str, label: str, where: str) -> tuple[str, ...]:
-    """A list of strings. A bare string is refused: tuple("Done") is four letters."""
-    value = entry.get(key, [])
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ConfigInvalid(where, f"{label} {key} must be a list of strings")
-    return tuple(value)
 
 
 def _strings_map(entry: dict[str, Any], key: str, label: str, where: str) -> Mapping[str, str]:
@@ -625,9 +617,7 @@ def _sync(raw: Any, where: str) -> SyncSettings:
                 "zone database or, where it has none, from the Python package tzdata",
             ) from None
     if "exclude" in table:
-        excluded = table["exclude"]
-        if not isinstance(excluded, list) or not all(isinstance(v, str) and v for v in excluded):
-            raise ConfigInvalid(where, "[sync] exclude must be a list of data source ids")
+        excluded = strings(table["exclude"], "[sync] exclude", where, of="data source ids")
         for value in excluded:
             if value != PAGES and not is_id(value):
                 # A typo would leave the data source synced, without a word.
@@ -638,13 +628,13 @@ def _sync(raw: Any, where: str) -> SyncSettings:
     return SyncSettings(**table)
 
 
-def _chosen(hosts: Any, wanted: str | None, where: str) -> tuple[str, dict[str, Any]]:
+def _chosen(hosts: Any, where: str) -> tuple[str, dict[str, Any]]:
     """The name of the [hosts.<name>] table this machine's process reads, and what it
     sets; "" and nothing for a file with none."""
     table = as_table(hosts, "[hosts]", where)
     if not table:
         return "", {}
-    name = wanted or os.environ.get("TROVE_HOST")
+    name = os.environ.get("TROVE_HOST")
     if not name and len(table) == 1:
         (name,) = table
     if not name:
@@ -668,11 +658,11 @@ def _chosen(hosts: Any, wanted: str | None, where: str) -> tuple[str, dict[str, 
     return name, entry
 
 
-def _host(raw: dict[str, Any], wanted: str | None, where: str, config: Path) -> Host:
+def _host(raw: dict[str, Any], where: str, config: Path) -> Host:
     """`HOST_KEYS` of the file, each from [sync] or from the chosen [hosts.<name>]. One
     that stands in both is refused: either may be the one meant, and the wrong db_path
     is another database. `_sync` has checked that [sync] is a table."""
-    name, own = _chosen(raw.get("hosts", {}), wanted, where)
+    name, own = _chosen(raw.get("hosts", {}), where)
     shared = {key: value for key, value in raw.get("sync", {}).items() if key in HOST_KEYS}
     twice = [key for key in HOST_KEYS if key in own and key in shared]
     if twice:

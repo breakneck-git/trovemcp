@@ -169,13 +169,13 @@ def _pages_override(tmp_path: Path, lines: str) -> Path:
     'coverage = "window"\n', 'coverage = "full"\n'])
 def test_an_override_of_pages_takes_bodies_alone(tmp_path: Path, line: str) -> None:
     with pytest.raises(ConfigInvalid) as caught:
-        load_settings(_pages_override(tmp_path, line), "example-host")
+        load_settings(_pages_override(tmp_path, line))
     key = line.split(" =")[0]
     assert f"{key!r}" in str(caught.value) and "takes bodies alone" in str(caught.value)
 
 
 def test_an_override_of_pages_turns_its_bodies_off(tmp_path: Path) -> None:
-    loaded = load_settings(_pages_override(tmp_path, "bodies = false\n"), "example-host")
+    loaded = load_settings(_pages_override(tmp_path, "bodies = false\n"))
 
     (pages,) = loaded.sources
     assert pages == Source(name=db.PAGES, data_source_id=db.PAGES, bodies=False)

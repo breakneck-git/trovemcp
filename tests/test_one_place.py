@@ -51,6 +51,10 @@ def test_the_text_of_a_body_is_taken_from_its_markdown_in_one_place() -> None:
     assert _spelled(r"INSERT INTO \{table\}\(rowid, text\)") == ["body_search.py"]
 
 
+def test_a_list_of_strings_of_a_config_is_checked_in_one_place() -> None:
+    assert _spelled(r"isinstance\(\w+, list\) or not all\(isinstance\(\w+, str\)") == ["profiles.py"]
+
+
 def test_an_id_is_made_bare_in_one_place() -> None:
     assert _spelled(r'replace\("-", ""\)') == ["settings.py"]
 

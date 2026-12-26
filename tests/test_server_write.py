@@ -2505,7 +2505,7 @@ def test_without_a_profile_a_database_that_breaks_inside_a_call_is_said_the_same
     hit, so the server runs here, over the same protocol."""
     _rooted(daemon, editor="proj")
     catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
-    access = Access.from_env(load_settings(_config(daemon), "example-host"), {}, lambda: catalog.names)
+    access = Access.from_env(load_settings(_config(daemon)), {}, lambda: catalog.names)
     server = build_server(Tools(catalog, access))
     offer, broken = access.tools, False
 
@@ -2539,7 +2539,7 @@ def test_a_database_that_breaks_inside_a_call_is_refused_should_the_sdk_answer_i
     before its arguments are looked at."""
     _rooted(daemon, editor="proj")
     catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
-    access = Access.from_env(load_settings(_config(daemon), "example-host"), {},
+    access = Access.from_env(load_settings(_config(daemon)), {},
                              lambda: catalog.names)
     server = build_server(Tools(catalog, access))
     offer, broken = access.tools, False

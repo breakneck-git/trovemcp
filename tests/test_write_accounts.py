@@ -397,7 +397,7 @@ profiles = "profiles.toml"
 def _load(folder: Path, accounts: str) -> Settings:
     config = folder / "trove.toml"
     config.write_text(HOST + "\n[write.accounts]\n" + accounts, encoding="utf-8")
-    return trove_settings.load_settings(config, host="example-host")
+    return trove_settings.load_settings(config)
 
 
 def test_the_table_is_read_as_names_and_their_profiles(short_dir: Path) -> None:
@@ -413,7 +413,7 @@ def test_without_the_table_there_are_no_accounts(short_dir: Path) -> None:
     config = short_dir / "trove.toml"
     config.write_text(HOST, encoding="utf-8")
 
-    loaded = trove_settings.load_settings(config, host="example-host")
+    loaded = trove_settings.load_settings(config)
 
     assert loaded.write is not None and loaded.write.accounts is None
 

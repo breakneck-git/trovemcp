@@ -178,13 +178,19 @@ def parse(text: str, known: Collection[str], where: str) -> Mapping[str, Profile
     return MappingProxyType(profiles)
 
 
+def strings(value: object, what: str, where: str, of: str = "strings") -> tuple[str, ...]:
+    """A list of strings of a config. A bare string is refused: tuple("Done") is four letters.
+    `what` names the key in the refusal, `of` what its strings are."""
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ConfigInvalid(where, f"{what} must be a list of {of}")
+    return tuple(value)
+
+
 def _scopes(
     value: Any, label: str, level: str, known: Collection[str], where: str
 ) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ConfigInvalid(where, f"{label} {level} must be a list of strings")
     scopes: list[str] = []
-    for scope in value:
+    for scope in strings(value, f"{label} {level}", where):
         if scope == ALL:
             scopes.append(scope)
             continue
@@ -209,10 +215,8 @@ def _option_fields(
     """`create_options` as (collection, field) pairs. No collection's name holds a dot
     (`naming.is_name`), so the first one ends it. The field is left as written: it is a
     name of Notion's, compared as Notion spells it."""
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ConfigInvalid(where, f"{label} {CREATE_OPTIONS} must be a list of strings")
     pairs: list[tuple[str, str]] = []
-    for entry in value:
+    for entry in strings(value, f"{label} {CREATE_OPTIONS}", where):
         collection, _, field_name = entry.partition(".")
         if not collection or not field_name or entry.endswith("."):
             raise ConfigInvalid(
@@ -288,14 +292,13 @@ def absolute(spelling: str) -> bool:
 
 
 def _directories(value: Any, label: str, key: str, where: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ConfigInvalid(where, f"{label} {key} must be a list of strings")
-    for path in value:
+    paths = strings(value, f"{label} {key}", where)
+    for path in paths:
         if not absolute(path):
             raise ConfigInvalid(
                 where, f"{label} {key} {path!r} is not an absolute path (nor one under ~)"
             )
-    return tuple(value)
+    return paths
 
 
 @dataclass(frozen=True)

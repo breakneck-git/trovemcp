@@ -379,7 +379,7 @@ window_days = 7
 """,
         encoding="utf-8",
     )
-    loaded = load_settings(path, host="test")
+    loaded = load_settings(path)
     source = loaded.source("checkins")
     encoded = "%3AUPp"
 

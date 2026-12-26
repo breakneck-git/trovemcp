@@ -54,7 +54,7 @@ data_source_id = "{DS}"
 def load(tmp_path: Path, extra: str) -> Settings:
     path = tmp_path / "trove.toml"
     path.write_text(BASE + extra)
-    return load_settings(path, host="example-host")
+    return load_settings(path)
 
 
 # -- [write] ------------------------------------------------------------------
