@@ -720,9 +720,11 @@ systemctl --user show trove-sync -p ActiveState,NRestarts,ExecMainStatus
 The first shows `state`, `runs` and `last exit code`. A `trove-sync` that ends at every
 start is seen here, and in its log with the reason.
 
-A `trove-sync` that was killed, or ended without being asked to, is told in `warning` of
-every answer from the copy and in `problems` of `inspect_sync` at once. `stale` stays false
-until the data is older than `stale_after_minutes`.
+A `trove-sync` that failed or was killed is told in `warning` of every answer from the copy
+and in `problems` of `inspect_sync` at once, with the reason where it could leave one: the
+first since it last worked, and the last if that is another. The line goes once the sync,
+started again, has gone through a whole round, the page bodies read in it included. `stale`
+stays false until the data is older than `stale_after_minutes`.
 
 One failure `freshness` does not tell, for the databases known already are read as before:
 the search for new ones, made at the start and at each full pass. While the last search
@@ -770,7 +772,7 @@ up, and is not to be deleted while a sync runs. A sync whose lock file was delet
 with 2 before its next round, for another may have begun: started again, it takes the
 lock, or says who has it.
 Clients and the server never meet it. Beside it lies `trove.db-sync.state`, by which the
-answers tell whether the sync runs. It has the mode and the group of the database, but is
+answers tell whether the sync runs and why it last failed. It has the mode and the group of the database, but is
 never open to all, and is always 4,096 bytes, so that a full disk takes it.
 
 Two things the lock does not stop:
@@ -795,7 +797,7 @@ account the three files, or delete them.
 | code | why | what it says |
 |---|---|---|
 | 0 | asked to stop (SIGTERM, SIGINT) | |
-| 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing), or an error nobody foresaw | a traceback |
+| 1 | it failed: SQLite did (damage, no space left to write the database, an error of reading or writing, another program that kept the database locked for over 5 s), or an error nobody foresaw | a traceback |
 | 2 | the config, the database, the write socket or the SQLite it runs on did not let it begin: a key it does not take, no directory for the database, a directory or a symbolic link to no file in its place, a database file with a hard link, no right to it or to its lock file, a disk too full to make the lock file, a newer schema, a damaged version of the schema, the database of another program, a file system with no locks, another `trove-sync` at work; a `[write] socket` that another `trove-sync` takes writes on, or that cannot be made; `[bodies]` on with a SQLite that cannot build their index (before 3.43); or the lock file of the database was deleted as it worked | one line, after what it logged before |
 
 Asked to stop, it gives up the request to Notion it waits for, but for a write it has

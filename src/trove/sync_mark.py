@@ -3,7 +3,7 @@
 The database cannot say it: a sync that a full disk or a damaged file ends has nowhere in
 it to write, and one that is killed writes nothing. So the sync holds `<database>-sync.state`
 under an `flock` while it lives, which the system drops with the process, a `kill -9`
-included.
+included, and writes there why it ended.
 
 The file has one size from the first, and is written over in place: a disk that is full
 takes that. It is no lock of anything. Who may work on the database is `sync/db_lock.py`'s
@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 SIZE = 4096
+# The most characters of a reason that are kept: two of them fit in `SIZE`, whatever they are.
+WHY_MAX = 300
 # How long the sync waits for the readers that look at that moment: each lets go at once.
 HOLD_WAIT_S = 1.0
 
@@ -33,13 +35,20 @@ class Mark:
     """What the file says. `process`: when the last process began. `recorded`: whether it
     came to write that in the database (`process_started_at`). `failed_at`, `why`: of the
     first failure since a process last went through a whole round, and `last_why` of the last
-    one."""
+    one: started again and again, it may fail of what the first one led to."""
 
     process: str
     recorded: bool = False
     failed_at: str | None = None
     why: str | None = None
     last_why: str | None = None
+
+    def failure(self) -> str | None:
+        """The failure in words; None where there is none."""
+        if self.why is None:
+            return None
+        last = f"; the last time: {self.last_why}" if self.last_why != self.why else ""
+        return f"the sync has failed since {self.failed_at}: {self.why}{last}"
 
 
 def mark_path(database: Path) -> Path:
@@ -81,13 +90,17 @@ def seen(database: Path) -> tuple[Mark, bool] | None:
 
 
 def told(found: tuple[Mark, bool] | None, meta: dict[str, str]) -> str | None:
-    """That the sync is gone without being asked to stop, by what was `seen` and then read
-    of `sync_meta`: a stop is written there before the file is let go. None where it works,
-    or was asked to, or nothing is known: a process of an older version, which keeps no such
-    file, and one a reader kept from it, began after the one the file is of."""
+    """That the sync failed, or is gone without being asked to stop, by what was `seen` and
+    then read of `sync_meta`: a stop is written there before the file is let go. None where
+    it works, or was asked to stop, or nothing is known: a process of an older version, which
+    keeps no such file, and one a reader kept from it, began after the one the file is of."""
     if found is None or found[0].process < meta.get("process_started_at", ""):
         return None
     mark, running = found
+    if failure := mark.failure():
+        return (f"{failure}; " + (
+            "it was started again and has not gone through a round yet" if running
+            else "it is not running"))
     if running or not mark.recorded or meta.get("process_stopped_at"):
         return None
     return ("the sync is not running, and was not asked to stop: its log, or the service "
@@ -100,8 +113,8 @@ class Keeper:
     nothing there, for a file nobody holds says that its process is gone."""
 
     def __init__(self, database: Path, now: str) -> None:
-        self._mark = Mark(now)
         self._fd = self._held(mark_path(database))
+        self._mark = replace(self._left() or Mark(now), process=now, recorded=False)
         self._write()
         self.shown_as(database)
 
@@ -122,6 +135,15 @@ class Keeper:
                     return None
             time.sleep(0.01)
 
+    def _left(self) -> Mark | None:
+        """What the process before left; None where there was none, or it is not known."""
+        if self._fd is None:
+            return None
+        try:
+            return _parsed(os.pread(self._fd, SIZE, 0))
+        except OSError:
+            return None
+
     def shown_as(self, database: Path) -> None:
         """Give the file the group and the mode of the database, where there is one."""
         if self._fd is None:
@@ -137,6 +159,20 @@ class Keeper:
         self._mark = replace(self._mark, process=process, recorded=True)
         self._write()
 
+    def failed(self, now: str, why: str) -> None:
+        """The process ends at `now` without being asked to, and `why`."""
+        why = " ".join(why.split())[:WHY_MAX]
+        if self._mark.why is None:
+            self._mark = replace(self._mark, failed_at=now, why=why)
+        self._mark = replace(self._mark, last_why=why)
+        self._write()
+
+    def went_round(self) -> None:
+        """A whole round has gone through: what failed before is over."""
+        if self._mark.why is not None:
+            self._mark = replace(self._mark, failed_at=None, why=None, last_why=None)
+            self._write()
+
     def close(self) -> None:
         if self._fd is not None:
             os.close(self._fd)
@@ -145,5 +181,6 @@ class Keeper:
     def _write(self) -> None:
         if self._fd is None:
             return
+        text = json.dumps(asdict(self._mark), ensure_ascii=False).encode(errors="replace")
         with suppress(OSError):
-            os.pwrite(self._fd, json.dumps(asdict(self._mark)).encode().ljust(SIZE), 0)
+            os.pwrite(self._fd, text.ljust(SIZE), 0)

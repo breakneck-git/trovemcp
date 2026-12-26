@@ -219,9 +219,11 @@ class DatabaseBusy(TroveError):
 
 
 class DatabaseUnreadable(TroveError):
-    """SQLite refused a read for a reason other than the sync not holding the file."""
+    """SQLite refused a read for a reason other than the sync not holding the file.
+    `sync`: that the sync failed, and why, where it left word: the cause may be there."""
 
-    def __init__(self, path: Path | str, detail: str) -> None:
-        super().__init__(f"sync database {path} cannot be read: {detail}")
+    def __init__(self, path: Path | str, detail: str, sync: str | None = None) -> None:
+        super().__init__(f"sync database {path} cannot be read: {detail}"
+                         + (f"; {sync}" if sync else ""))
         self.path = str(path)
         self.detail = detail

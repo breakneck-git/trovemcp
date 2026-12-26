@@ -243,7 +243,8 @@ class Runner:
     ticks, and by default is the stop event's wait, so a stop ends it at once.
     `asks` are the questions that wait for a check: with them it is theirs (`Asks.wait`),
     and who sets the stop closes them too. `keeper` is told once the database says when
-    this process began (`sync_mark.py`).
+    this process began, and of each round gone through, its pause with the bodies included
+    (`sync_mark.py`).
     """
 
     def __init__(
@@ -826,6 +827,8 @@ class Runner:
                     break
                 pause -= asked
             self._pause(pause, stop, began=began)
+            if self._keeper is not None and not stop.is_set():
+                self._keeper.went_round()
         with write.transaction(self._conn):
             write.record_process_stop(self._conn, db.stamp(self._clock()))
 
@@ -1003,11 +1006,22 @@ def main() -> None:
             keeper = Keeper(settings.host.db_path, db.utc_now())
             try:
                 _sync(settings, client, stop, writers, peer, asks, still_held, keeper)
+            except Exception as exc:
+                keeper.failed(db.utc_now(), _why(exc))
+                raise
             finally:
                 keeper.close()
     except (DatabaseTaken, DatabaseNotOpened, DatabaseLockGone, SocketNotTaken) as exc:
         print(f"trove-sync: {exc}", file=sys.stderr)
         sys.exit(2)
+
+
+def _why(exc: Exception) -> str:
+    """Why the sync ended, for the file of its state. Words of ours and of SQLite's alone:
+    those of another error may quote what is in the database."""
+    if isinstance(exc, (TroveError, sqlite3.Error)):
+        return str(exc)
+    return f"internal error: {type(exc).__name__}"
 
 
 def _check_place(path: Path) -> None:

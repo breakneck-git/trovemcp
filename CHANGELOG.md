@@ -144,10 +144,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `trove-sync` whose lock file was deleted as it worked ends with 2 before its next round, and
   says so; its service manager starts it again. Before, a second one could work beside it, and
   once that one had stopped, the answers said that the sync was stopped.
-- An answer says at once that `trove-sync` was killed, or ended without being asked to, in
-  `warning`, and `inspect_sync` in `problems`. Before, the answers called the data fresh until
-  it was older than `stale_after_minutes`. Whether the sync runs is told by a new file beside the
-  database, `<database>-sync.state`.
+- An answer says at once that `trove-sync` failed or was killed, in `warning`, and `inspect_sync`
+  in `problems`, with the reason: a full disk, a damaged file, a database another program kept
+  locked. Before, the answers called the data fresh until it was older than
+  `stale_after_minutes`. The reason is kept in a new file beside the database,
+  `<database>-sync.state`.
 
 ## [0.4.0] - 2026-12-25
 

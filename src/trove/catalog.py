@@ -486,7 +486,8 @@ class Catalog:
             return DatabaseNotHeld(self._path, code)
         if code.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
             return DatabaseBusy(self._path, code)
-        return DatabaseUnreadable(self._path, str(exc))
+        found = sync_mark.seen(self._path)
+        return DatabaseUnreadable(self._path, str(exc), found[0].failure() if found else None)
 
     def _reload(self, name: str, wanted: Source, leads: _Leads) -> _Cached:
         with self._reading() as conn, _snapshot(conn):
@@ -606,8 +607,8 @@ class Answer:
         return replace(told, warning=self._advised(told.warning)) if told.warning else told
 
     def _of_the_sync(self) -> tuple[dict[str, str], str | None]:
-        """`meta`, and that the sync is gone, where it is (`sync_mark.told`). The file is
-        looked at first: one let go of by then has its stop in `meta`."""
+        """`meta`, and that the sync failed or is gone, where so it is (`sync_mark.told`).
+        The file is looked at first: one let go of by then has its stop in `meta`."""
         found = sync_mark.seen(self._catalog._path)
         meta = self.meta()
         return meta, sync_mark.told(found, meta)
@@ -1019,7 +1020,7 @@ class Answer:
             raise refusal(field_name, _missing(schema, field_name), lacks=name)
 
     def problems(self) -> list[str]:
-        """That the sync is gone, every collection's degradation or refusal as
+        """That the sync failed or is gone, every collection's degradation or refusal as
         `<collection>: <line>`, a full pass that has not passed for twice the time it is
         due in (`_full_overdue`), and the last search for databases while it is a failed
         one: `freshness` does not tell it, for the collections known are read as before."""
@@ -1528,8 +1529,8 @@ def _freshness(
     within the threshold either, it is not running or not answering. A collection
     whose full pass is overdue by `periods` (its period, in seconds) is named in the
     warning too, though its data is not stale for it (`_full_overdue`), unless the
-    process that started at `started_at` has not got to it yet. `down`, that the sync is
-    gone, comes first, in place of the reasons seen from the marks alone."""
+    process that started at `started_at` has not got to it yet. `down`, that the sync failed
+    or is gone, comes first, in place of the reasons seen from the marks alone."""
     success_at = _oldest([_read_at(row) for row in rows])
     full_success_at = _oldest([row["full_success_at"] for row in rows])
     refused = {row["collection"]: _refused(row, len(rows) > 1) for row in rows

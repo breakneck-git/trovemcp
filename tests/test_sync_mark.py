@@ -8,25 +8,35 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import signal
+import sqlite3
 import threading
+import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 from db_fixtures import NOW, NOW_DT, SyncDb, settings_for
-from test_second_sync import STILL, started, syncing
+from support import FakeClock, client_for
+from test_catalog import _FailingConnection
+from test_second_sync import STILL, ran, started, syncing
 from test_server_stdio import _call, _payload
-from test_sync_runner import process_env, runner_fake  # noqa: F401 - fixture
+from test_sync_runner import DS_A, process_env, runner_fake  # noqa: F401 - fixture
+from test_sync_runner import settings_for as runner_settings
 
 from trove import db, sync_mark
 from trove.catalog import Catalog
+from trove.errors import DatabaseUnreadable
+from trove.sync import write_journal
+from trove.sync.runner import Runner
 
 GONE = ("the sync is not running, and was not asked to stop: its log, or the service manager, "
         "may say why")
 BEFORE = "2026-10-18T07:59:00.000Z"
+STAMP = r"\d{4}-\d\d-\d\dT[\d:.]+Z"
 
 
 def state_of(path: Path) -> Path:
@@ -240,3 +250,199 @@ def test_the_state_has_one_size_from_the_first(tmp_path: Path) -> None:
     keeper.close()
 
     assert first == state_of(path).stat().st_size == 4096
+
+
+# trove-sync whose pause, where the bodies are read, ends as {error}, the passes before it
+# made.
+_FAILS_IN_THE_PAUSE = """
+import sqlite3
+from trove.sync import bodies, runner
+
+def drain(*_):
+    raise {error}
+
+bodies.Worker.drain = drain
+runner.main()
+"""
+FULL = "database or disk is full"
+
+
+def fails_in_the_pause(env: dict[str, str], error: str) -> None:
+    ended = ran(env, code=_FAILS_IN_THE_PAUSE.format(error=error))
+    assert ended.returncode == 1, ended.stderr
+
+
+def said_once(env: dict[str, str], wanted: str | None) -> bool:
+    """Whether the answers come to say `wanted` of the sync within 30 s."""
+    deadline = time.monotonic() + 30
+    while (said := told(env))["warning"] != wanted and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return said == {"warning": wanted, "stale": False, "problems": [wanted] if wanted else []}
+
+
+def test_a_sync_that_fails_after_its_passes_is_told_with_the_reason_until_a_whole_round(
+    tmp_path: Path, fake
+) -> None:
+    """The passes go through at every start, so that they end nothing; the time is that of
+    the first failure."""
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url)
+    full = f"sqlite3.OperationalError({FULL!r})"
+    fails_in_the_pause(env, full)
+    first = told(env)
+    assert re.fullmatch(rf"the sync has failed since {STAMP}: {FULL}; it is not running",
+                        first["warning"])
+    assert (first["stale"], first["problems"]) == (False, [first["warning"]])
+
+    fails_in_the_pause(env, full)
+    assert told(env) == first
+
+    fails_in_the_pause(env, "sqlite3.OperationalError('disk I/O error')")
+    assert told(env)["warning"] == first["warning"].replace(
+        FULL, f"{FULL}; the last time: disk I/O error")
+
+    with syncing(env, path):
+        assert said_once(env, None)
+
+
+def test_an_error_nobody_foresaw_is_told_by_its_kind_alone(tmp_path: Path, fake) -> None:
+    """Its text may quote what is in the database."""
+    env = process_env(tmp_path, fake.base_url)
+    fails_in_the_pause(env, "ValueError('Example title')")
+
+    assert told(env)["warning"].endswith(": internal error: ValueError; it is not running")
+    assert b"Example title" not in state_of(tmp_path / "t.db").read_bytes()
+
+
+def test_a_database_another_program_keeps_locked_is_told_as_the_reason(
+    tmp_path: Path, fake
+) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url)
+    with syncing(env, path) as sync, closing(sqlite3.connect(path)) as other:
+        other.isolation_level = None
+        other.execute("BEGIN IMMEDIATE")
+        assert sync.wait(timeout=30) == 1
+        other.execute("ROLLBACK")
+
+        said = told(env)
+
+    assert said["warning"].endswith(": database is locked; it is not running")
+    assert (said["stale"], said["problems"]) == (False, [said["warning"]])
+
+
+def _smash_the_journal(path: Path) -> None:
+    """Bytes of no meaning over one leaf of the table `writes`."""
+    conn = db.open_writer(path)
+    with db.transaction(conn):
+        conn.executemany(
+            "INSERT INTO writes(created_at, op, state, before_json) "
+            "VALUES (?, 'update_page', 'done', ?)", [(NOW, '{"mark": "journal"}')] * 2000)
+        conn.execute("DELETE FROM sync_meta WHERE key = ?", (write_journal.SCRUBBED_THROUGH,))
+    db.close_writer(conn, path)
+    raw = bytearray(path.read_bytes())
+    size = int.from_bytes(raw[16:18], "big")
+    leaves = [at for at in range(size, len(raw), size)  # 0x0d: a leaf of a table
+              if raw[at] == 0x0D and b'{"mark": "journal"}' in raw[at:at + size]]
+    middle = leaves[len(leaves) // 2]
+    raw[middle:middle + size] = b"\xa5" * size
+    path.write_bytes(raw)
+
+
+def test_a_damaged_journal_of_writes_is_told_by_the_answers_that_do_not_read_it(
+    tmp_path: Path, fake
+) -> None:
+    path = tmp_path / "t.db"
+    env = process_env(tmp_path, fake.base_url, STILL)
+    fake.source(DS_A)["properties"]["Name"] = {
+        "id": "title", "name": "Name", "type": "title", "title": {}}
+    with syncing(env, path) as sync:
+        sync.terminate()
+        assert sync.wait(timeout=30) == 0
+    _smash_the_journal(path)
+    assert ran(env).returncode == 1
+
+    answer = _payload(_call(Path(env["TROVE_CONFIG"]), "query", {"collection": "loans"},
+                            TROVE_DB=env["TROVE_DB"])[1])
+
+    assert answer["count"] == 1
+    assert answer["freshness"]["warning"].endswith(
+        ": database disk image is malformed; it is not running")
+
+
+def _failed(sync_db: SyncDb, *whys: str) -> sync_mark.Keeper:
+    """The state of a sync that ended for each of `whys` in turn, and is there again."""
+    db.set_meta(sync_db.conn, "process_started_at", NOW, NOW)
+    for why in whys:
+        keeper = sync_mark.Keeper(sync_db.path, NOW)
+        keeper.failed(NOW, why)
+        keeper.close()
+    return sync_mark.Keeper(sync_db.path, NOW)
+
+
+def test_a_sync_started_again_is_said_to_have_failed_until_a_round_went_through(
+    sync_db: SyncDb
+) -> None:
+    keeper = _failed(sync_db, FULL)
+    keeper.recorded(NOW)
+    line = (f"the sync has failed since {NOW}: {FULL}; it was started again and has not gone "
+            "through a round yet")
+    assert _said(sync_db) == (line, [line])
+
+    keeper.went_round()
+
+    assert _said(sync_db) == (None, [])
+    keeper.close()
+
+
+@pytest.mark.parametrize(("pauses", "over"), [(1, False), (2, True)])
+def test_a_round_a_stop_cut_short_does_not_end_the_failure(
+    tmp_path: Path, fake, pauses: int, over: bool
+) -> None:
+    """The stop comes in the last of the pauses."""
+    path = tmp_path / "t.db"
+    clock = FakeClock(NOW_DT, stop_after=pauses)
+    before = sync_mark.Keeper(path, NOW)
+    before.failed(NOW, FULL)
+    before.close()
+    keeper = sync_mark.Keeper(path, NOW)
+    with closing(db.open_writer(path)) as conn:
+        runner = Runner(conn, client_for(fake), runner_settings(), clock=clock,
+                        sleep=clock.sleep, keeper=keeper)
+        runner.start()
+        runner.run(clock.stop)
+    keeper.close()
+
+    found = sync_mark.seen(path)
+    assert found is not None and (found[0].failure() is None) == over
+
+
+@pytest.mark.parametrize("letter", ["ж", "\U0001f600", "\x01", "\udcff"],
+                         ids=["cyrillic", "emoji", "control", "no character"])
+def test_a_long_reason_is_cut_and_the_state_keeps_its_size(
+    sync_db: SyncDb, letter: str
+) -> None:
+    _failed(sync_db, letter * 900, "disk I/O error " + letter * 900).close()
+
+    file = state_of(sync_db.path)
+    assert file.stat().st_size == 4096
+    warning = _said(sync_db)[0]
+    assert warning is not None and "; the last time: disk I/O error " in warning
+    assert len(warning) < 800
+
+
+def test_a_database_not_read_is_refused_with_what_the_sync_failed_of(sync_db: SyncDb) -> None:
+    """A full disk may keep the database from its readers too: SQLite says then only that
+    it cannot read."""
+    catalog = _catalog(sync_db)
+    catalog.answer()
+    _failed(sync_db, FULL).close()
+    broken = sqlite3.OperationalError("disk I/O error")
+    catalog._conn = _FailingConnection(catalog._conn, broken)  # type: ignore[arg-type,assignment]
+
+    with pytest.raises(DatabaseUnreadable) as caught:
+        catalog.answer()
+
+    assert str(caught.value) == (
+        f"sync database {sync_db.path} cannot be read: disk I/O error; the sync has failed "
+        f"since {NOW}: {FULL}")
