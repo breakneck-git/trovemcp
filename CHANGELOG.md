@@ -189,9 +189,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a new `revert` is refused: take the file off by hand.
 - The `revert` of an `attach_file` called again after `outcome_unknown` goes on with the write of
   the first call, whose request may still land: its `write_id` is the same, and where Notion does
-  not take the second request either, the answer is `outcome_unknown` again. Before, the first
-  write was said not to have landed, the answer was `notion_error`, and a file that the first
-  request took off later was not known to be reverted.
+  not take the second request either, the answer is `outcome_unknown` again, unless the first took
+  the file off meanwhile. Before, the first write was said not to have landed, the answer was
+  `notion_error`, and a file that the first request took off later was not known to be reverted.
 - That `revert`, called again, no longer says that the file is off the page where the integration
   lost its access to the page meanwhile.
 - The `revert` of an `attach_file` leaves the file where the page was put in the trash while Notion

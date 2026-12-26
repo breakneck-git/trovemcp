@@ -50,7 +50,7 @@ from test_revert_attach_file import (
 from test_server_write import _payload
 
 from trove import write_protocol
-from trove.sync import page_write
+from trove.sync import page_write, write_journal
 
 NO_FILE = "is not in property 'Files' now, or cannot be told"
 
@@ -305,6 +305,8 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
     _off(daemon, answer, made)
     assert answer["write_id"] == first
     assert _patched(daemon) == (1 if landed == "never" else 0)
+    # Off the page the file is told by the one read before the write; the other follows it.
+    assert _gets(daemon) == ["page", "page"]
     assert _files(fake) == [_by_hand("q3.pdf", 5)] or _names(fake) == ["q3.pdf"]
     rows = {row["id"]: row for row in daemon.writes()}
     assert {row["state"] for row in rows.values()} == {"done", "dry_run"}
@@ -351,6 +353,60 @@ def test_a_list_that_lands_after_the_one_sent_again_was_refused_is_told_by_what_
     assert answer["write_id"] == first and _patched(daemon) == 0
     _off(daemon, answer, made)
     assert _files(fake) == [held]
+
+
+def test_a_list_that_lands_as_the_one_after_it_waits_is_told_by_that_one(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The list of the first call comes to the page while Notion asks the second to wait, and
+    takes out what a person added since."""
+    _files(fake).append(_by_hand("q3.pdf", 5))
+    made, _ = _put(daemon, sender)
+    first = _unknown(daemon, fake, made, landed=False)
+    _files(fake).append(_by_hand("added.pdf", 2))
+
+    def lands() -> None:
+        _files(fake)[:] = [_by_hand("q3.pdf", 5)]
+
+    fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH", then=lands)
+
+    answer = _undo(daemon, made["write_id"])
+
+    _off(daemon, answer, made)
+    assert answer["write_id"] == first and _patched(daemon) == 1
+    assert answer["not_as_asked"] == ["added.pdf"]
+    assert "namesakes" not in _kept(daemon.writes()[-1])
+
+
+def test_a_bug_of_ours_before_the_list_goes_again_leaves_the_one_before_it_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    def broken(*_args: Any, **_named: Any) -> None:
+        raise RuntimeError("a bug")
+
+    made, _ = _put(daemon, sender)
+    first = _unknown(daemon, fake, made, landed=False)
+    _one_more(fake)
+    with monkeypatch.context() as patch:
+        patch.setattr(write_journal.Journal, "sending", broken)
+        answer = _undo(daemon, made["write_id"])
+
+    assert (answer["code"], answer["write_id"]) == ("outcome_unknown", first), answer
+    assert _patched(daemon) == 0 and daemon.writes()[-1]["state"] == "unknown"
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+def test_a_list_that_landed_on_a_page_put_in_the_trash_since_is_done(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _put(daemon, sender)
+    fake.fail(TO_PAGE, 503, times=1, applied=True, method="PATCH")
+    fake.fail(TO_PAGE, 503, times=1, after=1, method="GET", then=lambda: fake.trash(P1))
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert answer["ok"] is True and _patched(daemon) == 1, answer
+    assert daemon.writes()[0]["reverted_by"] == answer["write_id"]
 
 
 def test_a_page_put_in_the_trash_while_notion_asked_to_wait_keeps_its_file(

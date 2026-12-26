@@ -417,6 +417,8 @@ def test_a_delete_notion_asked_to_wait_with_goes_again(
     fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE")
 
     _off(daemon, _undo(daemon, made["write_id"]), made)
+    # The page and the block are looked at once more, each once.
+    assert sorted(_gets(daemon)) == ["block", "block", "me", "page", "page"]
 
 
 def test_with_no_time_left_nothing_is_sent(
@@ -626,6 +628,7 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
     # It does not say that a file off the page would be taken off it.
     assert ("off the page already" in tried["warning"]) is landed
     assert (f"write {lost}" in tried["warning"]) is landed
+    assert "comments people left on its block go to the trash with it" in tried["warning"]
 
     answer = _undo(daemon, made["write_id"])
 
@@ -657,6 +660,41 @@ def test_a_revert_sent_again_that_fails_leaves_the_one_before_it_unknown(
     settled = _undo(daemon, made["write_id"])
     _off(daemon, settled, made)
     assert settled["write_id"] == lost and daemon.sent() == []
+
+
+def test_a_revert_that_lands_as_the_one_after_it_waits_is_told_by_that_one(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The DELETE of the first call comes to the page while Notion asks the second to wait."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE",
+              then=lambda: fake._trash_block(made["block_id"]))
+
+    answer = _undo(daemon, made["write_id"])
+
+    _off(daemon, answer, made)
+    assert answer["write_id"] == lost and len(daemon.sent()) == 1
+
+
+def test_a_revert_sent_again_is_pending_and_lost_at_a_time_of_its_own(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET finished_at = created_at WHERE id = ?", (lost,))
+    seen: list[dict[str, Any]] = []
+    fake.slow("DELETE", lambda: seen.append(daemon.writes()[-1]))
+    fake.fail("/blocks/", 503, times=99, method="DELETE")
+
+    may_have_landed(_undo(daemon, made["write_id"]))
+
+    fake.clear_failures()
+    assert {(row["id"], row["state"], row["reason"]) for row in seen} == {(lost, "pending", None)}
+    row = daemon.writes()[-1]
+    assert (row["id"], row["state"]) == (lost, "unknown")
+    assert row["finished_at"] > row["created_at"]
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

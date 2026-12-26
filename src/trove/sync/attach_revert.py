@@ -16,9 +16,10 @@ The DELETE sent again does no harm, so its lost answer is looked into and it is 
 more (`Writer.trash`). Where that second one fails too, or a look stops it, the first may
 land yet, and the outcome is not known. The next revert of the same write goes on with the
 row of a revert left so, and reads the block anyway: off the page, that revert is done; on
-it, as the write left it, the request goes again. That of the first may land yet, so the row
-stays `unknown` where the second fails too. A revert refused settles nothing. The file itself
-stays in the storage of Notion, whose API deletes none.
+it, as the write left it, the request goes again. That of the first may land yet, so where the
+second fails too the page is read once more, and the row stays `unknown` unless the file is off
+it. A revert refused settles nothing. The file itself stays in the storage of Notion, whose API
+deletes none.
 
 The list of a property goes once in a call. One that lands late puts the property back as it
 was when the list was made, and takes out of it all that was added since, the same file
@@ -85,8 +86,8 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
              arrived: float, dry_run: bool) -> dict:
     """The file the attach_file of `row` put on the page, `live` as just read, taken off it:
     its block sent to the trash, or the list of its property sent without it. Inside
-    `Places.held`, whose look at the page is followed by one at the block before the request
-    goes again; a list is made of the page as `again` reads it."""
+    `Places.held`, in place of whose look the page is read by `again` before the request goes
+    again: then the block is looked at, or the list is made of that page."""
     page_id = at.page_id
 
     def there(page: dict) -> dict:
@@ -110,10 +111,6 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
                     none_landed))
     now = off.now()
     if before is not None and now is None:
-        if not in_field:
-            # Notion answers so of a block it lets the integration read no more, too: then
-            # it does not give the page either.
-            there_still()
         if dry_run:
             return journal.dry_run(**{**off.told, "warning": (
                 f"the file is off the page already, and nothing would be sent: write "
@@ -127,8 +124,6 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     if before is not None:
         # Its request may land yet, whatever becomes of that of this call.
         journal.take(before)
-        if off.opens:
-            journal.update(**off.opens)
         journal.send_again()
     else:
         journal.open("pending", **off.opens)
@@ -142,6 +137,12 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
             # The page was read after whatever ended the call: a read that fails is `Unknown`.
             unknown = Unknown(f"{off.left()}; what ended the call: {exc.message}")
         elif before is not None:
+            # The request of `before` may be what stopped this one: landed meanwhile.
+            gone = False
+            with suppress(Failed, Unknown), once_sent():
+                gone = off.gone()
+            if gone:
+                return off.done()
             unknown = Unknown("the answer to taking the file off the page was lost before, and "
                               f"it could not be taken off now ({exc.message})")
         else:
@@ -181,8 +182,17 @@ class _Block:
         return self._writer.lost
 
     def now(self) -> dict | None:
-        """The file as the page has it now; None where it is off the page."""
-        return self._files.block(self._id, self._arrived)
+        """The file as the page has it now; None where it is off the page. Notion answers
+        so of a block it lets the integration read no more, too: then it does not give the
+        page either, which is read for it."""
+        block = self._files.block(self._id, self._arrived)
+        if block is None:
+            self._there_still()
+        return block
+
+    def gone(self) -> bool:
+        """Whether the file is off the page, asked anew."""
+        return self.now() is None
 
     def as_it_was(self, block: dict | None) -> None:
         """Refused unless `block`, as just read, may be taken off, and in time."""
@@ -309,10 +319,15 @@ class _Element:
         """The page read since, where the file is off it."""
         self.lost = lost
         with once_sent():
-            page = self._again()
-            if self._find(files := self._field.files(page)) is None:
-                return page, files
-        return None
+            return (self._page, self._left) if self.gone() else None
+
+    def gone(self) -> bool:
+        """Whether the file is off the page, read anew: then it is the one to answer by."""
+        page = self._again()
+        if self._find(files := self._field.files(page)) is not None:
+            return False
+        self._page, self._left = page, files
+        return True
 
     def left(self) -> str:
         return f"an answer to the list of property {self._field.name!r} was lost ({self.lost})"
