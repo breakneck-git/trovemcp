@@ -273,6 +273,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name before the write was read back: it is refused now, and names that property.
 - One name given to two properties in one `update_schema` is refused as that. Before, the refusal
   said that it was a property already.
+- A page that holds a copy of a synced block whose original Notion does not find, deleted or not
+  shared with the integration, has its body read, kept by the sync and written as any other; the
+  copy is read as empty, and `lossless` is false, as with any copy. Before, `read_body`, each
+  write of the body and its `revert` were refused `notion_error` with a 404, and the sync kept
+  the body as it was before, or none. A write made while the original was found is refused
+  `version_conflict` by `revert`.
 
 ## [0.4.0] - 2026-12-25
 
