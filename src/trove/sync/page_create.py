@@ -42,7 +42,6 @@ from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, names_by_id, props_as_read
 from trove.sync.write_journal import (
     LIST_DELAY,
-    LOOK_BACK,
     VERSION_UNKNOWN,
     WITHOUT_OUTCOME,
     Failed,
@@ -58,6 +57,7 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
+    made_from,
     made_since,
     one_made,
     open_before,
@@ -502,7 +502,7 @@ class PageCreates:
         plus `LOOK_BACK`) whose page is not known (else a page
         is answered as another's and the values asked are lost)."""
         assert journal.created_at is not None
-        since = datetime.fromisoformat(journal.created_at) - LOOK_BACK
+        since = made_from(journal.created_at)
         flt = {"timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)}}
         # When the answer that listed each page came: the listing may go on after it.
         listed_at: dict[str, str] = {}

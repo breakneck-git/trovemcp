@@ -865,11 +865,12 @@ def test_a_lost_answer_to_a_post_that_landed_finds_the_page(
     (new,) = created_ids(fake)
     assert answer["id"] == new and stored(daemon, new) is not None
     # The look is a query of the collection by creation time, from the row's
-    # own time less two minutes.
+    # own time less two minutes, cut to the minute as Notion cuts its own.
     (query,) = [b for m, p, b, _h in fake.requests if p == f"/v1/data_sources/{DS_MAIN}/query"
                 and m == "POST" and "created_time" in json.dumps(b.get("filter"))]
     (w,) = daemon.writes()
-    since = datetime.fromisoformat(w["created_at"]) - timedelta(minutes=2)
+    since = (datetime.fromisoformat(w["created_at"]) - timedelta(minutes=2)).replace(
+        second=0, microsecond=0)
     assert query["filter"] == {
         "timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)},
     }

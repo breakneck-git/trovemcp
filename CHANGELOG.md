@@ -117,6 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A write by an account or a profile that may not write is refused `forbidden` or
   `config_invalid` at once. Before, the refusal came once the writes before it had ended, up to
   a minute later.
+- `create_page` and `add_comment` called again with their `idempotency_key` after a lost answer
+  find what the first call made where the clock of the host is up to two minutes ahead of
+  Notion's. Before, with a clock more than a minute ahead, a second one could be made.
 
 ## [0.4.0] - 2026-12-25
 

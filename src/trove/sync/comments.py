@@ -62,7 +62,6 @@ from trove.notion import (
 from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
 from trove.sync.write_journal import (
-    LOOK_BACK,
     WITHOUT_OUTCOME,
     Failed,
     Journal,
@@ -75,6 +74,7 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
+    made_from,
     made_since,
     one_made,
     open_before,
@@ -295,7 +295,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     the markdown asked (`held_to_asked`): with what it holds not as asked, or None.
     Notion lists only unresolved comments: one resolved since is not found."""
     assert journal.created_at is not None
-    since = datetime.fromisoformat(journal.created_at) - LOOK_BACK
+    since = made_from(journal.created_at)
     try:
         me = bot()
         listed = list(_listed(client, on, body_read.Reader(client)))

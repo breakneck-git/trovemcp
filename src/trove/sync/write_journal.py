@@ -172,6 +172,12 @@ WITHOUT_OUTCOME = (f"(state IN ('pending', '{UNKNOWN}') OR (state = 'failed' "
                    f"AND reason LIKE '{LANDED_THEN_FAILED}%'))")
 
 
+def made_from(created_at: str) -> datetime:
+    """The earliest time Notion may give what a request of the row opened at `created_at`
+    made: `LOOK_BACK` before it, cut to the minute as Notion cuts its own."""
+    return (datetime.fromisoformat(created_at) - LOOK_BACK).replace(second=0, microsecond=0)
+
+
 def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
     """Whether a request that lost its answer at `lost_at` (None: not known, or it is still
     open) did so too long before `made` to have made what Notion made then: more than
@@ -196,7 +202,7 @@ def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     before cannot have made it now. Which rows could have made it at all is the
     caller's: a create of the same collection, a comment on the same page or block."""
     for row in rows:
-        if datetime.fromisoformat(row["created_at"]) - LOOK_BACK > made:
+        if made_from(row["created_at"]) > made:
             continue
         if lost_long_before(ended_at(row), made):
             continue

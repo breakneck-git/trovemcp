@@ -1009,8 +1009,7 @@ class FakeNotion:
         self._created += 1
         page_id = f"00000000-0000-4000-9000-{self._created:012d}"
         self._children[page_id] = stored
-        now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        made = _whole_minute(now)
+        made = _whole_minute(_stamp(self._now()))
         self._pages[page_id] = {
             "object": "page", "id": page_id, "created_time": made, "last_edited_time": made,
             "created_by": {"object": "user", "id": BOT_ID},
@@ -1539,7 +1538,7 @@ class FakeNotion:
                 raise _Rejected(404, "object_not_found", f"no such {key.removesuffix('_id')}")
             on = {"type": key, key: target}
             discussion = f"00000000-0000-4000-d000-{len(self._comments) + 1:012d}"
-        now = _whole_minute(datetime.now(UTC).isoformat())
+        now = _whole_minute(_stamp(self._now()))
         comment = {
             "object": "comment", "id": f"00000000-0000-4000-c000-{len(self._comments) + 1:012d}",
             "parent": on, "discussion_id": discussion, "created_time": now,

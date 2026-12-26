@@ -97,13 +97,13 @@ def test_a_folder_that_cannot_be_looked_at_is_named_and_the_rest_is_told(
 
     said = "[profiles.editor] upload_from names"
     assert told == [
-        f"{said} '~/locked/reports': it cannot be looked at (Permission denied), and attach_file "
-        "sends nothing from it",
-        f"{said} {long!r}: it cannot be looked at (File name too long), and attach_file sends "
-        "nothing from it",
+        (f"{said} '~/locked/reports': it cannot be looked at (Permission denied), and "
+         "attach_file sends nothing from it"),
+        (f"{said} {long!r}: it cannot be looked at (File name too long), and attach_file sends "
+         "nothing from it"),
         f"{said} '~/repots': no folder is there now, and attach_file sends nothing from it",
-        "[profiles.editor] create_options names 'loans.Stauts', but loans has no property "
-        "'Stauts': no option is made there"]
+        ("[profiles.editor] create_options names 'loans.Stauts', but loans has no property "
+         "'Stauts': no option is made there")]
 
 
 @pytest.mark.parametrize("folder", ["/", "~", "{home}/.."])
