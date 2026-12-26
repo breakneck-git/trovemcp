@@ -74,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a valid one in the variable `token_env` names and restart `trove-sync`. Before, they said
   `401 unauthorized` alone, and the log of the search for databases advised to check the token
   for a 403 too, which is of access (#166).
+- `attach_file` called again after a lost answer, whose request Notion refuses because the first
+  one landed at that moment, answers with the file that is there and `created: false`. Before,
+  it said `outcome_unknown`, and only a further call found the file.
 
 ## [0.4.0] - 2026-12-25
 

@@ -369,6 +369,21 @@ def test_one_that_lands_while_notion_asks_to_wait_is_not_put_there_twice(
     assert daemon.sent() == [] and _names(fake) == ["notes.pdf", "q3.pdf"]
 
 
+def test_a_list_refused_because_the_first_one_landed_is_known_by_its_name(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The first list comes to the page once Notion was asked of the upload for the last
+    time: that of this call is refused, and the file is there."""
+    row = _lost(daemon, fake, sender, landed=False)
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", then=lambda: _lands_late(daemon, fake))
+
+    answer, asked = _put(daemon, sender)
+
+    assert _by_its_name(answer, row["id"]) and not asked, answer
+    assert answer["write_id"] == row["id"] and _names(fake) == ["q3.pdf"]
+    assert [write["state"] for write in daemon.writes()] == ["done"]
+
+
 def test_one_that_lands_while_the_repeat_waits_its_turn_is_known_by_its_name(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

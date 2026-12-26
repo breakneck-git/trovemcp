@@ -925,6 +925,23 @@ def test_a_put_made_again_that_fails_leaves_the_write_as_unknown_as_it_was(
     assert len(fake.block_ids(P1)) == 1
 
 
+def test_a_put_refused_because_the_first_one_landed_answers_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The first request comes to the page once Notion was asked of the upload for the last
+    time: that of this call is refused, and the file is there."""
+    row = _lost(daemon, fake, sender, landed=False)
+    fake.fail("/children$", 400, times=1, method="PATCH", then=lambda: _lands(daemon, row))
+
+    answer, asked = _again(daemon, sender)
+
+    [block_id] = fake.block_ids(P1)
+    assert answer == {"ok": True, "write_id": row["id"], "created": False, "block_id": block_id}
+    [done] = daemon.writes()
+    assert (done["state"], done["reason"], asked) == ("done", None, False)
+    assert _again(daemon, sender) == (answer, False)
+
+
 def test_a_bug_of_ours_before_the_file_is_put_again_leaves_the_write_without_an_outcome(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

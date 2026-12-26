@@ -389,7 +389,8 @@ class Attachments:
         row keeps of the place written anew before it. `waiting`: the row of an earlier write
         taken up, whose own request lost its answer: only now, for all that may refuse the
         call before would end it as refused, and nothing that stops this request says that
-        the page has no file."""
+        the page has no file: the earlier one may be what it was refused for, so the file is
+        looked for once more."""
         if waiting is not None:
             journal.take(waiting)
             journal.send_again()
@@ -420,6 +421,10 @@ class Attachments:
             return self._done(journal, to, kept, made, created=True)
         if waiting is None:
             raise _said_not_put(stop)
+        now = self._became(journal, asked, arrived)
+        if isinstance(now, There):
+            return self._done(journal, to, kept, to.found(now.made, now.page, created=False),
+                              created=False, found=now)
         raise Unknown("the answer to putting the file on the page was lost before, and it could "
                       f"not be put there now ({stop.message}); {_NOT_BY_THIS_CALL}")
 
@@ -429,8 +434,7 @@ class Attachments:
         that does not say what was made (`reason`): the block where it is found there, else
         that nobody knows. Notion has the upload on no page: not that it failed either, for
         the request may be on its way still."""
-        row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (journal.id,)).fetchone()
-        now = self._earlier.settled(row, asked, arrived)
+        now = self._became(journal, asked, arrived)
         if isinstance(now, There):
             return self._done(journal, to, kept, to.found(now.made, now.page, created=True),
                               created=True, found=now)
@@ -440,6 +444,12 @@ class Attachments:
             return outcome_unknown(journal, lost)
         return then_queued(self._conn, journal, asked.page_id,
                            lambda: outcome_unknown(journal, lost))
+
+    def _became(self, journal: Journal, asked: Asked,
+                arrived: float) -> There | Waiting | Lapsed | Unclear:
+        """What became of the upload of the row the call writes in, by that row as it is now."""
+        row = self._conn.execute("SELECT * FROM writes WHERE id = ?", (journal.id,)).fetchone()
+        return self._earlier.settled(row, asked, arrived)
 
     def _there(self, journal: Journal, to: InBody | InField, found: There) -> dict:
         """The answer of a call whose file the page has: the write that put it there and what
