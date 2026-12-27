@@ -8,6 +8,7 @@ the fake on 127.0.0.1. Every id, name and value is invented.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import timedelta
@@ -41,7 +42,7 @@ from test_sync_window import ENTRIES, make_entry, window_schema
 from trove import body_search, db
 from trove.naming import folded
 from trove.settings import BodySettings, SyncSettings
-from trove.sync import bodies
+from trove.sync import bodies, relations
 from trove.sync.runner import Runner
 
 SETTINGS = host_settings(
@@ -194,6 +195,64 @@ def test_a_page_that_cannot_be_read_is_read_anew_and_stops_nothing(
     assert healed == other.rows()
 
 
+@pytest.mark.parametrize("spoiled", [*TEXTS.values(), "{}"], ids=[*TEXTS, "emptied"])
+def test_a_title_taken_off_a_page_that_cannot_be_read_is_found_no_more(
+    host: Host, spoiled: str
+) -> None:
+    """What the title was is not known then, and is not taken for none."""
+    assert host.found("A 1") == {A}
+    host.fake.page(A)["properties"]["Name"] = {**title(""), "title": []}
+    host.spoil("pages", "props_json", spoiled, f"id = '{A}'")
+
+    host.tick("full")
+
+    assert host.found("A 1") == set()
+    assert host.found("blade") == {A, STAYS, TRASHED}
+
+
+@UNREADABLE
+def test_a_relation_moved_on_a_page_that_cannot_be_read_is_read_on_its_other_side(
+    host: Host, spoiled: str
+) -> None:
+    """The page is held, though its row says nothing: it is not taken for a new one, whose
+    other sides are not read."""
+    fake = host.fake
+    fake.page(A)["properties"]["Rel"] = relation(REL, [b_id(2)])
+    fake.page(A)["last_edited_time"] = db.stamp(host.clock.now)
+    fake.page(b_id(2))["properties"]["Back"] = relation(BACK, [A])
+    host.spoil("pages", "props_json", spoiled, f"id = '{A}'")
+
+    host.tick("incremental")
+
+    assert A in host.rows()[b_id(2)][2]
+
+
+@UNREADABLE
+def test_the_other_sides_of_a_page_that_cannot_be_read_are_those_that_hold_it(
+    host: Host, spoiled: str
+) -> None:
+    host.spoil("pages", "props_json", spoiled, f"id = '{A}'")
+
+    assert relations.sides(host.conn, [A, STAYS]) == {A: {b_id(1)}, STAYS: set()}
+
+
+@UNREADABLE
+def test_a_name_given_up_is_kept_where_the_names_before_it_cannot_be_read(
+    host: Host, spoiled: str
+) -> None:
+    fee = {"id": "fee", "type": "number", "number": {"format": "number"}}
+    host.fake.set_schema(DS, {**LOANS_SCHEMA, "Fee": {**fee, "name": "Fee"}})
+    host.tick("full")
+    host.spoil("data_sources", "schema_prev_json", spoiled, f"id = '{DS}'")
+    host.fake.set_schema(DS, {**LOANS_SCHEMA, "Cost": {**fee, "name": "Cost"}})
+
+    host.tick("full")
+
+    (held,) = host.conn.execute(
+        "SELECT schema_prev_json FROM data_sources WHERE id = ?", (DS,)).fetchone()
+    assert json.loads(held)["properties"].keys() == {"Fee"}
+
+
 @SPOILED
 @pytest.mark.parametrize("column", PAGE_COLUMNS)
 def test_a_page_that_cannot_be_read_goes_with_its_window(
@@ -261,14 +320,18 @@ def test_the_index_of_bodies_is_built_anew_where_how_it_stands_cannot_be_read(
 
     assert body_search.current(host.conn)
     assert host.found("blade") == {A, STAYS, TRASHED}
+    assert host.found("none") == set()  # no title is no word
 
 
 @SPOILED
 def test_a_record_of_what_is_gone_that_cannot_be_read_stops_nothing(
     host: Host, spoiled: str
 ) -> None:
+    """It is looked into for a collection whose last answer was a 404."""
     with db.transaction(host.conn):
         db.set_meta(host.conn, db.GONE_KEY, spoiled, db.stamp(T0))
+        host.conn.execute("UPDATE sync_state SET attempt_http = 404")
+    assert db.gone(host.conn) == set()
 
     host.tick("incremental")
     host.start()

@@ -14,7 +14,7 @@ import signal
 import sqlite3
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -525,6 +525,25 @@ def test_a_text_the_scrub_cannot_read_stops_no_start(
     holds_no_mail([texts, schemas, held["writes"]])
     assert people.scrub(old) == 0
     assert dump(old) == held
+
+
+@UNREADABLE
+@pytest.mark.parametrize("spelled", [str, str.upper, lambda i: i.replace("-", "")],
+                         ids=["dashed", "in capitals", "without dashes"])
+def test_a_text_the_scrub_cannot_read_goes_from_a_collection_left_out(
+    old: sqlite3.Connection, spelled: Callable[[str], str], spoiled: str
+) -> None:
+    """However [sync] exclude and the row spell the id."""
+    ds_id, live = old.execute(
+        "SELECT data_source_id, id FROM pages WHERE gone_at IS NULL LIMIT 1").fetchone()
+    old.execute("UPDATE pages SET props_json = ? WHERE id = ?", (spoiled, live))
+    old.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?", (spoiled, ds_id))
+
+    people.scrub(old, exclude=[spelled(ds_id)])
+
+    assert old.execute(
+        "SELECT p.props_json, d.schema_json FROM pages p JOIN data_sources d "
+        "ON d.id = p.data_source_id WHERE p.id = ?", (live,)).fetchone()[:] == ("{}", "{}")
 
 
 SIGNED: dict[str, Any] = {"type": "file", "file": {

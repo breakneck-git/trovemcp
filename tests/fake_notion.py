@@ -1641,7 +1641,9 @@ class FakeNotion:
         original, or one round that. Live Notion answers the listing of the copy 404 in the
         first case, with an empty list in the second, and as before once the block is back,
         from the first read after the change on (seen on one connection). `has_children` of the
-        copy stays true in the first; in the second that was not asked, and is left so here."""
+        copy stays true in the first; in the second that was not asked, and is left so here.
+        The second was seen of a toggle round the original. Of an original round the original
+        it was not: that it is answered the same is assumed."""
         if not self._trashed_blocks:
             return None
         above = self._copied(block_id)

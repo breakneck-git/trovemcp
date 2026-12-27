@@ -190,14 +190,16 @@ def retitle(conn: sqlite3.Connection, page_id: str, before: str, now: str) -> No
     `now`, as written, than in those `before`, its kept body as it is; inside the
     caller's transaction that writes the page. A title changed is found by its new
     words at once, not once the body is read again, which may fail for long or wait
-    out the minute of the edit. No other property is in the index, and to index a body
+    out the minute of the edit. So it is where the properties `before` do not tell the title:
+    the index row may hold any. No other property is in the index, and to index a body
     again costs far more than to write its page. With no text kept of the page there is
     no row to change, and the properties are not parsed: every page written comes here,
     with bodies off too."""
     kept = "FROM bodies WHERE page_id = ? AND markdown IS NOT NULL"
     if conn.execute(f"SELECT 1 {kept}", (page_id,)).fetchone() is None:
         return
-    if title(before) != title(now):
+    was = title(before)
+    if was is None or was != title(now):
         put(conn, page_id, conn.execute(f"SELECT markdown {kept}", (page_id,)).fetchone()[0])
 
 
@@ -290,16 +292,17 @@ def _finish(conn: sqlite3.Connection, process: str | None, now: str) -> None:
 
 def _insert(conn: sqlite3.Connection, tables: Iterable[str], rowid: int, props_json: str,
             markdown: str) -> None:
-    words = folded(f"{title(props_json)}\n{body.visible(markdown)}")
+    words = folded(f"{title(props_json) or ''}\n{body.visible(markdown)}")
     for table in tables:
         conn.execute(f"INSERT INTO {table}(rowid, text) VALUES (?, ?)", (rowid, words))
 
 
-def title(props_json: str) -> str:
+def title(props_json: str) -> str | None:
     """The page's title as text, as the index holds it: its one property of type title,
-    whatever the id. Empty where the page cannot be read: its body is found by its own text."""
+    whatever the id. None where the properties tell none, for they cannot be read or were
+    emptied (`people.scrub`): the body is found by its own text then."""
     for prop in (object_of(props_json) or {}).values():
         if isinstance(prop, dict) and prop.get("type") == "title":
             value = flatten_value(prop)
             return value if isinstance(value, str) else ""
-    return ""
+    return None

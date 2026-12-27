@@ -163,6 +163,29 @@ def test_relation_change_rereads_added_and_removed(fake, conn) -> None:
             run["rel_deferred"]) == (1, 2, 1, 0)
 
 
+@pytest.mark.parametrize(("cut", "read"), [
+    (json.dumps({REL: "cut"}), [b_id(1)]),
+    ('{"rel": "cu', [b_id(1), b_id(3)]),
+], ids=["held cut", "cannot be read"])
+def test_an_id_new_against_a_list_held_cut_is_not_read_as_joined(
+    fake, conn, cut: str, read: list[str]
+) -> None:
+    """It may have stood in the rest that was not read. Where the row does not say which lists
+    were cut, it is read: one read too many leaves nothing stale."""
+    fake.put_page(DS, a_page(1, [b_id(1), b_id(2)]))
+    for n, back in ((1, [page_id(1)]), (2, [page_id(1)]), (3, [page_id(1)])):
+        fake.put_page(DS_OTHER, b_page(n, back))
+    client = client_for(fake)
+    baseline(fake, conn, client)
+    conn.execute("UPDATE pages SET incomplete_json = ? WHERE id = ?", (cut, page_id(1)))
+    fake.put_page(DS, a_page(1, [b_id(2), b_id(3)], edited=NEW_EDIT))
+    mark = len(fake.requests)
+
+    passes.incremental_pass(conn, client, SETTINGS, LOANS, T1)
+
+    assert sorted(page_gets(fake, mark)) == read
+
+
 def other_is_a_wiki(fake: FakeNotion) -> None:
     """B1 is a row of the wiki, B2 a page under it: Notion names the parent of neither
     by the data source."""

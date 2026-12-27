@@ -158,8 +158,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `trove-sync` starts on a journal of writes with a row that cannot be read: it is no JSON, is
   nested too deep, or holds half of a character or a file whose type is no name. Before, it ended
   with a traceback, at every start. What such a row held is dropped, for it may be of a person or
-  a signed link, where the start looks for these, and the log names the row. So it starts where
-  its mark of how far it looked for the links is no number: it looks from the first row.
+  a signed link, where the start looks for these, and the log names the row: for the links in the
+  rows written since it last looked, for what is of a person in all of them, on the first start
+  after an older version. So it starts where its mark of how far it looked for the links is no
+  number: it looks from the first row. Bytes that are no UTF-8 in a row it looks into still end
+  the start, as before.
   `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
 - `attach_file` and `revert` go by such a dropped row no more. The `revert` of an `attach_file` is
   refused `invalid_value` with the way on by hand, and so is the same file sent again; before,
@@ -171,12 +174,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stops nothing of `trove-sync`: neither its start, nor a pass, the reading of page bodies or the
   building of their index. A full pass reads anew what Notion still has; for a page outside
   databases, it is the one of once a day. Before, each pass over the collection failed until the
-  row was mended by hand. The start empties such a row where nothing reads it anew, a page marked
-  gone or a collection in `[sync] exclude`: it may hold what is not kept of a person.
+  row was mended by hand. The first start after an older version empties such a row where nothing
+  reads it anew, a page marked gone or a collection in `[sync] exclude`: it may hold what is not
+  kept of a person. Bytes that are no UTF-8 in such a row still fail the pass, as before.
 - The `revert` of an `update_database`, `update_view` or `update_schema`, or of a revert of one, is
   refused `invalid_value` where the journal does not hold what the write left: whether someone
   changed it since is not known. Before, with a row emptied since, the revert wrote over the edit
-  of a person.
+  of a person. So it is where the row of an `update_schema` does not say what it changed: before,
+  nothing was put back, and the answer was `ok`.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed
@@ -1101,8 +1106,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the target.
 - `add_property`, `change_type` and `create_database` refuse a relation whose config has a key it
   does not take, such as `database_id`, and say to point it by `data_source_id`, as `set_config`
-  did. Before, the config was sent as given, and Notion refused it in words that did not say
-  what to point the relation by.
+  did. Before, the config was sent as given, and the answer was Notion's own refusal,
+  `notion_error`: `relation.data_source_id should be defined`.
 - A write of a date spelled `2026-01-15 09:00` or `20260115` whose answer was lost is found to have
   landed. It ended `outcome_unknown`.
 - A write whose answer was lost is sent again over a date with a time that Python cannot hold, such

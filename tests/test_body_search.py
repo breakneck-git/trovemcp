@@ -522,7 +522,7 @@ def test_a_page_with_no_text_kept_is_written_with_no_title_read(
     read: list[str] = []
     title = body_search.title
 
-    def told(props_json: str) -> str:
+    def told(props_json: str) -> str | None:
         read.append(props_json)
         return title(props_json)
 

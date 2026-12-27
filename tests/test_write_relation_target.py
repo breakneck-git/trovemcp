@@ -262,12 +262,13 @@ ROW_WITHOUT_TARGET = pytest.mark.parametrize("change", [
     lambda prop: prop["relation"].pop("data_source_id"),
     lambda prop: prop["relation"].update(data_source_id=None),
     lambda prop: prop["relation"].update(data_source_id=""),
+    lambda prop: prop["relation"].update(data_source_id=" \t"),
     lambda prop: prop["relation"].update(data_source_id=[DS_PEOPLE]),
     lambda prop: prop["relation"].update(database_id=prop["relation"].pop("data_source_id")),
     lambda prop: prop.update(relation=None),
     lambda prop: prop.update(relation="text"),
     lambda prop: prop.pop("relation"),
-], ids=["no key", "null", "empty", "a list", "a database", "no config", "a text", "no relation"])
+], ids=["no key", "null", "empty", "blank", "a list", "a database", "no config", "a text", "no relation"])
 
 
 @ROW_WITHOUT_TARGET
@@ -403,8 +404,9 @@ NO_TARGET = pytest.mark.parametrize("config", [
     {"type": "dual_property", "dual_property": {}},
     {"type": "single_property", "single_property": {}},
     {"data_source_id": "", "type": "single_property", "single_property": {}},
+    {"data_source_id": " \t", "type": "dual_property", "dual_property": {}},
     {},
-], ids=["two-way", "one-way", "an empty target", "nothing"])
+], ids=["two-way", "one-way", "an empty target", "a blank target", "nothing"])
 
 
 @NO_TARGET

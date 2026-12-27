@@ -229,9 +229,10 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
 
 def names_target(config: Any) -> bool:
     """Whether the config of a relation, of a request or of a row of the journal, names what
-    it points at: `two_way_targets` goes by that name, and Notion takes no relation without."""
+    it points at: `two_way_targets` goes by that name, and Notion takes no relation without.
+    A blank text names nothing."""
     target = config.get("data_source_id") if isinstance(config, dict) else None
-    return isinstance(target, str) and bool(target)
+    return isinstance(target, str) and bool(target.strip())
 
 
 def check_relation(name: str, config: Any) -> None:
@@ -596,10 +597,10 @@ def plan_back(after: dict, before: dict, live: dict) -> Plan:
     """The PATCH that puts back what a schema change's row holds from before it:
     each name, configuration, the title and the icon it changed. The title and the
     icon are in no hash: the caller compares them with what the change left
-    (`after`) first."""
+    (`after`) first, and refuses a row that names no change."""
     plan = Plan()
     held_before = before.get("properties") or {}
-    for change in after.get("changes") or []:
+    for change in after["changes"]:
         op = change["op"]
         if op in ("set_title", "set_icon"):
             key = "title" if op == "set_title" else "icon"

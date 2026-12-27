@@ -1524,6 +1524,38 @@ def test_a_row_that_does_not_say_what_its_write_left_is_not_reverted(
     assert [r[:3] for r in fake.requests if r[0] != "GET"] == asked
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("lost", [
+    lambda held: held.pop("changes"),
+    lambda held: held.update(changes=[]),
+    lambda held: held.update(changes=None),
+], ids=["no changes", "an empty list", "null"])
+@pytest.mark.parametrize("back", [False, True], ids=["the write", "its revert"])
+def test_a_row_that_does_not_say_what_its_schema_change_did_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion, back: bool, lost: Callable[[dict], object], dry_run: bool
+) -> None:
+    """The revert puts back what the changes name: with none named it would send nothing, and
+    the row would be told as reverted."""
+    done, _edit = _property_renamed(daemon)
+    if back:
+        done = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert done["ok"] is True, done
+    held = json.loads(daemon.conn.execute(
+        "SELECT after_json FROM writes WHERE id = ?", (done["write_id"],)).fetchone()[0])
+    lost(held)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(held), done["write_id"]))
+    asked = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"],
+                         dry_run=dry_run)
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "holds no state" in answer["error"]
+    assert len(fake.requests) == asked
+
+
 @pytest.mark.parametrize("left", ["null", "{}"])
 @pytest.mark.parametrize("op", ["trash_database", "restore_database"])
 def test_the_trash_of_a_database_is_undone_whatever_its_row_says_it_left(

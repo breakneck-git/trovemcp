@@ -51,10 +51,11 @@ def scrub(conn: sqlite3.Connection, stop: threading.Event | None = None, *,
     A text that cannot be read may hold what is not kept too. It goes whole where nothing
     reads the row anew: from the journal of writes (`spoiled_write`), and from a page marked
     gone, or a page or the schema of a collection the sync leaves out (`exclude`, [sync]
-    exclude), which are left empty. It stands in any other page or collection until a full
-    pass that reads it writes it anew: left empty, a query would answer that the page has no
-    value where it has one. So it does in a collection confirmed gone (`db.GONE_AT`), which
-    each full pass asks for."""
+    exclude), which are left empty: taken back into the sync, such a collection answers with
+    no value for the page until a full pass of it. It stands in any other page or collection
+    until a full pass that reads it writes it anew: left empty, a query would answer that the
+    page has no value where it has one. So it does in a collection confirmed gone
+    (`db.GONE_AT`), which each full pass asks for."""
     marks = dict(conn.execute("SELECT key, value FROM sync_meta WHERE key IN (?, ?)",
                               (KEY, "process_started_at")).fetchall())
     if KEY in marks and marks[KEY] == marks.get("process_started_at"):

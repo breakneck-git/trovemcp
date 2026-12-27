@@ -528,9 +528,16 @@ class AdminWrites:
             body = {key: _database_back(key, value) for key, value in before.items()}
             return self._write_database(journal, look, body, after, dry_run=dry,
                                         arrived=arrived)
+        # The changes name what is put back: with none, the PATCH would be empty, and the row
+        # told as reverted.
+        if not after.get("changes"):
+            raise Refused(
+                "invalid_value",
+                f"write {row['id']} holds no state to put back: its row does not say what it "
+                "changed. Write back by hand what should be as it was (the row's before_json)")
         _no_hosted(row["id"], before)
         source = self._written(journal, profile, reverse, row)
-        for change in after.get("changes") or []:
+        for change in after["changes"]:
             if change["op"] == "add_property":
                 raise Refused(
                     "invalid_value",
