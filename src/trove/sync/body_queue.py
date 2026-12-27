@@ -47,16 +47,27 @@ def ensure(conn: sqlite3.Connection) -> None:
             f"CREATE INDEX IF NOT EXISTS {name} ON body_queue({column}) WHERE {held}")
 
 
+# A queuing that waits for Notion to fill the body from a template: `refresh` alone is given
+# a time to wait for with no failure (`refresh`, `bodies.Worker._store`). A page edited, or
+# written again, waits on: the request that applied the template is an edit too, and a body
+# read before Notion has filled it would be kept as it was then.
+_FILLING = ("body_queue.reason = 'refresh' AND body_queue.attempts = 0 "
+            "AND body_queue.not_before IS NOT NULL")
+
+
 def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
     """Queue the page as edited, inside the caller's transaction. One already
     queued is queued anew: a failed read waiting for its next try is tried
     again at once, its count back at 0, and its `queued_at` changes, so a read
     of it under way when this lands is not kept and does not take it off the
-    queue (`bodies.Worker._store`)."""
+    queue (`bodies.Worker._store`). One that waits for a template (`_FILLING`) keeps its
+    reason and its wait."""
     conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, 'edited', ?) "
-        "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
-        "queued_at = excluded.queued_at, not_before = NULL, attempts = 0, last_error = NULL",
+        "ON CONFLICT(page_id) DO UPDATE SET "
+        f"reason = CASE WHEN {_FILLING} THEN body_queue.reason ELSE excluded.reason END, "
+        f"not_before = CASE WHEN {_FILLING} THEN body_queue.not_before END, "
+        "queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
         (page_id, now),
     )
 
@@ -68,18 +79,16 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
     `not_before` when one is given: inside the caller's transaction, and only when the
     sync keeps its body (a row of `bodies` or of the queue), so a collection that keeps
     none gets no row.
-    Like `edited`, a queuing already there is made anew, but one that waits for Notion to
-    fill a template waits on, to the later of the two times: Notion does not mark the page
-    edited once it has filled it, and a body read before would be kept as it was then. The
-    wait after a read that failed (`attempts`) goes."""
+    Like `edited`, a queuing already there is made anew, but one that waits for a template
+    (`_FILLING`) waits on, to the later of the two times. The wait after a read that failed
+    (`attempts`) goes."""
     conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, not_before) "
         "SELECT ?, 'refresh', ?, ? WHERE EXISTS (SELECT 1 FROM bodies WHERE page_id = ?) "
         "OR EXISTS (SELECT 1 FROM body_queue WHERE page_id = ?) "
         "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
-        "queued_at = excluded.queued_at, not_before = CASE "
-        "WHEN body_queue.reason = 'refresh' AND body_queue.attempts = 0 THEN "
-        "nullif(max(ifnull(excluded.not_before, ''), ifnull(body_queue.not_before, '')), '') "
+        f"queued_at = excluded.queued_at, not_before = CASE WHEN {_FILLING} "
+        "THEN max(ifnull(excluded.not_before, ''), body_queue.not_before) "
         "ELSE excluded.not_before END, attempts = 0, last_error = NULL",
         (page_id, now, not_before, page_id, page_id),
     )

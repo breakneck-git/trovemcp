@@ -729,7 +729,9 @@ class Worker:
         write, `edited` after a page write) is dropped and read again, the first
         at once, the second with the next batch (`_next`);
         one with a write of the page still under way is dropped and waits
-        `RETRY_BASE_S`, or the end of the write, which queues it anew. A page
+        `RETRY_BASE_S`, or the end of the write, which queues it anew: one queued `refresh`
+        waits as `same_minute`, for the wait of a `refresh` is that for a template, which
+        the end of a write does not end (`body_queue.refresh`). A page
         taken off the queue meanwhile — gone, out of the window — gets no body.
 
         A body read in the minute of the page's last edit is read again once
@@ -752,7 +754,9 @@ class Worker:
                 return  # gone, or queued anew: read anew if at all
             if self._written(page_id):
                 self._conn.execute(
-                    "UPDATE body_queue SET not_before = ? WHERE page_id = ? AND queued_at = ?",
+                    "UPDATE body_queue SET reason = CASE reason WHEN 'refresh' THEN "
+                    "'same_minute' ELSE reason END, not_before = ? "
+                    "WHERE page_id = ? AND queued_at = ?",
                     (db.stamp(self._clock() + timedelta(seconds=RETRY_BASE_S)), page_id,
                      queued_at))
                 return

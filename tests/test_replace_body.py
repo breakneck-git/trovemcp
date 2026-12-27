@@ -689,6 +689,44 @@ def test_a_body_read_by_the_sync_half_way_through_a_replace_is_not_kept(
     assert P1 not in _queued(daemon)
 
 
+@pytest.mark.parametrize("attempts", [0, 2])
+@pytest.mark.parametrize(
+    "reason", ["first", "edited", "same_minute", "refresh", "sweep", "render"])
+def test_a_body_whose_read_met_a_write_that_queued_nothing_is_read_after_a_minute(
+    daemon: Daemon, fake: FakeNotion, reason: str, attempts: int
+) -> None:
+    """A write refused before its request, say. What the page is queued for stays, but for
+    `refresh`, whose wait is that for a template."""
+    _old(fake)
+    _kept(daemon)
+    ahead = [0.0]
+    settings = replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=6000))
+    worker = aged(bodies.Worker(daemon.conn, daemon.client, settings,
+                                lambda: datetime.now(UTC) + timedelta(seconds=ahead[0])))
+    worker.start()
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+        daemon.conn.execute(
+            "INSERT INTO body_queue(page_id, reason, queued_at, attempts) VALUES (?, ?, ?, ?)",
+            (P1, reason, db.utc_now(), attempts))
+        daemon.conn.execute(
+            "INSERT INTO writes(created_at, op, target_kind, target_id, state) "
+            "VALUES (?, 'replace_body', 'page', ?, 'pending')", (db.utc_now(), P1))
+
+    worker.drain(60, threading.Event())
+
+    entry = _queued(daemon)[P1]
+    assert (entry["reason"], entry["attempts"]) == (
+        "same_minute" if reason == "refresh" else reason, attempts)
+    assert entry["not_before"] > db.stamp(datetime.now(UTC) + timedelta(seconds=50))
+    assert _copy(daemon) == "old"
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'refused'")
+    ahead[0] = 61
+    worker.drain(60, threading.Event())
+    assert _copy(daemon) == OLD and P1 not in _queued(daemon)
+
+
 def test_a_body_read_by_the_sync_across_the_end_of_a_write_is_not_kept(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

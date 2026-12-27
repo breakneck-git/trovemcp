@@ -22,19 +22,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from daemon import NOW, P1, P2, PROFILES, Daemon, page_id, text
+from daemon import MAIN, NOW, P1, P2, PROFILES, Daemon, page_id, text
 from fake_notion import FakeNotion
 from support import aged
 from test_body import block, other
 from test_conflict_body_copy import _drain, _keep, _queue
+from test_replace_body import _worker
 from test_server_write import CALLER, Session, _config, _payload, _session
 from test_write_stopped import _row, _stopped
 
-from trove import db, sources, write_protocol
+from trove import body_search, db, sources, write_protocol
 from trove.flatten import page_parent
 from trove.notion import REQUEST_S
 from trove.settings import BodySettings
-from trove.sync import bodies, body_queue, outside, page_values
+from trove.sync import bodies, body_queue, outside, page_values, passes
 from trove.sync.write_journal import LANDED_THEN_FAILED
 from trove.version import canonical_json
 
@@ -374,13 +375,39 @@ def test_a_daemon_starts_on_a_stopped_write_whose_row_it_cannot_read(
     assert _refreshed(d) == ({P1, P2} if named else {P2})
 
 
-# A write made while Notion fills the body of P1 from a template: of the page under it, or of
-# that body.
-MEANWHILE: dict[str, Callable[[Daemon], dict]] = {
-    "trash_page": lambda d: _call(d, "trash_page"),
-    "append_body": lambda d: d.call(
+def _edited(d: Daemon, fake: FakeNotion) -> None:
+    """A pass of the sync finds P1 edited, as Notion marks it by the template itself: in a
+    minute that is over, so that no read is made again for that alone (`same_minute`)."""
+    edited = db.stamp(db.now_utc() - timedelta(minutes=2))
+    fake.page(P1)["last_edited_time"] = edited
+    passes.full_pass(d.conn, d.client, d.settings, MAIN, db.utc_now())
+    assert d.row(P1)["last_edited_time"] == edited
+
+
+def _done(answer: dict) -> None:
+    assert answer["ok"] is True, answer
+
+
+def _updated(d: Daemon, fake: FakeNotion) -> None:
+    _done(d.call(op="update_page", profile="whole", page_id=P1, expected_version=d.version(P1),
+                 properties={"Amount": 42}))
+
+
+def _updated_and_edited(d: Daemon, fake: FakeNotion) -> None:
+    _updated(d, fake)
+    _edited(d, fake)
+
+
+# What comes while Notion fills the body of P1 from a template: a write of the page under it,
+# of that body or of the page itself, a pass, or both.
+MEANWHILE: dict[str, Callable[[Daemon, FakeNotion], None]] = {
+    "trash_page": lambda d, _fake: _done(_call(d, "trash_page")),
+    "append_body": lambda d, _fake: _done(d.call(
         op="append_body", profile="whole", page_id=P1, markdown="more",
-        expected_body_version=d.read_ok()["body_version"]),
+        expected_body_version=d.read_ok()["body_version"])),
+    "update_page": _updated,
+    "a pass": _edited,
+    "update_page and a pass": _updated_and_edited,
 }
 
 
@@ -388,14 +415,14 @@ MEANWHILE: dict[str, Callable[[Daemon], dict]] = {
 def test_a_body_notion_fills_from_a_template_is_read_once_filled_whatever_is_written_meanwhile(
     daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
-    """Notion does not mark the page edited once it has filled it: read before, the copy
-    would stay as it was then until the weekly sweep."""
+    """The page is marked edited by the request that applies the template: read before Notion
+    has filled it, the copy would stay as it was then until the weekly sweep."""
     _kept(daemon, fake, "trash_page")
     config = _config(daemon)
     config.write_text(config.read_text() + "\n[bodies]\nenabled = true\n")
     done = daemon.call(op="apply_template", profile="whole", page_id=P1, template="default")
     assert done["ok"] is True, done
-    assert MEANWHILE[op](daemon)["ok"] is True
+    MEANWHILE[op](daemon, fake)
     ahead = [0.0]
     worker = aged(bodies.Worker(
         daemon.conn, daemon.client,
@@ -416,6 +443,58 @@ def test_a_body_notion_fills_from_a_template_is_read_once_filled_whatever_is_wri
     kept = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
     assert "FILLED" in kept[0]
     assert "refresh" not in {q["reason"] for q in _queue(daemon).values()}
+
+
+@pytest.mark.parametrize("op", MEANWHILE)
+def test_a_wait_for_a_template_that_is_over_is_not_waited_again(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    _kept(daemon, fake, "trash_page")
+    _done(daemon.call(op="apply_template", profile="whole", page_id=P1, template="default"))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE body_queue SET not_before = ? WHERE page_id = ?",
+                            (db.stamp(db.now_utc() - timedelta(seconds=1)), P1))
+    fake._children[P1].append(block("paragraph", "FILLED"))
+
+    MEANWHILE[op](daemon, fake)
+    _drain(daemon)
+
+    kept = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
+    assert "FILLED" in kept[0]
+
+
+@pytest.mark.parametrize("op, sends", [
+    ("append_body", "append_block_children"), ("update_page", "patch_page")])
+def test_a_body_whose_read_met_a_write_is_read_as_the_write_ends(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, sends: str
+) -> None:
+    """The wait of the read that met it is not that for a template: the end of the write
+    ends it."""
+    _kept(daemon, fake, "trash_page")
+    copy = daemon.conn.execute("SELECT * FROM bodies WHERE page_id = ?", (P1,)).fetchone()
+    fake._children[P1].append(block("paragraph", "SINCE"))
+    with daemon.conn:
+        body_queue.refresh(daemon.conn, P1, db.utc_now())
+    worker = _worker(daemon)
+    while body_search.building(daemon.conn):  # the build of the index waits for a call to end
+        worker.drain(0, threading.Event())
+    met: list[dict] = []
+    real = getattr(daemon.client, sends)
+
+    def send(*args: object, **kwargs: object) -> dict:
+        worker.drain(60, threading.Event())
+        met.append(_queue(daemon)[P1])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(daemon.client, sends, send)
+
+    MEANWHILE[op](daemon, fake)
+
+    kept = daemon.conn.execute("SELECT * FROM bodies WHERE page_id = ?", (P1,)).fetchone()
+    assert met[0]["not_before"] is not None and tuple(kept) == tuple(copy)
+    worker.drain(60, threading.Event())
+    kept = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
+    assert "SINCE" in kept[0], _queue(daemon)
 
 
 def _restarted(daemons: list[Daemon], root: Path, fake: FakeNotion) -> Daemon:

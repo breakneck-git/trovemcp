@@ -134,8 +134,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the files they hold: the schema is read once more after the rows, and the call is refused
   `version_conflict`. One request more a look.
 - The sync reads a body that Notion fills from a template of `apply_template` once it had the
-  minute for it, also where the body is written again before that, or a page under it is. Before,
-  such a write had the body read at once: the text of the template could be missing from
+  minute for it, also where the body is written again before that, the page or a page under it
+  is, or a pass finds the page edited, as the request that applies the template marks it. Before,
+  the body was read at once then: the text of the template could be missing from
   `read_body` and `search` until the weekly sweep, and a write at that `body_version` was refused
   `version_conflict`.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
