@@ -675,8 +675,7 @@ Where = Annotated[dict[str, Any] | None, Field(description=(
     "{\"any_of\": [{...}, {...}]} keeps items that meet any one of the conditions.\n"
     "{\"body\": {\"contains\": \"text\"}} looks in titles and page bodies, where the sync keeps "
     f"bodies; the text is {BODY_MIN_TEXT} to {BODY_TEXT_MAX} characters. A block another "
-    "program deleted through the API may be found for a week more, and one it brought back be "
-    "missed as long."))]
+    "program deleted or brought back through the API may lag for a week."))]
 Fields = Annotated[list[str] | None, Field(description=(
     "The fields to give of each item; without it, every property. 'id' and 'version' always "
     "come. The page's own 'icon' and 'parent' come only when named here. No paths."))]
