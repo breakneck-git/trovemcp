@@ -157,6 +157,7 @@ class Earlier:
             return self.settled(row, asked, arrived)
         if row["reverted_by"] is not None:
             return None
+        kept_by(row, "look at the page, and where the file is not there send it under another name")
         if asked.field is not None:
             held = self.in_field(row, asked.field, asked.field.files(live),
                                  _LOOK.format("property"))
@@ -286,7 +287,11 @@ class Earlier:
 
     def _settled(self, row: sqlite3.Row, asked: Asked,
                  arrived: float) -> There | Waiting | Lapsed | Unclear:
-        upload = self._get(arrived, self._client.get_file_upload, after_of(row)["upload_id"])
+        if not (kept := after_of(row)):
+            return Unclear(row, f"the row of write {row['id']} says nothing of its file, for what "
+                                "it held could not be read, and whether the file is on the page "
+                                f"cannot be told; {_ANYWAY}")
+        upload = self._get(arrived, self._client.get_file_upload, kept["upload_id"])
         since = self._attached(row, upload)
         if not isinstance(since, datetime):
             return since
@@ -331,7 +336,7 @@ class Earlier:
         beside = self._open_beside(row, asked, lambda made: (
             as_compared(made["name"]) == as_compared(asked.name)))
         other = next((other["id"] for other in beside
-                      if not set(found) <= set(after_of(other)["namesakes"])), None)
+                      if not set(found) <= set(after_of(other).get("namesakes", ()))), None)
         there = f"in property {field.name!r}"
         if len(found) > 1:
             which = f"more than one {asked.name!r} {there} could be it"
@@ -356,15 +361,15 @@ class Earlier:
         outcome, whose file could be the one found: `alike`, of what a row keeps. In a
         property, whose files have no time, not one that lost its answer long before that of
         `row` was opened: the file looked for was not there yet when the list of `row` was made
-        (`namesakes`)."""
+        (`namesakes`). One whose row says nothing may be of any place and any file."""
         others = self._conn.execute(
             "SELECT id, state, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
             f"AND op = 'attach_file' AND id != ? AND {_MAY_HAVE_LANDED} ORDER BY id",
             (asked.page_id, row["id"]))
         place = None if asked.field is None else asked.field.pid
         opened = datetime.fromisoformat(row["created_at"])
-        return [other for other in others if (kept := after_of(other)).get("property") == place
-                and alike(kept)
+        return [other for other in others
+                if (not (kept := after_of(other)) or (kept.get("property") == place and alike(kept)))
                 and (place is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
@@ -386,7 +391,10 @@ class Earlier:
 
 
 # A row left without an outcome whose request to the page went: its upload is kept with that.
-_MAY_HAVE_LANDED = f"({WITHOUT_OUTCOME} AND json_extract(after_json, '$.upload_id') IS NOT NULL)"
+# So may that of one that says nothing have (`kept_by`): each row of an attach_file opens with
+# what tells its file.
+_MAY_HAVE_LANDED = (f"({WITHOUT_OUTCOME} AND (json_extract(after_json, '$.upload_id') IS NOT NULL "
+                    "OR json_type(after_json) = 'null'))")
 # What one read takes, and what it is for, as `time_for` says it.
 _READ_S = write_protocol.call_seconds(gets=1)
 _TO_READ = "look for the file"
@@ -394,6 +402,15 @@ _ANYWAY = "to put the file there all the same, send it under another name"
 # The way on where what is there cannot be told from the file.
 _LOOK = ("; nothing was written: look at the {}, and where the file is not there send it under "
          "another name")
+
+
+def kept_by(row: sqlite3.Row, then: str) -> dict[str, Any]:
+    """What the row of an attach_file keeps of its file; `invalid_value`, ending in `then`, the
+    way on by hand, where it says nothing (`rewrite.spoiled_write`)."""
+    if kept := after_of(row):
+        return kept
+    raise Refused("invalid_value", f"the row of write {row['id']} says nothing of its file, for "
+                  f"what it held could not be read; nothing was written: {then}")
 
 
 def time_for(arrived: float, seconds: float, to_do: str) -> None:

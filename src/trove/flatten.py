@@ -59,13 +59,16 @@ def hosted(element: Any) -> bool:
     A file object is a link only as `external`, or with a `url` and no type (a
     bookmark, an embed); every other type is Notion's own — `file`,
     `file_upload`, or one Notion adds later. An emoji, a custom emoji and a
-    built-in icon are no file object.
+    built-in icon are no file object. ValueError where the type is a list or an object:
+    Notion gives none so, and what is held so in the database was spoiled there.
     """
     if not isinstance(element, Mapping):
         return False
     kind = element.get("type")
     if kind is None:
         return "url" not in element
+    if type(kind) in (list, dict):
+        raise ValueError("a file object whose type is no name")
     return kind != "external" and kind not in _NOT_FILES
 
 

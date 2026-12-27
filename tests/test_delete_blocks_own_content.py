@@ -21,7 +21,8 @@ from test_body import block, other
 from test_read_body import _put
 
 from trove import db, profiles, sources
-from trove.sync import body_read, outside
+from trove.sync import body_read, outside, write_place
+from trove.write_base import Refused
 
 FULL = PROFILES + """
 [profiles.full]
@@ -161,6 +162,20 @@ def test_a_profile_without_delete_sends_a_block_of_the_body_to_the_trash(
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == [gone["id"]]
+
+
+def test_a_level_refused_in_a_write_is_refused_when_asked_for_again(daemon: Daemon) -> None:
+    """A refusal leaves nothing behind that the next question would take for a yes."""
+    store = profiles.ProfileStore(
+        daemon.profiles_path, lambda: sources.names(daemon.conn, daemon.settings))
+    places = write_place.Places(daemon.conn, daemon.client, daemon.settings)
+    source, _row = places.stored(P1)
+
+    with places.held(store.load().profile("editor"), "write", source, P1) as (_live, admit):
+        for _ in range(2):
+            with pytest.raises(Refused, match="delete") as refused:
+                admit("delete")
+            assert refused.value.code == "forbidden"
 
 
 def test_the_levels_are_of_every_type_that_is_a_page_or_a_database_of_its_own() -> None:

@@ -1445,8 +1445,10 @@ on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `list_writes`); the first item comes whatever its size. In the list of `list_writes` a
 `before` or `after` of more than 2,000 characters is `null`, with
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
-`list_writes(id=...)` answers that row with both whole. One that is spoiled in the database, and
-cannot be read, is not in the row.
+`list_writes(id=...)` answers that row with both whole. One that is spoiled in the database, so
+that it cannot be read, is missing from the row; a long one is `null` in the list with
+`before_cut` all the same, and missing by `id`. Once a start of `trove-sync` has dropped it, it
+is `null`, as where the write kept nothing.
 
 A collection read in parts by `offset` may change between two of them: then an item is
 missed or comes twice. To know that the parts are of one set, ask `inspect_sync` before the first

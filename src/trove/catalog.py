@@ -113,7 +113,7 @@ from trove.schema_map import (
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
-from trove.version import schema_hash, stored_version
+from trove.version import read_json, schema_hash, stored_version
 from trove.write_base import ABOVE, CALLER_MAX, cut
 from trove.write_values import page_id_of
 
@@ -770,7 +770,7 @@ class Answer:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
                 else:
                     try:
-                        held = None if raw is None else strip_record(json.loads(raw))
+                        held = None if raw is None else strip_record(read_json(raw))
                     except (ValueError, RecursionError):
                         continue  # what it said is lost, and the other rows are not
                     if key == "after" and isinstance(held, dict) and ABOVE in held:

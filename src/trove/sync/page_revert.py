@@ -26,8 +26,8 @@ from trove.sync import (
     writes_admin,
 )
 from trove.sync.attach_field import Row
-from trove.sync.attach_repeat import Earlier
-from trove.sync.attach_revert import TAKE_OFF, TAKE_OUT
+from trove.sync.attach_repeat import Earlier, kept_by
+from trove.sync.attach_revert import TAKE_BY_HAND, TAKE_OFF, TAKE_OUT
 from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
@@ -403,6 +403,14 @@ class PageReverts:
                     len(progress.get("left") or []) if "copied" in progress
                     else None if row["op"] == "revert" and not moved_blocks(progress)
                     else progress.get("of_old", 0), began["version_before"])
+                if back["markdown"] is None and stood is None:
+                    raise Refused(
+                        "invalid_value",
+                        f"the body before write {began['id']} is lost: its journal row says "
+                        "nothing of it, for what it held could not be read; "
+                        + ("nothing was written: bring it back from the page history in Notion"
+                           if part_by is None else
+                           body_revert.left_at_the_end(write_id, *part_by)))
                 try:
                     return body_revert.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,
@@ -472,9 +480,10 @@ class PageReverts:
     def _file_unknown(self, row: sqlite3.Row) -> None:
         """Refused where the row, its outcome not known, is of an attach_file or of the revert
         of one: the same call made again tells what became of it. One whose file was still on
-        its way to Notion (`UNSENT`) put nothing on the page, whatever stopped it."""
+        its way to Notion (`UNSENT`) put nothing on the page, whatever stopped it. Of one
+        whose row says nothing that call tells nothing either."""
         done = self._done_op(row)
-        if done == "attach_file" and after_of(row).get(UNSENT):
+        if done == "attach_file" and kept_by(row, TAKE_BY_HAND).get(UNSENT):
             raise Refused("invalid_value", f"write {row['id']} put nothing on the page: it was "
                           "stopped before the request that would; nothing to revert")
         if done == "attach_file":

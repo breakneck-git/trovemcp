@@ -21,7 +21,7 @@ from trove import db, sources
 from trove.notion import NotionClient, WriteTurn
 from trove.profiles import ProfileStore
 from trove.settings import BodySettings, Source, WriteSettings
-from trove.sync import accounts, passes
+from trove.sync import accounts, passes, rewrite
 from trove.sync.write_socket import WriteServer
 from trove.sync.writes import WriteService
 from trove.version import stored_version
@@ -231,6 +231,13 @@ class Daemon:
 
     def writes(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM writes ORDER BY id")]
+
+    def spoiled(self, write_id: int, column: str = "after_json") -> None:
+        """The row of the write as a start leaves one whose text cannot be read: it says
+        nothing (`rewrite.spoiled_write`)."""
+        with self.conn:
+            assert self.conn.execute(f"UPDATE writes SET {column} = ? WHERE id = ?",
+                                     (rewrite.spoiled_write(write_id), write_id)).rowcount == 1
 
     @property
     def mark(self) -> int:

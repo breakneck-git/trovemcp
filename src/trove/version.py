@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -100,13 +101,30 @@ def canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+# A surrogate as JSON escapes it, a pair too, which is one whole character.
+_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+def read_json(text: str) -> Any:
+    """What the database keeps as the JSON `text`; ValueError where it cannot be read: no
+    JSON, nested too deep, or with half of a character (a lone surrogate). Trove writes no
+    such text (`notion._parsed`), and no database could take it back."""
+    try:
+        value = json.loads(text)
+        if _SURROGATE.search(text):
+            canonical_json(value).encode()  # UnicodeEncodeError is a ValueError
+    except RecursionError:
+        raise ValueError("nested too deep to be read") from None
+    return value
+
+
 def object_of(text: str | None) -> dict[str, Any] | None:
     """The object the database keeps as the JSON `text`; None where there is none, or it
-    cannot be read: no JSON, nested too deep, or no object. A pass of the sync reads what
+    cannot be read (`read_json`), or is no object. A pass of the sync reads what
     it holds by this alone: a text spoiled in the file says nothing, and stops no pass."""
     try:
-        held = json.loads(text) if text else None
-    except (ValueError, RecursionError):
+        held = read_json(text) if text else None
+    except ValueError:
         return None
     return held if isinstance(held, dict) else None
 

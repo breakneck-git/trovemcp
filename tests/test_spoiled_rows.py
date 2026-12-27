@@ -50,7 +50,8 @@ SETTINGS = host_settings(
 A, STAYS, TRASHED, INSIDE, LEFT = (page_id(n) for n in (1, 2, 3, 4, 5))
 CHILD, LOOSE = page_id(601), page_id(602)
 
-TEXTS = {"cut short": '{"a": {"type": "ti', "too deep": "[" * 200_000, "no object": "[]"}
+TEXTS = {"cut short": '{"a": {"type": "ti', "too deep": "[" * 200_000, "no object": "[]",
+         "half a character": '{"a": "\\ud800"}'}
 UNREADABLE = pytest.mark.parametrize("spoiled", TEXTS.values(), ids=TEXTS)
 # An object the sync can read, though none Notion gives: it stops nothing either, but only
 # the texts above are known for spoiled.

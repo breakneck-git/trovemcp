@@ -48,7 +48,7 @@ from trove.sync.attach_field import (
     named,
     names,
 )
-from trove.sync.attach_repeat import Earlier, time_for
+from trove.sync.attach_repeat import Earlier, kept_by, time_for
 from trove.sync.body_write import Writer, then_queued
 from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
@@ -72,6 +72,8 @@ from trove.write_base import Refused, as_compared
 TAKE_OFF = "take_file_off"
 # The same of a file in a files property, which is written in the turn of properties.
 TAKE_OUT = "take_file_out"
+# The way on where the row does not say which file it put there (`kept_by`).
+TAKE_BY_HAND = "look at the page, and where the file is there and not needed take it off by hand"
 _STORED = ("only the page loses the file: Notion's API deletes no file from its storage, so "
            "Notion keeps it")
 
@@ -89,7 +91,7 @@ def take_off(conn: sqlite3.Connection, client: NotionClient, files: Earlier, jou
     journal.takes_file_off = True
     before = files.left_open(row["id"])
     none_landed = "nothing was written" + ("" if before is None else " by this call")
-    in_field = "property" in after_of(row)
+    in_field = "property" in kept_by(row, TAKE_BY_HAND)
     off: _Block | _Element = (
         _Element(client, files, journal, at, row, live, before, again, arrived, none_landed)
         if in_field
@@ -203,8 +205,9 @@ class _Element:
         self._list = FileList(client, at.page_id, self._field, self._without_it)
         journal.sends_list = True
         # Those of its name last seen beside it, by this call or by the one of `before`: with
-        # the file gone they are not taken for it. In the row for as long as that is not known.
-        self._namesakes: list[str] = [] if before is None else after_of(before)["namesakes"]
+        # the file gone they are not taken for it. In the row for as long as that is not known;
+        # one that says nothing now names none, and any there may be the file.
+        self._namesakes: list[str] = [] if before is None else after_of(before).get("namesakes", [])
         # What the property holds once the file is taken out of it.
         self._left: Files = []
         self.lost: str | None = None

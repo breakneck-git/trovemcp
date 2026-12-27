@@ -7,7 +7,6 @@ between a read and a write of ours would be put back as it was read.
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 import threading
@@ -15,7 +14,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from trove.sync import write
-from trove.version import canonical_json
+from trove.version import canonical_json, read_json
 
 log = logging.getLogger("trove.sync.rewrite")
 
@@ -37,9 +36,12 @@ def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where:
     `where` picks, as `keep` makes them; how many rows changed. `then` is called in the
     transaction of each batch with the rowids it changed and the last it went through.
     `stop` set ends it between two batches, and the caller asks it whether all the rows
-    were gone through. After a stop of any kind, the batches before it stand. A text that is
-    no JSON, or too deep to be read, is left as `spoiled` says by its rowid (None: as it is),
-    and stops nothing: the daemon would start on it no more."""
+    were gone through. After a stop of any kind, the batches before it stand. A text that
+    cannot be read (`read_json`), or that `keep` cannot go through, is left as `spoiled` says
+    by its rowid (None: as it is), and stops nothing: the daemon would start on it no more.
+    `keep` calls itself for each level, so it gives up on a text about a thousand levels deep
+    that could still be read as JSON: that one is left so too. Notion gives nothing as deep,
+    nor does Trove write it."""
 
     def kept_of(row_id: int, text: str) -> str:
         try:
@@ -76,6 +78,6 @@ def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where:
 
 def _kept(text: str, keep: Callable[[Any], Any]) -> str:
     """The JSON `text` as `keep` leaves it; the same text where that changes nothing."""
-    value = json.loads(text)
+    value = read_json(text)
     kept = keep(value)
     return text if kept == value else canonical_json(kept)

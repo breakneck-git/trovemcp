@@ -166,8 +166,9 @@ def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
     assert two != one
 
 
-@pytest.mark.parametrize("spoiled", ['{"p002": {"type": "sta', "[" * 200_000],
-                         ids=["cut short", "too deep"])
+@pytest.mark.parametrize("spoiled", [
+    '{"p002": {"type": "sta', "[" * 200_000, '{"p002": "\\ud800"}', '{"icon": {"type": ["file"]}}',
+], ids=["cut short", "too deep", "half a character", "a file of no type"])
 def test_a_row_that_cannot_be_read_comes_without_what_it_held(
     sync_db: SyncDb, spoiled: str
 ) -> None:

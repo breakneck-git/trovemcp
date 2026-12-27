@@ -493,8 +493,9 @@ def test_a_start_stopped_part_way_is_made_whole_by_the_next(
 
 
 UNREADABLE = pytest.mark.parametrize(
-    "spoiled", ['{"object": "user", "email": "' + MAIL, '["user", "' + MAIL + '", ' + "[" * 200_000],
-    ids=["cut short", "too deep"])
+    "spoiled", ['{"object": "user", "email": "' + MAIL, '["user", "' + MAIL + '", ' + "[" * 200_000,
+                '{"object": "user", "email": "' + MAIL + '", "name": "\\ud800"}'],
+    ids=["cut short", "too deep", "half a character"])
 
 
 @UNREADABLE
@@ -528,6 +529,25 @@ def test_a_text_the_scrub_cannot_read_stops_no_start(
 
 SIGNED: dict[str, Any] = {"type": "file", "file": {
     "url": "https://files.example.test/a?sig=1", "expiry_time": "2026-12-01T01:00:00.000Z"}}
+
+
+@pytest.mark.parametrize("held", [
+    {"icon": {**SIGNED, "type": ["file"]}},
+    {"properties": {"f": {"type": "files", "files": [{**SIGNED, "type": {"file": 1}}]}}},
+], ids=["icon", "file"])
+@pytest.mark.parametrize("scrub", [people.scrub, write_journal.scrub_signed_links],
+                         ids=["people", "links"])
+def test_a_file_of_no_type_notion_has_in_a_row_of_the_journal_stops_no_start(
+    old: sqlite3.Connection, scrub: Any, held: dict
+) -> None:
+    """Whether it holds a signed link cannot be told: the text goes as one not read."""
+    old.execute("UPDATE writes SET before_json = ? WHERE id = (SELECT min(id) FROM writes)",
+                (canonical_json({**held, "by": PERSON}),))
+
+    assert scrub(old) > 0
+
+    assert old.execute("SELECT before_json FROM writes ORDER BY id").fetchone()[0] == "null"
+    assert scrub(old) == 0
 
 
 @pytest.mark.parametrize(("table", "scrub"), [
