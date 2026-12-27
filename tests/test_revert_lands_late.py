@@ -401,6 +401,22 @@ def test_a_block_moved_elsewhere_while_another_of_the_delete_stands_is_to_be_mov
     assert daemon.read_ok()["markdown"] == before
 
 
+def test_a_block_moved_elsewhere_that_stood_before_the_one_that_stands_goes_back_before_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Moved back alone, it would stand between the block in the trash and the one to go there."""
+    write_id, gone, before = _delete_lost(daemon, fake, monkeypatch, 2, order=(1, 2, 3))
+    _moved(fake, gone[1], ANOTHER_PAGE, trashed=False)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["error"].endswith(_to_trash_there(write_id)), answer
+    _follows(fake, gone[1], at=1)
+    again = daemon.revert(write_id)
+    assert (again["ok"], again.get("restored"), again.get("left")) == (True, 3, []), again
+    assert daemon.read_ok()["markdown"] == before
+
+
 def test_the_one_block_of_a_delete_moved_elsewhere_leaves_nothing_to_revert(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1639,6 +1655,48 @@ def test_a_block_not_read_yet_is_not_brought_back_for_the_one_sent_to_the_trash_
     assert (answer["ok"], answer.get("restored"), answer.get("left")) == (
         True, 1, gone[1:]), answer
     assert _restores(fake) == gone[:1] and gone[1] in fake._trashed_blocks
+
+
+def test_a_block_read_to_close_the_delete_takes_no_time_of_the_revert_a_second_time(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call has 30 s: one read of a block, of 14 s, and no second one."""
+    write_id, gone, before = _delete_lost(daemon, fake, monkeypatch, 1, order=(2, 3))
+    fake._trash_block(gone[1])
+    clock = _slow_looks(fake, monkeypatch, [14])
+
+    answer = daemon.revert(write_id)
+
+    assert (answer["ok"], answer.get("restored"), answer.get("left")) == (
+        True, 1, gone[1:]), answer
+    clock.now = 0
+    assert daemon.revert(write_id)["left"] == [] and daemon.read_ok()["markdown"] == before
+
+
+def test_the_reads_of_a_block_that_stays_are_not_in_the_price_of_the_others(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is read with the body, and not once more before a trash that is not sent."""
+    def least(levels: int) -> int:
+        held = block("paragraph", "u")
+        for n in range(levels):
+            held = _item(f"i{n}", held)
+        blocks = [block("paragraph", "p0"), held, block("paragraph", "p2")]
+        _put(fake, P1, blocks)
+        gone = [blocks[2]["id"], held["id"]]
+        lost = _loses(fake, monkeypatch, gone[1], "lost twice")
+        first = _delete(daemon, gone)
+        assert first.get("code") == "outcome_unknown", first
+        _ended(fake, lost, gone[1], False)
+        for holds in range(3, 60):
+            priced(monkeypatch, holds)
+            dry = daemon.revert(first["write_id"], dry_run=True)
+            if dry["ok"]:
+                assert dry["restore"] == 1 and "stands in the body" in dry["warning"], dry
+                return holds
+        raise AssertionError("no revert goes through")
+
+    assert least(3) - least(0) == 3
 
 
 def test_a_block_notion_does_not_give_any_more_is_not_taken_for_one_moved_away(
