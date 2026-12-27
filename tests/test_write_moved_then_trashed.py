@@ -77,6 +77,27 @@ def test_a_delete_killed_does_not_bring_back_a_block_trashed_in_another_place(
     assert _sent(d) == [] and _row(d, write_id)["state"] == "unknown"
 
 
+def test_the_last_block_of_a_delete_killed_that_stands_elsewhere_is_to_be_trashed_where_it_stood(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Moved back alone, it would hold back the one that stood before it."""
+    ids = [b["id"] for b in _five(fake)]
+    before = started[-1].read_ok()["markdown"]
+    d, write_id = _killed(started, short_dir, fake, "DELETE", r"^/v1/blocks/", 2, True,
+                          op="delete_blocks", block_ids=ids[3:])
+    _moved(fake, ids[4], ANOTHER_PAGE, trashed=False)
+
+    answer = d.revert(write_id, profile="wide")
+
+    assert answer["code"] == "invalid_value" and "is unknown" in answer["error"], answer
+    assert f"block {ids[4]} is on page {ANOTHER_PAGE}" in answer["error"], answer
+    assert answer["error"].endswith(_to_trash_there(write_id)), answer
+    _follows(fake, ids[4])
+    again = d.revert(write_id, profile="wide")
+    assert (again["ok"], again.get("restored"), again.get("left")) == (True, 2, []), again
+    assert d.read_ok()["markdown"] == before
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 @PLACES
 def test_a_delete_done_does_not_bring_back_a_block_trashed_in_another_place(

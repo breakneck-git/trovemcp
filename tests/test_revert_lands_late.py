@@ -951,6 +951,38 @@ def test_parts_of_the_copy_left_at_the_start_leave_the_blocks_that_stay(
     assert ("PATCH" in [m for m, _p in daemon.sent()[mark:]]) is not whole
 
 
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("lost", [1, 2])
+def test_a_part_of_the_copy_at_the_start_is_known_after_a_revert_that_wrote_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, edited: bool, lost: int
+) -> None:
+    """The first revert left the part, those after it lost the answer to their copy, which did
+    not land: what stood before still keeps its ids."""
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, True, FIRST["nested"]())
+    fake.fail(r"^/v1/blocks/[^/]+/children$", 400, 1, method="PATCH", after=1,
+              code="validation_error")
+    assert daemon.revert(write_id)["code"] == "partial_write"
+    stood = fake.block_ids(P1)
+    for _ in range(lost):
+        fake.fail(rf"^/v1/blocks/{P1}/children$", 502, 2, method="PATCH")
+        nothing = daemon.revert(write_id)
+        assert nothing["code"] == "outcome_unknown" and fake.block_ids(P1) == stood, nothing
+        assert "the blocks of it that stand are left as they are" in nothing["error"], nothing
+        fake.clear_failures()
+    if edited:
+        fake._children[P1].append(block("paragraph", "someone's"))
+
+    again = daemon.revert(write_id)
+
+    if edited:
+        assert again["code"] == "version_conflict", again
+        assert "a part of the body before at the start of the page" in again["error"], again
+        return
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == before
+    assert fake.block_ids(P1)[1:] == going[1:]
+
+
 def test_a_copy_written_whole_and_not_read_back_is_not_said_to_be_the_body_before(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

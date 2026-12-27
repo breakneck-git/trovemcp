@@ -455,7 +455,7 @@ class PageReverts:
         last = self._reverts.last_revert(write_id, False)
         part_by = body_revert.Part.of(last[0]["id"], last[1]) \
             if last is not None and last[1].get("copied") is False \
-            and last[1].get("written") else None
+            and (last[1].get("written") or last[1].get("at_start")) else None
         if lost_start is not None:
             # The body is still to write, and no row holds it.
             raise Refused(
