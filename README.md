@@ -2417,12 +2417,21 @@ is left, without writing the body again. Where the body was edited after that
 what was left trashed with the other blocks that stood there. A body one call does not read comes
 back only from the page history in Notion.
 
+The `revert` of a `delete_blocks` goes in parts too. A call brings back as many blocks as it has
+time for, from the first, and names the rest in `left`: call `revert` on the same `write_id`
+again until `left` is empty. Leave the body as it is between the calls: an edit stops the next
+one with `version_conflict`, and once it is undone the `revert` goes on. Where one call has no
+time to read a large body once more after the blocks, they are back all the same: `body_version`
+is null, and `warning` says to `read_body` before you write the body again. Where a call has no
+time to read the body and bring back one block, the first is refused `body_too_large`, with
+nothing written: the page history in Notion brings the blocks back.
+
 After an `append_body`, a `replace_body`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
 Notion keeps the text in another form — the write has landed, but its answer has
 `body_version` null and a `warning`, and its `revert` is refused
 `version_conflict`, so that it does not erase the edit: read the body before
-writing again. Where the body could not be read after the write, `body_version` is null with no
+writing again. Where Notion did not give the body after the write, `body_version` is null with no
 `warning`. The `revert` of an `append_body` or a `replace_body` reads the body then: it goes on
 if the body is the one the write left, and is refused if anybody edited it since. The `revert` of
 a `create_page` whose body could not be read then does the same: it trashes the page if the body
@@ -2549,7 +2558,9 @@ it says so. An `append_body` broken off before the answer to one of its requests
 where that request landed: the refusal names the blocks known to be its own, and the rest are
 taken out by hand. It is refused so too where someone edited the body since. For a
 `delete_blocks` an edit elsewhere in the body does not matter; one that moved its blocks, or
-changed what stands at the end where they stood, does. A `replace_body` has a `revert` only
+changed what stands at the end where they stood, does. Where one call does not read all its blocks
+in the trash, it brings back those it read; `list_writes` gives the delete as `unknown` until a
+`revert` has read the last of them. A `replace_body` has a `revert` only
 where the answer to the trash of an old block was lost (below). One that lost the answer to the
 new text, or that `trove-sync` ended in the middle of, has none, nor has a write that an older
 version of `trove-sync` was killed in.

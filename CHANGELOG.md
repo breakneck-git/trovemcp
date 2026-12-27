@@ -304,6 +304,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `delete_blocks` brings a page inside the body back. Before, Notion refused
   it, and the refusal said to revert again, which was refused so too; the blocks after the page
   stayed in the trash with it.
+- The `revert` of a `delete_blocks` of more blocks than one call brings back goes in parts: each
+  call brings back those it has time for, from the first, and names the rest in `left`; call it
+  again until `left` is empty. Before, one of 39 blocks or more was refused `body_too_large`, and
+  where the outcome of the delete was not known, it could be `busy` each time. Such a delete stays
+  `unknown` in `list_writes` until each of its blocks was read.
+- The `revert` of a `delete_blocks` in a large body leaves out the read of the body after it where
+  one call has no time for it: the blocks are back, `body_version` is null, and `warning` says to
+  `read_body` before the next write of the body. Before, it was refused `body_too_large`. It still
+  is where the body is too large to be read once and one block brought back; the refusal comes
+  with the first call and names the page history in Notion.
+- The `revert` of a `delete_blocks` whose block may go to the trash yet leaves that block where it
+  stands also where slow reads leave no time to send it there again. Before, it was `busy` each
+  time.
 
 ## [0.4.0] - 2026-12-25
 

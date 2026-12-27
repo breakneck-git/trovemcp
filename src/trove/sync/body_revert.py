@@ -60,6 +60,7 @@ again refuses, `delete_blocks` (`left_by_hand`).
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from collections.abc import Callable, Container, Iterator, Mapping
 from functools import partial
@@ -74,6 +75,7 @@ from trove.sync.body_write import (
     LEFT_AS,
     BodyChanged,
     Came,
+    Found,
     OutOfTime,
     Pace,
     Spent,
@@ -111,6 +113,7 @@ from trove.sync.body_write import (
     warned,
     within_one_call,
 )
+from trove.sync.write_area import MAX_DEPTH
 from trove.sync.write_journal import (
     PAST_KEEP,
     STOPPED,
@@ -122,6 +125,7 @@ from trove.sync.write_journal import (
     LookBroke,
     Unknown,
     after_of,
+    as_failures,
     before_repeat,
     broke_once_sent,
     once_sent,
@@ -178,12 +182,15 @@ class Yet(NamedTuple):
 def undelete(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     trashed: list[str], siblings: dict[str, list[str]], expected: str,
-    reads: dict[str, int] | None, *, dry_run: bool, since: Came, yet: Yet | None = None,
+    reads: dict[str, int] | None, *, dry_run: bool, since: Came, above: Spent,
+    yet: Yet | None = None,
 ) -> dict:
     """The revert of a delete_blocks: the blocks of it still in the trash
-    (`trashed`, `as_they_stood`) out of the trash (`Writer.restore`), the body read first
+    (`trashed`, `as_they_stood`) out of the trash (`Writer.restore`), as many as one call
+    has the time for, from the first, the body read first
     at `expected`, the version the last write to it left. `siblings`: where the blocks
-    stood, as the delete kept it.
+    stood, as the delete kept it. `above`: what the level of the restore took, asked for once
+    the body was read (`_look_now`).
     `reads`: the requests reading the children of each block takes, by id, as
     the delete kept them (None: it kept none). None is brought back where one of them
     read is not in the trash where the delete left it (`_in_their_place`); one the call has
@@ -199,15 +206,30 @@ def undelete(
     writer.unsent = journal
     writer.mode = "restore"
     writer.under = under_of(siblings)
-    writer.until = since.at + write_protocol.CALL_SECONDS_MAX
-    return guarded(conn, journal, page_id, writer, partial(
-        _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
-        reads or {}, writer, dry_run=dry_run, since=since, yet=yet))
+    with or_else(DELETE_FROM_HISTORY):
+        _look_now(client, since, since.reads(conn, client, page_id), above)
+        return guarded(conn, journal, page_id, writer, partial(
+            _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
+            reads or {}, writer, dry_run=dry_run, since=since, yet=yet))
+
+
+# The blocks one call of the revert of a delete_blocks is to have the time to bring back, for
+# the revert to be made at all: the others are left for a revert again.
+_BACK_AT_LEAST = 1
+
+
+def _look_now(client: NotionClient, since: Came, found: Found, above: Spent) -> None:
+    """The look at the place of the page a write is due to take before its first request
+    (`NotionClient.look_if_paused`), taken once the body is read, for the call to know how much
+    time it leaves. It is in the price of the call, and `above` with it."""
+    began = Came.now(client)
+    with as_failures():
+        client.look_if_paused()
+    since.found = found._replace(waited=found.waited + above + began.spent(client))
 
 
 def _in_their_place(client: NotionClient, block_ids: list[str], siblings: dict[str, list[str]],
-                    since: Came, each: float = 0.0
-                    ) -> tuple[list[dict[str, Any]], str | None, bool]:
+                    since: Came, more: float) -> tuple[list[dict[str, Any]], str | None, bool]:
     """Those of `block_ids`, blocks of a delete that are not in the body, from the first, that
     are in the trash of the parent they stood in (`siblings`), as read, and why the one after is
     not to be brought back; None where all are there, or where the call has no time to read
@@ -217,19 +239,20 @@ def _in_their_place(client: NotionClient, block_ids: list[str], siblings: dict[s
     delete left it.
 
     A block is read while the call has the seconds for that read, as long as those before it
-    took, and for `each` of the blocks read, what bringing one back takes; once in a call
+    took, for bringing back each of the blocks read, and for `more`; once in a call
     (`Came.looked`)."""
     under = under_of(siblings)
-    whole = write_protocol.CALL_SECONDS_MAX
-    began = now = since.spent(client).seconds
+    whole = write_protocol.CALL_SECONDS_MAX - more
     looked: list[dict[str, Any]] = []
-    for n, block_id in enumerate(block_ids):
-        block = since.looked.get(block_id)
-        look = 0.0 if block else max(write_protocol.GET_COST_S, (now - began) / n if n else 0.0)
-        if now + look + each * (n + 1) > whole:
+    for block_id in block_ids:
+        now, block = since.spent(client).seconds, since.looked.get(block_id)
+        look = 0.0 if block else max(
+            write_protocol.GET_COST_S, since.looking / max(1, len(since.looked)))
+        if now + look + write_protocol.PATCH_COST_S * (len(looked) + 1) > whole:
             break
-        block = block or read(client.get_block, block_id, unreadable_none=True)
-        now = since.spent(client).seconds
+        if block is None:
+            block = read(client.get_block, block_id, unreadable_none=True)
+            since.looking += since.spent(client).seconds - now
         if block is None or not block.get("in_trash"):
             kind, parent_id = ("", "") if block is None else parent_of(block)
             if parent_id and bare(parent_id) != bare(under[bare(block_id)]):
@@ -247,12 +270,20 @@ def _no_time(what: str) -> str:
             "or it asked to wait; nothing was written: call again")
 
 
+def _not_read_after(write_id: int | None, left: int) -> str:
+    """What the revert of a delete_blocks says where one call has no time for the read of the
+    body after it, `left` blocks still to bring back."""
+    again = f"revert write {write_id} again for the blocks left, and " if left else ""
+    return ("one call has no time to read the body once more after the blocks are back, and its "
+            f"body_version is not known: {again}read_body before writing the body again")
+
+
 def _undelete_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     trashed: list[str], siblings: dict[str, list[str]], expected: str,
     reads: dict[str, int], writer: Writer, *, dry_run: bool, since: Came, yet: Yet | None,
 ) -> dict:
-    waited, live, _pace = read_on(conn, client, journal, page_id, expected, since)
+    waited, live, pace = read_on(conn, client, journal, page_id, expected, since)
     # Blocks that stood in a copy of a synced block are brought back on the page of
     # the original, not here.
     for parent_id, stood in siblings.items():
@@ -264,8 +295,11 @@ def _undelete_open(
     # A block whose restore landed with its answer lost is in the body again.
     away = [block_id for block_id in trashed if found_block(live, block_id, None) is None]
     # The body after holds the blocks back: priced as the body before and the
-    # reads of their children the delete kept, a PATCH for each.
+    # reads of their children the delete kept.
     children = sum(reads.get(block_id, 0) for block_id in away)
+    # The seconds of the call by which its read begins, to be answered in time.
+    read_by = write_protocol.answer_left(
+        write_protocol.call_seconds(body_read.reads(live)[0] + children))
     body_read.readable(live, "revert", more=children)
     held = None if yet is None else found_block(live, yet.block_id, None)
     settle = None if yet is None or held is None else yet.landed
@@ -273,19 +307,26 @@ def _undelete_open(
     # That block is read again before its trash.
     look = body_read.reads(going)[0] - 1 if going else 0
     # A wait before this call is not in that price: the next may have the time.
-    if yet is not None and going and (body_read.own_content(going) or not fits_one_call(
-            live, live, len(away) + 1, 1, waited.again, more=children + look)):
-        settle, going, look = None, [], 0
-        trashed = [block_id for block_id in trashed if block_id != yet.block_id]
-        if not revertible(trashed, siblings):
-            raise not_at_the_end(journal.reverts, trashed)
+    whole = fits_one_call(live, live, _BACK_AT_LEAST, len(going), waited.again,
+                          more=children + look)
+    rest = [block_id for block_id in trashed if yet is None or block_id != yet.block_id]
+    # The rest alone, that block left where it stands.
+    alone = partial(_undelete_open, conn, client, journal, page_id, rest, siblings, expected,
+                    reads, writer, dry_run=dry_run, since=since,
+                    yet=yet and yet._replace(landed=None))
+    if going and (body_read.own_content(going) or not whole):
+        if not revertible(rest, siblings):
+            raise not_at_the_end(journal.reverts, rest)
+        return alone()
     # Of those in the body, only the block that goes to the trash again.
     writer.old = [b for b in trashed if b in [*away, *(block["id"] for block in going)]]
-    within_one_call(live, live, len(writer.old), len(going), "revert", waited,
-                    more=children + look)
-    # Not in that price: what these reads take of the call is left for a revert again.
-    looked, why, moved = _in_their_place(client, away, siblings, since,
-                                         write_protocol.PATCH_COST_S)
+    # Of the reads of the blocks in the trash, the price has that of the first at the most: what
+    # they take of the call is left for a revert again.
+    within_one_call(live, live if whole else None, min(_BACK_AT_LEAST, len(writer.old)),
+                    len(going), "revert", waited,
+                    more=look + (children if whole else _BACK_AT_LEAST))
+    looked, why, moved = _in_their_place(
+        client, away, siblings, since, write_protocol.call_seconds(look, deletes=len(going)))
     if why is not None and moved:
         # In the trash there, whatever the body this call goes on from was told by.
         raise BodyChanged(f"{why}; nothing was written; " + to_move_back(
@@ -297,19 +338,40 @@ def _undelete_open(
     for block in going:
         if len(looked) >= writer.old.index(block["id"]):
             looked.insert(writer.old.index(block["id"]), block)
+    # The read after is left out where it leaves no time to bring a block back.
+    whole = whole and since.spent(client).seconds + write_protocol.call_seconds(
+        look, _BACK_AT_LEAST, len(going)) <= read_by
+    writer.until = since.at + min(write_protocol.CALL_SECONDS_MAX,
+                                  read_by if whole else math.inf)
     # The last read may have taken longer than the ones before it told.
     while looked and not writer.in_time(write_protocol.call_seconds(
             look, patches=len(looked), deletes=len(going))):
         looked.pop()
+    # Nor may that trash take the whole call, with the reads before it as slow as the body's.
+    if going and revertible(rest, siblings) and not (looked and writer.in_time(
+            write_protocol.call_seconds(look) * max(1.0, pace.took / pace.price)
+            + write_protocol.DELETE_COST_S)):
+        return alone()
     if writer.old and not looked:
         raise Refused("busy", _no_time(_BRING_ONE_BACK))
+    if len(looked) < len(writer.old):
+        # The last of the calls after this one reads the body with all the others back.
+        within_one_call(live, None, _BACK_AT_LEAST, 0, "revert", Spent(*[waited.again] * 3),
+                        more=_BACK_AT_LEAST + sum(
+                            reads.get(b, 0) for b in writer.old[:-1] if b in away))
     stays = None if yet is None or going else (
         f"block {yet.block_id} stands in the body and may go to the trash yet: the answer to "
         f"its trash was lost; once it is there, {FROM_HISTORY}")
+
+    def warning(whole: bool, left: int, said: str | None = None) -> dict[str, str]:
+        unread = None if whole else _not_read_after(journal.reverts, left)
+        every = [*filter(None, [said, stays, unread])]
+        return {"warning": "; ".join(every)} if every else {}
+
     if dry_run:
-        left = len(writer.old) - len(looked)
-        return journal.dry_run(restore=len(looked), **({"left": left} if left else {}),
-                               **({"warning": stays} if stays else {}))
+        n = len(writer.old) - len(looked)
+        return journal.dry_run(restore=len(looked), **({"left": n} if n else {}),
+                               **warning(whole, n))
     for block in going:
         # The blocks in the trash were read since the body was.
         now = body_read.block_tree(client, block["id"])
@@ -318,6 +380,10 @@ def _undelete_open(
             raise BodyChanged(f"block {block['id']} has changed since the body was read, or was "
                               "moved; nothing was written: call again")
     settling = settle is not None
+
+    def read_in_time() -> bool:
+        return whole and since.spent(client).seconds <= read_by
+
     try:
         with before_repeat(client, partial(writer.repeat_in_time, write_protocol.PATCH_COST_S),
                            also=True):
@@ -341,16 +407,18 @@ def _undelete_open(
                       # That trash refused, the block may be there by the request lost. And a
                       # body without a block that came back elsewhere is not the one to go on
                       # from: the revert again is to look for that block first.
-                      version=VERSION_UNKNOWN if settling or writer.astray else None)
-    after = finished(conn, client, journal, page_id, writer.progress(), left=live,
+                      version=VERSION_UNKNOWN if settling or writer.astray
+                      or not read_in_time() else None)
+    whole = read_in_time()
+    after = finished(conn, client, journal, page_id, writer.progress(),
+                      None if whole else VERSION_UNKNOWN, left=live,
                       back=by_parent(writer.old[:writer.trashed], siblings))
+    left = writer.old[writer.trashed:]
     if writer.astray:
         after["warning"] = "; ".join([*writer.astray, to_move_back(
-            journal.reverts, more=writer.trashed < len(writer.old))])
-    if stays:
-        after["warning"] = "; ".join([*filter(None, [after.get("warning")]), stays])
-    return {"ok": True, "write_id": journal.id, "restored": writer.trashed,
-            "left": writer.old[writer.trashed:], **after}
+            journal.reverts, more=bool(left))])
+    return {"ok": True, "write_id": journal.id, "restored": writer.trashed, "left": left,
+            **after, **warning(whole, len(left), after.get("warning"))}
 
 
 def unappend(
@@ -972,6 +1040,15 @@ class Reverts:
             "SELECT * FROM writes WHERE id = ?", (row["id"],)).fetchone()
         return settled
 
+    def _begun(self, write_id: int) -> bool:
+        """Whether a revert of write `write_id` may have moved the body: one that ended
+        (`last_revert`), or whose daemon stopped once a request of it went."""
+        return self.last_revert(write_id, True) is not None or any(
+            not after_of(row).get(UNSENT) for row in self._conn.execute(
+                "SELECT after_json FROM writes WHERE op = 'revert' AND reverts = ? AND "
+                f"(state = 'pending' OR (state = '{UNKNOWN}' AND reason = ?))",
+                (write_id, STOPPED)))
+
     def known(self, row: sqlite3.Row, page_id: str, since: Came,
               ) -> tuple[sqlite3.Row, Callable[[str], None] | None]:
         """`row` of an append_body or a delete_blocks whose outcome is not known, closed by
@@ -983,7 +1060,8 @@ class Reverts:
 
         A block of a delete_blocks whose trash may land yet (`may_go`) and that stands in the
         body: the row is not closed, but looked at again by the next call, and what closes it
-        is given back, for the revert to call once that block is in the trash (`undelete`)."""
+        is given back, for the revert to call once that block is in the trash (`undelete`).
+        Nor is it closed before each block of it was read, by as many calls as that takes."""
         progress = after_of(row)
         yet = progress.get("may_go")
         whole, fields = (self._known_delete if row["op"] == "delete_blocks"
@@ -1008,10 +1086,10 @@ class Reverts:
                            version))
 
         stands = yet is not None and yet not in after_of(fields)["trashed_ids"]
-        if stands:
-            closed.update(**fields)
-        else:
+        if not stands and whole is not None:
             told(whole, fields)
+        elif fields:
+            closed.update(**fields)
         now: sqlite3.Row = self._conn.execute(
             "SELECT * FROM writes WHERE id = ?", (row["id"],)).fetchone()
         return now, landed if stands else None
@@ -1082,38 +1160,50 @@ class Reverts:
         return whole, {"version_after": version}
 
     def _known_delete(self, row: sqlite3.Row, page_id: str, progress: dict[str, Any],
-                      since: Came) -> tuple[bool, dict[str, Any] | None]:
-        """Of `known`: whether all the blocks are in the trash, and what the row is to say;
-        None where none is. The blocks not in the body are read one by one
-        (`_in_their_place`), all of them in one call or it is `busy`; while one whose trash may
-        land yet stands, by the revert, as many as it brings back: the row is not closed, and
-        each call would spend itself on those reads. The rest must stand as the delete found
-        them, at the end of their parents, where Notion brings those back; where a parent has
-        none of the rest, it must end with the block that stood before them. An edit elsewhere
-        in the body does not matter."""
+                      since: Came) -> tuple[bool | None, dict[str, Any] | None]:
+        """Of `known`: whether all the blocks went to the trash, None while not each of those
+        that did was read, and what the row is to say, None where none is there. The blocks not
+        in the body are read one by one (`_in_their_place`), as many as the call has the time
+        to bring back too; while one whose trash may land yet stands, by the revert alone. The
+        rest must stand as the delete found them, at the end of their parents, where Notion
+        brings those back; where a parent has none of the rest, it must end with the block that
+        stood before them. An edit elsewhere in the body does not matter.
+
+        Once a revert brought some of them back, the row says already what went and which body
+        that left: it goes on from there as of a delete that is done (`left_by_reverts`)."""
         siblings, left = progress.get("siblings"), progress.get("left")
         stood_after = progress.get("stood_after")
         if siblings is None or left is None or stood_after is None:  # of an older version
             raise _not_told(row, {})
         asked = [*(progress.get("trashed_ids") or []), *left]
         live = since.reads(self._conn, self._client, page_id).live
-        trashed = [b for b in asked if found_block(live, b, None) is None]
+        trashed = as_they_stood([b for b in asked if found_block(live, b, None) is None],
+                                siblings)
+        all_read, begun = True, self._begun(row["id"])
         if progress.get("may_go") in [None, *trashed]:
-            looked, why, moved = _in_their_place(self._client, trashed, siblings, since)
+            # The level the restore takes is asked for later, and the place of the page looked
+            # at again then (`_look_now`): the page before and after those above it, for two
+            # levels, at the most. What the revert has the time for beside these, it reads
+            # itself.
+            above = 0 if progress.get("own") == [] else 3 * MAX_DEPTH + 2
+            looked, why, moved = _in_their_place(
+                self._client, trashed, siblings, since, write_protocol.call_seconds(above))
             if why is not None and moved:
                 there = trashed[len(looked)]
                 rest = [b for b in trashed if b != there]
-                # Back in its place and not in the trash, it may hold back those before it.
-                back = revertible(rest, siblings) or (
-                    there == progress.get("may_go") and goes_again(progress, rest))
+                # Back in its place and not in the trash, it may hold back those before it,
+                # and is not in the body a revert before this one left.
+                back = not begun and (revertible(rest, siblings) or (
+                    there == progress.get("may_go") and goes_again(progress, rest)))
                 if back or revertible(trashed, siblings):
                     raise Refused("invalid_value", f"write {row['id']} is unknown: {why}; nothing "
                                   "was sent; " + to_move_back(
                                       row["id"], more=bool(rest), trash=not back))
             if why is not None:
                 raise _delete_not_told(row, asked, why)
-            if len(looked) < len(trashed):
-                raise Refused("busy", _no_time("read where the blocks of the delete are"))
+            all_read = len(looked) == len(trashed)
+        if begun and "may_go" not in progress:
+            return (not left if all_read else None), {}
         if not trashed:
             return False, None
         gone = set(map(bare, trashed))
@@ -1125,7 +1215,8 @@ class Reverts:
                     or not at_the_end(live, page_id, {parent_id: rest}):
                 raise _delete_not_told(row, asked, "the blocks beside them do not stand as the "
                                        "write found them")
-        return _told_of(progress, gone, body.render(live).version)
+        whole, fields = _told_of(progress, gone, body.render(live).version)
+        return (whole if all_read else None), fields
 
     def _by_hand_after(self, row: sqlite3.Row, progress: dict[str, Any]) -> str:
         """How the write of a body `row` is undone by hand, its body edited since."""
@@ -1147,9 +1238,9 @@ class Reverts:
         `version`. A row with neither: None, the caller refuses as before. A body
         neither can have left is `version_conflict`; one Notion does not read,
         `Failed`; nothing is sent either way."""
+        row = self._conn.execute("SELECT state, after_json FROM writes WHERE id = ?",
+                                 (by,)).fetchone()
         if in_body:
-            row = self._conn.execute("SELECT state, after_json FROM writes WHERE id = ?",
-                                     (by,)).fetchone()
             progress = after_of(row)
             versions = progress.get("versions") if isinstance(progress, dict) else None
             if not versions:
@@ -1165,7 +1256,8 @@ class Reverts:
         elif siblings is None:
             return None  # journaled before where its blocks stood was kept
         else:
-            ended = "whose outcome is not known"
+            ended = ("whose outcome is not known" if row["state"] == UNKNOWN
+                     else "that did not read the body it left")
             taken = undeleted_at(self._conn, since.reads(self._conn, self._client, page_id).live,
                                  page_id, made, siblings, version)
             if taken is not None:

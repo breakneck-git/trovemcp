@@ -391,7 +391,10 @@ class PageReverts:
             yet = body_revert.Yet(u.progress["may_go"], u.settle if again else None)
         if (yet is None or yet.landed is None) and not body_write.revertible(trashed, siblings):
             raise body_revert.not_at_the_end(write_id, trashed)
+        began, was_read = body_write.Came.now(self._client), u.since.found is not None
         _admit_restore(write_id, u.progress.get("own"), u.admit)
+        # Else it is of what the call spent before that read.
+        above = began.spent(self._client) if was_read else body_write.Spent()
         # A row that does not say what its blocks held (None) may hold a page.
         u.journal.carries_pages = u.progress.get("own") != []
         # The blocks it trashed and no revert of it restored yet, at the
@@ -408,7 +411,7 @@ class PageReverts:
                 write_id, f"read_body, then {DELETE_FROM_HISTORY}: {', '.join(left)}")
         return body_revert.undelete(self._conn, self._client, u.journal, u.page_id, left,
                                    siblings, version, u.progress.get("reads"),
-                                   dry_run=u.dry_run, since=u.since, yet=yet)
+                                   dry_run=u.dry_run, since=u.since, above=above, yet=yet)
 
     def _undo_update_block(self, u: _Undo) -> dict:
         """The markdown of the block before."""

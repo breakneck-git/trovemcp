@@ -823,24 +823,32 @@ def test_a_delete_keeps_the_reads_of_the_children_of_each_block_it_trashes(
     assert json.loads(_row(daemon)["after_json"])["reads"] == {item["id"]: 4}
 
 
+@pytest.mark.parametrize(("holds", "read"), [(4, False), (8, False), (9, True)])
 def test_the_revert_of_a_delete_counts_the_reads_of_the_children_it_brings_back(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, holds: int, read: bool
 ) -> None:
+    """In the price of the read of the body after alone: where that does not fit in the call
+    it is left out, and the block is back all the same."""
     item = _deep(fake)
     done = _delete(daemon, [item["id"]])
     assert done["ok"] is True, done
     # Read before (2), one PATCH, read after (2, and 4 for the item's children):
-    # 9 requests at 1 s. Without the children, 5.
-    priced(monkeypatch, 8)
+    # 9 requests at 1 s. Without the read after, 4: the read of the block in the trash is
+    # counted then.
+    priced(monkeypatch, 3)
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert _restores(fake) == []
-    priced(monkeypatch, 9)
+    priced(monkeypatch, holds)
+    asked = len(fake.requests)
     undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    after = [m for m, *_ in fake.requests[asked:]]
     assert undone["ok"] is True, undone
-    assert undone["body_version"] == daemon.read_ok()["body_version"]
+    assert len(after) - 1 - after.index("PATCH") == (6 if read else 0), after
+    assert undone["body_version"] == (daemon.read_ok()["body_version"] if read else None)
+    assert ("read_body before writing the body again" in undone.get("warning", "")) != read
 
 
 def test_the_revert_of_a_delete_whose_body_after_takes_more_reads_than_a_call_is_refused(

@@ -961,6 +961,7 @@ class Came:
     # ids to tell it.
     found: Found | None = None
     looked: dict[str, dict[str, Any]] = field(default_factory=dict)
+    looking: float = 0.0  # the seconds those blocks took to read
 
     def spent(self, client: NotionClient) -> Spent:
         now, asked = time.monotonic(), client.asked() - self.asked
@@ -1011,8 +1012,8 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
     each request at its price: the read before, `patches` appends, `long` of them of many
     bytes (`write_protocol.LONG_PATCH_BYTES`), a DELETE for each of `trashed` blocks, and
-    the read after (None: none), `more` requests besides those of `after`, none for what
-    is under its blocks `known` (`body_read.reads`). `waited`: what the call spent before its
+    the read after (None: none), `more` requests besides, none for what
+    is under the blocks of `after` `known` (`body_read.reads`). `waited`: what the call spent before its
     first request; `above`: what `admit` took (`admit_trash`). `pace`: how the read before
     went, of a write that cannot be left off half way; it is `busy` too where the
     rest at that pace would end past the wait for the answer
@@ -1077,9 +1078,9 @@ def _priced(live: list[dict[str, Any]], after: list[dict[str, Any]] | None, patc
             long: int = 0) -> tuple[int, float]:
     """The reads of the write that makes the body `live` the body `after`, and
     the seconds of all its requests (`within_one_call`)."""
-    gets = body_read.reads(live)[0]
+    gets = body_read.reads(live)[0] + more
     if after is not None:
-        gets += body_read.reads(after, known)[0] + more
+        gets += body_read.reads(after, known)[0]
     return gets, write_protocol.call_seconds(gets, patches, trashed, long=long)
 
 
