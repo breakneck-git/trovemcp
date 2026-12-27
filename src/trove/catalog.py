@@ -735,7 +735,7 @@ class Answer:
         version wrote may not be cleaned yet; `after` without the pages it names for the
         daemon (`ABOVE`). `row_id` is that row alone, `before_id` the rows older than that
         one. A `before` or `after` of more than `value_chars` characters is None, with
-        `<key>_cut` and `<key>_chars`."""
+        `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -769,7 +769,10 @@ class Answer:
                 if raw is not None and value_chars is not None and len(raw) > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
                 else:
-                    held = None if raw is None else strip_record(json.loads(raw))
+                    try:
+                        held = None if raw is None else strip_record(json.loads(raw))
+                    except (ValueError, RecursionError):
+                        continue  # what it said is lost, and the other rows are not
                     if key == "after" and isinstance(held, dict) and ABOVE in held:
                         # None where the row says nothing else, as before the request went.
                         held = {k: v for k, v in held.items() if k != ABOVE} or None

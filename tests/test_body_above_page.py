@@ -254,6 +254,24 @@ def test_list_writes_does_not_name_the_pages_above(
     _session(_config(daemon), body, TROVE_PROFILE="whole", TROVE_CALLER=CALLER)
 
 
+def test_list_writes_takes_the_pages_above_out_of_after_alone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    held = {"above": [P1]}
+    with daemon.conn:
+        daemon.conn.execute(
+            "INSERT INTO writes(created_at, profile, op, target_kind, target_id, state, "
+            "before_json, after_json, caller) VALUES (?, 'whole', 'trash_page', 'page', ?, "
+            "'done', ?, ?, ?)",
+            (db.utc_now(), UNDER, canonical_json(held), canonical_json(["above"]), CALLER))
+
+    async def body(s: Session) -> None:
+        (row,) = _payload(await s.call("list_writes"))["writes"]
+        assert (row["before"], row["after"]) == (held, ["above"]), row
+
+    _session(_config(daemon), body, TROVE_PROFILE="whole", TROVE_CALLER=CALLER)
+
+
 @pytest.mark.parametrize("op", OPS)
 def test_a_page_above_whose_body_is_not_kept_is_not_queued(
     daemon: Daemon, fake: FakeNotion, op: str
@@ -351,6 +369,8 @@ SPOILED = {
     "a text of pages": (f'{{"above": "{P1}"}}', False),
     "a page that is an object": ('{"above": [{"a": 1}]}', False),
     "a page beside a number": (f'{{"above": [7, "{P1}"]}}', True),
+    "a page of no id": (f'{{"above": ["", "\\ud800", "{P1}"]}}', True),
+    "lists without end": ("[" * 200_000, False),
 }
 
 
@@ -665,6 +685,8 @@ NO_PAGE: dict[str, object] = {
     "none": None, "a text": "x", "a kind of a list": {"type": []}, "an unknown kind":
     {"type": "novel", "novel": P2}, "a page with no id": {"type": "page_id"},
     "a page by a number": {"type": "page_id", "page_id": 7},
+    "a page by an empty text": {"type": "page_id", "page_id": ""},
+    "a page by a text of no id": {"type": "page_id", "page_id": "x"},
     "a block with no id": {"type": "block_id"},
     "a database": {"type": "database_id", "database_id": page_id(9)},
 }

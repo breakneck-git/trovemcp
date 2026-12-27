@@ -7,6 +7,7 @@ out, and after a lost answer.
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable
 
@@ -375,3 +376,42 @@ def test_a_row_that_does_not_say_where_the_page_was_is_reverted(
 
     assert undone["ok"] is True, undone
     assert fake.page(page["id"])["in_trash"] is (op == "restore_page")
+
+
+def test_the_row_of_trash_page_holds_the_page_as_the_last_look_found_it(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """A person renamed it and put it in the trash as the request waited."""
+    page = made(daemon)
+
+    def meanwhile() -> None:
+        rename(fake, page["id"])
+        fake.page(page["id"])["in_trash"] = True
+
+    fail_the_patch(fake, page["id"], "429", meanwhile)
+
+    answer = trash(daemon, page)
+
+    assert answer["ok"] is True, answer
+    assert answer["diff"] == {"in_trash": [True, True]}
+    row = daemon.writes()[-1]
+    assert json.loads(row["before_json"]) == {"in_trash": True}
+    assert row["version_before"] == answer["version"] != page["version"]
+
+    undone = daemon.call(op="revert", profile="keeper", write_id=answer["write_id"])
+
+    assert undone.get("code") == "invalid_value" and "nothing to revert" in undone["error"], undone
+    assert fake.page(page["id"])["in_trash"]
+
+
+def test_the_row_of_a_trash_whose_answer_was_lost_holds_the_page_before_it(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """The look before it is sent again may find what the first request did."""
+    page = made(daemon)
+    fail_the_patch(fake, page["id"], "502", lambda: rename(fake, page["id"]))
+
+    answer = trash(daemon, page)
+
+    assert answer["ok"] is True, answer
+    row = daemon.writes()[-1]
+    assert json.loads(row["before_json"]) == {"in_trash": False}
+    assert row["version_before"] == page["version"]

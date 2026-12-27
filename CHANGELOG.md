@@ -142,7 +142,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `trash_page`, `restore_page`, `trash_database` or `restore_database` that found
   the page or the database in the trash already, or out of it, is refused `invalid_value`: there
   is nothing to revert. Before, it undid what a person had done: the `revert` of a `restore_page`
-  of a page that was not in the trash sent the page there. So it is for the `revert` of a revert.
+  of a page that was not in the trash sent the page there. So it is for the `revert` of a revert,
+  and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
+  in `list_writes` keeps the page as last read before the request.
+- `trove-sync` starts on a journal of writes with a row that is no JSON, or nested too deep to be
+  read. Before, it ended with a traceback, at every start. What such a row held is dropped, for it
+  may be of a person or a signed link, where the start looks for these, and the log names the row.
+  `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
+- A full pass reads anew a schema the database holds spoiled. Before, every pass over that
+  collection failed.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

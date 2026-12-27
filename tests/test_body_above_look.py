@@ -181,6 +181,29 @@ def _as_the_climb_ends(d: Daemon, fake: FakeNotion, op: str, blocks: list[str], 
     return release
 
 
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("read", ["page", "body"])
+def test_a_body_edited_while_a_read_after_it_waited_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, read: str, status: int  # noqa: F811
+) -> None:
+    """The revert of a restore_page sends the page to the trash as the write left its body.
+    The first blocks of that body are read, then a read waits: of the blocks in one of them, or
+    of the page after the body."""
+    toggle = {**other("toggle", {"rich_text": text("Open")}), "has_children": True}
+    fake.put_children(UNDER, [toggle])
+    fake.put_children(toggle["id"], [other("divider", {})])
+    _blocks, send = _ready(daemon, fake, "restore_page", depth=0, reverted=True)
+    path, after = (f"pages/{UNDER}", 1) if read == "page" else (
+        f"blocks/{toggle['id']}/children", 0)
+    fake.fail(f"/v1/{path}$", status, times=1, method="GET", retry_after="1", after=after,
+              then=lambda: fake.put_children(UNDER, [toggle, other("divider", {})]))
+
+    answer = send()
+
+    assert answer.get("code") == "version_conflict" and "body" in answer["error"], answer
+    assert daemon.sent() == []
+
+
 @pytest.mark.parametrize("end", ENDS)
 @pytest.mark.parametrize("what", CASES)
 def test_what_changed_while_the_page_above_was_looked_for_stops_the_write(

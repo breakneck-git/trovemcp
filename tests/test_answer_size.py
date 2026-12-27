@@ -166,6 +166,25 @@ def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
     assert two != one
 
 
+@pytest.mark.parametrize("spoiled", ['{"p002": {"type": "sta', "[" * 200_000],
+                         ids=["cut short", "too deep"])
+def test_a_row_that_cannot_be_read_comes_without_what_it_held(
+    sync_db: SyncDb, spoiled: str
+) -> None:
+    """The rows beside it come as ever."""
+    [older, one, newer] = journal(sync_db, SMALL, SMALL, n=3)
+    sync_db.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?", (spoiled, one))
+    sync_db.conn.commit()
+
+    listed = tools_for(sync_db).list_writes()["writes"]
+    (alone,) = tools_for(sync_db).list_writes(id=one)["writes"]
+
+    assert [(row["id"], row.get("before")) for row in listed if row["id"] != one] == [
+        (newer, SMALL), (older, SMALL)]
+    assert "before" not in alone and alone["after"] == SMALL
+    assert alone["op"] == "update_page" and alone["state"] == "done"
+
+
 def test_an_id_with_no_row_is_an_empty_list(sync_db: SyncDb) -> None:
     journal(sync_db, SMALL, SMALL)
 

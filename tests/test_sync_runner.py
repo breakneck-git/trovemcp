@@ -1902,6 +1902,12 @@ def test_the_process_scrubs_signed_links_from_old_rows_of_the_journal(
         "INSERT INTO writes(created_at, op, state, before_json) VALUES (?, ?, ?, ?)",
         ("2026-12-01T00:00:00Z", "update_page", "done", json.dumps(before)),
     )
+    # Rows of no JSON: cut short, and too deep to read. What they hold cannot be told.
+    for spoiled in (json.dumps(before)[:-9], '{"object": "user", "name": "Invented',
+                    '["user", "url", ' + "[" * 200_000):
+        conn.execute(
+            "INSERT INTO writes(created_at, op, state, before_json, after_json) "
+            "VALUES ('2026-12-01T00:00:00Z', 'update_page', 'done', ?, ?)", (spoiled, spoiled))
     db.close_writer(conn, path)
 
     env = process_env(tmp_path, fake.base_url)
@@ -1920,11 +1926,13 @@ def test_the_process_scrubs_signed_links_from_old_rows_of_the_journal(
 
     check = sqlite3.connect(path)
     try:
-        kept = json.loads(check.execute("SELECT before_json FROM writes").fetchone()[0])
+        first, *rest = check.execute("SELECT before_json, after_json FROM writes ORDER BY id")
+        kept = json.loads(first[0])
     finally:
         check.close()
     assert kept["properties"]["efil"]["files"] == [
         {"name": "old.png", "type": "file", "file": {}}]
+    assert rest == [("null", "null")] * 3
 
 
 @pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "ctrl_c"])

@@ -316,12 +316,61 @@ def test_a_write_or_its_revert_short_of_time_reads_no_block(
     assert _refreshed(daemon) == set() and _blocks_read(daemon) == []
 
 
+@pytest.mark.parametrize("reverted", [False, True], ids=["set_title", "its revert"])
+def test_a_title_of_a_collection_set_short_of_time_reads_no_database(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, reverted: bool  # noqa: F811
+) -> None:
+    _kept(daemon, fake, "update_schema")
+    done = _call(daemon, "update_schema") if reverted else {}
+    _keep(daemon)
+    daemon.mark = len(fake.requests)
+    _short_of_time(monkeypatch, 0)
+
+    answer = daemon.revert(done["write_id"], profile="whole") if reverted \
+        else _call(daemon, "update_schema")
+
+    assert answer["ok"] is True, answer
+    assert _base_read(daemon) == 0 and _refreshed(daemon) == set()
+
+
+def test_a_title_of_a_collection_reads_no_block_once_its_database_took_the_time(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _kept(daemon, fake, "update_schema", 1)
+
+    def slow() -> None:
+        if fake.requests[-1][1] == f"/v1/databases/{BASE}":
+            _short_of_time(monkeypatch, 0)
+
+    fake.slow("GET", slow)
+
+    answer = _call(daemon, "update_schema")
+
+    assert answer["ok"] is True, answer
+    assert _base_read(daemon) == 1 and _blocks_read(daemon) == []
+
+
 # A parent of a data source, or of its database, that names no place.
 NO_PLACE: dict[str, object] = {
     "none": None, "a text": "x", "no id": {"type": "database_id"},
     "a number": {"type": "database_id", "database_id": 7},
     "a block with no id": {"type": "block_id"},
 }
+
+
+@pytest.mark.parametrize("what", NO_PLACE)
+@pytest.mark.parametrize("op", ["update_database", "trash_database"])
+def test_a_database_whose_place_is_not_told_is_written(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str,  # noqa: F811
+    what: str,
+) -> None:
+    _kept(daemon, fake, op)
+    _read_under(monkeypatch, fake, NO_PLACE[what], f"/v1/databases/{BASE}")
+
+    answer = _call(daemon, op)
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == set()
 
 
 @pytest.mark.parametrize("what", NO_PLACE)

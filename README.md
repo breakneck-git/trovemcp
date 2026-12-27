@@ -1445,7 +1445,8 @@ on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `list_writes`); the first item comes whatever its size. In the list of `list_writes` a
 `before` or `after` of more than 2,000 characters is `null`, with
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
-`list_writes(id=...)` answers that row with both whole.
+`list_writes(id=...)` answers that row with both whole. One that is spoiled in the database, and
+cannot be read, is not in the row.
 
 A collection read in parts by `offset` may change between two of them: then an item is
 missed or comes twice. To know that the parts are of one set, ask `inspect_sync` before the first
@@ -2290,8 +2291,9 @@ moved to, the block a comment is on. What changed meanwhile stops the write. A l
 had to wait itself is taken anew, three times in all at most, then the write stops. So it is for
 `create_page`, with the place the page is made in, and for the writes of level `admin`,
 with the schema, the database and every data source in it, the view, or the place a
-database is made in. With `[bodies]` on, a write of a page or a database in a block, and one
-that changes the title of a collection, first reads which page it is under, up to 16 blocks
+database is made in. With `[bodies]` on, a write that makes a page or a database, moves it, puts
+it in the trash, takes it out or gives it another title, and one that changes the title of a
+collection, first reads which page it is under where it stands in a block, up to 16 blocks
 up: after those reads, too, all this is looked at again before the first request. Found
 moved by such a look, it is looked for once more, where it is then.
 

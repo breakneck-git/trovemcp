@@ -130,21 +130,22 @@ def change_schema(
     conn: sqlite3.Connection, source: Source, change: Callable[[dict | None], dict | None],
     at: str,
 ) -> bool:
-    """Keep what `change` makes of the schema held now (None: none is held), read
-    and written in one transaction, as `store_schema` keeps a schema; nothing
-    when it makes None. Whether the properties changed."""
+    """Keep what `change` makes of the schema held now (None: none is held, or none that
+    can be read), which it does not change in place, read and written in one transaction,
+    as `store_schema` keeps a schema; nothing when it makes None. Whether the properties
+    changed."""
     with transaction(conn):
         row = conn.execute(
             "SELECT schema_json, schema_prev_json FROM data_sources WHERE id = ?",
             (source.data_source_id,),
         ).fetchone()
-        old = row["schema_json"] if row is not None else None
-        made = change(json.loads(old) if old is not None else None)
+        old = _object(row["schema_json"]) if row is not None else None
+        made = change(old)
         if made is None:
             return False
         schema = _kept_schema(made)
-        if old is not None and json.loads(old).get("properties") == schema.get("properties"):
-            if json.loads(old) != schema:
+        if old is not None and old.get("properties") == schema.get("properties"):
+            if old != schema:
                 conn.execute(
                     "UPDATE data_sources SET schema_json = ? WHERE id = ?",
                     (canonical_json(schema), source.data_source_id),
@@ -152,7 +153,7 @@ def change_schema(
             return False
         prev = _former_names(
             row["schema_prev_json"] if row is not None else None,
-            json.loads(old).get("properties") if old is not None else None,
+            old.get("properties") if old is not None else None,
             schema.get("properties"),
         )
         conn.execute(
@@ -162,6 +163,16 @@ def change_schema(
         )
         _touch_state(conn, source.data_source_id)
     return True
+
+
+def _object(text: str | None) -> dict | None:
+    """The object kept as the JSON `text`; None where there is none, or it cannot be read: what
+    is read of Notion next is kept in its place."""
+    try:
+        held = json.loads(text) if text else None
+    except (ValueError, RecursionError):
+        return None
+    return held if isinstance(held, dict) else None
 
 
 def schemas_not_ahead(conn: sqlite3.Connection, now: str) -> None:
@@ -194,11 +205,7 @@ def _former_names(prev_json: str | None, old: Any, new: Any) -> str | None:
     at the end; a name the new schema has leaves the journal. An unreadable journal
     starts anew. None when nothing is left.
     """
-    try:
-        loaded = json.loads(prev_json) if prev_json else None
-    except json.JSONDecodeError:
-        loaded = None
-    table = loaded.get("properties") if isinstance(loaded, dict) else None
+    table = (_object(prev_json) or {}).get("properties")
     # A whole schema kept before the journal reads the same way: every entry has
     # id, name and type, the rest (a select's options) is dropped; names still in
     # use leave it below. An entry without a string id or type is dropped too: the

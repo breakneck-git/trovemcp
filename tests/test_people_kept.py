@@ -492,6 +492,30 @@ def test_a_start_stopped_part_way_is_made_whole_by_the_next(
     assert kept == {t: rows for t, rows in dump(whole).items() if t != "sync_state"}
 
 
+@pytest.mark.parametrize("spoiled", ['{"object": "user", "email": "', '["user", ' + "[" * 200_000],
+                         ids=["cut short", "too deep"])
+def test_a_text_the_scrub_cannot_read_stops_no_start(
+    old: sqlite3.Connection, spoiled: str
+) -> None:
+    """One of the journal may hold what Trove does not keep, and says nothing any more; that
+    of a page or a collection stands until a full pass reads it anew. The rows after it are
+    gone through."""
+    old.execute("UPDATE pages SET props_json = ? WHERE rowid = (SELECT min(rowid) FROM pages)",
+                (spoiled,))
+    old.execute("UPDATE data_sources SET schema_json = ? WHERE rowid = 1", (spoiled,))
+    old.execute("UPDATE writes SET before_json = ? WHERE id = (SELECT min(id) FROM writes)",
+                (spoiled,))
+
+    assert people.scrub(old) > 0
+
+    held = dump(old)
+    holds_no_mail(held)
+    assert old.execute("SELECT before_json FROM writes ORDER BY id").fetchone()[0] == "null"
+    assert old.execute("SELECT props_json FROM pages ORDER BY rowid").fetchone()[0] == spoiled
+    assert people.scrub(old) == 0
+    assert dump(old) == held
+
+
 SIGNED: dict[str, Any] = {"type": "file", "file": {
     "url": "https://files.example.test/a?sig=1", "expiry_time": "2026-12-01T01:00:00.000Z"}}
 

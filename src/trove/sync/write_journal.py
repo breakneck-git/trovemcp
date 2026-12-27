@@ -30,9 +30,9 @@ from trove.notion import (
     advised,
 )
 from trove.profiles import PAGE_PREFIX, Profile
-from trove.settings import canonical_or_same
+from trove.settings import canonical_or_same, is_id
 from trove.sync import body_queue, write
-from trove.sync.rewrite import rewrite
+from trove.sync.rewrite import SPOILED_WRITE, rewrite
 from trove.version import canonical_json
 from trove.write_base import (
     ABOVE,
@@ -467,7 +467,7 @@ def _said(after: str | None) -> dict[str, Any]:
     """The `after_json` of any row, one spoiled too: {} where it is no JSON or no object."""
     try:
         held = after_of({"after_json": after})
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return held if isinstance(held, dict) else {}
 
@@ -510,7 +510,7 @@ def scrub_signed_links(conn: sqlite3.Connection,
     columns = ("before_json", "after_json")
     linked = " OR ".join(f"{c} LIKE '%expiry_time%' OR {c} LIKE '%\"url\"%'" for c in columns)
     return rewrite(conn, "writes", columns, linked, strip_record, marked,
-                   after=int(mark[0]) if mark else 0, stop=stop)
+                   after=int(mark[0]) if mark else 0, stop=stop, spoiled=SPOILED_WRITE)
 
 
 @contextmanager
@@ -591,7 +591,7 @@ def _above(row: sqlite3.Row) -> list[str]:
     what it did to the page or the database under them (`ABOVE`). What names no page is
     passed by: a spoiled row is ended as any other, or no daemon would start on it."""
     named = _said(row["after_json"]).get(ABOVE)
-    return [p for p in named if isinstance(p, str)] if isinstance(named, list) else []
+    return [p for p in named if is_id(p)] if isinstance(named, list) else []
 
 
 def outcome_unknown(journal: Journal, exc: Unknown) -> dict:
@@ -742,7 +742,7 @@ class Journal:
         be (`write_place.Above`), and given here beside it. What the `after_json` of the row is
         to hold before the request goes, for the next daemon should this one stop
         (`close_stopped`); {} where no page is named."""
-        self._above.update(p["page_id"] for p in parents if isinstance(p.get("page_id"), str))
+        self._above.update(p["page_id"] for p in parents if is_id(p.get("page_id")))
         return {ABOVE: sorted(self._above)} if self._above else {}
 
     def note(self, **fields: Any) -> None:

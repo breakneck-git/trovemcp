@@ -448,7 +448,11 @@ class PageWrites:
             raise Refused("version_conflict", conflict(read, moved, edited))
         was = flagged_gone(page)
         body = {"in_trash": trash}
-        journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
+
+        def keep_before() -> None:
+            journal.update(before_json=canonical_json({"in_trash": was}), version_before=version)
+
+        keep_before()
         diff = {"in_trash": [was, trash]}
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": body}
@@ -460,10 +464,11 @@ class PageWrites:
             # Of two values, one not sent is the one before.
             return flagged_gone(seen) is trash, flagged_gone(seen) is not trash
 
-        def still(seen: dict | None, _lost: bool) -> None:
-            """The page still as asked, before the PATCH goes again. `seen`: the
-            page as just read, if it was."""
-            nonlocal page
+        def still(seen: dict | None, lost: bool) -> None:
+            """The page still as asked, before the PATCH goes again, and into the row as it
+            is now: the PATCH changes that. `seen`: the page as just read, if it was. `lost`:
+            whether an answer was, and what is read now may be what that request did."""
+            nonlocal page, read, was, version
 
             def body_still() -> None:
                 if body_since is not None and body_edited(body_since):
@@ -471,11 +476,14 @@ class PageWrites:
 
             # With a body to look at, the page is read after it whatever it was before: its
             # place is asked for of the page as the look before found it.
-            page, _read = self._still_at(
+            page, read = self._still_at(
                 profile, level, page_id, source, expected,
                 page if seen is None and body_since is not None else seen,
                 lambda now: conflict(now, True, False),
                 body=None if body_since is None else body_still)
+            if not lost:
+                was, version = flagged_gone(page), page_values.version_of(read)
+                keep_before()
             above.at(parent_of(page))
 
         # A row marked gone asks for the sweep itself (`write.mark_gone`). So does a page

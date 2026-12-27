@@ -19,7 +19,7 @@ from typing import Any
 
 from trove import db
 from trove.flatten import strip_people, strip_record
-from trove.sync.rewrite import rewrite
+from trove.sync.rewrite import SPOILED_WRITE, rewrite
 
 KEY = "people.kept_by"
 # Each table that keeps objects of Notion: its columns, and how they are kept. The
@@ -44,14 +44,16 @@ def scrub(conn: sqlite3.Connection, stop: threading.Event | None = None) -> int:
     collection with a row changed has its `data_rev` moved, for a server that holds it
     in memory. Run again, or after a stop between two batches, it ends the same: with
     `stop` set, not all may be done, and `claim` is not to follow. The daemon runs it
-    before it writes anything else."""
+    before it writes anything else. A text that cannot be read is dropped from a write
+    (`SPOILED_WRITE`), and left in a page or a collection, which the next full pass reads anew."""
     marks = dict(conn.execute("SELECT key, value FROM sync_meta WHERE key IN (?, ?)",
                               (KEY, "process_started_at")).fetchall())
     if KEY in marks and marks[KEY] == marks.get("process_started_at"):
         return 0
     return sum(rewrite(conn, table, columns,
                        " OR ".join(f"instr({c}, '\"user\"')" for c in columns), strip,
-                       partial(_read_anew, conn, table), stop=stop)
+                       partial(_read_anew, conn, table), stop=stop,
+                       spoiled=SPOILED_WRITE if table == "writes" else None)
                for table, columns, strip in _HELD)
 
 
