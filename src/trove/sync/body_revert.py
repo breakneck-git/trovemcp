@@ -23,10 +23,12 @@ The revert of a replace (`unreplace`) brings back the body before it,
 `before_json`, in parts as well. Where the replace sent none of the old blocks
 to the trash and they still make the body at `version_before`, only the blocks
 after them go to the trash, by the path of the revert of an append: nothing is
-written, and the old blocks keep their ids. Else the body before is written
-whole at the end and read back, and only then the blocks that stood before it
-go to the trash (`_copy_then_trash`); the row says that it stands written
-(`"copied"`), with all of those blocks (`"left"`) and the version of that body,
+written, and the old blocks keep their ids. Where the first of them alone went
+there, or may yet, a copy of it is written at the start and the others stay. Else
+the body before is written whole at the end. Either is read back, and only then the
+blocks that are not of the body before go to the trash (`_copy_then_trash`); the row
+says that it stands written (`"copied"`), with all of those blocks (`"left"`) and the
+version of that body,
 before the first DELETE. That write and the read back must fit in one call, at
 their prices; the trashes need not: what a call leaves, a revert of the same
 write again takes up, and between the calls the page holds both bodies. A
@@ -35,8 +37,9 @@ what tells the body it left (`left_as`), as an append and a replace do whose bod
 after could not be read: the next revert reads the body and goes on from that one
 alone (`Reverts.settled`). A
 revert stopped while it wrote the body before keeps `copied` false: with the
-body it left known, the next writes the body before whole anew, the part among
-the blocks it then trashes; else none goes on from it
+body it left known, the next writes the body before whole anew, or the copy of its
+first block, the part among the blocks it then trashes (a copy that stands whole at
+the start is not written again); else none goes on from it
 (`Reverts.left_by_reverts`). The call stopped says which itself
 (`body_write.Writer.then`). The revert of such a revert brings back the body
 the first of its calls found (`Reverts.began`). The revert of a revert that
@@ -49,8 +52,8 @@ Where a revert does not put the body back, its refusal says what does. A body
 before that one call does not write back, and a revert stopped with the body it
 left not known, name the one way by hand (`body_write.by_hand`), and the page history for
 where `append_body` no longer follows it, and so does a revert that finds the
-body edited after one broken off left a part of the body before at its end, or
-all of it (`_unreplace_open`); a body one call does not
+body edited after one broken off left a part of the body before at its start or its
+end, or all of it (`_unreplace_open`); a body one call does not
 read, the page history alone (`body_write.FROM_HISTORY`); the blocks left to trash that a revert
 again refuses, `delete_blocks` (`left_by_hand`).
 """
@@ -382,16 +385,17 @@ def left_by_hand(whose: str, left: list[str]) -> str:
 
 class Part(NamedTuple):
     """What revert `by`, broken off, left of the body before: all of it (`whole`) or a part, at
-    the end of the page, or at its start (`at_start`: the copy of its first block)."""
+    the end of the page, or at its start (`at_start`: so many copies of its first block, one
+    of each revert broken off there, the last first, each whole or a part of it)."""
 
     by: int
     whole: bool
-    at_start: bool
+    at_start: int
 
     @classmethod
     def of(cls, by: int, progress: Mapping[str, Any]) -> Part:
         """By the `after_json` of that revert."""
-        at_start = bool(progress.get("at_start"))
+        at_start = progress.get("at_start") or 0
         return cls(by, not at_start and progress.get("written") == progress.get("of"), at_start)
 
     @property
@@ -469,7 +473,9 @@ def unreplace(
     `stay`: how many blocks the body before had after that one, or one gone so, and its
     version. Where they stand, and make that body with a copy of it before them (`_row_out`),
     the copy is written at the start, those left as they are, and read back; only the blocks of
-    the write go to the trash. Else the body before is written whole."""
+    the write go to the trash. Copies that reverts broken off left at the start
+    (`Part.at_start`) go there with them, but for the last one where it stands whole: nothing
+    is written then. Else the body before is written whole."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unreplace_open, conn, client, journal, page_id, request, stood,
         admit=admit, since=since, began=began, part_by=part_by, row_out=row_out, settle=settle,
@@ -531,19 +537,25 @@ def _unreplace_open(
         return after_read(conn, client, journal, page_id, request, row, position, expected,
                            writer, live, replace=False, admit=None, waited=waited,
                            pace=pace, way=by_hand(began))
-    found = len(live) if stood is None or stood[0] is None else stood[0]
-    if stood is not None and body.render(live[:found]).version == stood[1]:
-        return _trash_some(conn, client, journal, page_id, live,
-                           [b["id"] for b in live[found:]], expected, writer, admit=admit,
-                           dry_run=dry_run, since=since, waited=waited, written=0)
-    first = int(settle is not None)
-    copy = None if stay is None else _row_out(
-        live[first:first + stay[0]], request["markdown"], stay[1])
-    if stay is not None and copy is not None and copy[1] == "start":
-        stays, made = stay[0], body.Parsed(copy[0])
+    copies = 0 if part_by is None else part_by.at_start
+    first = copies + (settle is not None)
+    stays = [] if stay is None else live[first:first + stay[0]]
+    stand: list[dict[str, Any]] = []
+    version = None
+    if stood is not None:
+        stand, version = live[:len(live) if stood[0] is None else stood[0]], stood[1]
+    elif stay is not None and copies:
+        stand, version = [live[0], *stays], stay[1]
+    if version is not None and body.render(stand).version == version:
+        return _trash_some(conn, client, journal, page_id, live, _but(live, stand), expected,
+                           writer, admit=admit, dry_run=dry_run, since=since, waited=waited,
+                           written=0)
+    copy = None if stay is None else _row_out(stays, request["markdown"], stay[1])
+    if copy is not None and copy[1] == "start":
+        made = body.Parsed(copy[0])
     else:
         with kept_before(began):
-            stays, made = 0, asked_of(request, replace=True, parse=body.parsed)[0]
+            stays, made = [], asked_of(request, replace=True, parse=body.parsed)[0]
     blocks = made.blocks
     with or_else(by_hand(began)):
         writer.of = sized(blocks, "a revert", "the body before")
@@ -552,7 +564,13 @@ def _unreplace_open(
     return warned(_copy_then_trash(
         conn, client, journal, page_id, live, blocks, expected, writer, admit=admit,
         dry_run=dry_run, since=since, waited=waited, pace=pace, began=began, settle=settle,
-        stays=stays), made.changed)
+        stays=stays, copies=copies), made.changed)
+
+
+def _but(live: list[dict[str, Any]], stay: list[dict[str, Any]]) -> list[str]:
+    """The ids of the blocks of `live` that are not among `stay`, in order."""
+    kept = {b["id"] for b in stay}
+    return [b["id"] for b in live if b["id"] not in kept]
 
 
 def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
@@ -605,14 +623,16 @@ def _copy_then_trash(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     live: list[dict[str, Any]], blocks: list[dict[str, Any]], expected: str,
     writer: Writer, *, admit: Callable[[str], None], dry_run: bool, since: Came,
-    waited: Spent, pace: Pace, began: int, settle: Callable[[str], None] | None, stays: int,
+    waited: Spent, pace: Pace, began: int, settle: Callable[[str], None] | None,
+    stays: list[dict[str, Any]], copies: int,
 ) -> dict:
     """`blocks`, the body before a write, written at the end of the body `live`,
     read at `expected` at `pace`, then the blocks of the top level of `live` to the trash,
     from the first. `began`: the row that holds that body, `settle`: the first of them goes
-    there ahead of all (`unreplace`). `stays`: so many blocks after it are of the body before
+    there ahead of all (`unreplace`). `stays`: the blocks of `live` that are of the body before
     and are left where they stand; `blocks` is then the copy of the one before them, written at
-    the start.
+    the start, ahead of the `copies` that reverts broken off left there (`Part.at_start`), which
+    go to the trash with the rest.
 
     But for that one none of them is sent there before the body before stands written
     after them and is read back as that (`body.alike`), and the row says so (`copied`) with
@@ -628,8 +648,9 @@ def _copy_then_trash(
     hand (`by_hand`); the trashes do not: as many as
     the call still holds are sent, by the price and then by the clock, and the
     rest is left for a call again (`unappend`). A stop while the body before is
-    being written leaves a part of it at the end: its row says `copied` false. All of it
-    written and the read back failed, the body is read once more: failed so too, the row says
+    being written leaves a part of it at the end, or at the start (`stays`): its row says
+    `copied` false. All of it written and the read back failed, the body is read once
+    more: failed so too, the row says
     `copied` true, the body it left told by `left_as`, and a revert again, once it reads that
     body, only trashes (`Reverts.settled`).
     With the body it left read as that, a revert again comes here anew, that part
@@ -644,13 +665,13 @@ def _copy_then_trash(
         sent = appends(blocks)
         within_one_call(live, after, sent.patches, first, "revert", waited,
                          more=sent.finds, long=sent.long, above=above, known=known, pace=pace)
-    ours = [b["id"] for b in [*live[:first], *live[first + stays:]]]
+    ours = _but(live, stays)
     taken = _trashes_in_one_call(live, ours, waited, above, after=after, patches=sent.patches,
                                  more=sent.finds, long=sent.long, known=known)
     if dry_run:
         return _dry_trashing(journal, writer.of, taken, len(ours) - taken)
     writer.there = {bare(b["id"]) for b in live}
-    writer.at_start = stays > 0
+    writer.at_start = copies if stays else None
     # All of them are still to erase: before a request is sent again each must be
     # in the body as it was read (`body_kept`), as for a replace.
     writer.old = ours
@@ -1193,10 +1214,11 @@ class Reverts:
 
         The last such revert of a replace may have stopped before the body before
         stood written back and read (`copied` false in its row:
-        `_copy_then_trash`): a part of that body stands at the end, or
+        `_copy_then_trash`): a part of that body stands at the end, or at the start, or
         none. With the version of the body it left known, no blocks are left and
         that version is given: the body before is written whole anew after all
-        that stands there, the part among it (`unreplace`). Its body
+        that stands there, the part among it, or, that part at the start, its first block
+        alone (`unreplace`). Its body
         after not known, no revert takes it up: refused, with the way by hand
         (`body_write.by_hand`) from the row that holds the body before, `began`. Where
         no row does any more, `lost_start` is the version of that body (`lost_start`),

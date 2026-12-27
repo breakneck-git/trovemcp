@@ -2409,11 +2409,13 @@ blocks of the top level, each whole with what is under it), or that it refuses e
 smallest piece, which is then added by hand in Notion. Blocks left after an edit between the
 calls (`version_conflict`) are named in the refusal: `read_body`, then `delete_blocks`
 those nobody edited. A `revert` broken off while it wrote the body before back leaves a
-part of it at the end of the page, or all of it where only the read of it back failed.
+part of it at the end of the page, or all of it where only the read of it back failed; where it
+was writing the first block alone, the others having stayed, it leaves that at the start.
 Where only reading it back failed, call `revert` again: it checks the body and trashes what
-is left, without writing the body again. Where the body was edited after that (`version_conflict`), the refusal says which and
-names the same way by hand, what was left trashed with the blocks that stood before. A body one call does not read comes back only from the page history
-in Notion.
+is left, without writing the body again. Where the body was edited after that
+(`version_conflict`), the refusal says which, and where it stands, and names the same way by hand,
+what was left trashed with the other blocks that stood there. A body one call does not read comes
+back only from the page history in Notion.
 
 After an `append_body`, a `replace_body`, or a `delete_blocks` that
 took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
@@ -2565,9 +2567,10 @@ A `replace_body` that ended so has a `revert` too, from the body with that old b
 one without. Where the block still stands, the revert first sends it to the trash again, and
 writes the body before once it is there: a request that lands late then takes nothing of that
 body away. Where that block is the first of the old ones, a copy of it goes in its place, at the
-start, and the others are left as they stand, with their ids and comments; where others went to
-the trash before it, the body before is written whole, as new blocks. While Notion
-does not take that request, the revert writes nothing, and is to be called again.
+start, and the others are left as they stand, with their ids and comments, also where that revert
+is broken off and called again; where others went to the trash before it, the body before is
+written whole, as new blocks. While Notion does not take that request, the revert writes nothing,
+and is to be called again.
 
 The revert of a `delete_blocks` that ended so does the same: a block that still stands is sent
 to the trash again first, and then comes back with the others. With none of the blocks in the

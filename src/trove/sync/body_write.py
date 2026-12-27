@@ -1636,8 +1636,9 @@ class Writer:
         # The revert that writes the body before back first (`body_revert.unreplace`):
         # whether that body stands written whole and read back; None for any other.
         self.copied: bool | None = None
-        # Whether what it writes is the copy of the first block of that body, at the start.
-        self.at_start = False
+        # Where what it writes is the copy of the first block of that body, at the start: how
+        # many copies reverts broken off left there before it. None: it writes at the end.
+        self.at_start: int | None = None
         # That revert: the row that holds the body before (`body_revert.unreplace`).
         self.began: int | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
@@ -1731,8 +1732,8 @@ class Writer:
             out["made_whole"] = self.made_whole
         if self.copied is not None:
             out["copied"] = self.copied
-            if self.at_start:
-                out["at_start"] = True
+            if self.at_start is not None:
+                out["at_start"] = self.at_start + len(self.tree)
         if self.rest is not None:
             out["left"] = self.left()
         return {**out, "trashed": self.trashed, "of_old": len(self.old)} if self.old else out
@@ -1786,9 +1787,9 @@ class Writer:
         before writing again.
 
         A revert stopped while it wrote the body before back (`copied` false): a
-        revert of the same write again writes that body whole anew, with the
-        body it left known. That body not known, with a part of it written or
-        the answer to a request of it `lost`, a revert again is refused
+        revert of the same write again writes that body whole anew, or the copy of its first
+        block (`at_start`), with the body it left known. That body not known, with a part of
+        it written or the answer to a request of it `lost`, a revert again is refused
         (`body_revert.Reverts.left_by_reverts`), and this says at once what that refusal
         will: the way by hand. One Notion does not take (`taken` false, `_taken`) goes
         back neither by a revert again nor by an append_body; one it may not (None) is told
@@ -1801,7 +1802,9 @@ class Writer:
             if known:
                 again = (f"revert write {journal.reverts} again to write the body before back "
                          "anew: what of it stands written goes to the trash with the blocks "
-                         f"{'after' if self.at_start else 'before'} it")
+                         "before it" if self.at_start is None else
+                         f"revert write {journal.reverts} again to bring the body before back: "
+                         "the blocks of it that stand are left as they are")
                 if taken is None:
                     assert self.began is not None
                     again += f"; if Notion refuses it so again, {by_hand(self.began)}"

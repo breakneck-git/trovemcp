@@ -822,7 +822,8 @@ def test_a_part_of_the_copy_left_at_the_start_is_not_said_to_be_at_the_end(
               code="validation_error")
     first = daemon.revert(write_id)
     assert first["code"] == "partial_write", first
-    assert "goes to the trash with the blocks after it" in first["error"], first
+    assert "goes to the trash" not in first["error"], first
+    assert "the blocks of it that stand are left as they are" in first["error"], first
     if edited:
         fake._children[P1].append(block("paragraph", "someone's"))
 
@@ -836,6 +837,58 @@ def test_a_part_of_the_copy_left_at_the_start_is_not_said_to_be_at_the_end(
     else:
         assert again["ok"] is True and again["left"] == [], again
         assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("fails", [(400, 1), (503, 9)], ids=["refused", "not served"])
+def test_a_copy_left_at_the_start_and_not_read_back_is_not_written_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, fails: tuple[int, int]
+) -> None:
+    """The copy stands whole: the next revert only trashes the blocks of the replace."""
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, True)
+    news = fake.block_ids(P1)[-3:]
+    fake.fail(rf"^/v1/blocks/{P1}/children", *fails, method="GET", after=1)
+    first = daemon.revert(write_id)
+    assert first["ok"] is False and len(fake.block_ids(P1)) == 6, first
+    fake.clear_failures()
+    stood, mark = fake.block_ids(P1), len(daemon.sent())
+    dry = daemon.revert(write_id, dry_run=True)
+    assert (dry["blocks"], dry["trash"], dry["left"]) == (0, 3, 0), dry
+
+    again = daemon.revert(write_id)
+
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == before
+    assert fake.block_ids(P1) == [stood[0], *going[1:]]
+    assert [(m, p.rsplit("/", 1)[1]) for m, p in daemon.sent()[mark:]] == [
+        ("DELETE", b) for b in news]
+
+
+@pytest.mark.parametrize("parts", [1, 2, 3])
+@pytest.mark.parametrize("whole", [False, True], ids=["written now", "not read back"])
+def test_parts_of_the_copy_left_at_the_start_leave_the_blocks_that_stay(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, parts: int, whole: bool
+) -> None:
+    """Each revert broken off leaves a part of its own at the start, the last one a copy
+    that is not read back."""
+    write_id, going, before = _first_lost(daemon, fake, monkeypatch, True, FIRST["nested"]())
+    for n in range(1, parts + 1):
+        fake.fail(r"^/v1/blocks/[^/]+/children$", 400, 1, method="PATCH", after=1,
+                  code="validation_error")
+        assert daemon.revert(write_id)["code"] == "partial_write"
+        assert fake.block_ids(P1)[n:n + 2] == going[1:]
+    if whole:
+        fake.fail(rf"^/v1/blocks/{P1}/children", 400, 1, method="GET", after=1)
+        assert daemon.revert(write_id)["code"] == "partial_write"
+        fake.clear_failures()
+    top, mark = fake.block_ids(P1)[0], len(daemon.sent())
+
+    again = daemon.revert(write_id)
+
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == before
+    assert fake.block_ids(P1)[1:] == going[1:]
+    assert (fake.block_ids(P1)[0] == top) is whole
+    assert ("PATCH" in [m for m, _p in daemon.sent()[mark:]]) is not whole
 
 
 def test_a_copy_written_whole_and_not_read_back_is_not_said_to_be_the_body_before(
