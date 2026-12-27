@@ -278,6 +278,23 @@ def _not_read_after(write_id: int | None, left: int) -> str:
             f"body_version is not known: {again}read_body before writing the body again")
 
 
+def _reads_back(live: list[dict[str, Any]], page_id: str, back: list[str],
+                siblings: dict[str, list[str]], reads: dict[str, int]) -> int:
+    """The requests the body `live` takes to read with the blocks `back` in it again, besides its
+    own: those of their children, as the delete kept them (`reads`), and of the lists they make
+    longer."""
+    gets = sum(reads.get(block_id, 0) for block_id in back)
+    for parent_id, ours in by_parent(back, siblings).items():
+        more: list[dict[str, Any]] = [{} for _ in ours]
+        held = found_block(live, parent_id, None)
+        if bare(parent_id) == bare(page_id):
+            gets += body_read.reads([*live, *more])[0] - body_read.reads(live)[0]
+        elif held is not None:
+            longer = {**held[0], "children": [*(held[0].get("children") or []), *more]}
+            gets += body_read.reads([longer])[0] - body_read.reads([held[0]])[0]
+    return gets
+
+
 def _undelete_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     trashed: list[str], siblings: dict[str, list[str]], expected: str,
@@ -294,9 +311,8 @@ def _undelete_open(
             raise inside_copy(copy, stood[0])
     # A block whose restore landed with its answer lost is in the body again.
     away = [block_id for block_id in trashed if found_block(live, block_id, None) is None]
-    # The body after holds the blocks back: priced as the body before and the
-    # reads of their children the delete kept.
-    children = sum(reads.get(block_id, 0) for block_id in away)
+    # The body after holds the blocks back.
+    children = _reads_back(live, page_id, away, siblings, reads)
     # The seconds of the call by which its read begins, to be answered in time.
     read_by = write_protocol.answer_left(
         write_protocol.call_seconds(body_read.reads(live)[0] + children))
@@ -357,8 +373,9 @@ def _undelete_open(
     if len(looked) < len(writer.old):
         # The last of the calls after this one reads the body with all the others back.
         within_one_call(live, None, _BACK_AT_LEAST, 0, "revert", Spent(*[waited.again] * 3),
-                        more=_BACK_AT_LEAST + sum(
-                            reads.get(b, 0) for b in writer.old[:-1] if b in away))
+                        more=_BACK_AT_LEAST + _reads_back(
+                            live, page_id, [b for b in writer.old[:-1] if b in away], siblings,
+                            reads))
     stays = None if yet is None or going else (
         f"block {yet.block_id} stands in the body and may go to the trash yet: the answer to "
         f"its trash was lost; once it is there, {FROM_HISTORY}")

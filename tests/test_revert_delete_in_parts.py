@@ -215,6 +215,39 @@ def test_a_delete_one_call_brings_back_whole_is_not_refused_for_a_call_after_it(
     assert daemon.read_ok()["markdown"] == before
 
 
+@pytest.mark.parametrize(("inside", "deep", "stay", "goes"), [
+    (False, 120, 97, True), (False, 120, 98, False), (False, 119, 98, True),
+    (True, 119, 98, True), (True, 119, 99, False), (True, 118, 99, True), (True, 119, 0, True)])
+def test_the_list_of_blocks_that_grows_past_a_page_is_in_the_price_of_the_last_call(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, inside: bool,
+    deep: int, stay: int, goes: bool
+) -> None:
+    """Notion gives a hundred of them in one answer. With two of the three back beside the one
+    that is `deep` and those that `stay`, the last call reads one answer or two.
+    `inside`: they stood in a block beside it."""
+    clock = _timed(daemon, fake, monkeypatch)
+    held = block("toggle", "deep", children=[
+        block("toggle", f"t{n}", children=[block("paragraph", "u")]) for n in range(deep)])
+    listed = [block("paragraph", f"p{n}") for n in range(stay + 3)]
+    blocks = [held, *([block("toggle", "holds", children=listed)] if inside else listed)]
+    _put(fake, PAGE, blocks)
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 300)  # the delete alone
+    before = daemon.read_ok()["markdown"]
+    gone = [b["id"] for b in listed[-3:]]
+    write_id = _delete(daemon, gone)["write_id"]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 100)
+    if goes:
+        _calls(daemon, clock, write_id, gone, unread=True)
+        monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 300)
+        assert daemon.read_ok()["markdown"] == before
+        return
+    clock.now, sent = 0, len(daemon.sent())
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "body_too_large" and len(daemon.sent()) == sent, answer
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["done", "its outcome not known"])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_delete_one_call_brings_no_block_of_back_says_what_does(
