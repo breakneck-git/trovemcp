@@ -2586,7 +2586,8 @@ landed, is brought back from the page history in Notion.
 
 After a wait the revert of a `delete_blocks` reads the body again only before such a trash: a
 block taken out of the trash twice takes no edit away. A block of it that someone moved
-elsewhere is named with the place it stands in; the revert goes on once it is moved back.
+elsewhere is named with the place it stands in: move it back to where it stood and, where the
+answer says so, trash it there; the revert then goes on.
 
 **A trash that Notion refuses.** Where it answers that of a revert with 400, 403 or 404, or
 with the 429 `public_api_request_blocked`, which no wait ends, the revert again would be refused

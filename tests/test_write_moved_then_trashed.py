@@ -26,6 +26,23 @@ ANOTHER_PAGE = "00000000-0000-4000-8000-0000000000aa"
 PLACES = pytest.mark.parametrize("place", ["another page", "another block"])
 
 
+def _to_trash_there(write_id: int) -> str:
+    """The end of a refusal of the revert of delete `write_id` that a block moved back, and no
+    more, would not end: the body would not be the one the revert goes on from, or the blocks
+    before it would come back after it."""
+    return ("move it back in Notion to where it stood, trash it there, and then revert write "
+            f"{write_id} again for the blocks left")
+
+
+def _follows(fake: FakeNotion, block_id: str, under: str = P1, at: int | None = None) -> None:
+    """A person does so."""
+    moved = fake._children[ANOTHER_PAGE].pop()
+    assert moved["id"] == block_id
+    stood = fake._children[under]
+    stood.insert(len(stood) if at is None else at, moved)
+    fake._trash_block(block_id)
+
+
 def _moved(fake: FakeNotion, block_id: str, to: str, *, trashed: bool = True) -> None:
     """A person takes the block out of the trash where it is there, moves it under `to` and,
     `trashed`, deletes it there."""
@@ -77,20 +94,64 @@ def test_a_delete_done_does_not_bring_back_a_block_trashed_in_another_place(
     assert _restores(fake) == []  # nor `c`, which is in the trash where it went
 
 
+@pytest.mark.parametrize("name", ["c", "d"])
 def test_a_delete_done_does_not_bring_back_a_block_that_stands_on_another_page(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, name: str
 ) -> None:
     ids = _nested(fake)
+    before = daemon.read_ok()["markdown"]
     write_id = _delete(daemon, [ids["c"], ids["d"]])["write_id"]
-    _moved(fake, ids["d"], ANOTHER_PAGE, trashed=False)
+    _moved(fake, ids[name], ANOTHER_PAGE, trashed=False)
 
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["code"] == "version_conflict", answer
-    assert f"block {ids['d']} is on page {ANOTHER_PAGE}" in answer["error"], answer
-    assert answer["error"].endswith("move it back in Notion to where it stood, and then revert "
-                                    f"write {write_id} again for the blocks left"), answer
+    assert f"block {ids[name]} is on page {ANOTHER_PAGE}" in answer["error"], answer
+    assert answer["error"].endswith(_to_trash_there(write_id)), answer
     assert _restores(fake) == []
+    _follows(fake, ids[name])
+    again = daemon.revert(write_id)
+    assert (again["ok"], again.get("left")) == (True, []), again
+    assert daemon.read_ok()["markdown"] == before
+
+
+def test_the_one_block_of_a_delete_done_that_stands_on_another_page_is_only_to_be_moved_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    ids = _nested(fake)
+    before = daemon.read_ok()["markdown"]
+    write_id = _delete(daemon, [ids["d"]])["write_id"]
+    _moved(fake, ids["d"], ANOTHER_PAGE, trashed=False)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == "version_conflict" and answer["error"].endswith(
+        "move it back in Notion, or trash it there; read_body before writing again"), answer
+    fake._children[P1].append(fake._children[ANOTHER_PAGE].pop())
+    assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("which", [0, -1], ids=["the next", "the last"])
+def test_a_block_left_by_a_revert_and_moved_since_is_to_be_moved_back_and_trashed_there(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, which: int
+) -> None:
+    write_id, gone = _twenty(daemon, fake)
+    clock = _slow_looks(fake, monkeypatch, [3])
+    left = daemon.revert(write_id)["left"]
+    assert 1 < len(left) < 20
+    _moved(fake, left[which], ANOTHER_PAGE, trashed=False)
+    clock.now = 0
+    answer = daemon.revert(write_id)
+    while answer["ok"]:  # those before it
+        clock.now = 0
+        answer = daemon.revert(write_id)
+    assert answer["code"] == "version_conflict", answer
+    assert answer["error"].endswith(_to_trash_there(write_id)), answer
+    _follows(fake, left[which])
+    clock.now = 0
+    while (answer := daemon.revert(write_id))["left"]:
+        clock.now = 0
+    assert answer["ok"] is True and fake.block_ids(P1)[1:] == gone, answer
 
 
 def test_the_revert_of_a_replace_leaves_a_block_trashed_on_another_page_there(
@@ -212,11 +273,12 @@ def test_a_block_that_came_back_in_another_place_with_blocks_left_is_to_be_moved
 
 
 @pytest.mark.parametrize("end", ["the answer to the next lost", "the next refused"])
+@pytest.mark.parametrize("by", ["the first answer", "the refusal"])
 def test_a_block_that_came_back_in_another_place_is_to_be_moved_back_before_the_revert_again(
-    daemon: Daemon, fake: FakeNotion, end: str
+    daemon: Daemon, fake: FakeNotion, end: str, by: str
 ) -> None:
-    """The revert again would be refused while it stands elsewhere: the answer says so at once,
-    and so does that refusal, in the same words."""
+    """The revert again would be refused while it stands elsewhere: the answer says so at once.
+    That refusal names a way that holds whatever the calls before did."""
     ids = _nested(fake)
     before = daemon.read_ok()["markdown"]
     write_id = _delete(daemon, [ids["c"], ids["d"]])["write_id"]
@@ -241,10 +303,14 @@ def test_a_block_that_came_back_in_another_place_is_to_be_moved_back_before_the_
     fake.slow("PATCH", lambda: None)
     sent = len(_restores(fake))
     second = daemon.revert(write_id)
-    assert second.get("code") == "version_conflict" and way in second["error"], second
+    assert second.get("code") == "version_conflict", second
+    assert second["error"].endswith(_to_trash_there(write_id)), second
     assert f"block {ids['c']} is on page {ANOTHER_PAGE}" in second["error"], second
     assert len(_restores(fake)) == sent
-    fake._children[P1].append(fake._children[ANOTHER_PAGE].pop())
+    if by == "the refusal":
+        _follows(fake, ids["c"])
+    else:
+        fake._children[P1].append(fake._children[ANOTHER_PAGE].pop())
     third = daemon.revert(write_id)
     assert third["ok"] is True and third["left"] == [], third
     assert daemon.read_ok()["markdown"] == before

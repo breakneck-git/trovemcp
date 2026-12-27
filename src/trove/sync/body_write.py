@@ -671,11 +671,14 @@ def elsewhere(kind: str, parent_id: str) -> str:
     return f"{place} {parent_id}, where someone moved it, not where it stood"
 
 
-def to_move_back(write_id: int | None, *, more: bool) -> str:
+def to_move_back(write_id: int | None, *, more: bool, trash: bool = False) -> str:
     """What to do with such a block. The revert again of delete `write_id` looks for it where
-    it stood, before the blocks it is still to bring back, if any (`more`)."""
+    it stood, before the blocks it is still to bring back, if any (`more`). `trash`: it is to
+    find it in the trash there, for it goes on from the body without the block, or is to bring
+    back another that stood before it."""
     if more:
-        return ("move it back in Notion to where it stood, and then revert write "
+        return ("move it back in Notion to where it stood, "
+                + ("trash it there, " if trash else "") + "and then revert write "
                 f"{write_id} again for the blocks left")
     return "move it back in Notion, or trash it there; read_body before writing again"
 

@@ -27,7 +27,14 @@ from test_revert_replace_broken_off import _left_open
 from test_write_body_budget import _each_read_a_second, _least, _wide
 from test_write_body_lost_then_next import WRITES, _held
 from test_write_killed_body import APPENDS, TEXT, _undone
-from test_write_moved_then_trashed import ANOTHER_PAGE, _moved, _slow_looks, _twenty
+from test_write_moved_then_trashed import (
+    ANOTHER_PAGE,
+    _follows,
+    _moved,
+    _slow_looks,
+    _to_trash_there,
+    _twenty,
+)
 from test_write_place_repeat import _going_on
 from test_write_stopped import _row
 from test_write_trash_window import break_reads
@@ -334,8 +341,8 @@ def test_a_block_of_a_delete_of_no_known_outcome_moved_elsewhere_is_to_be_moved_
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, order: tuple[int, int],
     moved: int
 ) -> None:
-    """Not so the last of the page, with the one before it in the trash: that one would come
-    back past it."""
+    """The last of the page, with the one before it in the trash, is to be trashed there too:
+    that one would come back past it."""
     write_id, gone, before = _delete_lost(daemon, fake, monkeypatch, 1, order=order)
     fake._trash_block(gone[1])
     _moved(fake, gone[moved], ANOTHER_PAGE, trashed=False)
@@ -345,13 +352,50 @@ def test_a_block_of_a_delete_of_no_known_outcome_moved_elsewhere_is_to_be_moved_
 
     assert answer.get("code") == "invalid_value" and len(daemon.sent()) == sent, answer
     assert f"block {gone[moved]} is on page {ANOTHER_PAGE}" in answer["error"], answer
-    way = ("move it back in Notion to where it stood, and then revert write "
-           f"{write_id} again for the blocks left")
     if (order, moved) == ((3, 2), 0):
-        assert "move it back" not in answer["error"] and "page history" in answer["error"], answer
-        return
-    assert answer["error"].endswith(way) and "page history" not in answer["error"], answer
-    fake._children[P1].append(fake._children[ANOTHER_PAGE].pop())
+        assert answer["error"].endswith(_to_trash_there(write_id)), answer
+        _follows(fake, gone[moved])
+    else:
+        assert answer["error"].endswith(
+            "move it back in Notion to where it stood, and then revert write "
+            f"{write_id} again for the blocks left"), answer
+        fake._children[P1].append(fake._children[ANOTHER_PAGE].pop())
+    again = daemon.revert(write_id)
+    assert (again["ok"], again.get("left")) == (True, []), again
+    assert daemon.read_ok()["markdown"] == before
+
+
+def test_a_block_of_a_delete_that_would_not_come_back_where_it_stood_is_not_to_be_moved_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block after them stood there before the delete: moved back and trashed there, it is
+    still not for a revert to bring back."""
+    _put(fake, P1, [block("paragraph", f"p{n}") for n in range(4)])
+    gone = fake.block_ids(P1)[1:3]
+    lost = _loses(fake, monkeypatch, gone[1], "lost twice")
+    write_id = _delete(daemon, gone)["write_id"]
+    _ended(fake, lost, gone[1], True)
+    _moved(fake, gone[1], ANOTHER_PAGE, trashed=False)
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "move it back" not in answer["error"] and "page history" in answer["error"], answer
+
+
+@pytest.mark.parametrize("moved", [0, 1])
+def test_a_block_moved_elsewhere_while_another_of_the_delete_stands_is_to_be_moved_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, moved: int
+) -> None:
+    """The one that stands is the one whose trash may land yet."""
+    write_id, gone, before = _delete_lost(daemon, fake, monkeypatch, 2)
+    _moved(fake, gone[moved], ANOTHER_PAGE, trashed=False)
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "version_conflict", answer
+    assert answer["error"].endswith(_to_trash_there(write_id)), answer
+    _follows(fake, gone[moved])
     again = daemon.revert(write_id)
     assert (again["ok"], again.get("left")) == (True, []), again
     assert daemon.read_ok()["markdown"] == before

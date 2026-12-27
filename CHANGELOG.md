@@ -295,7 +295,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `public_api_request_blocked`, names the block, to be trashed in Notion before the `revert` is
   called again. Before, it said only to call it again, which was refused so too.
 - The `revert` of a `delete_blocks` that finds a block of it moved elsewhere, or brings one back
-  in another place and then fails, says to move it back before the `revert` is called again.
+  in another place and then fails, says to move it back before the `revert` is called again, and
+  to trash it there where that revert is to find it in the trash.
   Before, one that stood elsewhere was counted as brought back, and `warning` said only that the
   body was not the one the write left; after such a failure it said only to call it again.
 - A `revert` called again after one whose outcome is not known reads the body once, not twice.

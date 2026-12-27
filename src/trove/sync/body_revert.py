@@ -287,8 +287,9 @@ def _undelete_open(
     looked, why, moved = _in_their_place(client, away, siblings, since,
                                          write_protocol.PATCH_COST_S)
     if why is not None and moved:
-        raise BodyChanged(f"{why}; nothing was written; "
-                          f"{to_move_back(journal.reverts, more=True)}")
+        # In the trash there, whatever the body this call goes on from was told by.
+        raise BodyChanged(f"{why}; nothing was written; " + to_move_back(
+            journal.reverts, more=len(writer.old) > 1, trash=True))
     if why is not None:
         raise BodyChanged(f"{why}: someone moved or restored it since; nothing was written; "
                           "read_body, and bring back from the page history in Notion those of "
@@ -1102,11 +1103,13 @@ class Reverts:
             if why is not None and moved:
                 there = trashed[len(looked)]
                 rest = [b for b in trashed if b != there]
-                # Back in its place, it is not to hold back those before it.
-                if revertible(rest, siblings) or (
-                        there == progress.get("may_go") and goes_again(progress, rest)):
+                # Back in its place and not in the trash, it may hold back those before it.
+                back = revertible(rest, siblings) or (
+                    there == progress.get("may_go") and goes_again(progress, rest))
+                if back or revertible(trashed, siblings):
                     raise Refused("invalid_value", f"write {row['id']} is unknown: {why}; nothing "
-                                  f"was sent; {to_move_back(row['id'], more=bool(rest))}")
+                                  "was sent; " + to_move_back(
+                                      row["id"], more=bool(rest), trash=not back))
             if why is not None:
                 raise _delete_not_told(row, asked, why)
             if len(looked) < len(trashed):
