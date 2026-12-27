@@ -333,6 +333,7 @@ def test_a_revert_of_the_trash_and_of_the_restore_of_a_database_asks_for_a_sweep
     stand.next_sweep()
     assert UNDER_ROW in stand.live()
 
+    stand.call("trash_database", collection="example_db")
     restored = stand.call("restore_database", collection="example_db")
     stand.next_sweep()
     stand.call("revert", write_id=restored["write_id"])
