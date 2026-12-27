@@ -369,7 +369,8 @@ SPOILED = {
     "a text of pages": (f'{{"above": "{P1}"}}', False),
     "a page that is an object": ('{"above": [{"a": 1}]}', False),
     "a page beside a number": (f'{{"above": [7, "{P1}"]}}', True),
-    "a page of no id": (f'{{"above": ["", "\\ud800", "{P1}"]}}', True),
+    "a page of no id": (f'{{"above": ["", "no id", "{P1}"]}}', True),
+    "half a character": (f'{{"above": ["\\ud800", "{P1}"]}}', False),
     "lists without end": ("[" * 200_000, False),
 }
 
