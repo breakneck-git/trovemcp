@@ -126,7 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the area of the profile; so with the page another is made under or moved to. The page is
   read once more after those above it, one request more a look. `delete_blocks` of such a block
   reads the page and its body again, and is refused `body_too_large` or `busy` where the call has
-  no time for that.
+  no time for that; the `revert` of that `delete_blocks` looks at the place of the page again.
 - The `revert` of a `create_database` or a `restore_database` counts the rows that go to the
   trash before it sends the request: the rights are checked again after the count.
 - `update_schema_destructive` that deletes or converts a files property and removes options in

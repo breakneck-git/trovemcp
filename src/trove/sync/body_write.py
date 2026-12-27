@@ -339,7 +339,7 @@ def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
     """The level the trash of `targets`, blocks of the body `live`, needs for the pages and
     databases that go with them, asked of `admit`; its refusal names the block that needs it.
     What it took: `admit` may read the parents of the page. The body was read before those: a
-    look at it and at the page is due then (`NotionClient.look_due`), at its price here too.
+    look at it and at the page is due then (`Places.held`), at its price here too.
     That some go is kept in `journal` (`carries_pages`)."""
     own = body_read.own_content(targets)
     if not own:
@@ -360,7 +360,6 @@ def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
     spent = began.spent(client)
     if (climbed := client.asked() - began.asked) == 0:
         return spent
-    client.look_due()
     # The page before and after those above it, read for each of the two levels, and the body.
     place = write_protocol.call_seconds(2 + 2 * climbed)
     look = place + write_protocol.call_seconds(body_read.reads(live)[0])

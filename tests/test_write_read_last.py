@@ -61,10 +61,14 @@ def _edited(fake: FakeNotion, page_id: str = PAGE) -> None:
 
 def _as_read(fake: FakeNotion, page_id: str, then: Callable[[], object], *, nth: int = 1) -> None:
     """`then` as Notion is asked for the page `page_id` for the `nth` time from now."""
+    _as_asked(fake, f"/v1/pages/{page_id}", then, nth=nth)
+
+
+def _as_asked(fake: FakeNotion, path: str, then: Callable[[], object], *, nth: int = 1) -> None:
     seen = [0]
 
     def hook() -> None:
-        if fake.requests[-1][1] == f"/v1/pages/{page_id}":
+        if fake.requests[-1][1].partition("?")[0] == path:
             seen[0] += 1
             if seen[0] == nth:
                 then()
@@ -456,3 +460,58 @@ def test_a_block_that_stays_as_it_was_goes_to_the_trash(
 
     assert answer["ok"] is True, answer
     assert fake.deletes() == [holder["id"]]
+
+
+def _brings_back(d: Daemon, fake: FakeNotion) -> tuple[str, Send]:
+    """The block of `_deletes` in the trash, and what sends the revert that takes it out."""
+    holder, send = _deletes(d, fake)
+    gone = send()
+    assert gone["ok"] is True, gone
+    d.mark = len(fake.requests)
+    return holder["id"], lambda: d.revert(gone["write_id"], profile="two")
+
+
+def _stands(fake: FakeNotion, block_id: str) -> bool:
+    return block_id in [b["id"] for b in fake._children[PAGE]]
+
+
+READ_BEFORE_IT = {**{f"the page above, {n}": f"/v1/pages/{pid}" for n, pid in enumerate(CLIMB, 1)},
+                  "the body": f"/v1/blocks/{PAGE}/children"}
+
+
+@pytest.mark.parametrize("read", READ_BEFORE_IT)
+def test_a_page_moved_out_before_its_block_comes_back_keeps_it_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, read: str
+) -> None:
+    block_id, send = _brings_back(daemon, fake)
+    _as_asked(fake, READ_BEFORE_IT[read], lambda: fake.set_parent(PAGE, OUT))
+
+    answer = send()
+
+    _assert_unsent(daemon, answer, "forbidden", "failed")
+    assert not _stands(fake, block_id)
+
+
+def test_the_page_is_looked_at_once_more_before_its_block_comes_back(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """After the body, at both levels, and no further: nothing moved."""
+    block_id, send = _brings_back(daemon, fake)
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    assert _stands(fake, block_id)
+    assert _pages_read(daemon) == [PAGE, *CLIMB, PAGE, *CLIMB, PAGE]
+
+
+def test_a_block_comes_back_by_one_right_with_the_page_read_once(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """No page above is read for the level: nothing is old by the time the request goes."""
+    _block_id, _send = _brings_back(daemon, fake)
+
+    answer = daemon.revert(daemon.writes()[-1]["id"], profile="pages")
+
+    assert answer["ok"] is True, answer
+    assert _pages_read(daemon) == [PAGE]

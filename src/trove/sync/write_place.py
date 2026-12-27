@@ -473,15 +473,19 @@ class Places:
         since, or read as long as that (`NotionClient.look_if_paused`). With it, `admit`: a write
         that finds it needs another level too asks for it there, `forbidden` where the
         profile does not hold it, and from then on the look holds the page to that level
-        as well."""
+        as well. What was read before the pages above it are read for that level is old by
+        then: a look is due after them (`NotionClient.look_due`)."""
         since = self._client.pauses()
         live = self.allow_held(profile, level, source, page_id)
         levels = [level]
 
         def admit(needed: str) -> None:
             if needed not in levels:
+                asked = self._client.asked()
                 self._allow_live(profile, needed, page_id, live)
                 levels.append(needed)
+                if self._client.asked() != asked:
+                    self._client.look_due()
 
         def look() -> None:
             self.at_place(profile, level, page_id, source, also=levels[1:])
