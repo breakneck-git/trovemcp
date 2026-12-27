@@ -315,15 +315,23 @@ def test_trash_page_with_no_version_asked_looks_at_the_place_alone(
     assert sent(fake, page["id"], mark) == ["GET", "PATCH", "GET", "PATCH"]
 
 
+# The way on from a write that found the page where it was to put it, by whether that is the
+# trash.
+THEN = {True: "to bring it back all the same, restore_page it",
+        False: "to trash it all the same, trash_page it"}
+
+
 def assert_nothing_to_revert(d: Daemon, fake: FakeNotion, page_id: str, write_id: int) -> None:
-    """Its revert is refused, asked for dry too, and the page is left where it is."""
+    """Its revert is refused, asked for dry too, and the page is left where it is; the tool
+    that does it all the same is named."""
     where = fake.page(page_id).get("in_trash", False)
+    then = THEN[where]
     mark = len(fake.requests)
     for dry_run in (True, False):
         answer = d.call(op="revert", profile="keeper", write_id=write_id, dry_run=dry_run)
         assert answer.get("code") == "invalid_value", answer
         assert f"write {write_id} changed nothing" in answer["error"], answer
-        assert "nothing to revert" in answer["error"], answer
+        assert f"nothing to revert; {then}" in answer["error"], answer
     assert fake.page(page_id).get("in_trash", False) is where
     assert "PATCH" not in sent(fake, page_id, mark)
 
@@ -360,7 +368,47 @@ def test_a_revert_that_found_the_page_so_already_is_not_reverted(
     assert fake.page(page["id"])["in_trash"] is (op != "trash_page")
 
 
-@pytest.mark.parametrize("before", ["{}", None])
+@pytest.mark.parametrize("op", ["create_page", "trash_page", "restore_page"])
+def test_a_write_whose_revert_changed_nothing_names_the_tool_and_not_that_revert(
+        daemon: Daemon, fake: FakeNotion, op: str) -> None:  # noqa: F811
+    """That one has no revert: sent to it, the caller would go round. The tool named works."""
+    page = done = made(daemon)
+    if op != "create_page":
+        done = trash(daemon, page)
+    if op == "restore_page":
+        done = daemon.call(op=op, profile="keeper", page_id=page["id"])
+    trashed = op != "trash_page"  # where the revert is to put it, and a person did
+    fake.page(page["id"])["in_trash"] = trashed
+    undone = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+    assert undone["ok"] is True, undone
+
+    again = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+
+    assert again.get("code") == "invalid_value", again
+    assert again["error"].endswith(
+        f"write {done['write_id']} is already reverted by write {undone['write_id']}, which "
+        f"changed nothing; {THEN[trashed]}"), again
+    tool = "restore_page" if trashed else "trash_page"
+    assert daemon.call(op=tool, profile="keeper", page_id=page["id"])["ok"] is True
+    assert fake.page(page["id"])["in_trash"] is not trashed
+
+
+def test_a_write_whose_revert_moved_the_page_names_that_revert(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    page = made(daemon)
+    done = trash(daemon, page)
+    undone = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+    assert undone["ok"] is True, undone
+
+    again = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+
+    assert again["error"].endswith(f"already reverted by write {undone['write_id']}; revert "
+                                   "that one to do it again"), again
+    assert daemon.call(op="revert", profile="keeper", write_id=undone["write_id"])["ok"] is True
+    assert fake.page(page["id"])["in_trash"] is True
+
+
+@pytest.mark.parametrize("before", ["{}", None, '{"in_trash": null}'])
 @pytest.mark.parametrize("op", ["trash_page", "restore_page"])
 def test_a_row_that_does_not_say_where_the_page_was_is_reverted(
         daemon: Daemon, fake: FakeNotion, op: str, before: str | None) -> None:  # noqa: F811

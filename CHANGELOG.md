@@ -153,11 +153,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is nothing to revert. Before, it undid what a person had done: the `revert` of a `restore_page`
   of a page that was not in the trash sent the page there. So it is for the `revert` of a revert,
   and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
-  in `list_writes` keeps the page as last read before the request.
+  in `list_writes` keeps the page as last read before the request. The refusal names the tool that
+  does it all the same, and so does that of a write reverted by such a revert.
 - `trove-sync` starts on a journal of writes with a row that cannot be read: it is no JSON, is
   nested too deep, or holds half of a character or a file whose type is no name. Before, it ended
   with a traceback, at every start. What such a row held is dropped, for it may be of a person or
-  a signed link, where the start looks for these, and the log names the row.
+  a signed link, where the start looks for these, and the log names the row. So it starts where
+  its mark of how far it looked for the links is no number: it looks from the first row.
   `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
 - `attach_file` and `revert` go by such a dropped row no more. The `revert` of an `attach_file` is
   refused `invalid_value` with the way on by hand, and so is the same file sent again; before,

@@ -450,14 +450,32 @@ def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     return json.loads(row["before_json"] or "null")
 
 
-def moved_in_or_out(row: sqlite3.Row, trashed: bool, what: str) -> None:
-    """Refuse the revert of a write that was to put `what` in the trash (`trashed`), or to take
-    it out, and found it there, or out, already: whoever did that, it was not the write. Of one
-    that made `what` the row says nothing before."""
-    before = before_of(row)
-    if isinstance(before, dict) and "in_trash" in before and bool(before["in_trash"]) is trashed:
-        raise Refused("invalid_value", f"write {row['id']} changed nothing: {what} was "
-                      f"{'in' if trashed else 'out of'} the trash before it; nothing to revert")
+# The reverses that put a page or a database in the trash, or take it out: what each does.
+_BY_TRASH = {"trash_page": "trash it", "trash_database": "trash it",
+             "restore_page": "bring it back", "restore_database": "bring it back"}
+
+
+def changed_nothing(row: sqlite3.Row, reverse: str) -> str | None:
+    """Of a write that `reverse` undoes, by its row: where it was to put a page or a database in
+    the trash, or to take it out, and found it there, or out, already, the way to do by the tool
+    what its revert would. Whoever put it there, it was not the write, and it has no revert.
+    None of any other, and where the row does not say where the page or the database was."""
+    if reverse not in _BY_TRASH:
+        return None
+    left_out = _BY_TRASH[reverse] == "trash it"  # the write was to leave it out of the trash
+    if _said(row["before_json"]).get("in_trash") is not (not left_out):
+        return None
+    return f"to {_BY_TRASH[reverse]} all the same, {reverse} it"
+
+
+def moved_in_or_out(row: sqlite3.Row, reverse: str, what: str) -> None:
+    """Refuse the revert, by `reverse`, of a write that found `what` as it was to leave it
+    (`changed_nothing`)."""
+    then = changed_nothing(row, reverse)
+    if then is not None:
+        there = "in" if before_of(row)["in_trash"] else "out of"
+        raise Refused("invalid_value", f"write {row['id']} changed nothing: {what} was {there} "
+                      f"the trash before it; nothing to revert; {then}")
 
 
 def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
@@ -465,9 +483,10 @@ def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     return json.loads(row["after_json"] or "null") or {}
 
 
-def _said(after: str | None) -> dict[str, Any]:
-    """The `after_json` of any row, one spoiled too: {} where it is no JSON or no object."""
-    return object_of(after) or {}
+def _said(held: str | None) -> dict[str, Any]:
+    """The `before_json` or the `after_json` of any row, one spoiled too: {} where it is no
+    JSON or no object."""
+    return object_of(held) or {}
 
 
 def _kept(op: str, after: str | None, now: str) -> dict[str, Any]:
@@ -487,6 +506,8 @@ def past_keep(row: sqlite3.Row) -> bool:
 # it are deleted. Whatever comes to delete rows of `writes` resets this mark,
 # or the table moves to AUTOINCREMENT, or a reused id is never scrubbed.
 SCRUBBED_THROUGH = "journal.scrubbed_through"
+# The largest id a row can have: SQLite takes no larger number.
+ROW_ID_MAX = 2**63 - 1
 
 
 def scrub_signed_links(conn: sqlite3.Connection,
@@ -497,10 +518,14 @@ def scrub_signed_links(conn: sqlite3.Connection,
     it went through (`SCRUBBED_THROUGH`), so a row an older daemon writes after
     a downgrade is scrubbed at the next start. The mark moves with each batch, in
     its transaction: run again, or after a `stop` half way, it ends the same, and a
-    row already scrubbed is not read again. The daemon runs it before it writes
-    anything else."""
+    row already scrubbed is not read again. A mark that is no id of a row says nothing: the
+    scrub goes from the first. The daemon runs it before it writes anything else."""
     mark = conn.execute("SELECT value FROM sync_meta WHERE key = ?",
                         (SCRUBBED_THROUGH,)).fetchone()
+    try:
+        through = int(mark[0]) if mark else 0
+    except ValueError:
+        through = 0
 
     def marked(_changed: list[int], through: int) -> None:
         db.set_meta(conn, SCRUBBED_THROUGH, str(through), db.utc_now())
@@ -508,7 +533,8 @@ def scrub_signed_links(conn: sqlite3.Connection,
     columns = ("before_json", "after_json")
     linked = " OR ".join(f"{c} LIKE '%expiry_time%' OR {c} LIKE '%\"url\"%'" for c in columns)
     return rewrite(conn, "writes", columns, linked, strip_record, marked,
-                   after=int(mark[0]) if mark else 0, stop=stop, spoiled=spoiled_write)
+                   after=through if through <= ROW_ID_MAX else 0, stop=stop,
+                   spoiled=spoiled_write)
 
 
 @contextmanager
@@ -1165,6 +1191,11 @@ def forbidden(name: Any, profile: Profile, collection: str, level: str) -> str:
             + " covers pages outside databases only, not the rows of a collection"
         )
     return text
+
+
+class EarlierLevel(Refused):
+    """The refusal of a level the write went by before it found it needs another too, looked at
+    again with that one (`Places.held`): it names the level that lacks, and is told as it is."""
 
 
 def allow(profile: Profile, level: str, collection: str) -> None:

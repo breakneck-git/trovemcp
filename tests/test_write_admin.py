@@ -1296,6 +1296,12 @@ def test_trash_and_restore_database(daemon: Daemon, fake: FakeNotion) -> None:
     assert [r["op"] for r in daemon.writes()] == ["trash_database", "restore_database"]
 
 
+# The way on from a write that found the database where it was to put it, by whether that is
+# the trash.
+THEN = {True: "to bring it back all the same, restore_database it",
+        False: "to trash it all the same, trash_database it"}
+
+
 @pytest.mark.parametrize("op", ["trash_database", "restore_database"])
 def test_a_write_that_found_the_database_so_already_is_not_reverted(
     daemon: Daemon, fake: FakeNotion, op: str
@@ -1310,7 +1316,7 @@ def test_a_write_that_found_the_database_so_already_is_not_reverted(
         undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"],
                              dry_run=dry_run)
         assert undone.get("code") == "invalid_value", undone
-        assert "nothing to revert" in undone["error"], undone
+        assert undone["error"].endswith(f"nothing to revert; {THEN[trashed]}"), undone
     assert fake.database(DB_MAIN)["in_trash"] is trashed
     assert db_patches(fake) == [{"in_trash": trashed}]
 
@@ -1331,21 +1337,27 @@ def test_a_revert_that_found_the_database_so_already_is_not_reverted(
 
     again = daemon.call(op="revert", profile="owner", write_id=undone["write_id"])
 
-    assert again.get("code") == "invalid_value" and "nothing to revert" in again["error"], again
+    assert again.get("code") == "invalid_value", again
+    assert again["error"].endswith(f"nothing to revert; {THEN[not trashed]}"), again
+    first = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert first["error"].endswith(
+        f"already reverted by write {undone['write_id']}, which changed nothing; "
+        f"{THEN[not trashed]}"), first
     assert fake.database(DB_MAIN)["in_trash"] is not trashed
     assert db_patches(fake) == patched
 
 
+@pytest.mark.parametrize("before", ["{}", '{"in_trash": null}'])
 @pytest.mark.parametrize("op", ["trash_database", "restore_database"])
 def test_a_row_that_does_not_say_where_the_database_was_is_reverted(
-    daemon: Daemon, fake: FakeNotion, op: str
+    daemon: Daemon, fake: FakeNotion, op: str, before: str
 ) -> None:
     trashed = op == "trash_database"
     fake.database(DB_MAIN)["in_trash"] = not trashed
     done = daemon.call(op=op, profile="owner", collection="example_db")
     with daemon.conn:
-        daemon.conn.execute("UPDATE writes SET before_json = '{}' WHERE id = ?",
-                            (done["write_id"],))
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (before, done["write_id"]))
 
     undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
 

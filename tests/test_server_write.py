@@ -1292,6 +1292,9 @@ def test_the_revert_tool_says_the_revert_of_a_delete_blocks_has_no_revert(
 
     text = _session(_config(daemon), body, TROVE_PROFILE="editor")["revert"].description or ""
     assert "Nor has the revert of a create_view, a delete_blocks or an attach_file" in text
+    assert "nor a write, a revert too, that found the page or the database in the trash, or out " \
+        "of it, as it was to leave it" in text
+    assert "any other" not in text.partition("What is not undone:")[2].partition("\n\n")[0]
 
 
 def test_update_block_says_how_an_empty_paragraph_is_written(daemon: Daemon) -> None:

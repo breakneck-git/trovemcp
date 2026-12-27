@@ -39,6 +39,7 @@ from trove.sync.pages import (
     under_held,
 )
 from trove.sync.write_journal import (
+    EarlierLevel,
     Failed,
     Journal,
     allow,
@@ -481,9 +482,10 @@ class Places:
         is sent again after a 429, and before any request once the client paused
         since, or read as long as that (`NotionClient.look_if_paused`). With it, `admit`: a write
         that finds it needs another level too asks for it there, `forbidden` where the
-        profile does not hold it, and from then on the look holds the page to that level
-        as well. What was read before the pages above it are read for that level is old by
-        then: a look is due after them (`NotionClient.look_due`)."""
+        profile does not hold it (`EarlierLevel` where that is of a level it goes by already),
+        and from then on the look holds the page to that level as well. What was read before
+        the pages above it are read for that level is old by then: a look is due after them
+        (`NotionClient.look_due`)."""
         since = self._client.pauses()
         live = self.allow_held(profile, level, source, page_id)
         levels = [level]
@@ -497,7 +499,13 @@ class Places:
                 # All that a look at every level reads above the page, no more and no less:
                 # what this took is the price of that look (`body_write.admit_trash`).
                 for each in levels:
-                    self._allow_live(profile, each, page_id, live, links)
+                    try:
+                        self._allow_live(profile, each, page_id, live, links)
+                    except Refused as exc:
+                        raise EarlierLevel(
+                            exc.code, f"the call takes level {each} on the page, and {needed} "
+                            f"with it; {exc.message}; nothing was written: call by a profile "
+                            "that holds both") from None
                 self._client.look_due()
             levels.append(needed)
 

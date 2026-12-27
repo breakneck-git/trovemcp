@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from daemon import MAIN, NOW, P1, P2, PROFILES, Daemon, page_id, text
@@ -444,12 +445,7 @@ def test_a_body_notion_fills_from_a_template_is_read_once_filled_whatever_is_wri
     done = daemon.call(op="apply_template", profile="whole", page_id=P1, template="default")
     assert done["ok"] is True, done
     MEANWHILE[op](daemon, fake)
-    ahead = [0.0]
-    worker = aged(bodies.Worker(
-        daemon.conn, daemon.client,
-        replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=600)),
-        lambda: datetime.now(UTC) + timedelta(seconds=ahead[0])))
-    worker.start()
+    worker, ahead = _ahead(daemon)
 
     worker.drain(30, threading.Event())
 
@@ -464,6 +460,68 @@ def test_a_body_notion_fills_from_a_template_is_read_once_filled_whatever_is_wri
     kept = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
     assert "FILLED" in kept[0]
     assert "refresh" not in {q["reason"] for q in _queue(daemon).values()}
+
+
+def _ahead(d: Daemon) -> tuple[bodies.Worker, list[float]]:
+    """The sync's reader of bodies, and the seconds its clock is ahead of the host's."""
+    ahead = [0.0]
+    worker = aged(bodies.Worker(
+        d.conn, d.client, replace(d.settings, bodies=BodySettings(enabled=True, rpm=600)),
+        lambda: datetime.now(UTC) + timedelta(seconds=ahead[0])))
+    worker.start()
+    return worker, ahead
+
+
+def _held(d: Daemon) -> str:
+    """The sync's copy of the body of P1."""
+    return str(d.conn.execute(
+        "SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()[0])
+
+
+def test_a_body_queued_before_its_template_is_read_once_filled(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The queuing there already waits for nothing: the template gives it its wait."""
+    _kept(daemon, fake, "trash_page")
+    _done(_call(daemon, "trash_page"))
+    assert _refreshed(daemon) == {P1}
+    worker, ahead = _ahead(daemon)
+    _done(daemon.call(op="apply_template", profile="whole", page_id=P1, template="default"))
+
+    worker.drain(30, threading.Event())
+    fake._children[P1].append(block("paragraph", "FILLED"))
+    ahead[0] = 61
+    worker.drain(30, threading.Event())
+
+    assert "FILLED" in _held(daemon), _queue(daemon)
+
+
+def test_an_edit_during_the_read_of_a_filled_body_has_it_read_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page is queued as one that waits for its template still: the edit does not take
+    that queuing over, and the read under way must not end it."""
+    _kept(daemon, fake, "trash_page")
+    worker, ahead = _ahead(daemon)
+    _done(daemon.call(op="apply_template", profile="whole", page_id=P1, template="default"))
+    ahead[0] = 61
+    real, met = daemon.client.block_children, list[str]()
+
+    def listed(block_id: str, **more: Any) -> dict:
+        answer = real(block_id, **more)
+        if block_id == P1 and not met:
+            met.append(_queue(daemon)[P1]["reason"])
+            fake._children[P1].append(block("paragraph", "SINCE"))
+            _edited(daemon, fake)
+        return answer
+
+    monkeypatch.setattr(daemon.client, "block_children", listed)
+
+    worker.drain(30, threading.Event())
+    worker.drain(30, threading.Event())
+
+    assert met == ["refresh"]
+    assert "SINCE" in _held(daemon), _queue(daemon)
 
 
 @pytest.mark.parametrize("op", MEANWHILE)

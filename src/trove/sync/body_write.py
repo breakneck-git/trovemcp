@@ -131,6 +131,7 @@ from trove.sync import body_queue, body_read, write, write_area
 from trove.sync.write_journal import (
     UNKNOWN,
     VERSION_UNKNOWN,
+    EarlierLevel,
     Failed,
     Journal,
     LookBroke,
@@ -338,7 +339,8 @@ TRASHED_AS = {"child_page": ("a page", "trash_page"),
 def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
                 admit: Callable[[str], None], journal: Journal, client: NotionClient) -> Spent:
     """The level the trash of `targets`, blocks of the body `live`, needs for the pages and
-    databases that go with them, asked of `admit`; its refusal names the block that needs it.
+    databases that go with them, asked of `admit`; its refusal names the block that needs it,
+    that of another level (`EarlierLevel`) that level.
     What it took: `admit` may read the parents of the page. The body was read before those: a
     look at it and at the page is due then (`Places.held`), at its price here too.
     That some go is kept in `journal` (`carries_pages`)."""
@@ -350,6 +352,8 @@ def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
     level = trash_level(own)
     try:
         admit(level)
+    except EarlierLevel:
+        raise
     except Refused as exc:
         target, kind = next((t, k) for t in targets for k in body_read.own_content([t])
                             if TRASH_LEVEL[k] == level)

@@ -2551,7 +2551,8 @@ others: call it with `dry_run` first.
 `apply_template_destructive`, `add_comment` and `delete_view` have no revert. A revert is a
 write too, and can be reverted, but for that of a `create_view`, a `delete_blocks` or an
 `attach_file`. A write that was to put a page or a database in the trash, or to take it out,
-and found it so already changed nothing: its `revert` is refused, a revert's own too.
+and found it so already changed nothing: its `revert` is refused, a revert's own too, and names
+the tool that does it all the same.
 
 **What goes to the trash along with a page.** The pages and databases inside it go too, as they
 are now, with what people wrote in them since. A linked view of a database that stands elsewhere

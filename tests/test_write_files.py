@@ -22,6 +22,7 @@ from test_server_write import CALLER, CONFIRM, _config, _payload, _refusal, _ses
 from test_write_admin import PROFILES_4, stored_hash
 from test_write_place_repeat import _assert_failed, _wait_out
 
+from trove import db
 from trove.flatten import strip_record
 from trove.sync import rewrite, write_journal
 from trove.sync.writes_admin import LOST_PAGES_SHOWN
@@ -1090,6 +1091,30 @@ def test_a_scrub_reads_only_the_rows_written_since_the_last(
     assert write_journal.scrub_signed_links(daemon.conn) == 1
     assert HOSTED["file"]["url"] not in journal(daemon, second["write_id"])
     assert HOSTED["file"]["url"] in journal(daemon, first["write_id"])
+
+
+@pytest.mark.parametrize("mark", ["soon", "", "1.5", "9" * 20, "9" * 5000],
+                         ids=["a word", "nothing", "a fraction", "no row id", "too long"])
+def test_a_scrub_whose_mark_is_no_id_of_a_row_goes_from_the_first(
+    daemon: Daemon, fake: FakeNotion, mark: str
+) -> None:
+    """A daemon would start on it no more; and it marks anew what it went through."""
+    done = update(daemon, [BRIEF])
+    assert done["ok"] is True, done
+
+    def files_back(value: dict) -> None:
+        value["properties"]["efil"]["files"] = [HOSTED]
+
+    _sign_again(daemon, done["write_id"], "before_json", files_back)
+    with daemon.conn:
+        db.set_meta(daemon.conn, write_journal.SCRUBBED_THROUGH, mark, db.utc_now())
+
+    assert write_journal.scrub_signed_links(daemon.conn) == 1
+
+    assert HOSTED["file"]["url"] not in journal(daemon, done["write_id"])
+    assert daemon.conn.execute(
+        "SELECT value FROM sync_meta WHERE key = ?",
+        (write_journal.SCRUBBED_THROUGH,)).fetchone()[0] == str(done["write_id"])
 
 
 def test_after_a_scrub_a_revert_of_links_and_of_an_emoji_goes_as_before(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "trove"
@@ -123,6 +124,11 @@ def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
     assert _spelled(r'"dry_run": True') == ["sync/write_journal.py"]
 
 
+# The strings that name the time a queued body waits for, by the file: the table, and the reads
+# and the writes of the queue.
+NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 9}
+
+
 def test_the_wait_for_a_template_is_told_from_the_others_in_one_place() -> None:
     """`refresh` with a time to wait for and no failure is that wait, and only
     `body_queue.refresh` makes one: a read that is put off otherwise fails (`attempts`), or
@@ -135,8 +141,11 @@ def test_the_wait_for_a_template_is_told_from_the_others_in_one_place() -> None:
             + "not_before = ?",
             "reason = 'same_minute', not_before = ?, attempts = 0, last_error = NULL",
             "attempts = attempts + 1, last_error = ?, not_before = ?")}
-    assert [file for file, _sql in _statements(r"INSERT INTO body_queue\([^)]*not_before")] == [
-        "sync/body_queue.py"]
+    # Those two find a wait by one spelling of it. In whatever other SQL gives one, the column is
+    # named, by a string of its own too: as many strings name it as did.
+    assert Counter(_said(r"(?i)\bnot_before\b")) == NAME_THE_WAIT
+    # But for an INSERT that names no column.
+    assert _said(r"(?i)\binto\s+body_queue\b(?!\s*\([^)]*\bpage_id\b)") == []
 
 
 def test_a_column_of_json_of_a_row_of_the_journal_is_parsed_in_one_place() -> None:

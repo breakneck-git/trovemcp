@@ -33,15 +33,18 @@ from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, flagged_gone, names_by_id
 from trove.sync.write_journal import (
+    ROW_ID_MAX,
     STOPPED,
     UNKNOWN,
     UNSENT,
     VERSION_UNKNOWN,
+    EarlierLevel,
     Failed,
     Journal,
     after_of,
     before_of,
     broke_once_sent,
+    changed_nothing,
     in_trash,
     moved_in_or_out,
     past_keep,
@@ -87,8 +90,6 @@ REVERSE: Mapping[str, str] = {
 # The level of each: that of the operation, and to take a file off that to put it there.
 REVERSE_LEVEL: Mapping[str, str] = {
     op: OP_LEVEL["attach_file" if op == TAKE_OFF else op] for op in REVERSE.values()}
-# The largest id a row can have: SQLite takes no larger number.
-_ROW_ID_MAX = 2**63 - 1
 
 
 class PageReverts:
@@ -112,7 +113,7 @@ class PageReverts:
 
     def _row(self, write_id: int) -> sqlite3.Row | None:
         """The row of the write a caller names; None where there is none."""
-        if not 0 < write_id <= _ROW_ID_MAX:
+        if not 0 < write_id <= ROW_ID_MAX:
             return None
         return self._conn.execute("SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
 
@@ -219,6 +220,12 @@ class PageReverts:
                 "saw, or was undone since; nothing to revert",
             )
         if row["reverted_by"] is not None:
+            by = self._row(row["reverted_by"])
+            instead = None if by is None else changed_nothing(
+                by, REVERSE.get(self._done_op(by), ""))
+            if instead is not None:  # nor has that one a revert (`moved_in_or_out`)
+                raise Refused("invalid_value", f"write {write_id} is already reverted by write "
+                              f"{row['reverted_by']}, which changed nothing; {instead}")
             # The reverts of these two have no revert of their own (below).
             again = {"delete_blocks": "to trash the blocks again, delete_blocks them",
                      "attach_file": "to put the file there again, attach_file it",
@@ -434,8 +441,7 @@ class PageReverts:
                         f"put back the blocks write {write_id} took out): read_body and look "
                         f"at the page; where those blocks stand, write {write_id} is undone "
                         "already"), exc.status, answered=exc.answered) from None
-            if done in ("trash_page", "restore_page"):
-                moved_in_or_out(row, done == "trash_page", f"page {page_id}")
+            moved_in_or_out(row, reverse, f"page {page_id}")
             journal.open("pending")
             if reverse != "update_page":
                 # A page goes to the trash only as the write left it, fields and body;
@@ -630,6 +636,8 @@ def _admit_restore(write_id: int, own: list[str] | None,
     level = trash_level(TRASH_LEVEL if own is None else own)
     try:
         admit(level)
+    except EarlierLevel:
+        raise
     except Refused as exc:
         what, trash = next(body_write.TRASHED_AS[k] for k, v in TRASH_LEVEL.items() if v == level)
         restore = REVERSE[trash]

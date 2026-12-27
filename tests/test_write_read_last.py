@@ -28,6 +28,7 @@ from test_write_place_repeat import _wait_out
 
 from trove import write_protocol
 from trove.notion import LOOKS_MAX
+from trove.profiles import LEVELS
 
 # ROOT > _id(100) > ... > _id(104), and _id(110) further down the same chain.
 PAGE, LOW = _id(104), _id(110)
@@ -516,6 +517,36 @@ def test_the_level_a_block_needs_is_the_first_refused_by_the_look(
 
     assert answer.get("code") == "forbidden" and "no delete on" in answer["error"], answer
     assert fake.deletes() == []
+
+
+# The page moved as those above it are read for `delete`, which `apart` holds from `_id(102)`
+# down and `write` from the top: by the level it is then held at no more.
+LACKING = {"delete": CLIMB[0], "write": _id(101)}
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("level", LACKING)
+@pytest.mark.parametrize("what", ["delete_blocks", "its revert"])
+def test_the_level_the_profile_lacks_is_the_one_named(
+    daemon: Daemon, fake: FakeNotion, what: str, level: str, dry_run: bool
+) -> None:
+    holder, _send = _deletes(daemon, fake, "apart")
+    asked: dict[str, Any] = {"op": "delete_blocks", "page_id": PAGE, "block_ids": [holder["id"]],
+                             "expected_body_version": _body_version(daemon, PAGE)}
+    if what == "its revert":
+        gone = daemon.call(profile="apart", **asked)
+        assert gone["ok"] is True, gone
+        asked = {"op": "revert", "write_id": gone["write_id"]}
+    daemon.mark = len(fake.requests)
+    _as_read(fake, CLIMB[0], lambda: fake.set_parent(LACKING[level], OUT), nth=2)
+
+    answer = daemon.call(profile="apart", dry_run=dry_run, **asked)
+
+    assert answer.get("code") == "forbidden", answer
+    assert f"has no {level} on page {PAGE}" in answer["error"], answer
+    named = [each for each in LEVELS if f"takes level {each}" in answer["error"]]
+    assert named == [level], answer
+    assert daemon.sent() == []
 
 
 def test_a_block_that_stays_as_it_was_goes_to_the_trash(
