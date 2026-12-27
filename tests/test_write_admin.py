@@ -240,6 +240,70 @@ def test_a_schema_change_with_another_type_where_a_text_goes_is_refused(
     assert source_patches(fake) == []
 
 
+def _changes(*changes: dict, op: str = SAFE) -> Callable[[Daemon], dict]:
+    return lambda d: {"op": op, "collection": "example_db", "changes": list(changes),
+                      "expected_schema_hash": stored_hash(d)}
+
+
+def _on_the_view(**request: object) -> Callable[[Daemon], dict]:
+    return lambda d: {"op": "update_view", "view_id": views_of(d.fake)[0]["id"], **request}
+
+
+def _on_the_collection(op: str, **request: object) -> Callable[[Daemon], dict]:
+    return lambda _d: {"op": op, "collection": "example_db", **request}
+
+
+@pytest.mark.parametrize(("asked", "says"), [
+    (_changes(), "changes must be a list of {op: ..., ...}"),
+    (_changes({"op": "set_title", "title": "A"}, {"op": "set_title", "title": "B"}),
+     "set_title is given twice"),
+    (_changes({"op": "set_icon", "icon": None}, {"op": "set_icon", "icon": None}),
+     "set_icon is given twice"),
+    (_changes({"op": "set_title"}), ("title must be the name of the database: a text, "
+      "and not an empty one")),
+    (_changes({"op": "rename_property", "name": "A"}),
+     "property must be a property name or id"),
+    (_changes({"op": "add_property", "name": " ", "type": "number"}),
+     "add_property takes a name"),
+    (_changes({"op": "add_property", "name": "Size"}), "add_property 'Size' takes a type"),
+    (_changes({"op": "rename_property", "property": "Notes", "name": " "}),
+     "rename_property of Notes takes the new name"),
+    (_changes({"op": "change_type", "property": "Notes"}, op=DESTRUCTIVE),
+     "change_type of Notes takes the new type"),
+    (_on_the_collection("create_view", name="Open", type="table", position="start"),
+     "position must be {type: start|end|after_view}"),
+    (_on_the_collection("update_database", description=5), "description must be text"),
+    (_on_the_view(name=" "), "name of a view must be a text, and not an empty one"),
+], ids=["no changes", "two titles", "two icons", "no title", "no property", "no name", "no type",
+        "no new name", "no new type", "position", "description", "name of a view"])
+def test_a_request_that_misses_what_it_is_of_is_told_what_to_give(
+    daemon: Daemon, asked: Callable[[Daemon], dict], says: str
+) -> None:
+    answer = daemon.call(profile="owner", **asked(daemon))
+
+    assert (answer["code"], answer["error"]) == ("invalid_value", f"invalid_value: {says}")
+    assert daemon.sent() == []
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["to the limit", "one past it"])
+def test_options_are_added_up_to_as_many_as_notion_takes(
+    daemon: Daemon, fake: FakeNotion, over: int
+) -> None:
+    held = len(fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"])
+    new = [{"name": f"Option {n}"} for n in range(100 - held + over)]
+
+    answer = schema_call(daemon, [{"op": "add_options", "property": "Status", "options": new}])
+
+    now = len(fake.source(DS_MAIN)["properties"]["Status"]["select"]["options"])
+    if over:
+        assert answer["code"] == "invalid_value", answer
+        assert "Status would hold 101 options; Notion takes at most 100" in answer["error"]
+        assert (now, source_patches(fake)) == (held, [])
+    else:
+        assert answer["ok"] is True, answer
+        assert now == 100
+
+
 @pytest.mark.parametrize("spelled", [DS_PEOPLE.replace("-", ""), DS_PEOPLE.upper()],
                          ids=["no dashes", "capitals"])
 def test_a_relation_pointed_where_it_points_is_the_safe_change_in_any_spelling(
@@ -363,7 +427,7 @@ def test_a_two_way_relation_points_elsewhere_only_with_admin_on_its_other_side(
 # dual_property, `type` optional. Two-way into one-way by either shape is destructive.
 TO_ONE_WAY = [
     {"data_source_id": DS_PEOPLE, "single_property": {}},
-    {"single_property": {}},
+    {"data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}},
 ]
 
 
@@ -1134,7 +1198,7 @@ def test_update_database_patches_the_database_of_the_collection(
     assert answer["database"]["id"] == DB_MAIN
     assert answer["database"]["title"] == "Examples"
     assert answer["diff"]["is_locked"] == [False, True]
-    assert answer["diff"]["title"] == ["", "Examples"]
+    assert answer["diff"]["title"] == ["New database", "Examples"]
     fields = {"title", "description", "icon", "cover", "is_inline", "is_locked"}
     assert fields <= set(answer["diff"])
     assert fields | {"id", "url", "in_trash"} <= set(answer["database"])
@@ -1160,6 +1224,22 @@ def test_update_database_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion)
     assert answer["notion_request"] == {
         "method": "PATCH", "path": f"/v1/databases/{DB_MAIN}", "body": {"is_locked": True}}
     assert db_patches(fake) == []
+
+
+def test_the_dry_run_of_the_revert_of_an_update_database_sends_nothing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = daemon.call(op="update_database", profile="owner", collection="example_db",
+                       title="Renamed")
+    assert made["ok"] is True, made
+    daemon.mark = len(fake.requests)
+
+    dry = daemon.revert(made["write_id"], "owner", dry_run=True)
+
+    assert dry["ok"] is True and dry["dry_run"] is True, dry
+    assert daemon.sent() == []
+    assert daemon.revert(made["write_id"], "owner")["ok"] is True
+    assert daemon.sent() != []
 
 
 def test_a_database_with_a_collection_out_of_the_profile_is_forbidden(
@@ -1232,10 +1312,106 @@ def test_trash_and_restore_database(daemon: Daemon, fake: FakeNotion) -> None:
     assert [r["op"] for r in daemon.writes()] == ["trash_database", "restore_database"]
 
 
+@pytest.mark.parametrize("op", ["trash_database", "restore_database"])
+def test_a_write_that_found_the_database_so_already_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    """What put the database in the trash, or took it out, was not that write."""
+    trashed = op == "trash_database"
+    fake.database(DB_MAIN)["in_trash"] = trashed
+    done = daemon.call(op=op, profile="owner", collection="example_db")
+    assert done["ok"] is True, done
+
+    for dry_run in (True, False):
+        undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"],
+                             dry_run=dry_run)
+        assert undone.get("code") == "invalid_value", undone
+        assert "nothing to revert" in undone["error"], undone
+    assert fake.database(DB_MAIN)["in_trash"] is trashed
+    assert db_patches(fake) == [{"in_trash": trashed}]
+
+
+@pytest.mark.parametrize("op", ["trash_database", "restore_database"])
+def test_a_revert_that_found_the_database_so_already_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    """A person undid the write before its revert did."""
+    trashed = op == "trash_database"
+    fake.database(DB_MAIN)["in_trash"] = not trashed
+    done = daemon.call(op=op, profile="owner", collection="example_db")
+    assert done["ok"] is True, done
+    fake.database(DB_MAIN)["in_trash"] = not trashed
+    undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert undone["ok"] is True, undone
+    patched = db_patches(fake)
+
+    again = daemon.call(op="revert", profile="owner", write_id=undone["write_id"])
+
+    assert again.get("code") == "invalid_value" and "nothing to revert" in again["error"], again
+    assert fake.database(DB_MAIN)["in_trash"] is not trashed
+    assert db_patches(fake) == patched
+
+
+@pytest.mark.parametrize("op", ["trash_database", "restore_database"])
+def test_a_row_that_does_not_say_where_the_database_was_is_reverted(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    trashed = op == "trash_database"
+    fake.database(DB_MAIN)["in_trash"] = not trashed
+    done = daemon.call(op=op, profile="owner", collection="example_db")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = '{}' WHERE id = ?",
+                            (done["write_id"],))
+
+    undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.database(DB_MAIN)["in_trash"] is not trashed
+
+
 def test_trash_database_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="trash_database", profile="keeper", collection="example_db")
     assert answer["code"] == "forbidden", answer
     assert db_patches(fake) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("title", ["", "  ", "\u200b"], ids=ascii)
+def test_a_database_is_not_left_without_a_title(
+    daemon: Daemon, fake: FakeNotion, title: str, dry_run: bool
+) -> None:
+    """Notion takes an empty one and calls the database `New database`: with the answer lost
+    that is neither the title before nor the one sent."""
+    answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                         title=title, description="Made up", dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value" and "title" in answer["error"], answer
+    assert db_patches(fake) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("title", ["", "  ", "\u200b", 5], ids=ascii)
+def test_a_collection_is_not_left_without_a_title(
+    daemon: Daemon, fake: FakeNotion, title: object, dry_run: bool
+) -> None:
+    """Notion calls its database `New database` then."""
+    answer = schema_call(daemon, [{"op": "set_title", "title": title}], dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value" and "title" in answer["error"], answer
+    assert source_patches(fake) == []
+
+
+def test_a_description_is_emptied_and_put_back(daemon: Daemon, fake: FakeNotion) -> None:
+    for description in ("Made up", ""):
+        answer = daemon.call(op="update_database", profile="owner", collection="example_db",
+                             description=description)
+        assert answer["ok"] is True, answer
+    assert answer["diff"] == {"description": ["Made up", ""]}
+
+    undone = daemon.call(op="revert", profile="owner", write_id=answer["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert undone["diff"] == {"description": ["", "Made up"]}
 
 
 def test_revert_of_database_writes(daemon: Daemon, fake: FakeNotion) -> None:
@@ -1292,6 +1468,83 @@ def test_revert_of_a_database_leaves_an_edit_made_right_after_the_write(
     assert key in answer["error"]
     assert len(db_patches(fake)) == 1
     assert fake.database(DB_MAIN)[key] == edited
+
+
+def _database_locked(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done = d.call(op="update_database", profile="owner", collection="example_db",
+                  is_locked=True, title="Ours")
+    return done, lambda: d.fake.database(DB_MAIN).update(is_locked=False)
+
+
+def _database_put_back(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done, _edit = _database_locked(d)
+    undone = d.call(op="revert", profile="owner", write_id=done["write_id"])
+    return undone, lambda: d.fake.database(DB_MAIN).update(is_locked=True)
+
+
+def _view_named(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    (view,) = views_of(d.fake)
+    done = d.call(op="update_view", profile="owner", view_id=view["id"], name="Ours", sorts=None)
+    return done, lambda: d.fake.views()[view["id"]].update(name="Edited")
+
+
+def _collection_titled(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done = schema_call(d, [{"op": "set_title", "title": "Ours"}])
+    return done, lambda: d.fake.source(DS_MAIN).update(title=words("Edited"))
+
+
+def _property_renamed(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done = schema_call(d, [{"op": "rename_property", "property": "Notes", "name": "Ours"}])
+    return done, lambda: renamed(d.fake, "enot", "Edited")
+
+
+@pytest.mark.parametrize("left", ["null", "{}", "a part"])
+@pytest.mark.parametrize("edited", [True, False], ids=["edited since", "as it was left"])
+@pytest.mark.parametrize("wrote", [
+    _database_locked, _database_put_back, _view_named, _collection_titled, _property_renamed,
+], ids=["database", "revert of a database", "view", "title of a collection", "schema"])
+def test_a_row_that_does_not_say_what_its_write_left_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion, wrote: Callable, edited: bool, left: str
+) -> None:
+    """There is nothing to know an edit made since by, and the revert would write over it."""
+    done, edit = wrote(daemon)
+    assert done["ok"] is True, done
+    if left == "a part":  # the row lacks one of what the write changed
+        held = json.loads(daemon.conn.execute(
+            "SELECT after_json FROM writes WHERE id = ?", (done["write_id"],)).fetchone()[0])
+        held.pop(next(key for key in ("is_locked", "name", "title", "properties") if key in held))
+        left = json.dumps(held)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (left, done["write_id"]))
+    if edited:
+        edit()
+    asked = [r[:3] for r in fake.requests if r[0] != "GET"]
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "holds no state" in answer["error"]
+    assert [r[:3] for r in fake.requests if r[0] != "GET"] == asked
+
+
+@pytest.mark.parametrize("left", ["null", "{}"])
+@pytest.mark.parametrize("op", ["trash_database", "restore_database"])
+def test_the_trash_of_a_database_is_undone_whatever_its_row_says_it_left(
+    daemon: Daemon, fake: FakeNotion, op: str, left: str
+) -> None:
+    """The op says what was done, and in the trash or out of it is all there is to put back."""
+    trashed = op == "trash_database"
+    fake.database(DB_MAIN)["in_trash"] = not trashed
+    done = daemon.call(op=op, profile="owner", collection="example_db")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (left, done["write_id"]))
+
+    undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.database(DB_MAIN)["in_trash"] is not trashed
 
 
 # -- views ------------------------------------------------------
@@ -1651,6 +1904,29 @@ def test_a_daemon_stopping_in_a_list_views_is_sync_down(
 
     assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
     assert "written" not in answer["error"] and daemon.writes() == [], answer
+
+
+def test_a_daemon_stopping_between_two_views_is_no_failure_of_the_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture
+) -> None:
+    """Told as any stop, and not logged as a call that broke."""
+    add_views(fake, 1)
+    get_view, given = daemon.client.get_view, list[str]()
+
+    def stopped(view_id: str) -> dict:
+        if given:
+            raise Stopped
+        given.append(view_id)
+        return get_view(view_id)
+
+    monkeypatch.setattr(daemon.client, "get_view", stopped)
+
+    answer = list_views(daemon)
+
+    assert len(given) == 1
+    assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
+    assert [r for r in caplog.records if r.exc_info] == []
 
 
 def test_list_views_takes_no_dry_run(daemon: Daemon, fake: FakeNotion) -> None:
@@ -2489,66 +2765,40 @@ CUT = "U+200B: not kept, for Notion leaves such a character out of a text"
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
-@pytest.mark.parametrize(("change", "where"), [
-    ({"op": "add_property", "name": "Te\u200brm", "type": "number"},
-     r"add_property 'Te\u200brm'"),
-    ({"op": "add_property", "name": "Term", "type": "select",
-      "config": {"options": [{"name": "One"}, {"name": "Tw\u200bo"}]}}, "add_property 'Term'"),
-    ({"op": "rename_property", "property": "eamt", "name": "Cou\u200bnt"},
-     "rename_property of Amount"),
-    ({"op": "add_options", "property": "Status", "options": [{"name": "Ga\u200bmma"}]},
-     "add_options of Status"),
-    ({"op": "add_options", "property": "Status",
-      "options": [{"name": "Gamma", "description": "a\u200bb"}]}, "add_options of Status"),
-    ({"op": "update_options", "property": "Status",
-      "options": [{"name": "Alpha", "description": "a\u200bb"}]}, "update_options of Status"),
-    ({"op": "change_type", "property": "Amount", "type": "select",
-      "config": {"options": [{"name": "On\u200be"}]}}, "change_type of Amount"),
-    ({"op": "set_title", "title": "Boo\u200bks"}, "set_title"),
-], ids=["property", "option of a new property", "new name", "option", "description of an option",
-        "description put on an option", "option of another type", "title"])
-def test_a_character_notion_leaves_out_of_a_name_in_a_schema_is_said(
-    daemon: Daemon, change: dict, where: str, dry_run: bool
+def test_a_character_notion_leaves_out_of_a_title_in_a_schema_is_said(
+    daemon: Daemon, dry_run: bool
 ) -> None:
+    answer = schema_call(daemon, [{"op": "set_title", "title": "Boo\u200bks"}], dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert answer["warning"] == f"set_title: {CUT}"
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
+@pytest.mark.parametrize(("change", "held"), [
+    ({"op": "add_property", "name": "Te\u200brm", "type": "number"}, "Te\u200brm"),
+    ({"op": "add_property", "name": "Term", "type": "select",
+      "config": {"options": [{"name": "One"}, {"name": "Tw\u200bo"}]}}, "Tw\u200bo"),
+    ({"op": "rename_property", "property": "eamt", "name": "Cou\u200bnt"}, "Cou\u200bnt"),
+    ({"op": "add_options", "property": "Status",
+      "options": [{"name": "Ga\u200bmma", "description": "a\u200bb"}]}, "Ga\u200bmma"),
+    ({"op": "update_options", "property": "Status",
+      "options": [{"name": "Alpha", "description": "a\u200bb"}]}, "a\u200bb"),
+    ({"op": "change_type", "property": "Amount", "type": "select",
+      "config": {"options": [{"name": "On\u200be"}]}}, "On\u200be"),
+], ids=["property", "option of a new property", "new name", "option",
+        "description put on an option", "option of another type"])
+def test_a_name_in_a_schema_is_kept_as_sent_and_nothing_is_said(
+    daemon: Daemon, fake: FakeNotion, change: dict, held: str, dry_run: bool
+) -> None:
+    """Notion leaves nothing out of a name, unlike a text (seen live)."""
     op = "update_schema_destructive" if change["op"] == "change_type" else "update_schema"
 
     answer = schema_call(daemon, [change], op=op, dry_run=dry_run)
 
-    assert answer["ok"] is True, answer
-    assert answer["warning"] == f"{where}: {CUT}"
-
-
-def test_a_character_left_out_of_the_name_of_the_other_side_of_a_relation_is_said(
-    daemon: Daemon
-) -> None:
-    answer = schema_call(daemon, [
-        {"op": "add_property", "name": "Second", "type": "relation", "config": {
-            "data_source_id": DS_PEOPLE, "type": "dual_property",
-            "dual_property": {"synced_property_name": "Ba\u200bck"}}},
-    ], profile="owner_and_people", dry_run=True)
-
-    assert answer["ok"] is True, answer
-    assert answer["warning"] == f"add_property 'Second': {CUT}"
-
-
-def test_a_name_given_to_find_what_is_there_is_not_said_to_be_cut(daemon: Daemon) -> None:
-    """An option goes by its name in update_options and in remove_options, and gets none; a
-    line break of a title is kept; a revert puts back what was there."""
-    made = schema_call(daemon, [{"op": "add_options", "property": "Status",
-                                 "options": [{"name": "Ga\u200bmma"}]}])
-    assert made["ok"] is True, made
-    for change in ({"op": "update_options", "property": "Status",
-                    "options": [{"name": "Ga\u200bmma", "color": "green"}]},
-                   {"op": "set_title", "title": "Two\rlines"},
-                   {"op": "remove_options", "property": "Status", "options": ["Ga\u200bmma"]}):
-        op = "update_schema_destructive" if change["op"] == "remove_options" else "update_schema"
-        answer = schema_call(daemon, [change], op=op)
-        assert answer["ok"] is True and "warning" not in answer, answer
-
-    renamed_ = schema_call(daemon, [{"op": "rename_property", "property": "Amount",
-                                     "name": "Cou\u200bnt"}])
-    back = daemon.revert(renamed_["write_id"], profile="owner")
-    assert back["ok"] is True and "warning" not in back, back
+    assert answer["ok"] is True and "warning" not in answer, answer
+    kept = json.dumps(fake.source(DS_MAIN)["properties"])
+    assert (json.dumps(held).strip('"') in kept) is not dry_run
 
 
 def test_what_is_left_out_is_said_after_what_the_warning_says_already(
@@ -2556,13 +2806,11 @@ def test_what_is_left_out_is_said_after_what_the_warning_says_already(
 ) -> None:
     fake.fail(f"/v1/data_sources/{DS_MAIN}$", 503, times=1, method="PATCH", applied=True)
 
-    answer = schema_call(daemon, [{"op": "rename_property", "property": "Amount",
-                                   "name": "Cou\u200bnt"}])
+    answer = schema_call(daemon, [{"op": "set_title", "title": "Boo\u200bks"}])
 
     assert answer["ok"] is True, answer
     assert answer["warning"].startswith("the change landed, but ")
-    assert answer["warning"].endswith(
-        f"revert does not undo this change; rename_property of Amount: {CUT}")
+    assert answer["warning"].endswith(f"revert does not undo this change; set_title: {CUT}")
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
@@ -2582,7 +2830,7 @@ def test_a_character_notion_leaves_out_of_a_text_of_a_database_is_said(
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
 @pytest.mark.parametrize("op", ["create_view", "update_view"])
-def test_a_character_notion_leaves_out_of_the_name_of_a_view_is_said(
+def test_the_name_of_a_view_is_kept_as_sent_and_nothing_is_said(
     daemon: Daemon, fake: FakeNotion, op: str, dry_run: bool
 ) -> None:
     asked = ({"collection": "example_db", "type": "table"} if op == "create_view"
@@ -2590,5 +2838,5 @@ def test_a_character_notion_leaves_out_of_the_name_of_a_view_is_said(
 
     answer = daemon.call(op=op, profile="owner", name="Op\u200ben", dry_run=dry_run, **asked)
 
-    assert answer["ok"] is True, answer
-    assert answer["warning"] == f"name: {CUT}"
+    assert answer["ok"] is True and "warning" not in answer, answer
+    assert dry_run or answer["view"]["name"] == "Op\u200ben", answer

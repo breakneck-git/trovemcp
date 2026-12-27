@@ -107,13 +107,12 @@ def test_set_config_pointing_a_relation_two_way_into_another_collection_is_forbi
 def test_set_config_making_a_one_way_relation_two_way_needs_admin_on_its_target(
     admin: Daemon, fake: FakeNotion
 ) -> None:
-    """The config names no target: the one the relation points at now is it."""
     one_way = {"data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}
     assert schema_call(admin, [{"op": "set_config", "property": "Owner", "config": one_way}],
                        op="update_schema_destructive", profile="with_people")["ok"] is True
 
     answer = schema_call(admin, [{"op": "set_config", "property": "Owner",
-                                  "config": {"type": "dual_property", "dual_property": {}}}],
+                                  "config": _two_way(DS_PEOPLE)}],
                          op="update_schema_destructive")
 
     assert answer["code"] == "forbidden", answer
@@ -317,4 +316,64 @@ def test_a_database_made_with_a_relation_whose_config_is_no_object_is_refused(
 
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert "config of relation Link must be an object" in answer["error"]
+    assert posted(d) == []
+
+
+# -- a relation that names no target: Notion takes none -------------------------
+
+
+NO_TARGET = pytest.mark.parametrize("config", [
+    {"type": "dual_property", "dual_property": {}},
+    {"type": "single_property", "single_property": {}},
+    {"data_source_id": "", "type": "single_property", "single_property": {}},
+    {},
+], ids=["two-way", "one-way", "an empty target", "nothing"])
+
+
+@NO_TARGET
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(("op", "change"), [
+    ("update_schema", {"op": "add_property", "name": "Link", "type": "relation"}),
+    ("update_schema_destructive",
+     {"op": "change_type", "property": "Notes", "type": "relation"}),
+    # Trove does not put in the target the relation has now.
+    ("update_schema", {"op": "set_config", "property": "Owner"}),
+    ("update_schema_destructive", {"op": "set_config", "property": "Owner"}),
+])
+def test_a_change_to_a_relation_that_names_no_target_is_refused(
+    admin: Daemon, fake: FakeNotion, op: str, change: dict, config: dict, dry_run: bool
+) -> None:
+    answer = schema_call(admin, [{**change, "config": config}], op=op, profile="with_people",
+                         dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "a relation is pointed by data_source_id" in answer["error"], answer
+    assert source_patches(fake) == []
+
+
+@pytest.mark.parametrize("op", ["add_property", "change_type"])
+def test_a_relation_with_no_config_at_all_is_refused(
+    admin: Daemon, fake: FakeNotion, op: str
+) -> None:
+    named = {"name": "Link"} if op == "add_property" else {"property": "Notes"}
+
+    answer = schema_call(admin, [{"op": op, **named, "type": "relation"}],
+                         op="update_schema" + "_destructive" * (op == "change_type"))
+
+    assert answer["code"] == "invalid_value", answer
+    assert "a relation is pointed by data_source_id" in answer["error"], answer
+    assert source_patches(fake) == []
+
+
+@NO_TARGET
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_database_made_with_a_relation_that_names_no_target_is_refused(
+    d: Daemon, config: dict, dry_run: bool
+) -> None:
+    answer = _make(d, "star_admin", {"Title": {"title": {}}, "Link": {"relation": config}},
+                   dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "relation Link" in answer["error"], answer
+    assert "a relation is pointed by data_source_id" in answer["error"], answer
     assert posted(d) == []

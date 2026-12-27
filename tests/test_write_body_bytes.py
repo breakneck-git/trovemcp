@@ -418,7 +418,8 @@ def test_an_append_that_only_its_long_requests_take_past_a_call_is_refused(
     and the second be told that a piece of it fits."""
     _put(fake, P1, [block("paragraph", "x") for _ in range(2500)])
 
-    error = _refused_unsent(daemon, _write(daemon, "append_body", markdown))
+    # Weighed for seconds, and on a busy machine for longer than another call is waited for.
+    error = _refused_unsent(daemon, _write(daemon, "append_body", markdown, within_s=120))
 
     assert says in error, error
 

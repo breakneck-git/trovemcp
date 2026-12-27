@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, journaled_revert, priced
 from test_body import block
+from test_delete_blocks_own_content import _own
 from test_read_body import _put
 
 from trove import body, write_protocol
@@ -494,6 +496,28 @@ def test_one_block_too_large_by_its_parse_is_not_said_to_have_a_smaller_piece(
     assert "append_body refuses even the smallest piece" in answer["error"], answer
 
 
+def test_one_of_two_blocks_too_large_by_their_parse_is_said_to_fit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How much of the parse is of one of them is not known, and it is not counted."""
+    _put(fake, P1, [block("paragraph", "line")])
+    version = daemon.read_ok()["body_version"]
+    clock = priced(monkeypatch, 5 + 0.5)
+    real = body.parsed
+
+    def slow(markdown: str) -> body.Parsed:
+        clock.now += 1
+        return real(markdown)
+
+    monkeypatch.setattr(body, "parsed", slow)
+
+    answer = daemon.call(op="append_body", profile="editor", page_id=P1, markdown="x\n\ny",
+                         expected_body_version=version)
+
+    assert answer.get("code") == "body_too_large", answer
+    assert "a smaller piece of it still fits" in answer["error"], answer
+
+
 def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -532,10 +556,8 @@ def test_a_busy_names_what_the_time_of_the_call_went_on(
     clock.now += 60
     since = body_write.Came.now(client, arrived, parsed)  # type: ignore[arg-type]
     with since.once(client) if closed else nullcontext():  # type: ignore[arg-type]
-        clock.now += 40 if closed else 0
-        client.count += closed
-    if not closed:
         clock.now += 40
+        client.count += 1
 
     with pytest.raises(Refused) as busy:
         body_write.within_one_call([], None, 1, 0, "append", since.spent(client))  # type: ignore[arg-type]
@@ -543,3 +565,37 @@ def test_a_busy_names_what_the_time_of_the_call_went_on(
     assert busy.value.code == "busy"
     assert f"went 100.0 s on what goes before its read of the body: {went}; nothing was " \
         "written: call again" in busy.value.message
+
+
+# Prices of a read whose sums of many are not what one product of them is.
+@pytest.mark.parametrize("cost", [1.0, 0.77, 0.7, 1.1])
+@pytest.mark.parametrize("climbed", range(1, 12))
+def test_what_a_call_made_again_reads_is_named_once_each_at_any_price_of_a_read(
+    monkeypatch: pytest.MonkeyPatch, cost: float, climbed: int
+) -> None:
+    """The place of the page; then `climbed` pages above for the level of the page in the
+    block, and the look after them. No revert went before."""
+    clock, client = priced(monkeypatch, 100), Asking()
+    monkeypatch.setattr(write_protocol, "GET_COST_S", cost)
+
+    def asks(many: int) -> None:
+        clock.now += many * cost
+        client.count += many
+
+    since = body_write.Came.now(client)  # type: ignore[arg-type]
+    asks(1)
+    waited = since.spent(client)  # type: ignore[arg-type]
+    live = [block("toggle", "holder", children=[_own("child_page")])]
+    above = body_write.admit_trash(live, live, lambda _level: asks(climbed), SimpleNamespace(),  # type: ignore[arg-type]
+                                   client)  # type: ignore[arg-type]
+    reads = 1 + climbed + 2 + climbed + body_read.reads(live)[0]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", write_protocol.call_seconds(
+        body_read.reads(live)[0], deletes=1) + reads * cost - 0.1)
+
+    with pytest.raises(Refused) as large:
+        body_write.within_one_call(live, None, 0, 1, "delete_blocks", waited, above=above)
+
+    assert large.value.code == "body_too_large"
+    assert f"with {reads * cost:.1f} s before them to read where the page is, the pages above " \
+        "it with it, and the page and its body again after them; one call has" \
+        in large.value.message, large.value.message

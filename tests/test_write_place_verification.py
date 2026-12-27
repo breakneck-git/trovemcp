@@ -187,6 +187,27 @@ def test_an_expiration_read_back_is_not_a_write_without_a_date(
     assert len(fake.patches()) == 3
 
 
+def test_a_page_verified_without_a_date_reads_since_when_it_is(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Notion gives the time it was verified, and no end; a revert puts it back by it."""
+    first = update(daemon, Check={"state": "verified"})
+    assert first["ok"] is True, first
+    date = first["page"]["Check"]["date"]
+    assert date["start"] and date["end"] is None, first
+    second = update(daemon, Check={"state": "unverified"})
+    assert second["ok"] is True, second
+
+    back = daemon.call(op="revert", profile="editor", write_id=second["write_id"])
+
+    assert back["ok"] is True, back
+    assert back["page"]["Check"]["state"] == "verified"
+    assert back["page"]["Check"]["date"]["start"] == date["start"], back
+    undone = daemon.call(op="revert", profile="editor", write_id=first["write_id"])
+    assert undone["ok"] is True, undone
+    assert undone["page"]["Check"]["state"] == "unverified"
+
+
 def test_revert_puts_back_what_the_page_held(daemon: Daemon, fake: FakeNotion) -> None:
     first = update(daemon, Check={"state": "verified", "date": {"start": START}}, Spot=SPOT)
     assert first["ok"] is True, first

@@ -90,6 +90,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `attach_file` called again after a lost answer, whose request Notion refuses because the first
   one landed at that moment, answers with the file that is there and `created: false`. Before,
   it said `outcome_unknown`, and only a further call found the file.
+- A file `attach_file` puts in the body of a page keeps its name there: `a #1.txt` was `a_1.txt`,
+  an emoji went. A name of more than 100 characters, an emoji counted as two, and that of an
+  image, a PDF, a sound or a video, Notion still changes.
+- The `revert` of a file whose name Notion changed in the body of a page, a blank in it too, takes
+  the file off, and a call made again after a lost answer finds it, one an earlier version put
+  there too. Before, the `revert` was refused `version_conflict` ("shows another file now"), and
+  the call said `outcome_unknown`. It still says so of two files whose answers were both lost,
+  where the names differ in no letter or digit of ASCII, `.` or `-` (`①.txt` and `②.txt` are both
+  `.txt` as uploads) and one of the two is of a long name or was put there by an earlier version:
+  a new file beside one such is enough.
+- `update_database`, and a `set_title` of `update_schema`, refuse an empty title,
+  `invalid_value`, as `create_database` does. Notion takes one and calls the database
+  `New database`: with its answer lost, a write that had landed was `outcome_unknown`. A title of
+  nothing but characters Notion leaves out is refused by all three.
+- `add_property`, `set_config`, `change_type` and `create_database` refuse a relation whose config
+  names no `data_source_id`, `invalid_value`, and say to point it by that; so a `dry_run` does. A
+  `set_config` of a relation that keeps its target names it too. Before, the request was sent, and
+  Notion refused it.
+- `read_body`, `search` and `query` say how long a block that another program deleted through the
+  API may stay in what the sync keeps, and one it brought back be missing from it: Notion does
+  not mark the page edited (seen of a block of the top level and of one in a toggle), so until
+  the weekly sweep.
+- `read_body` of a page gives the pages under it as they are after `trash_page`,
+  `restore_page`, `move_page` or `create_page` of one of them, a `revert` of these, or one that
+  said `outcome_unknown`; of one in a block of the body too (a toggle, a column), where the
+  daemon can read which page the block is in. Notion marks the page above edited only for a
+  page made under it: the body the sync keeps named a page in the trash or moved away, or not
+  one moved there, until the weekly sweep, and a write at its `body_version` was refused
+  `version_conflict`.
+- So it is after `create_database`, `trash_database` or `restore_database` of a database under
+  the page, after `update_page`, `update_database` or a `set_title` of `update_schema` that
+  gives a page or a database under it another title, and after a `revert` of these:
+  `body_version` holds those titles.
+- A write by a right of `page:<id>` no longer goes over what a person did in Notion while the
+  pages above the page were read for that right, up to 16 reads: an edit of the page, where the
+  write names a version (`update_page`, `trash_page` with `expected_version`, a `revert`), or of
+  its body, where `delete_blocks` takes a page or a database with a block, or where a `revert`
+  of a `create_page` or a `restore_page` sends the page to the trash; a move of the page out
+  of the area of the profile; so with the page another is made under or moved to. The page is
+  read once more after those above it, one request more a look. `delete_blocks` of such a block
+  reads the page and its body again: one call works on a body of some 55 requests to read with
+  4 pages above, and of some 40 with 15, not of about 125, and is refused `body_too_large` past
+  that, or `busy` where it has no time left for it; the `revert` of that `delete_blocks` looks at
+  the place of the page again.
+- The `revert` of a `create_database` or a `restore_database` counts the rows that go to the
+  trash before it sends the request: the rights are checked again after the count.
+- `update_schema_destructive` that deletes or converts a files property and removes options in
+  one call no longer takes away an option a person added in Notion while the rows were read for
+  the files they hold: the schema is read once more after the rows, and the call is refused
+  `version_conflict`. One request more a look.
+- The sync reads a body that Notion fills from a template of `apply_template` once it had the
+  minute for it, also where the body is written again before that, the page or a page under it
+  is, or a pass finds the page edited, as the request that applies the template marks it. Before,
+  the body was read at once then: the text of the template could be missing from
+  `read_body` and `search` until the weekly sweep, and a write at that `body_version` was refused
+  `version_conflict`.
+- The `revert` of a `trash_page`, `restore_page`, `trash_database` or `restore_database` that found
+  the page or the database in the trash already, or out of it, is refused `invalid_value`: there
+  is nothing to revert. Before, it undid what a person had done: the `revert` of a `restore_page`
+  of a page that was not in the trash sent the page there. So it is for the `revert` of a revert,
+  and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
+  in `list_writes` keeps the page as last read before the request.
+- `trove-sync` starts on a journal of writes with a row that is no JSON, or nested too deep to be
+  read. Before, it ended with a traceback, at every start. What such a row held is dropped, for it
+  may be of a person or a signed link, where the start looks for these, and the log names the row.
+  `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
+- A row of a page or a collection that is no JSON, or nested too deep to be read, stops nothing
+  of `trove-sync`: neither its start, nor a pass, the reading of page bodies or the building of
+  their index. A full pass reads anew what Notion still has; for a page outside databases, it is
+  the one of once a day. Before, each pass over the collection failed until the row was mended by
+  hand. The start empties such a row where nothing reads it anew, a page marked gone or a
+  collection in `[sync] exclude`: it may hold what is not kept of a person.
+- The `revert` of an `update_database`, `update_view` or `update_schema`, or of a revert of one, is
+  refused `invalid_value` where the journal does not hold what the write left: whether someone
+  changed it since is not known. Before, with a row emptied since, the revert wrote over the edit
+  of a person.
+- `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
+  piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
+  several, and takes no more than 2,000 characters in a piece: before, such a revert failed
+  with its 400, and nothing was put back.
 - The `dry_run` of `create_page` and `add_comment` with an `idempotency_key` an earlier write
   holds says what the call would: `created: false` with what that write made, a refusal
   `idempotency_mismatch`, or the request with a `warning` that what the earlier write may have
@@ -211,13 +291,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `append_body` says the first of a list it puts right after a numbered item of the page too,
   and says where the numbers of the page's own list after what it puts change.
 - The same characters are named in the `warning` of `add_comment`, and in that of `create_page`,
-  `update_page` and `update_page_destructive` for a title or a text, by the name of the property.
-  Before, they went with no word. A comment of such characters alone is refused as an empty one;
-  where an earlier version sent it, a call with its `idempotency_key` still answers that comment.
-- So they are in the name of a file of `attach_file`, of a link in a files property and of an
-  option a write makes, and in what `update_schema`, `update_schema_destructive`,
-  `create_database`, `update_database`, `create_view` and `update_view` give a name, a title or
-  a description. Before, they went with no word there too.
+  `update_page` and `update_page_destructive` for a title, a text, a `url`, an `email` or a
+  `phone_number`, by the name of the property. Before, they went with no word. A `create_page`
+  called again with its `idempotency_key` says what the first call said, though the property is
+  renamed since; where an earlier version made the page, or `[sync] writes_keep_days` have passed
+  since, it says what the request reads as now. A comment of such characters alone is refused as
+  an empty one; where an earlier version sent it, a call with its `idempotency_key` still answers
+  that comment.
+- So they are in the name of a file of `attach_file` and of a link in a files property, and in
+  the title and the description `update_schema`, `create_database` and `update_database` give a
+  database. Before, they went with no word there too.
+- More of the characters Notion leaves out of a text are known: U+0000 to U+0008, U+000B to
+  U+001F, U+200B, U+2028, U+2029, U+E0001 and, outside a flag such as England's, U+E0020 to
+  U+E007F. A write of a body with one not known
+  before, U+2029 say, answered `body_version` null with "someone edited it meanwhile", and its
+  `revert` was refused `version_conflict`.
+- A text of more than 2,000 characters goes in pieces, and none ends inside a flag written with tags,
+  such as England's, unless the flag is longer than a piece. Before, such a flag could go in two
+  halves, and Notion left a black flag of it. Where that makes more pieces than the 100 Notion
+  takes, the refusal says so. Where marks or a link divide such a flag, the `warning` says that its
+  tags are not kept.
+- An `update_page` of a `url`, an `email` or a `phone_number` with such a character, whose answer
+  was lost, knows its own write, and so does a `create_page`. Before, the update was
+  `outcome_unknown`, and the page made was said to be `not_as_asked`.
 - An `update_block` of the row of a table says that a U+00A0, or another blank of Unicode, outside
   its first and last `|` is not kept. Before, it was dropped with no word.
 - A write of a body is refused `busy`, to be called again, only where a call with no wait before it
@@ -235,8 +331,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `replace_body` whose body before Notion refuses for what it holds says to put
   it back from the page history. Before, it said to revert again, which was refused so too. Where
   the words of the refusal are not known, it says both to revert again and the way by hand.
-- An `update_block` that Notion refused has no `version_after` in the journal. Before, it held the
-  version from before the edit.
+- An `update_block` that Notion refused, and a `revert` of one that it refused, have no
+  `version_after` in the journal. Before, they held the version from before the edit.
 - The `revert` of the `revert` of an `append_body` that wrote nested blocks puts back only those
   blocks, as it says. Before, it wrote the whole body anew and sent the blocks around them to the
   trash, their comments and the links to them with them; beside a block markdown does not carry,
@@ -317,6 +413,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `delete_blocks` whose block may go to the trash yet leaves that block where it
   stands also where slow reads leave no time to send it there again. Before, it was `busy` each
   time.
+- A day given to a date as `20260115` or `2026-W03-4` is written as that day. Before, Notion kept
+  `20260115` as the midnight of the day, a time.
+- A date given by its week with no day, `2026-W03`, is refused `invalid_value`. Before, it was sent.
+- So it is refused in `before`, `after`, `on_or_before` and `on_or_after` of `where`, and in `since`
+  of `list_writes`. Before, it was read as the Monday of the week, so `on_or_before` left out the
+  other six days. `2026-W03-4` is a day, as before.
+- An `email`, a `phone_number` and the name of a link in a files property of more than 100
+  characters are refused `invalid_value` before anything is sent. Before, Notion refused the
+  whole write.
+- `update_schema` refuses to give a property a name that another one holds where a change of the
+  same call frees it. Before, it was sent, and Notion gave the name with a number after it,
+  `Amount 1`, with an `ok`. So did a `revert` of a rename where another property had taken the
+  name before the write was read back: it is refused now, and names that property.
+- One name given to two properties in one `update_schema` is refused as that. Before, the refusal
+  said that it was a property already.
+- A page that holds a copy of a synced block whose original was deleted, which Notion then does
+  not find, has its body read, kept by the sync and written as any other; the copy is read as
+  empty, and `lossless` is false, as with any copy. A `delete_blocks` of an original whose copy
+  is on the same page answers the `body_version` the page then has, and its `revert` brings the
+  original back where it stood at the end of the page or of its block. It reads the body twice:
+  past some 60 requests to read it is refused `body_too_large`, which says to delete the copies in
+  the same call or before it. Any other write made while the original was found is refused
+  `version_conflict` by `revert`. Before, `read_body`, each write of the body and its `revert`
+  were refused `notion_error` with a 404, and the sync kept the body as it was before, or none.
+- `update_view` with an empty `name`, or one of spaces alone, says that a name is not to be empty.
+  It said "must be text".
 
 ## [0.4.0] - 2026-12-25
 
@@ -1046,6 +1168,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `invalid_value`, not `internal_error`.
 - `set_config` with a relation's own target written without dashes or in capitals is no change of
   the target.
+- `add_property`, `change_type` and `create_database` refuse a relation whose config has a key it
+  does not take, such as `database_id`, and say to point it by `data_source_id`, as `set_config`
+  did. Before, the config was sent as given, and Notion refused it in words that did not say
+  what to point the relation by.
 - A write of a date spelled `2026-01-15 09:00` or `20260115` whose answer was lost is found to have
   landed. It ended `outcome_unknown`.
 - A write whose answer was lost is sent again over a date with a time that Python cannot hold, such

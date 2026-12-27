@@ -28,6 +28,8 @@ from typing import Any, Self
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
+from trove.write_base import kept_text, units
+
 MAX_PAGE_SIZE = 100
 # A property item list comes in pages of 100 when no page_size is asked for
 # (live Notion 2026-03-11, measured).
@@ -1086,7 +1088,9 @@ class FakeNotion:
     def _patch_data_source(self, ds_id: str, body: Any) -> dict:
         """PATCH a data source: title, icon, in_trash and the
         properties by name or id — null removes one, `name` renames it, a type's
-        settings add it or change its type; the pages follow."""
+        settings add it or change its type; the pages follow. The title goes to the
+        database too where this is its one data source (seen live; one of several was not
+        asked, and is left out)."""
         source = self._sources.get(ds_id)
         if source is None:
             raise _Rejected(404, "object_not_found", "no such data source")
@@ -1096,8 +1100,17 @@ class FakeNotion:
         if unknown:
             raise _invalid(f"body has no {sorted(unknown)}")
         props: dict = dict(source.get("properties") or {})
+        # Seen live: whether a name is taken is told by the schema before the request, in any
+        # order of its keys, and one that another property holds is given as "<name> 1".
+        held = {n: p["id"] for n, p in props.items()}
+        given: set[str] = set()
         for key, spec in (body.get("properties") or {}).items():
-            name = next((n for n, p in props.items() if p["id"] == key or n == key), None)
+            pid = next((i for n, i in held.items() if key in (i, n)), None)
+            if pid in given:
+                raise _invalid(f"Cannot set property with id {pid} multiple times")
+            if pid is not None:
+                given.add(pid)
+            name = next((n for n, p in props.items() if p["id"] == pid), None)
             if spec is None:
                 if name is None:
                     raise _invalid(f"no property {key!r}")
@@ -1112,6 +1125,7 @@ class FakeNotion:
             kinds = [k for k in spec if k not in _SCHEMA_KEYS]
             if len(kinds) > 1:
                 raise _invalid(f"properties.{key} names more than one type")
+            _pointed(f"body.properties.{key}", spec)
             if name is None:
                 if not kinds:
                     raise _invalid(f"properties.{key}: a new property needs its type")
@@ -1139,15 +1153,21 @@ class FakeNotion:
                         page_props[name] = _empty(prop)
                 prop[kind] = self._config(kind, old, spec[kind], prop.get(kind))
             if "name" in spec:
+                new_name = spec["name"]
+                if held.get(new_name, pid) != pid:
+                    new_name = f"{new_name} 1"
                 del props[name]
-                prop["name"] = spec["name"]
+                prop["name"] = new_name
                 for page_props in self._props_of_pages(ds_id):
-                    page_props[spec["name"]] = page_props.pop(name)
-                name = spec["name"]
+                    page_props[new_name] = page_props.pop(name)
+                name = new_name
             props[name] = prop
         source["properties"] = props
         if "title" in body:
             source["title"] = _title_text(body["title"], "title")
+            database = self._databases.get(source["parent"].get("database_id", ""))
+            if database is not None and len(database["data_sources"]) == 1:
+                database["title"] = source["title"]
         if "icon" in body:
             source["icon"] = body["icon"]
         if "in_trash" in body:
@@ -1212,13 +1232,13 @@ class FakeNotion:
                 "upload_url": f"{self.base_url}/file_uploads/{upload_id}/send"}
 
     def _upload_answer(self, upload_id: str) -> dict:
-        """GET /v1/file_uploads/{id}. One not attached within its hour is `expired`
-        (documented, not seen live)."""
+        """GET /v1/file_uploads/{id}. One not attached within its hour is `expired`, and has
+        no `expiry_time` then, as an attached one has none; its name stays (seen live)."""
         kept = self._uploads.get(upload_id)
         if kept is None:
             raise _Rejected(404, "object_not_found", "no such file upload")
         if kept["expiry_time"] is not None and _when(kept["expiry_time"]) <= self._now():
-            kept["status"] = "expired"
+            kept.update(status="expired", expiry_time=None)
         return {k: v for k, v in kept.items() if k not in ("data", "part", "path")}
 
     def _send_upload(self, upload_id: str, body: Any) -> dict:
@@ -1305,12 +1325,12 @@ class FakeNotion:
                 now = {"type": "file", "file": by_path[urlsplit(item["file"]["url"]).path]}
             else:
                 now = {"type": "external", "external": {"url": item["external"]["url"]}}
-            one = {"name": _name_kept(item["name"]), **now}
+            one = {"name": kept_text(item["name"]), **now}  # as a text (seen live)
             if item["type"] != "file" or one not in out:
                 out.append(one)
         return out
 
-    def _file_block(self, kind: str, payload: dict) -> dict:
+    def _file_block(self, n: int, kind: str, payload: dict) -> dict:
         """What a block of a file reads back as: a file block by its name too, the others
         without it. Who made it and when, as a block of a body carries it live."""
         if payload.get("type") != "file_upload":
@@ -1318,8 +1338,18 @@ class FakeNotion:
         upload_id = self._attachable(payload, f"body.children.{kind}")
         content = {"caption": _rich_text(payload.get("caption") or [], "caption"),
                    **self._attached(upload_id)}
-        if kind == "file":
-            content["name"] = self._uploads[upload_id]["filename"]
+        said, where = payload.get("name"), f"body.children[{n}].{kind}"
+        length = len((said or "").encode("utf-16-le")) // 2
+        if kind == "file" and length > 100:
+            raise _invalid(f"body failed validation: {where}.name.length should be \u2264 `100`, "
+                           f"instead was `{length}`.")
+        if said is not None and (kind != "file" or not said):
+            should = "populated or `undefined`" if kind == "file" else "not present"
+            raise _invalid(f"body failed validation. Fix one:\n{where}.external should be "
+                           f"defined, instead was `undefined`.\n{where}.name should be {should}, "
+                           f'instead was `"{said}"`.')
+        if kind == "file":  # Seen live: the name sent, as a text, else that of the upload.
+            content["name"] = kept_text(said or "") or self._uploads[upload_id]["filename"]
         made, by = _whole_minute(_stamp(self._now())), {"object": "user", "id": BOT_ID}
         return {"created_time": made, "last_edited_time": made, "created_by": by,
                 "last_edited_by": by, kind: content}
@@ -1353,15 +1383,15 @@ class FakeNotion:
         if depth > 2 and blocks:  # the top is 0: two levels of nesting under it
             raise _invalid("body.children: at most two levels of nesting in one request")
         out = []
-        for block in blocks:
+        for n, block in enumerate(blocks):
             kind = block.get("type") if isinstance(block, dict) else None
             if kind not in _WRITABLE_BLOCKS | _FILE_BLOCKS:
                 raise _invalid(f"block type {kind!r} is not understood here")
             payload = dict(block.get(kind) or {})
             children = payload.pop("children", [])
-            of_file = self._file_block(kind, payload) if kind in _FILE_BLOCKS else {}
+            of_file = self._file_block(n, kind, payload) if kind in _FILE_BLOCKS else {}
             if kind != "divider" and not of_file:
-                payload["rich_text"] = _rich_text(payload.get("rich_text"), kind)
+                payload["rich_text"] = _rich_text(payload.get("rich_text"), kind, joined=True)
                 payload.setdefault("color", "default")
             if kind == "code":
                 payload["caption"] = _rich_text(payload.get("caption") or [], "caption")
@@ -1509,8 +1539,8 @@ class FakeNotion:
             if "children" in asked:
                 raise _invalid("body.children should be not present")
             for key, value in asked.items():
-                payload[key] = _rich_text(value, key) if key in ("rich_text", "caption") \
-                    else value
+                payload[key] = _rich_text(value, key, joined=key == "rich_text") \
+                    if key in ("rich_text", "caption") else value
         block[kind] = payload
         return block
 
@@ -1619,11 +1649,34 @@ class FakeNotion:
         if block_id not in self._children and block_id not in self._pages \
                 and block_id not in self._blocks:
             raise _Rejected(404, "object_not_found", "no such block")
-        if self._above_in_trash(block_id):
+        gone = self._original_in_trash(block_id)
+        if gone is not None and gone == self._copied(block_id):
+            raise _Rejected(404, "object_not_found", f"Could not find block with ID: {gone}.")
+        if gone is not None or self._above_in_trash(block_id):
             # As live Notion answers a page under one in the trash: its body
             # listed empty (read by id, the page is in the trash too).
             return self._without_cursor(_listed([], query))
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
+
+    def _original_in_trash(self, block_id: str) -> str | None:
+        """The block that was deleted, where the block is a copy of a synced block: its
+        original, or one round that. Live Notion answers the listing of the copy 404 in the
+        first case, with an empty list in the second, and as before once the block is back,
+        from the first read after the change on (seen on one connection). `has_children` of the
+        copy stays true in the first; in the second that was not asked, and is left so here."""
+        if not self._trashed_blocks:
+            return None
+        above = self._copied(block_id)
+        while above is not None and above not in self._trashed_blocks:
+            above = next((oid for oid, blocks in self._children.items()
+                          if any(b["id"] == above for b in blocks) and not self._copied(oid)),
+                         None)
+        return above
+
+    def _copied(self, block_id: str) -> str | None:
+        """The id of the original where the block is a copy of a synced block."""
+        payload = (self._block_in_body(block_id) or {}).get("synced_block") or {}
+        return (payload.get("synced_from") or {}).get("block_id")
 
     def _above_in_trash(self, page_id: str, *, rows: bool = False) -> bool:
         """Whether a page above this one, at any depth, is in the trash: a page
@@ -1653,8 +1706,9 @@ class FakeNotion:
         if database is None:
             raise _Rejected(404, "object_not_found", "no such database")
         if body is None:
-            return {**database, **{key: _as_database_read(database[key])
-                                   for key in ("title", "description")}}
+            shown = self._database_shown(database)
+            return {**shown, **{key: _as_database_read(shown[key])
+                                for key in ("title", "description")}}
         if not isinstance(body, dict):
             raise _invalid("body should be an object")
         known = {"title", "description", "icon", "cover", "is_inline", "is_locked", "in_trash",
@@ -1673,7 +1727,15 @@ class FakeNotion:
         for key in ("icon", "cover", "is_inline", "is_locked", "in_trash", "parent"):
             if key in body:
                 database[key] = body[key]
-        return database
+        return self._database_shown(database)
+
+    @staticmethod
+    def _database_shown(database: dict) -> dict:
+        """The database as an answer has it: one with an empty title is called `New database`
+        there, in the answer to the PATCH that emptied it already, while the title of its data
+        source is empty (seen live). An empty description stays so."""
+        return {**database, "title": database["title"] or _title_text(
+            [{"type": "text", "text": {"content": "New database"}}], "title")}
 
     def _create_database(self, body: Any) -> dict:
         """POST a database: under a page, with its first data source of the
@@ -1697,12 +1759,13 @@ class FakeNotion:
             ((body.get("initial_data_source") or {}).get("properties") or {}).items()
         ):
             (kind,) = [k for k in config if k not in ("name", "description", "type")]
+            _pointed(f"body.initial_data_source.properties.{name}", config)
             properties[name] = {"id": "title" if kind == "title" else f"p{n}", "name": name,
                                 "type": kind, kind: config[kind]}
         if not any(p["type"] == "title" for p in properties.values()):
             properties["Name"] = {"id": "title", "name": "Name", "type": "title", "title": {}}
         self._created += 1
-        db_id = f"00000000-0000-4000-b000-{self._created:012d}"
+        db_id = f"00000000-0000-4000-e000-{self._created:012d}"
         ds_id = f"00000000-0000-4000-c000-{self._created:012d}"
         self._databases[db_id] = {
             "object": "database", "id": db_id, "title": title, "description": [],
@@ -2202,6 +2265,14 @@ def _invalid(message: str) -> _Rejected:
     return _Rejected(400, "validation_error", message)
 
 
+def _pointed(where: str, asked: dict) -> None:
+    """A property of a schema request, refused where it is a relation that names no data
+    source, a new one or one held (seen live, in these words)."""
+    if "relation" in asked and (asked["relation"] or {}).get("data_source_id") is None:
+        raise _invalid(f"body failed validation: {where}.relation.data_source_id should be "
+                       "defined, instead was `undefined`.")
+
+
 # The levels of blocks a page holds, one of the top level being 1: the 40th is a
 # 400, whatever its type (seen live, API 2026-03-11).
 BLOCK_LEVELS_LIMIT = 39
@@ -2272,7 +2343,10 @@ def _title_text(value: Any, name: str) -> list[dict]:
     out = []
     for n, part in enumerate(value):
         _only_named(part, f"{name}[{n}]")
-        part = {**part, "plain_text": (part.get("text") or {}).get("content", "")}
+        part = {**part, "plain_text": ""}
+        if "text" in part:  # One that nothing is left of is kept empty: seen live.
+            part["plain_text"] = _content_kept(part["text"], name)
+            part["text"] = {**part["text"], "content": part["plain_text"]}
         if user := (part.get("mention") or {}).get("user"):
             part["mention"] = {"type": "user", "user": {
                 **user, "name": PERSON_NAME, "type": "person"}}
@@ -2290,26 +2364,54 @@ def _as_database_read(rich: list[dict]) -> list[dict]:
             if (part.get("mention") or {}).get("user") else part for part in rich]
 
 
-# The characters live Notion takes in a text and leaves out of it, nothing in their place:
-# each was sent to it and read back. It keeps U+0009, U+007F and U+0085.
-_CUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
+def _bound_kept(bound: str | None) -> str | None:
+    """A day in a form other than `YYYY-MM-DD` is kept as its midnight: seen live of
+    `20260115`, of a day by its week not asked."""
+    if bound is None or re.fullmatch(r"\d{4}-\d\d-\d\d|.*[T ].*", bound):
+        return bound
+    return f"{datetime.fromisoformat(bound).date()}T00:00:00.000+00:00"
+
+
+# What Notion was seen to leave out of the name of an upload, of ASCII, and the signs beyond
+# it that it was seen to keep. It left out each other one asked of: accented and Greek letters,
+# Arabic and Indic ones with their digits, superscripts, enclosed signs, emoji. ASSUMPTION: the
+# letters of Russian not asked of stay, as each one asked of did, and any other sign goes.
+_NOT_IN_A_FILENAME = "#%/:\x07"
+_KEPT_IN_A_FILENAME = "\u6f22\ud55c\u3299\uff21\uff11\u3042\u0401\u0451" + "".join(
+    map(chr, range(0x410, 0x450)))
 
 
 def _name_kept(name: str) -> str:
-    """The name of a file as Notion keeps it: without U+200B, the one character asked of it
-    in a name, at each place of it, of an upload in the answer that makes it already."""
-    return name.replace("\u200b", "")
+    """The name of an upload as live Notion keeps it, in the answer that makes it already:
+    much cleaner than a text."""
+    name = re.sub("[ \xa0\u2028\u2029\ufeff]", "_", name)
+    return "".join(c for c in name if c in _KEPT_IN_A_FILENAME
+                   or (c.isascii() and c not in _NOT_IN_A_FILENAME))
 
 
-def _rich_text(value: Any, name: str) -> list[dict]:
+def _content_kept(text: dict, name: str) -> str:
+    """The content of one text object of a write as live Notion keeps it: each "\r\n" as
+    "\n", without the characters it leaves out (`kept_text`). Refused past 2000 UTF-16
+    units, as seen live of the title and of a rich text of a page."""
+    if (length := units(text["content"])) > 2000:
+        raise _invalid(f"body failed validation: body.{name}.text.content.length should be "
+                       f"\u2264 `2000`, instead was `{length}`.")
+    return kept_text(text["content"].replace("\r\n", "\n"))
+
+
+def _rich_text(value: Any, name: str, *, joined: bool = False) -> list[dict]:
     """A rich text array as sent in a write, as a page object carries it back:
-    text objects with their annotations, each "\r\n" as "\n" and no other sign of
-    `_CUT`, and mentions as they are."""
+    text objects with their annotations, each as `_content_kept`, and mentions as they are.
+    With `joined`, those of the same marks side by side come back as one, longer than an
+    object of a write may be too: seen live on 2026-12-26 of the title of a page, a
+    paragraph and a code block, and taken so of the text of any block. The other places
+    were seen to keep them apart: a rich text property, a caption, a cell, a comment, the
+    title and the description of a database."""
     if not isinstance(value, list):
         raise _invalid(f"{name} should be an array")
     if len(value) > 100:
         raise _invalid(f"{name}.length should be <= 100")
-    out = []
+    out: list[dict[str, Any]] = []
     for n, item in enumerate(value):
         if not isinstance(item, dict):
             raise _invalid(f"{name}: a rich text item should be an object")
@@ -2322,29 +2424,32 @@ def _rich_text(value: Any, name: str) -> list[dict]:
         text = item.get("text")
         if not isinstance(text, dict) or not isinstance(text.get("content"), str):
             raise _invalid(f"{name}: only text objects and mentions are understood here")
-        if len(text["content"]) > 2000:
-            raise _invalid(f"{name}: text.content.length should be <= 2000")
+        content = _content_kept(text, name)
         # Seen live on 2026-12-25: a link of 2000 UTF-16 units is taken, one of 2001 is not.
-        if len(((text.get("link") or {}).get("url") or "").encode("utf-16-le")) // 2 > 2000:
+        if units((text.get("link") or {}).get("url") or "") > 2000:
             raise _invalid(f"{name}: text.link.url.length should be <= 2000")
-        # Notion keeps a "\r\n" of a rich text as "\n" (seen live).
-        content = _CUT.sub("", text["content"].replace("\r\n", "\n"))
         if not content:  # Seen live on 2026-12-25: an object nothing is left of is not kept.
             continue
-        out.append({
+        now: dict[str, Any] = {
             "type": "text",
             "text": {"content": content, "link": text.get("link")},
             "annotations": annotations,
             "plain_text": content,
             "href": (text.get("link") or {}).get("url"),
-        })
+        }
+        last: dict[str, Any] = out[-1] if joined and out else {"type": None}
+        if last["type"] == "text" and (last["annotations"], last["text"]["link"]) == (
+                annotations, now["text"]["link"]):
+            last["text"]["content"] = last["plain_text"] = last["plain_text"] + content
+        else:
+            out.append(now)
     return out
 
 
 def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any) -> Any:
     """What a property of `kind` holds after a write of `value` (page-property-values)."""
     if kind in ("title", "rich_text"):
-        return _rich_text(value, name)
+        return _rich_text(value, name, joined=kind == "title")
     if kind == "number":
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
             raise _invalid(f"{name} is expected to be number")
@@ -2356,7 +2461,12 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
     if kind in ("url", "email", "phone_number"):
         if value is not None and not isinstance(value, str):
             raise _invalid(f"{name} is expected to be {kind}")
-        return value
+        # Seen live of an email of Latin letters, and of a phone number of emoji too, each two.
+        if kind != "url" and value and (length := len(value.encode("utf-16-le")) // 2) > 100:
+            raise _invalid(f"body failed validation: body.properties.{name}.{kind}.length "
+                           f"should be \u2264 `100`, instead was `{length}`.")
+        # Seen live of U+0007, U+200B and U+2029; of the others, not asked.
+        return value and kept_text(value)
     if kind in ("select", "status"):
         if value is None:
             return None
@@ -2370,8 +2480,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
             return None
         if not isinstance(value, dict) or not isinstance(value.get("start"), str):
             raise _invalid(f"{name}: date.start should be defined")
-        date = {"start": value["start"], "end": value.get("end"),
-                "time_zone": value.get("time_zone")}
+        date: dict[str, Any] = {
+            "start": _bound_kept(value["start"]), "end": _bound_kept(value.get("end")),
+            "time_zone": value.get("time_zone")}
         if date["time_zone"] and any(date[k] and "T" in date[k] for k in ("start", "end")):
             # A time written with `time_zone` reads back as the local time there
             # with its offset, and no time_zone (measured live).
@@ -2396,6 +2507,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
                 raise _invalid(f"{name}: verification dates require timestamps")
             date = {"start": date["start"], "end": date.get("end"),
                     "time_zone": date.get("time_zone")}
+        elif state == "verified":  # Seen live: with no date asked, since when it is so.
+            date = {"start": _whole_minute(_stamp(fake._now())), "end": None,
+                    "time_zone": None}
         by = {"object": "user", "id": BOT_ID} if state == "verified" else None
         end = (date or {}).get("end")
         if (state == "verified" and end and fake.expires_before is not None

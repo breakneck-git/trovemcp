@@ -124,8 +124,13 @@ RETRY_REST = 3
 # The longest one try of a request takes, the wait before it is sent again with it. The
 # clock may say more of it, the host asleep meanwhile: no more is counted (`Worker._took`).
 TRY_MAX_S = REQUEST_S + 1
-# A body is read again this long after it was last read (`sweep`): an edit of a
-# block below the top level may move no `last_edited_time` of the page.
+# A body is read again this long after it was last read (`sweep`): not every change of it
+# moves the `last_edited_time` of the page. Seen live: a block deleted through the API moves
+# none, nor does one brought back, a paragraph of the top level or in a toggle, a copy of a
+# synced block; nor a page under it that goes to the trash, comes back or is moved, nor a page
+# or a database under it renamed (a page made there does). An edit of a nested block moves it.
+# Whether a block a person deletes in the app does was not asked. An edit of a synced
+# block moves that of the page of the original, not of the page that holds a copy.
 SWEEP_S = 7 * 24 * 3600
 # The bodies due for that are looked for no more often than this: each look reads the
 # whole of `bodies`, its text too, in a transaction that keeps every other write waiting.
@@ -724,7 +729,9 @@ class Worker:
         write, `edited` after a page write) is dropped and read again, the first
         at once, the second with the next batch (`_next`);
         one with a write of the page still under way is dropped and waits
-        `RETRY_BASE_S`, or the end of the write, which queues it anew. A page
+        `RETRY_BASE_S`, or the end of the write, which queues it anew: one queued `refresh`
+        waits as `same_minute`, for the wait of a `refresh` is that for a template, which
+        the end of a write does not end (`body_queue.refresh`). A page
         taken off the queue meanwhile — gone, out of the window — gets no body.
 
         A body read in the minute of the page's last edit is read again once
@@ -747,7 +754,9 @@ class Worker:
                 return  # gone, or queued anew: read anew if at all
             if self._written(page_id):
                 self._conn.execute(
-                    "UPDATE body_queue SET not_before = ? WHERE page_id = ? AND queued_at = ?",
+                    "UPDATE body_queue SET reason = CASE reason WHEN 'refresh' THEN "
+                    "'same_minute' ELSE reason END, not_before = ? "
+                    "WHERE page_id = ? AND queued_at = ?",
                     (db.stamp(self._clock() + timedelta(seconds=RETRY_BASE_S)), page_id,
                      queued_at))
                 return

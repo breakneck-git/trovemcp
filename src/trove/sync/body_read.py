@@ -68,6 +68,22 @@ def is_copy(block: dict) -> bool:
     return not isinstance(payload, dict) or payload.get("synced_from", True) is not None
 
 
+def names_original(block: dict) -> bool:
+    """Whether the block is a copy of a synced block by its own word: `synced_from` is
+    there and is not null. A block only taken for a copy (`is_copy`) may be an original."""
+    payload = block.get("synced_block")
+    return is_copy(block) and isinstance(payload, dict) and "synced_from" in payload
+
+
+def original_of(copy: dict) -> str | None:
+    """The id of the original of `copy` of a synced block; None where it names none, or in a
+    form Trove does not know."""
+    payload = copy.get("synced_block")
+    source = payload.get("synced_from") if isinstance(payload, dict) else None
+    named = source.get("block_id") if isinstance(source, dict) else None
+    return named if isinstance(named, str) else None
+
+
 def own_blocks(blocks: list[dict], *, copies: bool = True) -> Iterator[dict]:
     """The blocks of `OWN_CONTENT` among `blocks` and in them, at any depth, in the order
     of the body. What is inside one of those is not this body, and not looked at. Without
@@ -158,17 +174,27 @@ class Reader:
                 tree: list[dict] = done.value
                 return tree
 
-    def steps(self, block_id: str) -> Generator[Failed | None, None, list[dict]]:
+    def steps(self, block_id: str, *, copy: bool = False
+              ) -> Generator[Failed | None, None, list[dict]]:
         """`children`, one request at a time: it yields before each request
         and returns the tree with the last, so a caller may leave off between
         two requests and go on later from the same place. A `resumable` reader
         yields the failure of a request that got no answer, and sends it again
-        at the next step."""
+        at the next step.
+
+        `copy`: the block names an original (`names_original`), and its children live
+        on the page of that one. Gone (404, `GONE`) on any page of their listing, the
+        copy has none here, and the rest of the body is read."""
         out: list[dict] = []
         cursor: str | None = None
         while True:
             yield None
-            results, cursor = yield from self._page_again(block_id, cursor)
+            try:
+                results, cursor = yield from self._page_again(block_id, cursor)
+            except Failed as exc:
+                if copy and exc.status in GONE:
+                    return []
+                raise
             self.blocks += len(results)
             if self.blocks > TREE_BLOCKS_MAX:
                 raise Refused(*_too_large(self.gets_max))
@@ -178,8 +204,8 @@ class Reader:
         for child in out:
             if holds_body(child):
                 kept = self._known.get(child["id"])
-                child["children"] = (yield from self.steps(child["id"])) if kept is None \
-                    else kept
+                child["children"] = kept if kept is not None else (
+                    yield from self.steps(child["id"], copy=names_original(child)))
         return out
 
     def _page_again(self, block_id: str, cursor: str | None

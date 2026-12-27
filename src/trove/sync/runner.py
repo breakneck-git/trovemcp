@@ -1113,7 +1113,7 @@ def _sync(settings: Settings, client: NotionClient, stop: threading.Event,
         if scrubbed:
             log.info("journal: signed links of files Notion hosts taken out of %d rows",
                      scrubbed)
-        scrubbed = people.scrub(conn, stop)
+        scrubbed = people.scrub(conn, stop, exclude=settings.sync.exclude)
         if scrubbed:
             log.info("what is not kept of a person taken out of %d rows", scrubbed)
         if stop.is_set():

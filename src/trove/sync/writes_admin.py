@@ -90,12 +90,14 @@ from trove.sync.write_journal import (
     before_of,
     before_repeat,
     failure,
+    moved_in_or_out,
     notion_error,
     send_write,
     sweep_after,
     whether_landed,
 )
 from trove.sync.write_journal import read as _read
+from trove.sync.write_place import Places, parent_of
 from trove.version import canonical_json, schema_hash
 from trove.write_base import (
     Refused,
@@ -198,8 +200,9 @@ class _Target:
     and written; a field of it as the row keeps it (`taken`); what a revert refuses in
     it (`unchanged`); whether a field as read holds what was sent (`holds`); how the
     answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
-    else the answer says, from what it held before (`extra`); and what is done with it
-    once the write landed, before the answer (`then`)."""
+    else the answer says, from what it held before (`extra`); what is done with it
+    once the write landed, before the answer (`then`); and what is done with it at each
+    look before the request, the first one too, but for a dry run (`looked`)."""
 
     kind: str
     get: Callable[[str], dict]
@@ -211,6 +214,7 @@ class _Target:
     flat: Callable[[str, Any], Any]
     extra: Callable[[dict], dict[str, Any]]
     then: Callable[[dict], None]
+    looked: Callable[[dict], None] = lambda _target: None
 
 
 @dataclass(frozen=True)
@@ -241,9 +245,11 @@ class _Before:
         self.held = self._take(seen)
         self._journal.update(before_json=canonical_json(self.held))
 
-    def again(self) -> None:
-        """The look taken again."""
-        self._of(self._look.again())
+    def again(self) -> dict:
+        """The look taken again: the target as it is then."""
+        seen = self._look.again()
+        self._of(seen)
+        return seen
 
     def untouched(self, seen: dict) -> bool:
         """Whether the target read after the write holds what it held before it."""
@@ -254,24 +260,27 @@ class AdminWrites:
     """The admin writes of the daemon's write service, on its connection and client."""
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient,
-                 settings: Settings) -> None:
+                 settings: Settings, places: Places) -> None:
         self._conn = conn
         self._client = client
         self._settings = settings
+        self._places = places
 
-    def call(self, journal: Journal, profile: Profile, op: str, request: dict) -> dict:
+    def call(self, journal: Journal, profile: Profile, op: str, request: dict,
+             arrived: float) -> dict:
+        """`arrived`: when the call came."""
         if op in ("update_schema", "update_schema_destructive"):
-            return self._update_schema(journal, profile, op, request)
+            return self._update_schema(journal, profile, op, request, arrived)
         if op == "update_database":
             body = _database_body(request)
             look = self._database(journal, profile, op, request.get("collection"))
             return warned(self._write_database(journal, look, body, None,
-                                               dry_run=request["dry_run"],
+                                               dry_run=request["dry_run"], arrived=arrived,
                                                says_revertible=True), _texts_cut(request))
         if op in ("trash_database", "restore_database"):
             look = self._database(journal, profile, op, request.get("collection"))
             return self._write_database(journal, look, {"in_trash": op == "trash_database"}, None,
-                                        dry_run=request["dry_run"])
+                                        dry_run=request["dry_run"], arrived=arrived)
         if op == "list_views":
             return self._list_views(journal, profile, request)
         if op == "create_view":
@@ -281,15 +290,14 @@ class AdminWrites:
             if op == "delete_view":
                 return self._delete_view(journal, look, None,
                                          dry_run=request["dry_run"])
-            return warned(self._write_view(journal, look, _view_body(request), None,
-                                           dry_run=request["dry_run"]),
-                          left_out("name", request.get("name", "")))
+            return self._write_view(journal, look, _view_body(request), None,
+                                    dry_run=request["dry_run"])
         raise Refused("invalid_value", f"no admin operation {op!r}")
 
     # -- the schema ---------------------------------------------------------
 
     def _update_schema(self, journal: Journal, profile: Profile, op: str,
-                       request: dict) -> dict:
+                       request: dict, arrived: float) -> dict:
         source = self._collection(journal, profile, op, request.get("collection"))
         changes = request.get("changes")
         if not isinstance(changes, list) or not changes or not all(
@@ -317,17 +325,18 @@ class AdminWrites:
         def planner(live: dict) -> schema_plan.Plan:
             plan = schema_plan.plan_changes(changes, live, destructive=destructive)
             self._other_sides(profile, op, plan.body.get("properties") or {}, live, source)
+            return plan
+
+        def lost_by(plan: schema_plan.Plan) -> dict[str, list[dict]]:
             lost = self._lost_files(source, plan.losing)
             if lost and not destructive:
                 raise Refused("invalid_value", _loses_hosted(lost))
             if plan.refusal is not None:
                 raise plan.refusal
-            if destructive:
-                plan.before["lost_files"] = lost
-            return plan
+            return lost
 
-        return self._write_schema(journal, source, expected, planner,
-                                  dry_run=request["dry_run"],
+        return self._write_schema(journal, source, expected, planner, lost_by,
+                                  dry_run=request["dry_run"], arrived=arrived,
                                   destructive=destructive)
 
     def _lost_files(self, source: Source, losing: list[tuple[str, dict]]
@@ -355,13 +364,21 @@ class AdminWrites:
 
     def _write_schema(
         self, journal: Journal, source: Source, expected: str,
-        planner: Callable[[dict], schema_plan.Plan], *, dry_run: bool, destructive: bool = False,
+        planner: Callable[[dict], schema_plan.Plan],
+        lost_by: Callable[[schema_plan.Plan], dict[str, list[dict]]] = lambda _plan: {},
+        *, dry_run: bool, arrived: float, destructive: bool = False,
     ) -> dict:
         """GET, the hash, the plan, PATCH, the write-through of a change of a
         data source's schema. The PATCH holds the complete list of a select's
         options: the hash is looked at again before each repeat, and before the first
         request once the client paused, and what was before the write is taken again
-        with it: the title, the icon and the files a change loses are in no hash."""
+        with it: the title, the icon and the files a change loses are in no hash.
+        `lost_by` reads those files, row after row, so the data source is read once more after
+        them: it is what is read last before the request.
+
+        The title of a data source is the one of its database too (seen live of a database of
+        one): the body of the page above that database is read anew after a write that gives
+        another (`Journal.under`). `arrived`: when the call came."""
         ds_id = source.data_source_id
         since = self._client.pauses()
 
@@ -373,22 +390,38 @@ class AdminWrites:
                 raise Refused("version_conflict", _schema_conflict(stored, held))
             return live
 
-        def planned() -> schema_plan.Plan:
-            plan = planner(look())
+        def planned() -> tuple[dict, schema_plan.Plan]:
+            live = look()
+            plan = planner(live)
+            lost = lost_by(plan)
+            if plan.losing and not dry_run:
+                look()  # a schema at the hash expected still: the plan stands
             check_size("the change of the schema", plan.body)
+            if destructive:
+                plan.before["lost_files"] = lost
             journal.update(before_json=canonical_json(plan.before), version_before=expected)
-            return plan
+            return live, plan
+
+        above = self._places.above(journal, arrived)
+
+        def name_above(live: dict) -> None:
+            if "title" in plan.body and not same_text(plan.body["title"], plan.before["title"]):
+                above.of_source(live)
 
         def look_again() -> None:
-            plan.before = planned().before
+            above.before_source()
+            live, anew = planned()
+            plan.before = anew.before
+            name_above(live)
 
         journal.open("pending")
-        plan = planned()
+        first, plan = planned()
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
             return warned(journal.dry_run(schema_hash=expected, notion_request=notion_request,
                                           **_lost_shown(plan)), plan.cut)
+        name_above(first)
 
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
@@ -426,8 +459,8 @@ class AdminWrites:
     # -- revert -------------------------------------------------------------
 
     def revert(self, journal: Journal, profile: Profile, row: sqlite3.Row, done: str,
-               *, dry_run: bool) -> dict:
-        """The reverse of a done admin write, by its row."""
+               *, dry_run: bool, arrived: float) -> dict:
+        """The reverse of a done admin write, by its row. `arrived`: when the call came."""
         if done == "update_schema_destructive":
             removed = _removed_options(row)
             if removed:
@@ -470,8 +503,18 @@ class AdminWrites:
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             trashes = reverse == "trash_database"
+            moved_in_or_out(row, not trashes, f"database {row['target_id']}")
             return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry_run,
+                                        arrived=arrived,
                                         says=self._rows_of(look.first) if trashes else {})
+        # What the write left is all an edit made since is known by. The trash above has no
+        # need of it: the op says what was done.
+        if not after or before.keys() - after.keys():
+            raise Refused(
+                "invalid_value",
+                f"write {row['id']} holds no state it left to compare with: whether someone "
+                "changed it since is not known, and a revert could erase that. Write back by "
+                "hand what should be as it was (the row's before_json)")
         if reverse == "update_view":
             journal.reverts = row["id"]
             look = self._view(journal, profile, reverse, row["target_id"])
@@ -482,7 +525,8 @@ class AdminWrites:
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             body = {key: _database_back(key, value) for key, value in before.items()}
-            return self._write_database(journal, look, body, after, dry_run=dry_run)
+            return self._write_database(journal, look, body, after, dry_run=dry_run,
+                                        arrived=arrived)
         _no_hosted(row["id"], before)
         source = self._written(journal, profile, reverse, row)
         for change in after.get("changes") or []:
@@ -519,7 +563,7 @@ class AdminWrites:
 
         return self._write_schema(
             journal, source, row["version_after"], back,
-            dry_run=dry_run,
+            dry_run=dry_run, arrived=arrived,
         )
 
     # -- the database -------------------------------------------------------
@@ -532,16 +576,14 @@ class AdminWrites:
         `parent_of` checks the parent page and the profile's area over it, before the
         POST, again once the client paused since, and before it is sent again after a
         429. No idempotency: a lost answer is not looked for."""
-        parent, title = request.get("parent"), request.get("title")
+        parent = request.get("parent")
         properties = request.get("properties")
         if not isinstance(parent, dict) or set(parent) != {"page_id"}:
             raise Refused(
                 "invalid_value",
                 'parent must be {"page_id": "<id>"}: a database is made under a page',
             )
-        if not isinstance(title, str) or not title.strip():
-            raise Refused("invalid_value",
-                          "title must be the database's name: its collection is named after it")
+        title = schema_plan.check_title(request.get("title"))
         if not isinstance(properties, dict) or not all(
             isinstance(name, str) and isinstance(config, dict)
             for name, config in properties.items()
@@ -565,15 +607,12 @@ class AdminWrites:
             "initial_data_source": {"properties": properties},
         }
         check_size("the database asked for", body)
-        cut = [*_texts_cut(request), *(
-            said for name, config in properties.items()
-            for said in schema_plan.names_cut(f"property {name!r}", name, {**config, **{
-                key: value for held in config.values() if isinstance(held, dict)
-                for key, value in held.items()}}))]
+        cut = _texts_cut(request)
         journal.open("pending", before_json=canonical_json({}))
         if request["dry_run"]:
             return warned(journal.dry_run(
                 notion_request={"method": "POST", "path": "/v1/databases", "body": body}), cut)
+        journal.update(after_json=canonical_json(journal.under({"page_id": parent_id})))
         made = _send(self._client, lambda: self._client.create_database(body),
                      lambda: parent_of(parent_id), since, None, f"page {parent_id}").target
         with journal.failed_once_sent():
@@ -706,7 +745,7 @@ class AdminWrites:
         return parent["database_id"]
 
     def _write_database(self, journal: Journal, look: _Look, body: dict,
-                        expect: dict | None, *, dry_run: bool,
+                        expect: dict | None, *, dry_run: bool, arrived: float,
                         says_revertible: bool = False,
                         says: Mapping[str, Any] = MappingProxyType({})) -> dict:
         """PATCH the database; with `expect` (a revert), only while it still holds
@@ -714,6 +753,10 @@ class AdminWrites:
         whether a revert can put back the icon and the cover the write sets — an
         update_database's; a trash, a restore and a revert are writes whose answer
         does not say it. `says`: what else the answer and the dry run say.
+
+        The body of the page above names the database, by its title in the version of the
+        body: it is read anew after a write that gives another title, puts the database in the
+        trash or takes it out (`Journal.under`). `arrived`: when the call came.
 
         One taken out of the trash is no longer confirmed gone (`db.GONE_AT`), for which
         the passes between two full ones leave it out: the answer to the PATCH says so,
@@ -723,9 +766,9 @@ class AdminWrites:
         is left to the next pass, and the answer is the same. One put in the trash is no
         longer said to be back (`write.trashed_again`). Either way the pages under its rows
         go or come with it (`sweep_after`), those of a data source Trove does not sync too:
-        asked for once a call, not a data source. ASSUMPTION: Notion serves them in the trash
-        with the database; measured on a wiki database alone. Were one served live, the sweep
-        would leave it live."""
+        asked for once a call, not a data source. That Notion serves them in the trash with
+        the database was seen of a wiki database alone. Were one served live, the sweep would
+        leave it live."""
         def follow(database: dict) -> None:
             if "in_trash" not in body:
                 return
@@ -743,13 +786,20 @@ class AdminWrites:
             return {**({"revertible": _database_revertible(held)} if says_revertible else {}),
                     **says}
 
+        above = self._places.above(journal, arrived)
+
+        def name_above(database: dict) -> None:
+            if "in_trash" in body or ("title" in body and not _database_holds(
+                    "title", database.get("title"), body["title"])):
+                above.at(parent_of(database))
+
         with sweep_after(self._conn) if "in_trash" in body and not dry_run else nullcontext():
             return self._patch_target(
                 journal, look, body, _Target(
                     "database", self._client.get_database, self._client.patch_database,
                     lambda database, key: strip_file(database.get(key)),
                     lambda database: _unchanged_flat("database", expect, database),
-                    _database_holds, _database_shown, _database_flat, extra, follow),
+                    _database_holds, _database_shown, _database_flat, extra, follow, name_above),
                 dry_run=dry_run)
 
     def _rows_of(self, database: dict) -> dict[str, Any]:
@@ -759,7 +809,8 @@ class AdminWrites:
         None go of a database in the trash already, which is not asked. Null where the
         number is not known. The write waits for the count to end, and goes on without it
         where it failed; a 429 is not waited out for it, nor is it gone on with past
-        `COUNT_S`."""
+        `COUNT_S`. The database was looked at before the count: a look is due after it
+        (`NotionClient.look_due`)."""
         def unknown(why: str) -> dict[str, Any]:
             return {"rows": None, "warning": "how many rows go to the trash with the database "
                     f"is not known: {why}"}
@@ -771,6 +822,8 @@ class AdminWrites:
             return unknown(f"it holds {len(held)} data sources, and those of more than "
                            f"{COUNTED_SOURCES_MAX} are not counted")
         rows, more = 0, False
+        if held:
+            self._client.look_due()
         until = time.monotonic() + COUNT_S
         for nth, source in enumerate(held):
             left = until - time.monotonic()
@@ -887,17 +940,16 @@ class AdminWrites:
             body["position"] = position if not isinstance(follows, str) else {
                 **position, "view_id": hyphenated(follows)}
         check_size("the view asked for", body)
-        cut = left_out("name", name)
         if request["dry_run"]:
-            return warned(journal.dry_run(
-                notion_request={"method": "POST", "path": "/v1/views", "body": body}), cut)
+            return journal.dry_run(
+                notion_request={"method": "POST", "path": "/v1/views", "body": body})
         made = _send(self._client, lambda: self._client.create_view(body),
                      lambda: self._database_id(source, db_id), since, None,
                      "the views; see list_views for whether the view was made").target
         with journal.failed_once_sent():
             answer = {"ok": True, "write_id": journal.id, "view": _view_shown(made)}
             journal.end("done", target_id=made["id"], after_json=canonical_json(made))
-            return warned(answer, cut)
+            return answer
 
     def _view(self, journal: Journal, profile: Profile, op: str, view_id: Any) -> _Look:
         """The look at the view, its first one taken: the level of `op` on the
@@ -969,12 +1021,14 @@ class AdminWrites:
                 notion_request={"method": "PATCH", "path": f"/v1/{target.kind}s/{target_id}",
                                 "body": body},
                 **target.extra(before.held))
+        target.looked(look.first)
 
         check = _Check(lambda: _read(target.get, target_id), lambda seen: all(
             target.holds(k, seen.get(k), v) for k, v in body.items()
         ), before.untouched)
         patched = _send(self._client, lambda: target.patch(target_id, body),
-                        before.again, look.since, check, f"the {target.kind}").target
+                        lambda: target.looked(before.again()), look.since, check,
+                        f"the {target.kind}").target
         with journal.failed_once_sent():
             target.then(look.first)
             after = {key: target.taken(patched, key) for key in body}
@@ -1083,11 +1137,12 @@ def _texts_cut(request: Mapping[str, Any]) -> list[str]:
 def _database_body(request: dict) -> dict[str, Any]:
     """The PATCH of update_database from its request."""
     body: dict[str, Any] = {}
-    for key in ("title", "description"):
-        if key in request:
-            if not isinstance(request[key], str):
-                raise Refused("invalid_value", f"{key} must be text")
-            body[key] = rich_text(key, request[key])
+    if "title" in request:
+        body["title"] = rich_text("title", schema_plan.check_title(request["title"]))
+    if "description" in request:
+        if not isinstance(request["description"], str):
+            raise Refused("invalid_value", "description must be text")
+        body["description"] = rich_text("description", request["description"])
     if "icon" in request:
         icon = request["icon"]
         body["icon"] = None if icon is None else emoji_icon(icon)
@@ -1135,7 +1190,7 @@ def _view_body(request: Mapping[str, Any]) -> dict[str, Any]:
     body: dict[str, Any] = {k: request[k] for k in _VIEW_FIELDS if k in request}
     _cleared(request, body, _VIEW_CLEARED)
     if "name" in body and (not isinstance(body["name"], str) or not body["name"].strip()):
-        raise Refused("invalid_value", "name of a view must be text")
+        raise Refused("invalid_value", "name of a view must be a text, and not an empty one")
     for key, kind in (("filter", dict), ("sorts", list), ("quick_filters", dict),
                       ("configuration", dict)):
         if body.get(key) is not None and not isinstance(body[key], kind):

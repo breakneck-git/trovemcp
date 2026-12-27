@@ -45,7 +45,7 @@ class PageMoves:
 
     def move(
         self, journal: Journal, profile: Profile, page_id: str, parent: Any, *,
-        missing: str | None, expected: dict | None, dry_run: bool,
+        missing: str | None, expected: dict | None, dry_run: bool, arrived: float,
     ) -> dict:
         """The page moved to `parent` ({"collection"} or {"page_id"}), with level
         admin where Trove holds it and where it goes; the parent it leaves is in
@@ -54,18 +54,28 @@ class PageMoves:
         where Notion has the page: Trove may hold it where it was before. Both
         places are looked at again before the POST is sent again after a 429, or sent
         the first time once the client paused since, the page under the very parent it
-        was found under."""
+        was found under. `arrived`: when the call came."""
         level = OP_LEVEL["move_page"]
         since = self._client.pauses()
         source, stored = self._places.stored(page_id)
         journal.note(collection=source.name)
-        held = None if expected is not None else self._places.allow_held(profile, level, source,
-                                                                   page_id)
-        target, to = self._move_target(profile, parent, missing, level)
+
+        def places(under: dict | None) -> tuple[dict, Source, dict]:
+            """The page, under the parent `under` where one is given, and where it goes
+            (`_move_target`), both within the rights. The page is read last: where it goes may
+            take reads up from there."""
+            page = self._places.allow_held(profile, level, source, page_id) if under is None \
+                else self._places.at_place(profile, level, page_id, source, under=under)
+            asked = self._client.asked()
+            target, to = self._move_target(profile, parent, missing, level)
+            if self._client.asked() != asked:
+                page = self._places.read_again(profile, level, page_id, source, page,
+                                               under=write_place.parent_of(page))
+            return page, target, to
+
+        page, target, to = places(expected)
         journal.note(collection=target.name)
         journal.open("pending")
-        page = held if held is not None else self._places.at_place(profile, level, page_id, source,
-                                                                   under=expected)
         was = write_place.parent_of(page)
         if same_parent(page_parent(was), page_parent(to)):
             raise Refused("invalid_value", f"page {page_id} is already "
@@ -85,13 +95,12 @@ class PageMoves:
                     page, write.stored_schema(self._conn, source),
                     write.stored_schema(self._conn, target), add=missing != "omit")
             return planned
-
-        def look() -> None:
-            self._places.at_place(profile, level, page_id, source, under=was)
-            self._move_target(profile, parent, missing, level)
+        # Said once: each look holds the page to the very parent it was found under.
+        journal.under(to)
+        self._places.above(journal, arrived).at(was)
 
         try:
-            with as_failures(), before_repeat(self._client, look, since=since):
+            with as_failures(), before_repeat(self._client, lambda: places(was), since=since):
                 self._client.move_page(page_id, body)
         except WriteUncertain as exc:
             self._move_landed(page_id, was, to, exc.reason)
@@ -163,8 +172,8 @@ class PageMoves:
                      "page is where it was: the move did not land when last read; call again")
 
 
-# A formula is not carried: seen live. A unique id and a verification:
-# ASSUMPTION, not seen live (Notion's documentation of the move says so).
+# A formula is not carried: seen live. A unique id and a verification: not seen live,
+# Notion's documentation of the move says so.
 _NOT_CARRIED = frozenset({"formula", "unique_id", "verification"})
 
 
@@ -191,10 +200,9 @@ def _move_effects(
     the chosen options a property of the name and type has not, for Notion does
     not add them to it; "option_replaced", of a status, with `options` and
     `becomes`, the option the page takes instead: the status's default option
-    (seen live), None where the schema names none (ASSUMPTION, not seen live:
-    what Notion gives then); "omitted", without `add`,
-    what the collection has no
-    property of the name and type of. The title is always kept."""
+    (seen live), None where the schema names none (what Notion gives then was not
+    seen live); "omitted", without `add`, what the collection has no property of the
+    name and type of. The title is always kept."""
     have = entered.get("properties") or {}
     known = left.get("properties") or {}
     added: list[dict] = []

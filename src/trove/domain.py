@@ -108,6 +108,9 @@ def date_of(item: dict[str, Any], field: str, collection: Collection) -> str | N
 
 _RELATIVE = re.compile(r"today(?:([+-])(\d+)d)?")
 _START_OF = ("start_of_week", "start_of_month", "start_of_quarter")
+# The start of a date given by its week with no day, which Python reads as the Monday. What a
+# caller says so, in a condition or in a write, is no date; a value from Notion is read as it is.
+WEEK_ALONE = re.compile(r"\d{4}-?W(?!\d\d-?\d(?!\d))")
 
 DATE_FORMS = (
     "a date such as 2026-10-21, a time such as 2026-10-21T09:00:00+02:00, "
@@ -122,7 +125,7 @@ def resolve_bound(text: str, calendar: Calendar | None) -> date | datetime | Non
     whenever it is read; the week starts on Monday. A bound with a time is
     returned as an aware datetime, one without as a date — the two are compared
     differently (`compare_date`). A time with no offset is read in the calendar's
-    zone.
+    zone. A week with no day (`WEEK_ALONE`) is no bound.
     """
     relative = _RELATIVE.fullmatch(text)
     if relative or text in _START_OF:
@@ -137,6 +140,8 @@ def resolve_bound(text: str, calendar: Calendar | None) -> date | datetime | Non
         if text == "start_of_month":
             return today.replace(day=1)
         return today.replace(month=3 * ((today.month - 1) // 3) + 1, day=1)
+    if WEEK_ALONE.match(text):
+        return None
     try:
         return date.fromisoformat(text)
     except ValueError:

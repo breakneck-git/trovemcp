@@ -77,7 +77,7 @@ from trove.flatten import (
     SHOWN_KEYS,
     PageMeta,
     Person,
-    answered_record,
+    answered_after,
     flatten_page,
     flatten_value,
     ids_in,
@@ -85,6 +85,7 @@ from trove.flatten import (
     person_of,
     persons,
     shows_pages,
+    strip_record,
 )
 from trove.join import Path as JoinPath
 from trove.join import parse_path
@@ -731,10 +732,11 @@ class Answer:
         value_chars: int | None = None,
     ) -> list[dict[str, Any]]:
         """Rows of the journal of writes, newest first; `before` and `after` are the
-        raw property objects the row holds as JSON, by `answered_record`: a row an older
-        version wrote may not be cleaned yet. `row_id` is that row alone,
-        `before_id` the rows older than that one. A `before` or `after` of more than
-        `value_chars` characters is None, with `<key>_cut` and `<key>_chars`."""
+        raw property objects the row holds as JSON, by `strip_record`: a row an older
+        version wrote may not be cleaned yet; `after` without what a row keeps for the
+        daemon (`answered_after`). `row_id` is that row alone, `before_id` the rows older
+        than that one. A `before` or `after` of more than `value_chars` characters is None,
+        with `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -768,7 +770,11 @@ class Answer:
                 if raw is not None and value_chars is not None and len(raw) > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
                 else:
-                    item[key] = None if raw is None else answered_record(json.loads(raw))
+                    answered = answered_after if key == "after" else strip_record
+                    try:
+                        item[key] = None if raw is None else answered(json.loads(raw))
+                    except (ValueError, RecursionError):
+                        continue  # what it said is lost, and the other rows are not
             out.append(item)
         return out
 

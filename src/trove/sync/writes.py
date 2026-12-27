@@ -91,7 +91,8 @@ request passes anew (`writes_admin`). What stops it is `failed`, a request havin
 gone: `forbidden`, `unknown_collection`, `version_conflict`, or `notion_error` or
 `sync_down` for a look that fails or is stopped, unless an answer was lost before.
 The same look is taken before the first request of each of these writes where a read of
-the call had to wait since (`NotionClient.look_if_paused`).
+the call had to wait since (`NotionClient.look_if_paused`), or where it read which page the
+block is in that holds the page or the database (`write_place.Above`).
 
 After the write the page is read again and written into the database with the
 time of that answer (`fetched_at`), so the next read is fresh without a pass of
@@ -430,7 +431,7 @@ class WriteService:
         self._page_moves = PageMoves(conn, client, self._places, self._page_writes)
         self._page_creates = PageCreates(conn, client, settings, self._places,
                                          self._page_writes)
-        self._admin = writes_admin.AdminWrites(conn, client, settings)
+        self._admin = writes_admin.AdminWrites(conn, client, settings, self._places)
         self._attachments = attach.Attachments(conn, client, self._places, self._page_writes,
                                                self._page_creates.bot)
         self._page_reverts = PageReverts(conn, client, self._places, self._page_writes,
@@ -659,9 +660,9 @@ class WriteService:
                     lambda parent_id: self._places.database_parent(profile, parent_id),
                 )
             if op in writes_admin.KEYS:
-                return self._admin.call(journal, profile, op, request)
+                return self._admin.call(journal, profile, op, request, since.at)
             if op == "move_page":
-                return self._move_page(journal, profile, call)
+                return self._move_page(journal, profile, call, since.at)
             if op == "attach_file":
                 answer = self._attachments.attach(journal, profile, call.page(), request,
                                                   allowed=allowed, receive=receive,
@@ -679,7 +680,7 @@ class WriteService:
             with self._places.held(profile, LEVEL[op], source, page_id) as (live, admit):
                 if op in ("update_page", "update_page_destructive"):
                     return self._update_page(journal, profile, call, page_id, source, stored,
-                                             live)
+                                             live, since.at)
                 if op == "append_body":
                     return body_write.append_body(self._conn, self._client, journal, page_id,
                                                   request, since=since, parse=parse)
@@ -709,7 +710,7 @@ class WriteService:
                 return self._page_writes.flip(
                     journal, page_id, source, stored, live, profile=profile, level=LEVEL[op],
                     trash=op == "trash_page", expected=expected,
-                    dry_run=request["dry_run"],
+                    dry_run=request["dry_run"], arrived=since.at,
                 )
         except (Refused, _Failed) as exc:
             if isinstance(exc, Refused):
@@ -779,7 +780,7 @@ class WriteService:
 
     def _update_page(
         self, journal: _Journal, profile: Profile, call: Call, page_id: str,
-        source: Source, stored: sqlite3.Row, page: dict,
+        source: Source, stored: sqlite3.Row, page: dict, arrived: float,
     ) -> dict:
         request, destructive = call.args, call.op == "update_page_destructive"
         expected = required_text(request, "expected_version", "the `version` of the page from "
@@ -817,7 +818,7 @@ class WriteService:
             journal, page_id, source, stored, page, expected, planner,
             profile=profile, level=LEVEL["update_page"],
             icon=page_values.KEEP if icon_object is None else icon_object,
-            dry_run=request["dry_run"],
+            dry_run=request["dry_run"], arrived=arrived,
             refuse_lost=None if destructive else page_values.refuse_lost,
         ), cut)
 
@@ -873,11 +874,12 @@ class WriteService:
 
     # -- move_page -----------------------------------------------------------
 
-    def _move_page(self, journal: _Journal, profile: Profile, call: Call) -> dict:
+    def _move_page(self, journal: _Journal, profile: Profile, call: Call,
+                   arrived: float) -> dict:
         page_id, request = call.page(), call.args
         missing = request.get("missing_properties")
         if missing is not None and missing not in ("add", "omit"):
             raise Refused("invalid_value", 'missing_properties is "add" or "omit"')
         return self._page_moves.move(journal, profile, page_id, request.get("parent"),
                                      missing=missing, expected=None,
-                                     dry_run=request["dry_run"])
+                                     dry_run=request["dry_run"], arrived=arrived)

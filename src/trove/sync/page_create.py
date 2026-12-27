@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
@@ -143,6 +143,15 @@ def _people_found(earlier: sqlite3.Row, form: _Form) -> Mapping[str, str] | None
     return after_of(earlier).get("people") if same else None
 
 
+def _told(earlier: sqlite3.Row, form: _Form) -> Sequence[str]:
+    """What the page of `earlier`, a create done, holds otherwise than `form`, the same
+    request, asks, as its call told it: a property may bear another name since. By the
+    request itself where the row does not keep it: one of a version before, one past its
+    keep, and one found for another request (`_take_made`)."""
+    told = after_of(earlier).get("told")
+    return form.changed if told is None else told
+
+
 def _kept_request(earlier: sqlite3.Row) -> dict:
     """What the create of `earlier` asked, for another request with its key to look for it
     by. A row that keeps none is refused."""
@@ -179,26 +188,28 @@ class PageCreates:
         earlier = None if key is None else self._conn.execute(
             "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
         if request["dry_run"]:
-            answer, told = self._dry_run(journal, profile, form, earlier)
+            answer, changed = self._dry_run(journal, profile, form, earlier)
         elif earlier is not None:
-            answer, told = self._create_again(journal, profile, earlier, form)
+            answer, changed = self._create_again(journal, profile, earlier, form)
         else:
-            told = create = self._valued(profile, form)
+            create = self._valued(profile, form)
             self._open_create(journal, create, key)
-            answer = self._post(journal, profile, create)
+            answer, changed = self._post(journal, profile, create), create.changed
         # The page of another request does not hold what this one asks.
-        return answer if answer.get("input_differed") else body_write.warned(answer, told.changed)
+        return answer if answer.get("input_differed") else body_write.warned(answer, changed)
 
     def _dry_run(self, journal: Journal, profile: Profile, form: _Form,
-                 earlier: sqlite3.Row | None) -> tuple[dict, _Form]:
+                 earlier: sqlite3.Row | None) -> tuple[dict, Sequence[str]]:
         """What `create` would do, `earlier` the row that holds its key (`dry_run_keyed`),
-        and the request as `_create_again` gives it."""
+        and what is told with it, as `_create_again` gives it."""
         people = None if earlier is None else _people_found(earlier, form)
-        told = form
+        # Of a row that is done, the one answer that reads no values (`shown`).
+        changed = () if earlier is None else _told(earlier, form)
 
         def shown() -> dict:
-            nonlocal told
-            told = create = self._valued(profile, form, people)
+            nonlocal changed
+            create = self._valued(profile, form, people)
+            changed = create.changed
             self._places.of_collection(create.source, create.template)
             return journal.dry_run(
                 notion_request={"method": "POST", "path": "/v1/pages", "body": create.api},
@@ -209,7 +220,7 @@ class PageCreates:
             journal, earlier, form.request_hash(), op="create_page", made="page",
             done=lambda: self._made_before(earlier, form),
             other=lambda: _kept_request(earlier), shown=shown)
-        return answer, told
+        return answer, changed
 
     def _open_create(self, journal: Journal, create: _Create, key: str | None) -> None:
         """The pending row of a create that makes a page; with a key it keeps what was
@@ -327,7 +338,7 @@ class PageCreates:
 
     def _create_again(
         self, journal: Journal, profile: Profile, earlier: sqlite3.Row, form: _Form,
-    ) -> tuple[dict, _Form]:
+    ) -> tuple[dict, Sequence[str]]:
         """A key seen before, by the one rule of a retry with a key (`retry_keyed`):
         done, it answers that page; with the page's id known, it takes that page;
         otherwise it looks for the page in the collection and makes it only when there
@@ -338,9 +349,9 @@ class PageCreates:
         refusal after it would close the row of a page that may have been made. The same
         request names the people its row found, whoever bears the names now.
 
-        With the answer, the request as far as it was checked: with its values read, by the
-        schema they were read by, which may be newer than that of `form` (`_valued`). What
-        the page holds otherwise than asked is told by it (`_Form.changed`)."""
+        With the answer, what the page holds otherwise than asked: as the call that was done
+        told it (`_told`), else by the schema the values are read by, which may be newer than
+        that of `form` (`_valued`)."""
         request_hash = form.request_hash()
 
         def done() -> dict:
@@ -348,7 +359,7 @@ class PageCreates:
 
         answered = by_itself(earlier, request_hash, made="page", done=done)
         if answered is not None:
-            return answered, form
+            return answered, _told(earlier, form)
         people = _people_found(earlier, form)
         create = self._valued(profile, form, people)
 
@@ -371,7 +382,7 @@ class PageCreates:
             journal, earlier, request_hash, made="page", made_id=earlier["target_id"] or None,
             done=done, send=send, look=look,
             other=lambda: self._create_instead(journal, profile, earlier, create), known=known,
-        ), create
+        ), create.changed
 
     def _create_instead(
         self, journal: Journal, profile: Profile, earlier: sqlite3.Row, create: _Create
@@ -460,6 +471,7 @@ class PageCreates:
         again, no longer saying so: the row it posts into says nothing of it."""
         journal.keeps_lost_at = False
         journal.lost_at = None
+        journal.under(create.api["parent"])
         try:
             with before_repeat(self._client, lambda: self._allow_parent(profile, create),
                                since=create.since):
@@ -661,6 +673,10 @@ class PageCreates:
             made = page_values.to_make(create.planned)
             if made:
                 after["options_created"] = made
+            if not differed:  # else `create` is of what the row keeps, which has no markdown
+                # As the answer says it: all of a long body, listed, `writes` would cut away
+                # with the rest of the row.
+                after["told"] = [body_write.named(create.changed)] if create.changed else []
             answer = {
                 "ok": True, "write_id": journal.id, "id": page_id, "url": page_url(page_id),
                 "parent": create.parent, "created": created, "page": shown, "version": version,

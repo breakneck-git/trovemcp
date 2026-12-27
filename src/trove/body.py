@@ -766,7 +766,7 @@ def plain_text_of(blocks: Sequence[Mapping[str, Any]]) -> str:
 def plain_of(rich: Sequence[Mapping[str, Any]]) -> str:
     """The plain text of a rich text, sent or read: its words without marks or links, as
     Notion keeps them (`kept_text`)."""
-    return kept_text("".join(r.text for r in _runs(rich)))
+    return "".join(kept_text(r.text) for r in _runs(rich))
 
 
 def _told(rich: Sequence[Mapping[str, Any]]) -> list[Any]:
@@ -1444,11 +1444,11 @@ class _Parser:
             raise self.refused(tok, "an empty line inside a block (a line of spaces, or of "
                                "signs Notion does not keep, such as U+200B): take it out, or "
                                "begin a new block")
-        self.leaves_out(tok, "".join(s.text for s in spans))
+        self.leaves_out(tok, *(s.text for s in spans))
         return [Span(s.text, {m: True for m in s.marks}, s.href) for s in spans if s.text]
 
-    def leaves_out(self, tok: Any, text: str) -> None:
-        self.cut += left_out(self.at(tok), text)
+    def leaves_out(self, tok: Any, *texts: str) -> None:
+        self.cut += left_out(self.at(tok), *texts)
 
 
 def _without_task(tok: Any) -> Any:

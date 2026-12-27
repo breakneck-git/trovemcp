@@ -69,9 +69,10 @@ def test_a_database_longer_than_one_request_is_refused_unsent(d: Daemon) -> None
 
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["done", "dry run"])
-def test_a_character_notion_leaves_out_of_a_name_in_a_new_database_is_said(
+def test_a_character_notion_leaves_out_of_the_title_of_a_new_database_alone_is_said(
     d: Daemon, dry_run: bool
 ) -> None:
+    """The names and the descriptions in its schema Notion keeps as sent."""
     answer = d.call(
         op="create_database", profile="star_admin", parent={"page_id": ROOT}, dry_run=dry_run,
         title="Rea\u200bding", properties={
@@ -79,11 +80,9 @@ def test_a_character_notion_leaves_out_of_a_name_in_a_new_database_is_said(
             "Au\u200bthor": {"rich_text": {}},
             "State": {"type": "select", "select": {"options": [{"name": "Re\u200bad"}]}}})
 
-    cut = "U+200B: not kept, for Notion leaves such a character out of a text"
     assert answer["ok"] is True, answer
     assert answer["warning"] == (
-        rf"title: {cut}; property 'Title': {cut}; property 'Au\u200bthor': {cut}; "
-        f"property 'State': {cut}")
+        "title: U+200B: not kept, for Notion leaves such a character out of a text")
 
 
 def test_a_database_is_made_under_a_page_and_taken_into_trove(d: Daemon) -> None:
@@ -145,6 +144,7 @@ def test_a_database_out_of_the_admin_area_is_not_made(
 @pytest.mark.parametrize(("request_", "word"), [
     ({"parent": {"collection": "example_db"}}, "page_id"),
     ({"title": ""}, "title"),
+    ({"title": "\u200b"}, "title"),
     ({"title": 5}, "title"),
     ({"properties": ["Title"]}, "properties"),
     ({"properties": {"Title": {"title": {}}, "R": {"relation": {"type": {}}}}}, "relation R"),
@@ -211,6 +211,20 @@ def test_the_revert_trashes_the_database(d: Daemon) -> None:
     assert d.fake.patches()[-1] == (f"/v1/databases/{db_id}", {"in_trash": True})
     assert d.fake.database(db_id)["in_trash"] is True
     assert d.writes()[0]["reverted_by"] == answer["write_id"]
+
+
+def test_a_revert_that_found_the_database_in_the_trash_is_not_reverted(d: Daemon) -> None:
+    """A person put it there, not the revert."""
+    made = make(d, "star_admin")
+    database = d.fake.database(made["database"]["id"])
+    database["in_trash"] = True
+    undone = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+    assert undone["ok"] is True, undone
+
+    answer = d.call(op="revert", profile="star_admin", write_id=undone["write_id"])
+
+    assert answer.get("code") == "invalid_value" and "nothing to revert" in answer["error"], answer
+    assert database["in_trash"] is True
 
 
 def test_the_revert_takes_admin_on_the_new_collection(d: Daemon) -> None:

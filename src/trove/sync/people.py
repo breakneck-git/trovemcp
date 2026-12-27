@@ -13,13 +13,14 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import partial
 from typing import Any
 
 from trove import db
 from trove.flatten import strip_people, strip_record
-from trove.sync.rewrite import rewrite
+from trove.settings import bare
+from trove.sync.rewrite import rewrite, spoiled_write
 
 KEY = "people.kept_by"
 # Each table that keeps objects of Notion: its columns, and how they are kept. The
@@ -38,20 +39,39 @@ def claim(conn: sqlite3.Connection, process: str) -> None:
     db.set_meta(conn, KEY, process, process)
 
 
-def scrub(conn: sqlite3.Connection, stop: threading.Event | None = None) -> int:
+def scrub(conn: sqlite3.Connection, stop: threading.Event | None = None, *,
+          exclude: Collection[str] = ()) -> int:
     """Take what Trove does not keep of a person out of the rows; how many changed.
     The versions of the pages stay as they are: they go by the ids of people. A
     collection with a row changed has its `data_rev` moved, for a server that holds it
     in memory. Run again, or after a stop between two batches, it ends the same: with
     `stop` set, not all may be done, and `claim` is not to follow. The daemon runs it
-    before it writes anything else."""
+    before it writes anything else.
+
+    A text that cannot be read may hold what is not kept too. It goes whole where nothing
+    reads the row anew: from the journal of writes (`spoiled_write`), and from a page marked
+    gone, or a page or the schema of a collection the sync leaves out (`exclude`, [sync]
+    exclude), which are left empty. It stands in any other page or collection until a full
+    pass that reads it writes it anew: left empty, a query would answer that the page has no
+    value where it has one. So it does in a collection confirmed gone (`db.GONE_AT`), which
+    each full pass asks for."""
     marks = dict(conn.execute("SELECT key, value FROM sync_meta WHERE key IN (?, ?)",
                               (KEY, "process_started_at")).fetchall())
     if KEY in marks and marks[KEY] == marks.get("process_started_at"):
         return 0
+    excluded = {bare(ds_id) for ds_id in exclude}
+
+    def not_read_anew(table: str, row_id: int) -> str | None:
+        ds_id, gone_at = conn.execute(
+            "SELECT data_source_id, gone_at FROM pages WHERE rowid = ?" if table == "pages"
+            else "SELECT id, NULL FROM data_sources WHERE rowid = ?", (row_id,)).fetchone()
+        return "{}" if gone_at is not None or bare(ds_id) in excluded else None
+
     return sum(rewrite(conn, table, columns,
                        " OR ".join(f"instr({c}, '\"user\"')" for c in columns), strip,
-                       partial(_read_anew, conn, table), stop=stop)
+                       partial(_read_anew, conn, table), stop=stop,
+                       spoiled=spoiled_write if table == "writes"
+                       else partial(not_read_anew, table))
                for table, columns, strip in _HELD)
 
 

@@ -351,9 +351,11 @@ def pushes_full(conn: sqlite3.Connection) -> set[str]:
 # integration's reach (`sync/runner.py` `Runner._confirm_gone`), while Notion's last
 # answer of it is still a 404; NULL for any other. An expression over a row of
 # `sync_state`, for the reader and the sync alike: a confirmed one is left out of the
-# freshness of the whole, and asked for by a full pass alone.
+# freshness of the whole, and asked for by a full pass alone. A record that cannot be read
+# names none.
 GONE_AT = ("(SELECT g.value FROM data_sources d, "
-           f"json_each((SELECT value FROM sync_meta WHERE key = '{GONE_KEY}')) g "
+           f"json_each((SELECT value FROM sync_meta WHERE key = '{GONE_KEY}' "
+           "AND json_valid(value))) g "
            "WHERE d.collection = sync_state.collection AND g.key = d.id "
            "AND sync_state.attempt_http = 404)")
 

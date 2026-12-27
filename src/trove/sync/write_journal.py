@@ -30,11 +30,12 @@ from trove.notion import (
     advised,
 )
 from trove.profiles import PAGE_PREFIX, Profile
-from trove.settings import canonical_or_same
+from trove.settings import canonical_or_same, is_id
 from trove.sync import body_queue, write
-from trove.sync.rewrite import rewrite
-from trove.version import canonical_json
+from trove.sync.rewrite import rewrite, spoiled_write
+from trove.version import canonical_json, object_of
 from trove.write_base import (
+    ABOVE,
     Refused,
     cut,
     refusal,
@@ -312,14 +313,16 @@ def by_itself(earlier: sqlite3.Row, request_hash: str, *, made: str,
 
 def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, op: str,
                   made: str, done: Callable[[], dict], other: Callable[[], object],
-                  shown: Callable[[], dict]) -> dict:
+                  shown: Callable[[], dict], refused: Refused | None = None) -> dict:
     """A dry run with the key of `earlier`: what `retry_keyed` would do with the call, that
     row and Notion left as they are. The same request, done, is answered `created` False with
     what the key made (`done`) and no request, for none would go. Another request is refused
     where the call would be, by `op` or by `other`, which raises then. Else the dry run
     answers as one with no key does (`shown`, with no warning of its own), and warns that what
     `earlier` may have made is looked for first, unless no request of that one went: whether
-    it made any is not asked of Notion, for the answer would be old by the call."""
+    it made any is not asked of Notion, for the answer would be old by the call. `refused`:
+    why the request is not sent though the call may answer what `earlier` made; the warning
+    says it then, and there is no request to show."""
     if earlier["op"] != op:
         raise key_mismatch(earlier, made)
     answered = by_itself(earlier, request_hash, made=made, done=done)
@@ -328,13 +331,14 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
                                   if k not in ("ok", "write_id")})
     if earlier["request_hash"] != request_hash:
         other()
-    answer = shown()
     if _ended_unsent(earlier):
-        return answer
+        return shown()
+    answer = shown() if refused is None else journal.dry_run()
+    then = "sends this request only when there is none." if refused is None else \
+        f"only when there is none is refused: {refused.code}: {refused.message}"
     return {**answer, "warning": (
         f"write {earlier['id']}, which holds this idempotency_key, was left without an outcome: "
-        f"the call looks for the {made} it may have made first, and sends this request only "
-        "when there is none.")}
+        f"the call looks for the {made} it may have made first, and {then}")}
 
 
 def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, made: str,
@@ -387,11 +391,14 @@ _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
 # The key of the row of an attach_file into a files property that says its file was told by
 # its name alone, its answer lost: a person may have put it there (`attach_repeat`).
 BY_NAME = "by_name"
+# The key of the row of an attach_file whose `file` block went with the name of the file, so
+# has that one and never the one Notion made of it for the upload (`attach_repeat`).
+SENT_NAMED = "sent_named"
 # And of an attach_file, what a call with the same file asks Notion by where the row was
 # left without an outcome (`attach_repeat`). Of that write alone: a `name` in the row of
 # another may be what it wrote.
 _KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash", "namesakes",
-                   BY_NAME)
+                   BY_NAME, SENT_NAMED)
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500
@@ -441,29 +448,36 @@ def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     return json.loads(row["before_json"] or "null")
 
 
+def moved_in_or_out(row: sqlite3.Row, trashed: bool, what: str) -> None:
+    """Refuse the revert of a write that was to put `what` in the trash (`trashed`), or to take
+    it out, and found it there, or out, already: whoever did that, it was not the write. Of one
+    that made `what` the row says nothing before."""
+    before = before_of(row)
+    if isinstance(before, dict) and "in_trash" in before and bool(before["in_trash"]) is trashed:
+        raise Refused("invalid_value", f"write {row['id']} changed nothing: {what} was "
+                      f"{'in' if trashed else 'out of'} the trash before it; nothing to revert")
+
+
 def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     """`after_json` of a row of the journal parsed, {} where it says nothing."""
     return json.loads(row["after_json"] or "null") or {}
 
 
+def _said(after: str | None) -> dict[str, Any]:
+    """The `after_json` of any row, one spoiled too: {} where it is no JSON or no object."""
+    return object_of(after) or {}
+
+
 def _kept(op: str, after: str | None, now: str) -> dict[str, Any]:
     """What the `after_json` of a row of `op` is once its bodies are gone."""
-    try:
-        held = after_of({"after_json": after})
-    except ValueError:
-        held = None
+    held = _said(after)
     keys = _KEPT_OF_A_FILE if op == "attach_file" else _KEPT_PAST_KEEP
-    kept = {k: held[k] for k in keys if k in held} if isinstance(held, dict) else {}
-    return {**kept, PAST_KEEP: now}
+    return {**{k: held[k] for k in keys if k in held}, PAST_KEEP: now}
 
 
 def past_keep(row: sqlite3.Row) -> bool:
     """Whether the row's bodies are gone past [sync] writes_keep_days."""
-    try:
-        after = after_of(row)
-    except ValueError:
-        return False
-    return isinstance(after, dict) and PAST_KEEP in after
+    return PAST_KEEP in _said(row["after_json"])
 
 
 # The sync_meta key of the last row of `writes` the scrub went through.
@@ -492,7 +506,7 @@ def scrub_signed_links(conn: sqlite3.Connection,
     columns = ("before_json", "after_json")
     linked = " OR ".join(f"{c} LIKE '%expiry_time%' OR {c} LIKE '%\"url\"%'" for c in columns)
     return rewrite(conn, "writes", columns, linked, strip_record, marked,
-                   after=int(mark[0]) if mark else 0, stop=stop)
+                   after=int(mark[0]) if mark else 0, stop=stop, spoiled=spoiled_write)
 
 
 @contextmanager
@@ -545,21 +559,35 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     the database then, and no row of this process is pending yet; once more
     closes none. The body of a page such a write may have changed is queued with it to be
     read anew, as at the end of any write of a body (`body_write.then_queued`): Notion may
-    not mark the page edited by it. The number closed."""
+    not mark the page edited by it. So are the bodies of the pages above a page or a database
+    that may have been made, moved, sent to the trash, brought back or given another title
+    (`Journal.under`), with no request to Notion. The number closed."""
     now = db.now_utc()
     with write.transaction(conn):
         stopped = conn.execute(
-            "SELECT op, target_id FROM writes WHERE state = 'pending' ORDER BY id").fetchall()
+            "SELECT op, target_id, after_json FROM writes WHERE state = 'pending' ORDER BY id"
+        ).fetchall()
         conn.execute(
             f"UPDATE writes SET state = '{UNKNOWN}', reason = ?, finished_at = ? "
             "WHERE state = 'pending'", (STOPPED, db.utc_now()))
-        for op, page_id in stopped:
+        for row in stopped:
+            op, page_id = row["op"], row["target_id"]
+            for above in _above(row):
+                body_queue.refresh(conn, above, db.stamp(now))
             after_s = _BODY_READ_AFTER_S.get(op)
             if after_s is not None and page_id is not None:
                 body_queue.refresh(
                     conn, page_id, db.stamp(now),
                     db.stamp(now + timedelta(seconds=after_s)) if after_s else None)
     return len(stopped)
+
+
+def _above(row: sqlite3.Row) -> list[str]:
+    """The pages the `pending` row names as those whose bodies its write may have changed by
+    what it did to the page or the database under them (`ABOVE`). What names no page is
+    passed by: a spoiled row is ended as any other, or no daemon would start on it."""
+    named = _said(row["after_json"]).get(ABOVE)
+    return [p for p in named if is_id(p)] if isinstance(named, list) else []
 
 
 def outcome_unknown(journal: Journal, exc: Unknown) -> dict:
@@ -603,6 +631,9 @@ class Journal:
         # this write of a body is to put there or take out: asked for, not landed
         # (`body_write.then_queued`).
         self.carries_pages = False
+        # The pages whose bodies the write changes by what it does to the page or the database
+        # under them (`under`).
+        self._above: set[str] = set()
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
         self.keeps_lost_at = False
@@ -694,6 +725,22 @@ class Journal:
         self.sent_before = False
         self._was_by = {}
 
+    def under(self, *parents: Mapping[str, Any]) -> dict[str, Any]:
+        """The write puts its page or database under `parents`, takes it from there, or gives
+        it another title there, each as Notion names a parent: the body of a page among them
+        names the pages and databases under it, by their titles in its version, so once the
+        write landed, or may have, it is queued to be read anew with the end of the row
+        (`close`). Notion marks that page edited when a page is made under it, and not when
+        one goes to the trash, comes back or is moved (seen live); of a title and of a
+        database it was not asked. A page whose body the sync
+        does not keep is not queued (`body_queue.refresh`). One in a block (`block_id`) does
+        not say whose body it is in: that page is found before the write is sent, where it can
+        be (`write_place.Above`), and given here beside it. What the `after_json` of the row is
+        to hold before the request goes, for the next daemon should this one stop
+        (`close_stopped`); {} where no page is named."""
+        self._above.update(p["page_id"] for p in parents if is_id(p.get("page_id")))
+        return {ABOVE: sorted(self._above)} if self._above else {}
+
     def note(self, **fields: Any) -> None:
         """Fields of the row learnt along the way, written with it."""
         self._fields.update(fields)
@@ -773,7 +820,8 @@ class Journal:
         if not (state == UNKNOWN and self.keeps_lost_at):
             row["finished_at"] = db.utc_now()
         # What tells a file from those of its name while the outcome is not known, no longer.
-        known = self.sends_list and state == "failed" and not broke_once_sent(row)
+        may_be = state in ("done", UNKNOWN) or (state == "failed" and broke_once_sent(row))
+        known = self.sends_list and state == "failed" and not may_be
         with write.transaction(self._conn):
             self._conn.execute(
                 f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)}"
@@ -790,6 +838,8 @@ class Journal:
                     f"WHEN '{UNKNOWN}' THEN 'failed' ELSE state END WHERE id = ?",
                     (self.id, self.reverts)
                 )
+            for page_id in self._above if may_be else ():
+                body_queue.refresh(self._conn, page_id, db.utc_now())
 
     def end(self, state: str, **fields: Any) -> int:
         """Close the open row, or write the call's only row when none is open."""

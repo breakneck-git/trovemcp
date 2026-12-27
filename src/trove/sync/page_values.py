@@ -39,7 +39,7 @@ from trove.version import (
 )
 from trove.write_base import Refused, kept_text, left_out, line_breaks, option_key
 from trove.write_values import (
-    MADE_BY_A_WRITE,
+    LINES,
     Planned,
     landed,
     plain,
@@ -500,28 +500,26 @@ def plan_values(
 
 def cut_signs(properties: Mapping[str, Any], schema: Mapping[str, Any]) -> list[str]:
     """What the `warning` of a write of `properties`, as asked, says of the characters Notion
-    leaves out of its texts, each by the name of its property. Nothing is refused here:
+    leaves out of its values, each by the name of its property. Nothing is refused here:
     a create done before is answered whatever became of the schema since."""
     return [said for name, prop in (schema.get("properties") or {}).items()
             for key in {name, prop.get("id")} if key in properties
-            for said in left_out(name, "".join(_texts_given(prop, properties[key])))]
+            for said in left_out(name, *_texts_given(prop, properties[key]))]
 
 
 def _texts_given(prop: Mapping[str, Any], value: Any) -> list[str]:
-    """What a `value`, as asked, has Notion keep as a text: a title or a text, the names of
-    the links of a list of files, those of the options it makes. A file Notion hosts and an
-    option there already are found by their names, not given them."""
+    """What of a `value`, as asked, Notion leaves such characters out of: a title or a text,
+    an address, an email or a phone number, the names of the links of a list of files. A
+    file Notion hosts is found by its name, not given it; an option made keeps its own."""
     kind = prop.get("type")
     given = value if isinstance(value, list) else [value]
     if kind in ("title", "rich_text"):
         return [line_breaks(value)] if isinstance(value, str) else []
+    if kind in LINES:
+        return [value] if isinstance(value, str) else []
     if kind == "files":
         return [one["name"] for one in given if isinstance(one, dict)
                 and one.get("url") is not None and isinstance(one.get("name"), str)]
-    if kind in MADE_BY_A_WRITE:
-        held = {option_key(str(o.get("name", "")))
-                for o in (prop.get(kind) or {}).get("options") or [] if isinstance(o, dict)}
-        return [one for one in given if isinstance(one, str) and option_key(one) not in held]
     return []
 
 

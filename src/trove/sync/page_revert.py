@@ -45,6 +45,7 @@ from trove.sync.write_journal import (
     before_of,
     broke_once_sent,
     in_trash,
+    moved_in_or_out,
     past_keep,
     revert_again,
     target_name,
@@ -179,7 +180,7 @@ class PageReverts:
         _refuse_by_op(row, done)
         if row["target_kind"] != "page":
             return self._admin.revert(journal, profile, row, done,
-                                      dry_run=request["dry_run"])
+                                      dry_run=request["dry_run"], arrived=since.at)
         if done == TAKE_OFF:
             raise Refused("invalid_value", f"write {write_id} took a file off the page; to put "
                           "it there again, attach_file the same file")
@@ -197,7 +198,8 @@ class PageReverts:
                 "retry after the next sync pass",
             )
         if reverse == "move_page":
-            return self._undo_move(journal, profile, row, dry_run=request["dry_run"])
+            return self._undo_move(journal, profile, row, dry_run=request["dry_run"],
+                                   arrived=since.at)
         source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
         with self._places.held(profile, REVERSE_LEVEL[reverse], source,
@@ -322,7 +324,7 @@ class PageReverts:
             )
 
     def _undo_move(self, journal: Journal, profile: Profile, row: sqlite3.Row, *,
-                   dry_run: bool) -> dict:
+                   dry_run: bool, arrived: float) -> dict:
         """The page back under the parent it left."""
         write_id, page_id = row["id"], row["target_id"]
         journal.reverts = write_id
@@ -331,7 +333,7 @@ class PageReverts:
         return self._moves.move(journal, profile, page_id,
                                 self._parent_asked(before, write_id),
                                 missing=None, expected=after,
-                                dry_run=dry_run)
+                                dry_run=dry_run, arrived=arrived)
 
     def _undo_attach(self, u: _Undo) -> dict:
         """The file off the page."""
@@ -538,7 +540,7 @@ class PageReverts:
             u.journal, u.page_id, u.source, u.stored, u.live, u.row["version_after"],
             lambda schema, live, icon_now: _planned_before(before, schema, live),
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
-            refuse_lost=None, back_of=write_id,
+            arrived=u.since.at, refuse_lost=None, back_of=write_id,
             icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
             left=page_values.Left(u.progress.get("fields")),
         )
@@ -546,6 +548,8 @@ class PageReverts:
     def _undo_flip(self, u: _Undo) -> dict:
         """The page into the trash, or out of it."""
         write_id = u.row["id"]
+        if u.done in ("trash_page", "restore_page"):
+            moved_in_or_out(u.row, u.done == "trash_page", f"page {u.page_id}")
         u.journal.open("pending")
         # A page goes to the trash only as the write left it, fields and body;
         # one comes back from it as the write left its fields.
@@ -553,7 +557,7 @@ class PageReverts:
         return self._page_writes.flip(
             u.journal, u.page_id, u.source, u.stored, u.live, profile=u.profile,
             level=REVERSE_LEVEL[u.reverse], trash=trash,
-            expected=u.row["version_after"], dry_run=u.dry_run,
+            expected=u.row["version_after"], dry_run=u.dry_run, arrived=u.since.at,
             body_since=(write_id, u.progress.get("body_version")) if trash else None,
             reverts=(write_id, u.progress.get("properties") or {}),
             then=_trash_all_the_same(u.page_id) if trash

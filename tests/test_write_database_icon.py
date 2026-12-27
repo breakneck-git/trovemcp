@@ -146,7 +146,9 @@ def test_a_write_that_changes_an_icon_and_a_cover_is_reverted_in_one_patch(
     assert back["ok"] is True, back
     assert db_patches(fake)[-1] == {
         "icon": EMOJI, "cover": COVER,
-        "title": [], "description": [],
+        # What Notion called it while its title was empty.
+        "title": [{"type": "text", "text": {"content": "New database", "link": None}}],
+        "description": [],
     }
     assert len(db_patches(fake)) == 2
     assert fake.database(DB_MAIN)["icon"] == EMOJI

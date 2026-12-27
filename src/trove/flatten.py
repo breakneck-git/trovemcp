@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from trove.errors import UnknownType
 from trove.settings import bare, canonical_or_same
+from trove.write_base import ABOVE
 
 # Types a writer cannot set; they are left out of `page_version`.
 READ_ONLY_TYPES = frozenset(
@@ -402,17 +403,19 @@ def strip_record(value: Any) -> Any:
 
 # What a row keeps for Trove itself to go on by: what tells the body a write left where it
 # could not be read (`left_as`), and each property of the page as it left it (`fields`), of no
-# use to who reads the journal.
-_FOR_A_REPEAT = frozenset({"left_as", "fields"})
+# use to who reads the journal, and the pages above (`ABOVE`), which are not for them.
+_FOR_TROVE = frozenset({"left_as", "fields", ABOVE})
 
 
-def answered_record(value: Any) -> Any:
-    """`before_json` or `after_json` as the journal is answered: by `strip_record`, for a row
-    an older version wrote may not be cleaned yet, and without what Trove alone reads."""
+def answered_after(value: Any) -> Any:
+    """`after_json` as the journal is answered: by `strip_record`, for a row an older version
+    wrote may not be cleaned yet, and without what Trove alone reads: None where the row says
+    nothing else, as before the request of a write went."""
     kept = strip_record(value)
     if not isinstance(kept, Mapping):
         return kept
-    return {key: held for key, held in kept.items() if key not in _FOR_A_REPEAT}
+    told = {key: held for key, held in kept.items() if key not in _FOR_TROVE}
+    return told if told or not kept else None
 
 
 # Notion cuts a relation, a people list and the mentions of a text at 25.

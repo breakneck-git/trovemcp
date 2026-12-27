@@ -1445,7 +1445,8 @@ on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `list_writes`); the first item comes whatever its size. In the list of `list_writes` a
 `before` or `after` of more than 2,000 characters is `null`, with
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
-`list_writes(id=...)` answers that row with both whole.
+`list_writes(id=...)` answers that row with both whole. One that is spoiled in the database, and
+cannot be read, is not in the row.
 
 A collection read in parts by `offset` may change between two of them: then an item is
 missed or comes twice. To know that the parts are of one set, ask `inspect_sync` before the first
@@ -1797,9 +1798,19 @@ What can be sent:
 - of at most 20 MiB, or what your Notion plan takes if that is less: 5 MiB on the free one. A
   property holds at most 100 files.
 
-A property keeps the name as it is. In the body of a page Notion changes it: `a #1.txt` is
-`a_1.txt` there, and `100% a%20b.txt` is `100_a20b.txt`. The file is the same, and Trove knows
-it when you send it again.
+A property keeps the name as it is, and so does the body of a page. Two names in a body Notion
+changes, a blank to `_`, with `#`, `%`, emoji and accented letters left out: one of more than 100
+characters, an emoji counted as two, and that of an image, a PDF, a sound or a video. `a #1.png`
+is `a_1.png` there. The file is the same, and Trove knows it when you send it again or `revert`
+its write.
+
+A block whose name Notion changed, one of a long name or one an earlier version of Trove put
+there, is known by the name Notion gives of its upload. It was seen to give that two days after;
+whether it does later is not known, and without it such a `revert` is refused. If the answers of
+two files were both lost, one of them such a file, and their names differ in no letter or digit
+of ASCII, `.` or `-`, Trove may not choose between them, though the other is a new one that kept
+its name: sending it again says `outcome_unknown`. Two names like `①.txt` and `②.txt` have no
+such letter or digit to differ in.
 
 Refused even there: a file whose name, or that of a folder between it and the one you named,
 begins with a dot; a symbolic link that leads out of the folders; one of several hard links to a
@@ -1890,7 +1901,7 @@ the files put in another order, with the files Notion hosts left there.
 | `api_unsupported` | the Notion API cannot do this at any level |
 | `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, the reads of where the page is and of the pages above it and the parse of the markdown among them, or one block of it more bytes than one request: made again, the call is refused again |
-| `busy` | the call's time went on what goes before its read of the body (its turn, the parse of the markdown, the reads of where the page is and of what a `revert` before it left), on reads that took longer than reckoned, on a wait Notion asked for before the first block of a `delete_blocks` was brought back, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
+| `busy` | the call's time went on what goes before its read of the body (its turn, the parse of the markdown, the reads of where the page is and of what a write before it left), on reads that took longer than reckoned, on a wait Notion asked for before the first block of a `delete_blocks` was brought back, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |
 | `forbidden` | the profile, or the account that connected, may not do this, or the call has no profile |
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
@@ -2076,8 +2087,8 @@ left `pending` or `unknown` keeps everything, however old, and so does a row
 with an `idempotency_key` that is not `done`: a repeat with its key takes it up
 again. The row of an `attach_file` keeps past its days what the same file is known by when it is
 sent again: its name, its `upload_id`, the block or the property it is in, `path_hash`, a
-hash of the path of its link, and one hash of the page, the place on it, the name of the file and
-its content.
+hash of the path of its link, whether its block was sent with that name, and one hash of the page,
+the place on it, the name of the file and its content.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A row shorter than a page of SQLite (4 KB) lies inside a page of the table;
@@ -2204,7 +2215,8 @@ elsewhere, making it one-way, deleting it or changing its type — needs `admin`
 on the collection it leaves, on the same terms. A relation is taken for two-way
 unless its config says `single_property`; one into its own collection needs the
 level on that collection only, and a one-way relation, which changes no other
-schema, needs no level on its target.
+schema, needs no level on its target. Every config of a relation names its target by
+`data_source_id`, that of one which keeps it too: Notion takes none without.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it (the first one for `append_body` and `replace_body`;
@@ -2214,8 +2226,9 @@ the daemon's, so a dry run needs `trove-sync` running too; without it the answer
 `sync_down`. With an `idempotency_key` an earlier write holds, the dry run says what the call
 would: `created: false` with what that write made, and no request; `idempotency_mismatch`,
 where it was another request; or the request, with a `warning` that what the earlier write
-may have made is looked for before it is sent. That look is not taken, and the key stays with
-its write. The socket path
+may have made is looked for before it is sent. A comment whose text is refused now shows no
+request then: the `warning` says why it is refused where that look finds none. That look is not
+taken, and the key stays with its write. The socket path
 must fit a unix socket — at most 103 bytes — or the config is refused.
 
 Nothing deletes a page for good: `trash_page` moves it to Notion's trash,
@@ -2280,7 +2293,16 @@ moved to, the block a comment is on. What changed meanwhile stops the write. A l
 had to wait itself is taken anew, three times in all at most, then the write stops. So it is for
 `create_page`, with the place the page is made in, and for the writes of level `admin`,
 with the schema, the database and every data source in it, the view, or the place a
-database is made in.
+database is made in. With `[bodies]` on, a write that makes a page or a database, moves it, puts
+it in the trash, takes it out or gives it another title, and one that changes the title of a
+collection, first reads which page it is under where it stands in a block, up to 16 blocks
+up: after those reads, too, all this is looked at again before the first request. Found
+moved by such a look, it is looked for once more, where it is then.
+
+For a right of `page:<id>` the pages above a page are read one by one, and the page itself once
+more after them: an edit or a move of the page made meanwhile stops the write as above. That a
+page above it was moved meanwhile, once it was read, is not seen: this is not a lock on the
+place either.
 
 The way to the trash is not a lock either. The icon, the cover, comments and the pages
 inside the page are not compared (nor is the body, by `trash_page` with `expected_version`),
@@ -2294,8 +2316,15 @@ once, before
 their first request, and again before a request is sent again (after a 429, or a
 lost answer), or sent the first time once a read had to wait (a 429, a 5xx, a network
 error) or the answer to the request before it was lost, though that one landed: blocks
-changed meanwhile are left as they are, and the write stops. Every write of a body looks
-at the place of the page and the rights there at the same moments: a page moved
+changed meanwhile are left as they are, and the write stops. Where a block to be sent to the
+trash holds a page or a database, and pages above the page are read for the right to that, the
+page and its body are read once more before the first request, too: one such `delete_blocks`
+works on a body of some 55 requests to read with 4 pages read above, and of some 40 with 15,
+where without them it is about 125, and is refused `body_too_large` past that. One that deletes
+the original of a synced block and leaves a copy of it on the page reads the body once more after,
+and works on one of some 60 requests to read: past that, delete the copies in the same call or
+before it. Every write of a
+body looks at the place of the page and the rights there at the same moments: a page moved
 meanwhile gets nothing more. A look that had to wait itself is taken anew,
 three times in all at most, then the write stops.
 An edit made in Notion while the call runs with no such wait, or after its last
@@ -2338,7 +2367,9 @@ So is an `update_block` of that size. A block a person made may hold more than o
 carries, those 500 KB or 100 texts of their own marks or link, of 2000 signs each: such a
 body reads as `lossless: false`, and `replace_body` and `update_block` do not write over the
 block, for their `revert` could not put it back. A comment, the fields of a page, a schema, a
-database or a view of more than 500 KB is refused `invalid_value` before it is sent.
+database or a view of more than 500 KB is refused `invalid_value` before it is sent. So is a
+`url` of more than 2000 characters, and an `email`, a `phone_number` or the name of a link in a
+files property of more than 100, an emoji counted as two.
 `create_page` sends the page and its body in one request, and refuses more: create the page
 without the body, then `append_body` it.
 
@@ -2350,16 +2381,16 @@ and a `revert` that writes markdown back say so. Words after the language on the
 opens the code (`title="a.py"`, say) are not written, and the same tools say so. Trove does not
 put them in the caption: a caption shows on the page, and a body with one reads as
 `lossless: false`. A character Notion does not keep is left out, and the same tools say so;
-`add_comment` says it of the comment by its first line; `create_page`, `update_page` and
-`update_page_destructive` say it of a title, a text, the name of a link in a files property
-or of an option the write makes, by the name of the property; `attach_file` says it of the
-name of the file. So it is with the names and the descriptions a schema is given, which
-`update_schema` and `update_schema_destructive` name by the change and `create_database` by
-the property, with the title and the description of a database, and with the name of a view.
-A comment with nothing else in it is refused as empty, unless its `idempotency_key` finds
-the one an earlier version made of it. A blank outside the first and the
-last `|` of the row of a table, a U+00A0 say, is in no cell: `update_block` says that it is not kept.
-A numbered list that starts elsewhere
+`add_comment` says it of the comment by its first line, and refuses as empty a comment with
+nothing else in it, unless its `idempotency_key` finds the one an earlier version made of it;
+`create_page`, `update_page` and `update_page_destructive` say it of a title, a text, a `url`,
+an `email`, a `phone_number` or the name of a link in a files property, by the name of the
+property; `attach_file` says it of the name of the file. So it is with the title and the
+description of a database. Of a `url`, an `email` and a `phone_number` Notion was seen to leave
+out U+0007, U+200B and U+2029; that it leaves out the others there too is taken from what it
+does with a text. The name of a property, of an option and of a view Notion keeps as sent. A
+blank outside the first and the last `|` of the row of a table, a U+00A0 say, is in no cell:
+`update_block` says that it is not kept. A numbered list that starts elsewhere
 than 1 does not keep its start, for Notion's API takes none: it is numbered from 1, or
 on from the numbered items right before it. A list that starts at 1 right after another
 numbered list goes on with its count too, and so does one that `append_body` puts right
@@ -2427,7 +2458,8 @@ time to read the body and bring back one block, the first is refused `body_too_l
 nothing written: the page history in Notion brings the blocks back.
 
 After an `append_body`, a `replace_body`, or a `delete_blocks` that
-took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
+took the last children of a block, or the original of a synced block whose copy stays on the
+page, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
 Notion keeps the text in another form — the write has landed, but its answer has
 `body_version` null and a `warning`, and its `revert` is refused
 `version_conflict`, so that it does not erase the edit: read the body before
@@ -2447,8 +2479,9 @@ the next write by it is no `version_conflict` and may erase the edit: `read_body
 someone may have edited such a block. An edit that only rewrites a web address in another form of the
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a character Notion leaves out of a text, is not seen as an edit: `revert` takes it away with
-the write. Those characters are U+0000, U+0007, U+000B, U+000C, U+000D, U+001B, U+200B (a
-zero-width space) and U+2028 (a line separator). Trove sends them as asked, but a U+000D of
+the write. Those characters are U+0000 to U+0008, U+000B to U+001F, U+200B (a
+zero-width space), U+2028 and U+2029 (a line and a paragraph separator), and U+E0001 and
+U+E0020 to U+E007F, the tags, but for those of a flag such as England's. Trove sends them as asked, but a U+000D of
 markdown as a line break; Notion takes them with no word and puts nothing in
 their place, so two words with only a U+2028 or a U+000B between them become one. Nor is the same text cut into other pieces, nor an edit of what
 `body_version` does not hold: spaces and tabs at the ends of a line of a list item, a
@@ -2465,6 +2498,17 @@ takes one read of the body, and works on a body of up to about 125 requests to r
 After a 429, one in that read too, the body is read anew before the edit is sent. Where, by
 how slowly the first read went, that would end after the answer is no longer waited for, the
 edit is not sent, and the call is refused `busy`.
+
+A name that another property holds is refused in `rename_property` and `add_property`, also
+where another change of the same call frees it: Notion would give it with a number after it,
+`Amount 1`. Free the name in a call of its own first; a swap of two names takes three calls. A
+`revert` that would ask for such a name is refused `invalid_value`, and names the property
+that holds it.
+
+An `update_schema_destructive` that deletes or converts a files property reads the rows that
+hold files, 100 to a request, and then the schema once more before its request: an option or a
+property a person changed meanwhile stops the write, `version_conflict`. A file put in the
+property once its row was read is lost and not named in `lost_files`.
 
 After an `update_schema` or an `update_schema_destructive` the schema is read once more.
 Where it is not, in every property, the one Notion answered the change with — someone
@@ -2517,7 +2561,8 @@ others: call it with `dry_run` first.
 `update_page_destructive`, `update_schema_destructive`, `apply_template`,
 `apply_template_destructive`, `add_comment` and `delete_view` have no revert. A revert is a
 write too, and can be reverted, but for that of a `create_view`, a `delete_blocks` or an
-`attach_file`.
+`attach_file`. A write that was to put a page or a database in the trash, or to take it out,
+and found it so already changed nothing: its `revert` is refused, a revert's own too.
 
 **What goes to the trash along with a page.** The pages and databases inside it go too, as they
 are now, with what people wrote in them since. A linked view of a database that stands elsewhere
@@ -2549,7 +2594,7 @@ whole, and nothing of it is put back.
 with any. Into a collection it adds to the schema the properties the page has and the
 collection lacks, and values may be lost: `dry_run` lists them in `adds_to_schema` and
 `values_lost`. A value that Notion did not keep when the page left is not written back. A page
-moved from the top of the workspace has no revert.
+moved from the top of the workspace, or from under a block, has no revert.
 
 **A write broken off.** An `append_body` or a `delete_blocks` whose outcome is not known, for the
 answer to a request of it was lost or `trove-sync` ended in the middle, has a `revert`: it reads
@@ -2671,14 +2716,24 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   `trove.example.toml`). Restart `trove-sync` and the clients after turning it on
   or off: a server already running goes on as it started. A body is read again
   when its page is edited or its body written through the daemon (or may have been, by a write the daemon
-  was stopped in), once more after the minute
+  was stopped in), or when a page or a database under it, in a block of it too (a toggle, a
+  column), is made, moved, renamed, sent to the trash or brought back through the daemon, once
+  more after the minute
   of an edit (Notion stamps edits to the minute), and in any case a week after
   its last read, or up to an hour later (those due are looked for once an hour):
-  an edit deep inside a body may not mark the page edited.
-  So too a copy of a synced block: an edit of its original marks only the
-  original's page edited, so the copy in another page's body, as `read_body`
-  answers it from the database and as `search` finds it, may be that week or a
-  little more behind; read live (a page edited since, or `with_ids`), it is current.
+  Notion does not mark a page edited when another program deletes a block of it, or
+  brings one back, through the API (seen of a block of the top level and of one in a
+  toggle), when it renames a page or a database under it, or when it moves a page
+  under it, sends it to the trash or brings it back.
+  Whether it does when someone renames a page under it in the app was not asked.
+  So a page or a database in a block waits for that week too where the daemon could not read
+  which page the block is in: the block is in the trash, not shared or more than 16 blocks
+  deep, Notion failed or limited the read, or the call had waited too long to ask.
+  Such a block or page may stay in, or be missing from, `read_body` answered from the database,
+  `search` and a condition of `query` on `body` for that week or a little more.
+  So too a copy of a synced block: an edit of its original, one made through Trove
+  too, marks only the original's page edited, so the copy in another page's body may be as
+  far behind. Read live (a page edited since, or `with_ids`), a body is current.
   `read_body` then answers from that copy
   while the page has not been edited since and the sync is not behind, and
   reads live otherwise; with the daemon down, or with no `[write]`, a copy that

@@ -33,7 +33,7 @@ from test_write_stopped import _row
 
 from trove import db, sources, write_protocol
 from trove.notion import LOOKS_MAX
-from trove.sync import outside, page_revert
+from trove.sync import outside
 from trove.sync.write_journal import UNSENT
 
 HISTORY = "bring back from the page history in Notion what is left of the delete"
@@ -746,21 +746,11 @@ delete = ["page:{ABOVE[-links]}"]
         with daemon.conn:
             daemon.conn.execute("UPDATE writes SET state = 'unknown', reason = 'outcome_unknown', "
                                 "version_after = 'unknown' WHERE id = ?", (write_id,))
-    asks = page_revert._admit_restore
-
-    def asked(*args: Any) -> None:
-        """Any read the level took makes the look due, as a wait does."""
-        reads = daemon.client.asked()
-        asks(*args)
-        if daemon.client.asked() > reads:
-            daemon.client._mine.pauses = daemon.client.pauses() + 1
-
-    monkeypatch.setattr(page_revert, "_admit_restore", asked)
     return clock, write_id, gone, before["markdown"]
 
 
 @KNOWN
-@pytest.mark.parametrize(("links", "stay", "calls"), [(10, 30, 3), (2, 57, 3), (16, 57, 5)])
+@pytest.mark.parametrize(("links", "stay", "calls"), [(10, 30, 3), (2, 57, 3), (16, 57, 6)])
 def test_the_look_at_the_pages_above_is_in_the_time_of_the_call(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool, links: int,
     stay: int, calls: int
@@ -780,7 +770,7 @@ def test_the_look_at_the_pages_above_is_in_the_time_of_the_call(
 
 @KNOWN
 @pytest.mark.parametrize(("links", "stay", "goes"), [
-    (4, 114, True), (4, 115, False), (16, 91, True), (16, 92, False)])
+    (4, 113, True), (4, 114, False), (16, 90, True), (16, 91, False)])
 def test_the_look_that_leaves_no_time_to_bring_a_block_back_is_in_the_price(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool, links: int,
     stay: int, goes: bool

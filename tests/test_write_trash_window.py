@@ -7,6 +7,7 @@ out, and after a lost answer.
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable
 
@@ -312,3 +313,107 @@ def test_trash_page_with_no_version_asked_looks_at_the_place_alone(
     assert trash(daemon, page)["ok"]
 
     assert sent(fake, page["id"], mark) == ["GET", "PATCH", "GET", "PATCH"]
+
+
+def assert_nothing_to_revert(d: Daemon, fake: FakeNotion, page_id: str, write_id: int) -> None:
+    """Its revert is refused, asked for dry too, and the page is left where it is."""
+    where = fake.page(page_id).get("in_trash", False)
+    mark = len(fake.requests)
+    for dry_run in (True, False):
+        answer = d.call(op="revert", profile="keeper", write_id=write_id, dry_run=dry_run)
+        assert answer.get("code") == "invalid_value", answer
+        assert f"write {write_id} changed nothing" in answer["error"], answer
+        assert "nothing to revert" in answer["error"], answer
+    assert fake.page(page_id).get("in_trash", False) is where
+    assert "PATCH" not in sent(fake, page_id, mark)
+
+
+@pytest.mark.parametrize("op", ["trash_page", "restore_page"])
+def test_a_write_that_found_the_page_so_already_is_not_reverted(
+        daemon: Daemon, fake: FakeNotion, op: str) -> None:  # noqa: F811
+    """What put the page there, or took it out, was not that write."""
+    page = made(daemon)
+    if op == "trash_page":
+        assert trash(daemon, page)["ok"]
+    done = daemon.call(op=op, profile="keeper", page_id=page["id"])
+    assert done["ok"] is True, done
+
+    assert_nothing_to_revert(daemon, fake, page["id"], done["write_id"])
+    assert fake.page(page["id"]).get("in_trash", False) is (op == "trash_page")
+
+
+@pytest.mark.parametrize("op", ["create_page", "trash_page", "restore_page"])
+def test_a_revert_that_found_the_page_so_already_is_not_reverted(
+        daemon: Daemon, fake: FakeNotion, op: str) -> None:  # noqa: F811
+    """A person undid the write before its revert did."""
+    page = made(daemon)
+    done = page
+    if op != "create_page":
+        done = trash(daemon, page)
+    if op == "restore_page":
+        done = daemon.call(op=op, profile="keeper", page_id=page["id"])
+    fake.page(page["id"])["in_trash"] = op != "trash_page"
+    undone = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+    assert undone["ok"] is True, undone
+
+    assert_nothing_to_revert(daemon, fake, page["id"], undone["write_id"])
+    assert fake.page(page["id"])["in_trash"] is (op != "trash_page")
+
+
+@pytest.mark.parametrize("before", ["{}", None])
+@pytest.mark.parametrize("op", ["trash_page", "restore_page"])
+def test_a_row_that_does_not_say_where_the_page_was_is_reverted(
+        daemon: Daemon, fake: FakeNotion, op: str, before: str | None) -> None:  # noqa: F811
+    page = made(daemon)
+    done = trash(daemon, page)
+    if op == "restore_page":
+        done = daemon.call(op=op, profile="keeper", page_id=page["id"])
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (before, done["write_id"]))
+
+    undone = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.page(page["id"])["in_trash"] is (op == "restore_page")
+
+
+def test_the_row_of_trash_page_holds_the_page_as_the_last_look_found_it(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """A person renamed it and put it in the trash as the request waited."""
+    page = made(daemon)
+
+    def meanwhile() -> None:
+        rename(fake, page["id"])
+        fake.page(page["id"])["in_trash"] = True
+
+    fail_the_patch(fake, page["id"], "429", meanwhile)
+
+    answer = trash(daemon, page)
+
+    assert answer["ok"] is True, answer
+    assert answer["diff"] == {"in_trash": [True, True]}
+    row = daemon.writes()[-1]
+    assert json.loads(row["before_json"]) == {"in_trash": True}
+    assert row["version_before"] == answer["version"] != page["version"]
+
+    undone = daemon.call(op="revert", profile="keeper", write_id=answer["write_id"])
+
+    assert undone.get("code") == "invalid_value" and "nothing to revert" in undone["error"], undone
+    assert fake.page(page["id"])["in_trash"]
+
+
+def test_the_row_of_a_trash_whose_answer_was_lost_holds_the_page_before_it(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """The look before it is sent again may find what the first request did."""
+    page = made(daemon)
+    fail_the_patch(fake, page["id"], "502", lambda: rename(fake, page["id"]))
+
+    answer = trash(daemon, page)
+
+    assert answer["ok"] is True, answer
+    row = daemon.writes()[-1]
+    assert json.loads(row["before_json"]) == {"in_trash": False}
+    assert row["version_before"] == page["version"]
+    # What the page left is told of the same look, not of the one after the lost answer.
+    assert answer["version"] == row["version_after"] == page["version"]

@@ -135,7 +135,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         return warned(post.dry_run() if earlier is None else dry_run_keyed(
             journal, earlier, request_hash, op="add_comment", made="comment",
             done=partial(_done, earlier), other=partial(_kept_request, earlier, page_id),
-            shown=post.dry_run), asked.cut)
+            shown=post.dry_run, refused=asked.refused), asked.cut)
     if earlier is not None:
         answer = _again(conn, client, earlier, request_hash, on, bot, post)
         # The comment of another request does not hold this one's text.

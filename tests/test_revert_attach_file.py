@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,8 @@ from fake_notion import BOT_ID, PERSON_ID, FakeNotion
 from mcp import types
 from test_attach_file import _attach, _sent, folder, sender  # noqa: F401 - fixtures
 from test_attach_file_repeat import (  # noqa: F401 - a fixture
+    LONG,
+    NAMED_BY_NOTION,
     ONE_OF_EACH,
     _again,
     _block,
@@ -29,6 +32,7 @@ from test_attach_file_repeat import (  # noqa: F401 - a fixture
     _moved,
     _no_link,
     _replaced,
+    before_names,
     stopped_at,
 )
 from test_body import block
@@ -99,7 +103,8 @@ def test_the_file_goes_off_the_page_and_the_blocks_beside_it_stay(
 
 
 @pytest.mark.parametrize(("name", "kind"), [
-    ("chart.png", "image"), ("talk.mp3", "audio"), ("demo.mp4", "video"), ("notes.txt", "file"),
+    ("chart 1.png", "image"), ("talk.mp3", "audio"), ("demo.mp4", "video"), ("notes.txt", "file"),
+    ("my notes.txt", "file"), ("r\u00e9sum\u00e9 \U0001f4c4.txt", "file"),
 ])
 def test_a_file_of_any_kind_goes_whether_or_not_notion_gives_its_name(
     daemon: Daemon, fake: FakeNotion, sender: Any, name: str, kind: str  # noqa: F811
@@ -109,6 +114,90 @@ def test_a_file_of_any_kind_goes_whether_or_not_notion_gives_its_name(
     assert shown["type"] == kind and ("name" in shown[kind]) is (kind == "file")
 
     _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+@NAMED_BY_NOTION
+def test_a_file_that_has_the_name_of_its_upload_goes(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    name: str, earlier: bool
+) -> None:
+    with before_names(monkeypatch) if earlier else nullcontext():
+        made, _ = _again(daemon, sender, name=name)
+    assert _block(fake, made["block_id"])["file"]["name"] not in (name, "")
+
+    assert _undo(daemon, made["write_id"], dry_run=True)["ok"] is True
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert _gets(daemon).count("upload") == 1
+
+
+def test_the_upload_is_not_asked_of_where_the_block_has_the_name_sent(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _again(daemon, sender, name="my notes.txt")
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+    assert "upload" not in _gets(daemon)
+
+
+def _gone(_daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail("/file_uploads/[^/]+$", 404, times=99, method="GET", code="object_not_found")
+
+
+def _without_a_name(_daemon: Daemon, fake: FakeNotion) -> None:
+    fake.fail("/file_uploads/[^/]+$", 200, times=99, method="GET", raw=b"{}")
+
+
+def _not_in_the_row(daemon: Daemon, _fake: FakeNotion) -> None:
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET after_json = json_remove(after_json, '$.upload_id')")
+
+
+@pytest.mark.parametrize("untold", [_gone, _without_a_name, _not_in_the_row])
+def test_a_block_of_another_name_stays_where_notion_does_not_tell_that_of_its_upload(
+    daemon: Daemon, fake: FakeNotion, sender: Any,  # noqa: F811
+    untold: Callable[[Daemon, FakeNotion], None]
+) -> None:
+    made, _ = _again(daemon, sender, name=LONG)
+    untold(daemon, fake)
+
+    for dry_run in (True, False):
+        error = _refused(daemon, _undo(daemon, made["write_id"], dry_run=dry_run),
+                         "version_conflict")
+        assert "another file" in error and "nothing was written" in error
+    assert fake.block_ids(P1) == [made["block_id"]]
+
+
+def test_an_outage_as_the_upload_is_asked_of_is_not_said_to_be_another_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made, _ = _again(daemon, sender, name=LONG)
+    fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
+
+    error = _refused(daemon, _undo(daemon, made["write_id"]), "notion_error")
+
+    assert "another file" not in error and fake.block_ids(P1) == [made["block_id"]]
+    fake.clear_failures()
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+@pytest.mark.parametrize("change", ["another file", "a caption", "moved"])
+def test_the_name_of_the_upload_is_no_proof_by_itself(
+    daemon: Daemon, fake: FakeNotion, sender: Any, change: str  # noqa: F811
+) -> None:
+    made, _ = _again(daemon, sender, name=LONG)
+    if change == "another file":
+        _replaced(fake, made["block_id"], by=BOT_ID, name=None)
+    elif change == "a caption":
+        _captioned(fake, _block(fake, made["block_id"]))
+    else:
+        _moved(fake, made["block_id"], P2)
+
+    error = _refused(daemon, _undo(daemon, made["write_id"]), "version_conflict")
+
+    said = {"another file": "not known by its link", "a caption": "has a caption",
+            "moved": "not in the body"}
+    assert said[change] in error, error
 
 
 def test_a_file_a_person_moved_inside_the_page_stays(
@@ -259,6 +348,7 @@ def _on_another_page(fake: FakeNotion, shown: dict[str, Any]) -> None:
     pytest.param(_of_no_editor, "q3.pdf", "edited", id="editor not told"),
     pytest.param(_a_link_now, "q3.pdf", "another file", id="link"),
     pytest.param(_renamed, "notes.txt", "another file", id="name"),
+    pytest.param(_renamed, LONG, "another file", id="name, a long one"),
     pytest.param(_on_another_page, "q3.pdf", "not in the body", id="page"),
 ])
 def test_a_block_changed_since_stays_and_the_refusal_says_what_changed(

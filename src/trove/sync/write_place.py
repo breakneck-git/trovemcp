@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 
-from trove import db, sources
+from trove import db, sources, write_protocol
 from trove.flatten import page_parent
 from trove.notion import (
+    LOOKS_MAX,
+    REQUEST_S,
     STOPPED,
     NotionClient,
     NotionHTTPError,
@@ -43,6 +46,7 @@ from trove.sync.write_journal import (
     failure,
     read,
 )
+from trove.version import canonical_json
 from trove.write_base import Refused
 from trove.write_values import page_id_of
 
@@ -76,6 +80,95 @@ def asked_block_id(value: Any) -> str:
         raise Refused("invalid_value", "block_id must be the id of a block, as read_body "
                       "with_ids names it")
     return hyphenated(value)
+
+
+# How many times at most one write reads Notion up for the page above: as it is first looked
+# at, and once more where a later look finds it elsewhere.
+_CLIMBS_MAX = 2
+
+
+# What was read of a chain of parents, by kind and id; None where it cannot be read.
+_Links = dict[tuple[str, str], dict | None]
+
+
+class Above:
+    """The pages above what one write changes, whose bodies name it (`Journal.under`), as the
+    last look before its request finds them: each look says where the page or the database
+    stands (`at`, `of_source`), and what is new goes into the row, before the request does.
+    One found by an earlier look stays beside it: its body is read once for nothing.
+    `arrived`: when the call came.
+
+    What the write read before those reads is old by then, however they ended: they make the
+    look it declares due (`NotionClient.look_due`), for the last read before the request to be
+    of what is written. That look asks for no more where it finds the page or the database in
+    the same place, or asks before it reads what is written (`before_source`), and none does
+    past `_CLIMBS_MAX`, so the looks come to an end wherever a person moves it meanwhile."""
+
+    def __init__(self, places: Places, client: NotionClient, journal: Journal,
+                 arrived: float) -> None:
+        self._places, self._client, self._journal = places, client, journal
+        self._arrived = arrived
+        self._parent: Mapping[str, Any] | None = None
+        self._source: Mapping[str, Any] | None = None
+        self._unread: Mapping[str, Any] | None = None  # the database `before_source` could not
+        self._climbs = 0
+        self._row: dict[str, Any] = {}
+
+    def at(self, parent: Mapping[str, Any]) -> None:
+        """What the write changes stands under `parent`, as Notion names a parent."""
+        self._at(parent, self._client.asked())
+
+    def of_source(self, data_source: Mapping[str, Any]) -> None:
+        """It is the database that holds `data_source`, one read from Notion, which does not
+        say where that stands: the database is read for it, unless `before_source` read that
+        one for this look."""
+        if self._source is not None and parent_of(self._source) == parent_of(data_source):
+            return
+        self._source, self._parent = data_source, None
+        self._read_database(data_source)
+
+    def before_source(self) -> None:
+        """The data source given last (`of_source`) is about to be read again: its database is
+        read first, for where it stands now. Each look does so, until a read of it fails: that
+        one is asked for no more, another the data source is found in still is."""
+        if self._source is not None and parent_of(self._source) != self._unread:
+            self._read_database(self._source, ahead=True)
+
+    def _read_database(self, data_source: Mapping[str, Any], *, ahead: bool = False) -> None:
+        if self._climbs == _CLIMBS_MAX:
+            return
+        asked = self._client.asked()
+        parent = self._places.database_stands(data_source, self._arrived)
+        if parent is not None:
+            self._at(parent, asked, ahead=ahead)
+            return
+        if ahead:
+            self._unread = parent_of(data_source)
+            return
+        self._climbs = _CLIMBS_MAX
+        self._due_since(asked)
+
+    def _at(self, parent: Mapping[str, Any], asked: int, *, ahead: bool = False) -> None:
+        """`asked`: the client's count of requests before those made for `parent`. `ahead`:
+        what is written is read after them, so they make no look due."""
+        if parent == self._parent:
+            return
+        self._parent = parent
+        holder: Mapping[str, Any] = {}
+        if self._climbs < _CLIMBS_MAX:
+            holder = self._places.page_above(parent, self._arrived)
+            self._climbs += self._client.asked() != asked
+            if not ahead:
+                self._due_since(asked)
+        row = self._journal.under(parent, holder)
+        if row != self._row:
+            self._journal.update(after_json=canonical_json(row))
+            self._row = row
+
+    def _due_since(self, asked: int) -> None:
+        """A look is due where Notion was asked for anything since its count `asked`."""
+        if self._client.asked() != asked:
+            self._client.look_due()
 
 
 class Places:
@@ -258,15 +351,41 @@ class Places:
         self.allow_page(profile, OP_LEVEL["create_database"], parent_id, every=ALL)
         return parent_id
 
-    def allow_page(
-        self, profile: Profile, level: str, page_id: str, *, every: str = db.PAGES,
-        page: dict | None = None,
-    ) -> None:
-        """Refused `forbidden` unless the profile's area holds the page outside
-        databases `page_id`: each link of its chain read once in the call, the
-        page itself not again when it was read (`page`).
-        `every` as in `write_area.refusal`."""
-        cache: dict[tuple[str, str], dict | None] = {}
+    def allow_page(self, profile: Profile, level: str, page_id: str, *,
+                   every: str = db.PAGES) -> None:
+        """Refused `forbidden` unless the profile's area holds the page outside databases
+        `page_id`, one another is put under: read last where pages above it are
+        (`_read_last`). `every` as in `write_area.refusal`."""
+        self._read_last(page_id, None, lambda page: self._climb(
+            profile, level, page_id, page, every=every))
+
+    def _read_last(self, page_id: str, page: dict | None,
+                   climb: Callable[[dict | None], dict | None]) -> dict | None:
+        """The page as last read, held to what `climb` asks of it, which may read Notion up from
+        it: up to `write_area.MAX_DEPTH` reads, and what a person did meanwhile is not in the
+        page read before them. So it is read again after them, and goes by that read: under the
+        same parent the rights found hold; under another `climb` is taken anew from there,
+        `LOOKS_MAX` times in all. `climb` is given `page`, None where it was not read, and gives
+        the page it went up from, None where it had no need of it: neither then has this."""
+        for _look in range(LOOKS_MAX):
+            asked = self._client.asked()
+            began = climb(page)
+            # Of a page not read before, the first read is its own.
+            if began is None or self._client.asked() == asked + (page is None):
+                return began
+            page = self._target(page_id)
+            if parent_of(page) == parent_of(began):
+                return page
+        raise failure(NotionUnavailable(f"page {page_id} was moved during each of {LOOKS_MAX} "
+                                        "looks at where it is"))
+
+    def _climb(self, profile: Profile, level: str, page_id: str, page: dict | None, *,
+               every: str = db.PAGES, links: _Links | None = None) -> dict | None:
+        """Refused `forbidden` as `allow_page` says: each link of the chain read once, the page
+        itself not again when it was read (`page`). The page it went up from, None where it was
+        not read: the rights hang on nothing above it. `links`: those read by one look at the
+        page for another level already, and so for this one."""
+        cache: _Links = {} if links is None else links
         if page is not None:
             cache["page", page_id] = page
 
@@ -281,9 +400,10 @@ class Places:
         why = write_area.refusal(profile, level, page_id, read, every=every)
         if why is not None:
             raise Refused("forbidden", why)
+        return cache.get(("page", page_id))
 
     def allow_held(self, profile: Profile, level: str, source: Source, page_id: str) -> dict:
-        """The page read once, and returned for the write to take: refused
+        """The page read, and returned for the write to take: refused
         `forbidden` unless the profile holds `level` where Notion has it now — its
         collection, or outside databases its place, read up its chain — and
         `version_conflict` when that is not where Trove holds it: a move the sync
@@ -296,6 +416,50 @@ class Places:
         else:
             allow(profile, level, source.name)
         return self.at_place(profile, level, page_id, source)
+
+    def above(self, journal: Journal, arrived: float) -> Above:
+        """The pages above what the write of `journal` changes, its call come at `arrived`."""
+        return Above(self, self._client, journal, arrived)
+
+    def page_above(self, parent: Mapping[str, Any], arrived: float) -> dict:
+        """The page whose body the block `parent`, as Notion names a parent, is in, named as
+        a parent too (`Journal.under`); {} for a parent that is no block, where the sync keeps
+        no bodies, and where it is not known (`write_area.page_of`). The write it is asked for
+        goes on without it: each block is asked for once, with no wait after a 429 or a
+        failure, and only where the call, which came at `arrived`, would have time for all a
+        call may ask of Notion were that read to hang (`write_protocol.past_answer`)."""
+        block_id = parent.get("block_id")
+        if (not self._settings.bodies.enabled or parent.get("type") != "block_id"
+                or not isinstance(block_id, str)):
+            return {}
+        page_id = write_area.page_of(
+            block_id,
+            lambda oid: self._asked_once(self._client.get_block, oid, arrived),
+            write_area.MAX_DEPTH)
+        return {} if page_id is None else {"page_id": page_id}
+
+    def database_stands(self, data_source: Mapping[str, Any], arrived: float) -> dict | None:
+        """The parent of the database that holds `data_source`, one read from Notion, as Notion
+        names it: the database is read for it, by the rule of a block in `page_above`. None
+        where it is not known, or the sync keeps no bodies."""
+        parent = parent_of(data_source)
+        db_id = parent.get("database_id")
+        if (not self._settings.bodies.enabled or parent.get("type") != "database_id"
+                or not isinstance(db_id, str)):
+            return None
+        database = self._asked_once(self._client.get_database, db_id, arrived)
+        return None if database is None else parent_of(database)
+
+    def _asked_once(self, get: Callable[[str], dict], oid: str, arrived: float) -> dict | None:
+        """What `get` gives of `oid`, asked for as `page_above` says; None where it is not."""
+        if write_protocol.past_answer(time.monotonic() - arrived,
+                                      REQUEST_S + write_protocol.CALL_SECONDS_MAX, 1.0):
+            return None
+        try:
+            with self._client.raising_429(repeat_s=0):
+                return get(oid)
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
+            return None
 
     def _parent_held(self, page_id: str) -> str | None:
         """The parent Trove holds the page under (`pages.parent_json`)."""
@@ -315,40 +479,80 @@ class Places:
         """The page as `allow_held` reads it, for a write sent inside: its place is
         looked at again, the page read anew, before each time a request of the write
         is sent again after a 429, and before any request once the client paused
-        since (`NotionClient.look_if_paused`). With it, `admit`: a write
+        since, or read as long as that (`NotionClient.look_if_paused`). With it, `admit`: a write
         that finds it needs another level too asks for it there, `forbidden` where the
         profile does not hold it, and from then on the look holds the page to that level
-        as well."""
+        as well. What was read before the pages above it are read for that level is old by
+        then: a look is due after them (`NotionClient.look_due`)."""
         since = self._client.pauses()
         live = self.allow_held(profile, level, source, page_id)
         levels = [level]
 
         def admit(needed: str) -> None:
-            if needed not in levels:
-                self._allow_live(profile, needed, page_id, live)
-                levels.append(needed)
+            if needed in levels:
+                return
+            asked, links = self._client.asked(), _Links()
+            self._allow_live(profile, needed, page_id, live, links)
+            if self._client.asked() != asked:
+                # All that a look at every level reads above the page, no more and no less:
+                # what this took is the price of that look (`body_write.admit_trash`).
+                for each in levels:
+                    self._allow_live(profile, each, page_id, live, links)
+                self._client.look_due()
+            levels.append(needed)
 
         def look() -> None:
-            # Every level is asked for before whether the page was moved.
-            page = self.get(page_id)
-            for held in levels[1:]:
-                self._allow_live(profile, held, page_id, page)
-            self.at_place(profile, level, page_id, source, page)
+            self.at_place(profile, level, page_id, source, also=levels[1:])
 
         with before_repeat(self._client, look, since=since):
             yield live, admit
 
     def at_place(self, profile: Profile, level: str, page_id: str, source: Source,
-                 seen: dict | None = None, *, under: dict | None = None) -> dict:
-        """The page, where the profile holds `level` (`forbidden`) and where Trove
-        holds it (`version_conflict`), in that order: the one check of its place,
-        before the first request and before each repeat. `seen`: the page as just
-        read, if it was. `under`: the Notion parent it must be under, in place of
-        where Trove holds it: a move names the parent the page leaves, and pages
+                 seen: dict | None = None, *, under: dict | None = None,
+                 also: Sequence[str] = ()) -> dict:
+        """The page, where the profile holds `level`, and each level of `also` before it
+        (`forbidden`), and where Trove holds it (`version_conflict`), in that order: the one
+        check of its place, before the first request and before each repeat. What it gives is
+        the last read, after those of the pages above it (`_read_last`), each read once for all
+        the levels: the version and all else the write goes by are to be looked at in that.
+        `seen`: the page as just read, if it was. `under`: the Notion parent it must be under,
+        in place of where Trove holds it: a move names the parent the page leaves, and pages
         outside databases are one collection to Trove."""
-        page = self._target(page_id) if seen is None else seen
+        def climb(page: dict | None) -> dict:
+            assert page is not None  # `_read_last` was given one
+            links = _Links()
+            for each in also:
+                self._allow_live(profile, each, page_id, page, links)
+            self._allow_at(profile, level, page_id, source, page, links)
+            return page
+
+        page = self._read_last(page_id, self._target(page_id) if seen is None else seen, climb)
+        assert page is not None
+        if under is None:
+            self._not_moved(page, source, page_id)
+        elif not same_parent(page_parent(parent_of(page)), page_parent(under)):
+            raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
+                          f"{place_text(self.named(parent_of(page)))}; {page_values.READ_AGAIN}")
+        return page
+
+    def read_again(self, profile: Profile, level: str, page_id: str, source: Source, page: dict,
+                   *, under: dict | None = None) -> dict:
+        """`page`, as `at_place` gave it, read again after other reads: under the same parent
+        what was found of its place holds. Under another its place is looked at anew (`under` as
+        there), and what those other reads told is old by then: a whole look is due
+        (`NotionClient.look_due`)."""
+        now = self._target(page_id)
+        if parent_of(now) == parent_of(page):
+            return now
+        self._client.look_due()
+        return self.at_place(profile, level, page_id, source, now, under=under)
+
+    def _allow_at(self, profile: Profile, level: str, page_id: str, source: Source,
+                  page: dict, links: _Links) -> None:
+        """`_allow_live` of a page Trove holds in `source`, which the refusal names where the
+        page left it for a place of pages outside databases."""
         try:
-            self._allow_live(profile, level, page_id, page)
+            self._allow_live(profile, level, page_id, page, links)
         except Refused as exc:
             parent = parent_of(page)
             if exc.code != "forbidden" or sources.is_pages(source) \
@@ -368,12 +572,6 @@ class Places:
                           f"{place_text(self.named(parent))}, in no collection Trove "
                           f"syncs, so it is taken for a page outside databases: "
                           f"{exc.message}") from None
-        if under is None:
-            self._not_moved(page, source, page_id)
-        elif not same_parent(page_parent(parent_of(page)), page_parent(under)):
-            raise Refused("version_conflict", f"page {page_id} was moved since: it is now "
-                          f"{place_text(self.named(parent_of(page)))}; {page_values.READ_AGAIN}")
-        return page
 
     def _not_moved(self, page: dict, source: Source, page_id: str) -> None:
         """`version_conflict` unless Notion has the page where Trove holds it: in the
@@ -420,13 +618,14 @@ class Places:
             raise _a_database(page_id)
         return self._as_row(page)
 
-    def _allow_live(self, profile: Profile, level: str, page_id: str, page: dict) -> None:
+    def _allow_live(self, profile: Profile, level: str, page_id: str, page: dict,
+                    links: _Links) -> None:
         """Refused `forbidden` unless the profile holds `level` where Notion has the
         page: its collection, or for a page outside databases its place. `page`: the
-        page as read now, not read again up the chain."""
+        page as read now, not read again up the chain; `links` as in `_climb`."""
         parent = parent_of(page)
         if parent.get("type") != "data_source_id":
-            self.allow_page(profile, level, page_id, page=page)
+            self._climb(profile, level, page_id, page, links=links)
             return
         source = sources.of_data_source(self._conn, self._settings,
                                         str(parent.get("data_source_id")))
@@ -503,8 +702,8 @@ def _no_row(profile: Profile, level: str, source: Source, page_id: str, why: str
             f"under a page, and the right to a collection is one to its rows alone: {why}")
 
 
-def parent_of(page: dict) -> dict:
-    """The Notion parent of the page as read; {} when it names none."""
+def parent_of(page: Mapping[str, Any]) -> dict:
+    """The Notion parent of the page, database or data source as read; {} when it names none."""
     parent = page.get("parent")
     return parent if isinstance(parent, dict) else {}
 

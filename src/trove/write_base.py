@@ -17,8 +17,8 @@ from trove.errors import TroveError
 OPTION_KINDS = ("select", "multi_select", "status")
 # A text object holds at most 2000 characters, and a property or a
 # block at most 100 of them: 200 000 characters is the most one write
-# carries. Notion does not say in what it counts a character; a chunk is cut by
-# the strictest count, UTF-16 units, which holds under any other.
+# carries. A character is counted in UTF-16 units (`units`): seen live of the title of a
+# page and of a rich text property.
 TEXT_CHUNK = 2000
 TEXT_OBJECTS_MAX = 100
 TEXT_MAX = TEXT_CHUNK * TEXT_OBJECTS_MAX
@@ -28,6 +28,13 @@ LINK_MAX = 2000
 # The most of the caller a write names that the journal keeps (`cut`); the
 # `list_writes` tool cuts the caller it looks for alike.
 CALLER_MAX = 200
+# The key of `after_json` of a row of the journal that names, from before the request of a
+# write goes, the pages whose bodies the write changes by what it does to the page or the
+# database under them (`Journal.under`). For the daemon alone, should it stop before the row
+# ends: a row that ends otherwise than `done` keeps it, and `list_writes` leaves it out, for
+# the profile that reads the journal may hold no right to those pages. Not in the row of a
+# create_page: Notion marks the page above edited itself (seen live).
+ABOVE = "above"
 
 
 def cut(text: str, most: int) -> str:
@@ -81,15 +88,27 @@ def named_by(properties: Mapping[str, Any], key: Any) -> tuple[str, Mapping[str,
 
 
 # The characters Notion takes in a text and leaves out of it, nothing in their place, with
-# no word of it: those seen to go live, and no other by likeness. It keeps U+0009, U+007F
-# and U+0085.
-_LEFT_OUT = re.compile("[\x00\x07\x0b\x0c\r\x1b\u200b\u2028]")
+# no word of it: those seen to go live, and no other by likeness. It keeps U+0009, U+000A,
+# U+007F and U+0085. The tag characters go only outside a flag, which is a black flag with
+# tags after it to their end, U+E007F: the group, kept whole. One flag was seen live, that
+# of England. A `url`, an `email` and a `phone_number` were seen to lose U+0007, U+200B and
+# U+2029; that they lose the others too is taken from a text, not seen. Names keep such
+# characters: that of a property or of an option, and the description of an option, were seen
+# to keep eight of them (U+0007, U+000B to U+000D, U+001B, U+200B, U+2028, U+2029), and U+0000
+# was refused there; that of a view was seen to keep U+0007, U+200B, U+2028 and U+2029.
+_LEFT_OUT = re.compile(
+    "(\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f)"
+    "|[\x00-\x08\x0b-\x1f\u200b\u2028\u2029\U000e0001\U000e0020-\U000e007f]")
 
 
 def kept_text(text: str) -> str:
     """The text without the characters Notion leaves out of one: what was sent and what is
-    read back are compared so. It is sent as asked."""
-    return _LEFT_OUT.sub("", text)
+    read back are compared so. It is sent as asked. Notion was seen to take each text object
+    by itself: a flag two of them divide loses its tags, those before the cut too. Only then
+    does it make one object of those of the same marks side by side, in a paragraph, a code
+    block and the title of a page; it was seen to keep them apart in a rich text property, a
+    caption, a cell, a comment, and the title and the description of a database."""
+    return _LEFT_OUT.sub(lambda found: found[1] or "", text)
 
 
 def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
@@ -99,9 +118,12 @@ def told_codes(where: str, signs: Iterable[str], why: str) -> list[str]:
     return [f"{where}: {codes}: not kept, for {why}"] if codes else []
 
 
-def left_out(where: str, text: str) -> list[str]:
-    """`told_codes` of the characters Notion leaves out of the text (`kept_text`)."""
-    return told_codes(where, set(text) - set(kept_text(text)),
+def left_out(where: str, *texts: str) -> list[str]:
+    """`told_codes` of the characters Notion leaves out of the texts (`kept_text`), each sent
+    in text objects of its own. The tags of a flag too long for one object, which is cut
+    (`chunks`), are not told of: no flag there is comes near it."""
+    return told_codes(where, (one[0] for text in texts for one in _LEFT_OUT.finditer(text)
+                              if not one[1]),
                       "Notion leaves such a character out of a text")
 
 
@@ -110,7 +132,8 @@ def as_compared(text: str) -> str:
     characters Notion leaves out (`kept_text`), composed (NFC), without the blanks at its
     ends. In this order: such a character may stand between a letter and its mark, or
     between a blank and the end."""
-    # Of a name of a file U+200B alone was seen to go live; the others, of a text.
+    # Seen live to go: of the name of a link in a files property U+0007, U+200B, U+2028 and
+    # U+2029, of the `name` of a file block U+0007, U+200B and U+2029; the others, of a text.
     return unicodedata.normalize("NFC", kept_text(text)).strip()
 
 
@@ -139,13 +162,13 @@ def line_breaks(value: str) -> str:
 
 def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
     """Plain text, or spans, as the rich text of one property or one block: text
-    objects of at most `TEXT_CHUNK` UTF-16 units, a code point never split, at
-    most `TEXT_OBJECTS_MAX` of them in all, each line break as "\n"
-    (`line_breaks`); Refused past that."""
+    objects of at most `TEXT_CHUNK` UTF-16 units, a code point and a flag never
+    split (`chunks`), at most `TEXT_OBJECTS_MAX` of them in all (`in_one_write`), each line
+    break as "\n" (`line_breaks`)."""
     spans = [Span(value)] if isinstance(value, str) else value
     out: list[dict[str, Any]] = []
     for span in spans:
-        for chunk in _chunks(line_breaks(span.text)):
+        for chunk in chunks(line_breaks(span.text)):
             text: dict[str, Any] = {"content": chunk}
             if span.href is not None:
                 text["link"] = {"url": span.href}
@@ -153,15 +176,23 @@ def rich_text(name: str, value: str | Sequence[Span]) -> list[dict[str, Any]]:
             if span.marks:
                 item["annotations"] = dict(span.marks)
             out.append(item)
-    if len(out) > TEXT_OBJECTS_MAX:
-        length = sum(len(line_breaks(span.text)) for span in spans)
+    return in_one_write(name, out)
+
+
+def in_one_write(name: str, rich: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rich text to send as `name`; Refused where it is of more objects than one write
+    carries."""
+    if len(rich) > TEXT_OBJECTS_MAX:
+        length = sum(len(item["text"]["content"]) for item in rich if item["type"] == "text")
         raise Refused(
             "invalid_value",
-            f"{name}: {length} characters in {len(out)} text objects; one write carries "
+            f"{name}: {length} characters in {len(rich)} text objects; one write carries "
             f"at most {TEXT_MAX} ({TEXT_OBJECTS_MAX} text objects of {TEXT_CHUNK}, an "
-            "emoji counted as two)",
+            "emoji counted as two), and fewer where an emoji or a flag written with tags "
+            "(that of England, say) would be cut; a mention takes an object, and so does each "
+            "stretch of text of other formatting or another link",
         )
-    return out
+    return rich
 
 
 def units(value: str) -> int:
@@ -170,15 +201,20 @@ def units(value: str) -> int:
     return len(value.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def _chunks(value: str) -> list[str]:
-    chunks: list[str] = []
+def chunks(value: str) -> list[str]:
+    """The text in pieces of at most `TEXT_CHUNK` units, cut before a flag (`_LEFT_OUT`)
+    that does not fit: Notion leaves the tags out of the halves of one (`kept_text`). A
+    longer one than a piece is cut as any text."""
+    flags = {one.start(): width for one in _LEFT_OUT.finditer(value)
+             if one[1] and (width := units(one[1])) <= TEXT_CHUNK}
+    pieces: list[str] = []
     start = held = 0
     for i, char in enumerate(value):
         width = units(char)
-        if held + width > TEXT_CHUNK:
-            chunks.append(value[start:i])
+        if held + flags.get(i, width) > TEXT_CHUNK:
+            pieces.append(value[start:i])
             start, held = i, 0
         held += width
     if start < len(value):
-        chunks.append(value[start:])
-    return chunks
+        pieces.append(value[start:])
+    return pieces

@@ -85,7 +85,9 @@ def test_a_day_word_means_a_day_counted_from_the_calendars_today(bound, today, e
 @pytest.mark.parametrize(
     "bound",
     ["tomorrow", "today+7", "today + 7d", "today+7days", "Today", "start_of_year",
-     "start_of_week+1d", "2026-13-01", "2026-10", "next week", ""],
+     "start_of_week+1d", "2026-13-01", "2026-10", "next week", "",
+     # A week with no day, which Python reads as its Monday.
+     "2026-W03", "2026W03", "2026-W03T09:00", "2026-W03-09:00", "2026W03T090000Z"],
 )
 def test_a_word_that_is_neither_a_date_nor_a_day_word_is_refused_before_any_row(bound) -> None:
     """Compared as text it would answer something plausible, and wrong."""
@@ -95,6 +97,19 @@ def test_a_word_that_is_neither_a_date_nor_a_day_word_is_refused_before_any_row(
 
     assert "'target'" in str(raised.value)
     assert "today" in str(raised.value) and "start_of_week" in str(raised.value)
+
+
+@pytest.mark.parametrize("bound", ["2026-W43-4", "2026W434", "20261022"])
+def test_a_day_is_a_bound_however_it_is_spelled(bound) -> None:
+    assert ids(OCTOBER, {"target": {"on_or_after": bound, "before": "2026-10-23"}}) == ["d22"]
+    moment = ids(OCTOBER, {"target": {"after": f"{bound}T09:00", "before": "2026-10-24"}})
+    assert moment == ["d23"]
+
+
+def test_a_stored_week_with_no_day_is_read_as_before() -> None:
+    """The rule is of what a caller says; a text of the workspace is compared as it was."""
+    held = [{"id": "w", "target": {"start": "2026-W43"}}]
+    assert ids(held, {"target": {"on_or_after": "2026-10-19", "before": "2026-10-20"}}) == ["w"]
 
 
 def test_a_day_word_without_a_calendar_is_refused() -> None:

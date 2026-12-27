@@ -20,6 +20,7 @@ from test_create_database import make
 from test_read_body import _put
 from test_write_admin import schema_call
 from test_write_admin_repeat import (
+    COUNTING,
     DATABASES,
     DB_OTHER,
     REVERTED_DATABASES,
@@ -72,8 +73,6 @@ def _losing(change: dict) -> Write:
 
 WITH_FILES = {f"{op} of files": _losing(change) for op, change in LOSING.items()}
 WRITES = UNDER_PAGE | WITH_FILES | ADMIN_WRITES
-# The reverts that trash a database: its rows are counted for the answer, once.
-COUNTING = ("revert of a create_database", "revert of a restore_database")
 
 
 def _ready(d: Daemon, fake: FakeNotion, what: str, profile: str | None = None) -> Ready:
@@ -106,9 +105,9 @@ def _writes(d: Daemon, fake: FakeNotion) -> list[str]:
 def _look(fake: FakeNotion, what: str, target: str) -> list[str]:
     """What one look of the write reads."""
     if what in UNDER_PAGE:
-        return [PAGE, OF_PAGE.removesuffix("$").rpartition("/")[2]]
+        return [PAGE, OF_PAGE.removesuffix("$").rpartition("/")[2], PAGE]
     if what in WITH_FILES:
-        return [DS_MAIN, "query"]
+        return [DS_MAIN, "query", DS_MAIN]
     look = _read_by_look(what, target)
     if look[0] == "":  # the data source of the database made by the test
         look[0] = fake.database(target)["data_sources"][0]["id"]
@@ -143,11 +142,16 @@ def _refused(d: Daemon, fake: FakeNotion, ready: Ready, code: str) -> dict:
 def test_nothing_is_made_under_a_page_that_left_the_area_while_a_read_waited(
     daemon: Daemon, fake: FakeNotion, what: str, status: int
 ) -> None:
+    """The first look sees it: the page is read again after the one above it."""
     ready = _ready(daemon, fake, what)
-    _wait_on(fake, _look(fake, what, PAGE)[-1], lambda: fake.set_parent(PAGE, UNDER_STRAY),
+    _wait_on(fake, _look(fake, what, PAGE)[1], lambda: fake.set_parent(PAGE, UNDER_STRAY),
              status=status)
 
-    _refused(daemon, fake, ready, "forbidden")
+    answer = ready.send()
+
+    assert answer.get("code") == "forbidden", answer
+    assert daemon.writes()[-1]["state"] == "refused"
+    assert _writes(daemon, fake) == []
 
 
 @pytest.mark.parametrize("status", [429, 503])
@@ -193,7 +197,30 @@ def test_a_revert_waiting_to_be_sent_again_reads_the_database_by_its_id_again(
     assert STRANGER in error
     reads = [p.rpartition("/")[2] for m, p, _b, _h in daemon.requests()
              if m == "GET"]
-    assert reads == [ready.target, ready.target], reads
+    # Before the count of the rows and after it, and after the wait.
+    assert reads == [ready.target] * (3 if what in COUNTING else 2), reads
+
+
+@pytest.mark.parametrize("what", COUNTING)
+def test_a_database_changed_while_its_rows_are_counted_is_not_trashed(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """The rights are checked again after the count."""
+    ready = _ready(daemon, fake, what)
+    _stranger(fake)
+    held: list[object] = []
+
+    def come_in() -> None:
+        if fake.requests[-1][1].endswith("/query") and not held:
+            _put_into(fake, STRANGER, ready.target)
+            held.append(_state(fake))
+
+    fake.slow("POST", come_in)
+
+    answer = _refused(daemon, fake, ready, "forbidden")
+
+    assert STRANGER in answer["error"]
+    assert [_state(fake)] == held
 
 
 def _stranger(fake: FakeNotion) -> None:
@@ -230,9 +257,12 @@ def test_a_schema_edited_while_the_read_of_the_files_waited_is_not_written(
     extra = {"id": "eext", "name": "Extra", "type": "checkbox", "checkbox": {}}
     _wait_on(fake, "query", lambda: fake.source(DS_MAIN)["properties"].update(Extra=extra))
 
-    answer = _refused(daemon, fake, ready, "version_conflict")
+    answer = ready.send()
 
-    assert "Extra" in answer["error"]
+    assert answer.get("code") == "version_conflict" and "Extra" in answer["error"], answer
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"]) == ("refused", "version_conflict"), row
+    assert _writes(daemon, fake) == []
 
 
 # -- a wait with nothing changed, and no wait -----------------------------------------
@@ -244,7 +274,7 @@ def test_a_write_nothing_stands_against_goes_after_one_more_look(
 ) -> None:
     ready = _ready(daemon, fake, what)
     look, count = _look(fake, what, ready.target), _count(fake, what, ready.target)
-    _wait_on(fake, look[-1])
+    _wait_on(fake, look[-1], after=look.count(look[-1]) - 1)
 
     _done(ready.send())
 
@@ -261,7 +291,8 @@ def test_with_no_wait_the_requests_are_those_there_were(
 
     _done(ready.send())
 
-    assert _asked(daemon, fake) == [*look, *count]
+    # After the count the look is taken again.
+    assert _asked(daemon, fake) == [*look, *count, *(look if count else [])]
     assert len(_writes(daemon, fake)) == 1
 
 
@@ -271,13 +302,14 @@ def test_a_look_that_waits_every_time_stops_the_write_before_it_is_sent(
 ) -> None:
     ready = _ready(daemon, fake, what)
     look, count = _look(fake, what, ready.target), _count(fake, what, ready.target)
-    for n in range(1 + LOOKS_MAX):
+    waits = look.count(look[-1])
+    for n in range((1 + LOOKS_MAX) * waits):
         _wait_on(fake, look[-1], after=n)
 
     answer = _refused(daemon, fake, ready, "notion_error")
 
     assert "waited" in answer["error"], answer
-    assert len(_asked(daemon, fake)) == (1 + LOOKS_MAX) * (len(look) + 1) + len(count)
+    assert len(_asked(daemon, fake)) == (1 + LOOKS_MAX) * (len(look) + waits) + len(count)
 
 
 # -- a comment on a block --------------------------------------------------------------

@@ -77,6 +77,7 @@ from trove.sync.body_write import then_queued
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
+    SENT_NAMED,
     Failed,
     Journal,
     LookBroke,
@@ -144,6 +145,14 @@ class Described(NamedTuple):
         return data
 
 
+def _goes_named(asked: Asked) -> bool:
+    """Whether the block goes with the name of the file. Without one a `file` block has that
+    of the upload, which Notion changes: a blank to `_`, an emoji gone. The name sent it keeps
+    as a text. One of more than `FIELD_NAME_MAX`, and any in a block of another kind, it refuses
+    with a 400 (seen live): there the name is left to the upload."""
+    return asked.field is None and asked.block == "file" and units(asked.name) <= FIELD_NAME_MAX
+
+
 class InBody:
     """A block that shows the file, the last one of the page."""
 
@@ -178,8 +187,11 @@ class InBody:
     def put(self) -> dict:
         """The one request that puts the upload there; what its row is to keep of that."""
         kind = self._asked.block
-        answer = self._client.append_block_children(self._asked.page_id, {"children": [
-            {"type": kind, kind: {"type": "file_upload", "file_upload": {"id": self._upload_id}}}]})
+        shown: dict[str, Any] = {"type": "file_upload", "file_upload": {"id": self._upload_id}}
+        if _goes_named(self._asked):
+            shown["name"] = self._asked.name
+        answer = self._client.append_block_children(
+            self._asked.page_id, {"children": [{"type": kind, kind: shown}]})
         results = answer.get("results")
         first = results[0] if isinstance(results, list) and results else None
         if not isinstance(first, dict) or not is_id(first.get("id")):
@@ -273,6 +285,10 @@ class Attachments:
             if isinstance(before, Lapsed):
                 journal.take(before.row)
                 journal.not_landed()
+            if _goes_named(asked):
+                # Of the row this call opens alone: the first request of one taken up again may
+                # be of a version that sent no name, and land yet.
+                kept[SENT_NAMED] = True
             journal.open_unsent(**kept)
             kept["upload_id"] = self._uploaded(file, data, partial(in_time, UPLOAD_S))
         with ExitStack() as until_done:

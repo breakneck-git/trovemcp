@@ -123,6 +123,22 @@ def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
     assert _spelled(r'"dry_run": True') == ["sync/write_journal.py"]
 
 
+def test_the_wait_for_a_template_is_told_from_the_others_in_one_place() -> None:
+    """`refresh` with a time to wait for and no failure is that wait, and only
+    `body_queue.refresh` makes one: a read that is put off otherwise fails (`attempts`), or
+    is queued for another reason."""
+    assert _said(r"'refresh' AND body_queue\.attempts = 0") == ["sync/body_queue.py"]
+    assert {(file, sql.removesuffix(" WHERE page_id = ? AND queued_at = ?"))
+            for file, sql in _statements(r"\bnot_before = \?")} == {
+        ("sync/bodies.py", f"UPDATE body_queue SET {how}") for how in (
+            "reason = CASE reason WHEN 'refresh' THEN 'same_minute' ELSE reason END, "
+            + "not_before = ?",
+            "reason = 'same_minute', not_before = ?, attempts = 0, last_error = NULL",
+            "attempts = attempts + 1, last_error = ?, not_before = ?")}
+    assert [file for file, _sql in _statements(r"INSERT INTO body_queue\([^)]*not_before")] == [
+        "sync/body_queue.py"]
+
+
 def test_a_column_of_json_of_a_row_of_the_journal_is_parsed_in_one_place() -> None:
     """`before_json` and `after_json` are read by the journal's two readers."""
     assert _spelled(r"json\.loads\(.*(before|after)_json") == ["sync/write_journal.py"] * 2
@@ -130,7 +146,13 @@ def test_a_column_of_json_of_a_row_of_the_journal_is_parsed_in_one_place() -> No
 
 def _said(pattern: str) -> list[str]:
     """The files of the package, relative to it, with a string that matches `pattern`, one
-    entry per string. A docstring is none: it is read by people, and says names as they are."""
+    entry per string."""
+    return [file for file, _text in _statements(pattern)]
+
+
+def _statements(pattern: str) -> list[tuple[str, str]]:
+    """The strings of the package that match `pattern`, each with its file, relative to it. A
+    docstring is none: it is read by people, and says names as they are."""
     found = []
     for path in sorted(SRC.rglob("*.py")):
         nodes = list(ast.walk(ast.parse(path.read_text("utf-8"))))
@@ -138,7 +160,7 @@ def _said(pattern: str) -> list[str]:
                 if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef
                               | ast.AsyncFunctionDef)
                 and node.body and isinstance(node.body[0], ast.Expr)}
-        found += [str(path.relative_to(SRC)) for node in nodes
+        found += [(str(path.relative_to(SRC)), node.value) for node in nodes
                   if isinstance(node, ast.Constant) and isinstance(node.value, str)
                   and id(node) not in docs and re.search(pattern, node.value)]
     return found

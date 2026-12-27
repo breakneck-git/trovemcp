@@ -341,8 +341,17 @@ def test_a_space_of_another_kind_beside_an_empty_paragraph_is_not_dropped() -> N
         parse("<empty-block/>\u00a0\n")
 
 
-@pytest.mark.parametrize("sign", ["\x85", "\x1c", "\x1d", "\x1e", "\x1f"])
-@pytest.mark.parametrize("words", ["{}", "{}a", "a{}", "a\n{}\nb"])
+@pytest.mark.parametrize("sign", ["\x1c", "\x1d", "\x1e", "\x1f"])
+def test_a_line_inside_a_block_of_a_sign_notion_leaves_out_alone_is_refused(sign: str) -> None:
+    with pytest.raises(Refused, match="body line 1: an empty line inside a block"):
+        parse(render([block("paragraph", f"a\n{sign}\nb")]).markdown)
+
+
+@pytest.mark.parametrize(("sign", "words"), [
+    *((sign, words) for sign in ("\x85", "\x1c", "\x1d", "\x1e", "\x1f")
+      for words in ("{}", "{}a", "a{}")),
+    ("\x85", "a\n{}\nb"),
+])
 def test_a_control_character_at_the_edge_of_a_line_comes_back(sign: str, words: str) -> None:
     said = words.format(sign)
     for run in (text(said), text(said, bold=True)):

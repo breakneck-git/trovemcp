@@ -154,6 +154,50 @@ def test_schema_change_moves_prev(fake, conn) -> None:
     }}
 
 
+SPOILED = pytest.mark.parametrize("spoiled", ['{"properties": {"Na', "[" * 200_000, "[]"],
+                                  ids=["cut short", "too deep", "no object"])
+
+
+@SPOILED
+def test_a_schema_kept_that_cannot_be_read_is_read_anew_by_a_full_pass(
+    fake, conn, spoiled: str
+) -> None:
+    run_full(fake, conn, LOANS, NOW)
+    rev = state(conn, "loans")["data_rev"]
+    with conn:
+        conn.execute("UPDATE data_sources SET schema_json = ?, schema_prev_json = ? "
+                     "WHERE id = ?", (spoiled, spoiled, DS_LOANS))
+
+    run_full(fake, conn, LOANS, LATER)
+
+    row = source_row(conn, DS_LOANS)
+    assert json.loads(row["schema_json"])["properties"] == LOAN_SCHEMA
+    # What it was before is not known: it is taken for one that changed.
+    assert (row["schema_at"], row["schema_prev_json"]) == (LATER, None)
+    assert state(conn, "loans")["data_rev"] == rev + 1
+
+
+@SPOILED
+@pytest.mark.parametrize("column", ["props_json", "incomplete_json", "icon_json", "parent_json"])
+def test_what_is_kept_of_a_page_and_cannot_be_read_is_read_anew_by_a_full_pass(
+    fake, conn, column: str, spoiled: str
+) -> None:
+    fake.page(page_id(101))["icon"] = None
+    run_full(fake, conn, LOANS, NOW)
+
+    def kept() -> str | None:
+        return conn.execute(f"SELECT {column} FROM pages WHERE id = ?",
+                            (page_id(101),)).fetchone()[0]
+
+    held = kept()
+    with conn:
+        conn.execute(f"UPDATE pages SET {column} = ? WHERE id = ?", (spoiled, page_id(101)))
+
+    run_full(fake, conn, LOANS, LATER)
+
+    assert kept() == held
+
+
 def test_schema_change_bumps_data_rev(fake, conn) -> None:
     run_full(fake, conn, LOANS, NOW)
     rev = state(conn, "loans")["data_rev"]

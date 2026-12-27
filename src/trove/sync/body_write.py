@@ -290,7 +290,7 @@ def _delete_open(
                 raise Refused("invalid_value", f"block {inner['id']} is inside block "
                               f"{outer['id']}, which goes to the trash with its children: "
                               "name only the outer one")
-    above = admit_trash(targets, admit, journal, client)
+    above = admit_trash(targets, live, admit, journal, client)
     writer.own = sorted(body_read.own_content(targets))
     writer.old = [t["id"] for t in targets]
     gone = set(map(bare, writer.old))
@@ -309,13 +309,15 @@ def _delete_open(
     # The reads of the children its revert brings back with each block.
     writer.reads = {t["id"]: body_read.reads(t.get("children") or [])[0] - 1
                     for t in targets if body_read.holds_body(t)}
-    # A block left with no children may read otherwise: its body after is read.
-    emptied = any(parent is not None
-                  and all(bare(c["id"]) in gone for c in parent.get("children") or [])
-                  for parent in parents)
-    kept = None if emptied else live
-    within_one_call(live, pruned(live, gone) if emptied else None, 0, len(writer.old),
-                     "delete_blocks", waited, above=above)
+    # A block left with no children may read otherwise, and so may a copy of a synced block
+    # left without its original: the body after is read.
+    orphans = _orphans(live, gone)
+    otherwise = orphans or any(
+        parent is not None and all(bare(c["id"]) in gone for c in parent.get("children") or [])
+        for parent in parents)
+    kept = None if otherwise else live
+    within_one_call(live, pruned(live, gone) if otherwise else None, 0, len(writer.old),
+                     "delete_blocks", waited, above=above, orphans=orphans)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
     journal.update(after_json=canonical_json({"left": writer.old, **writer.kept()}))
@@ -342,12 +344,13 @@ TRASHED_AS = {"child_page": ("a page", "trash_page"),
               "child_database": ("a database", "trash_database")}
 
 
-def admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None],
-                journal: Journal, client: NotionClient) -> Spent:
-    """The level the trash of `targets` needs for the pages and databases that go
-    with them, asked of `admit`; its refusal names the block that needs it. What
-    it took: `admit` may read the parents of the page. That some go is kept in
-    `journal` (`carries_pages`)."""
+def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
+                admit: Callable[[str], None], journal: Journal, client: NotionClient) -> Spent:
+    """The level the trash of `targets`, blocks of the body `live`, needs for the pages and
+    databases that go with them, asked of `admit`; its refusal names the block that needs it.
+    What it took: `admit` may read the parents of the page. The body was read before those: a
+    look at it and at the page is due then (`Places.held`), at its price here too.
+    That some go is kept in `journal` (`carries_pages`)."""
     own = body_read.own_content(targets)
     if not own:
         return Spent()
@@ -364,7 +367,14 @@ def admit_trash(targets: list[dict[str, Any]], admit: Callable[[str], None],
                       f"{'is' if target['type'] == kind else 'holds'} {what}: to send it to the "
                       f"trash takes level {level}, as {tool} does; {exc.message}; nothing was "
                       "written: call by a profile that holds the level") from None
-    return began.spent(client)
+    spent = began.spent(client)
+    if (climbed := client.asked() - began.asked) == 0:
+        return spent
+    # The page before and after those above it, each of them once, and the body.
+    place = write_protocol.call_seconds(2 + climbed)
+    again = write_protocol.call_seconds(body_read.reads(live)[0])
+    look = place + again
+    return spent + Spent(look, look, look, look=again)
 
 
 def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
@@ -467,9 +477,46 @@ def as_sent(api: dict[str, Any]) -> dict[str, Any]:
 
 
 def pruned(blocks: list[dict[str, Any]], gone: set[str]) -> list[dict[str, Any]]:
-    """The tree without the blocks of `gone` (bare ids), at any depth."""
-    return [{**b, "children": pruned(b.get("children") or [], gone)}
-            for b in blocks if bare(b["id"]) not in gone]
+    """The tree without the blocks of `gone` (bare ids), at any depth, as Notion gives it
+    then: a copy of a synced block whose original went with them lists nothing."""
+    lost = set(_originals(blocks, gone))
+
+    def left(level: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{**b, "children": [] if _copy_of(b, lost) else left(b.get("children") or [])}
+                for b in level if bare(b["id"]) not in gone]
+
+    return left(blocks)
+
+
+def _originals(blocks: list[dict[str, Any]], gone: set[str], *,
+               inside: bool = False) -> Iterator[str]:
+    """The bare ids of the originals of synced blocks among the blocks of `gone` and in
+    them; `inside`: `blocks` are in one. What is in a copy lives elsewhere and stays."""
+    for b in blocks:
+        if body_read.is_copy(b):
+            continue
+        goes = inside or bare(b["id"]) in gone
+        if goes and b.get("type") == "synced_block":
+            yield bare(b["id"])
+        yield from _originals(b.get("children") or [], gone, inside=goes)
+
+
+def _copy_of(block: dict[str, Any], originals: set[str]) -> bool:
+    """Whether the block is a copy of one of `originals` (bare ids)."""
+    source = body_read.original_of(block) if body_read.is_copy(block) else None
+    return source is not None and bare(source) in originals
+
+
+def _orphans(blocks: list[dict[str, Any]], gone: set[str]) -> bool:
+    """Whether a copy of a synced block stays in the tree whose original goes with the
+    blocks of `gone` (bare ids)."""
+    lost = set(_originals(blocks, gone))
+
+    def held(level: list[dict[str, Any]]) -> bool:
+        return any(_copy_of(b, lost) or held(b.get("children") or [])
+                   for b in level if bare(b["id"]) not in gone)
+
+    return bool(lost) and held(blocks)
 
 
 def _without_trashed(live: list[dict[str, Any]], writer: Writer, *,
@@ -515,7 +562,7 @@ def _anywhere(blocks: list[dict[str, Any]], block_id: str) -> bool:
 def inside_copy(copy: dict[str, Any], block_id: str) -> Refused:
     """The refusal of a write to `block_id`, inside `copy` of a synced block: it
     lives on the page of the original."""
-    source = ((copy.get("synced_block") or {}).get("synced_from") or {}).get("block_id")
+    source = body_read.original_of(copy)
     of = f"synced block {source}" if source else "a synced block"
     where = f"{source}'s page" if source else "the page of the original"
     return Refused("invalid_value", f"block {block_id} is inside copy {copy['id']} of {of}, "
@@ -594,15 +641,21 @@ def _update_of(target: dict[str, Any], parent: dict[str, Any] | None, markdown: 
 _CHANGES_NAMED = 10
 
 
+def named(changed: Sequence[str]) -> str:
+    """What is said of `changed`: the first of them, and how many more."""
+    said = "; ".join(changed[:_CHANGES_NAMED])
+    if len(changed) > _CHANGES_NAMED:
+        said += f"; and {len(changed) - _CHANGES_NAMED} more such changes"
+    return said
+
+
 def warned(answer: dict, changed: Sequence[str]) -> dict:
     """The answer of a write done, or of its dry run, that says in its `warning`
     what the write `changed` in what was given (`body.Parsed`, `write_base.left_out`), after
     what the warning says already. A refusal stays as it is."""
     if not changed or not answer.get("ok"):
         return answer
-    said = "; ".join(changed[:_CHANGES_NAMED])
-    if len(changed) > _CHANGES_NAMED:
-        said += f"; and {len(changed) - _CHANGES_NAMED} more such changes"
+    said = named(changed)
     if before := answer.get("warning"):
         said = f"{before}{'' if before.endswith('.') else ';'} {said}"
     return {**answer, "warning": said}
@@ -813,7 +866,8 @@ def _after_open(
     at = len(live) if position == "end" else 0 if position == "start" else 1 + next(
         n for n, b in enumerate(live) if bare(b["id"]) == bare(position["after_block"]))
     before, after = live[:at], live[at:]
-    goes_on = () if made.goes_on is None or _counted(before) is None else (made.goes_on,)
+    # After an item of the number 0 it is numbered from 1, as it says.
+    goes_on = () if made.goes_on is None or _counted(before) in (None, 0) else (made.goes_on,)
     below = after[:1]
     renumbers = () if _counted(below) is None or _counted([*before, *below]) == _counted(
         [*before, *made.blocks, *below]) else (_RENUMBERS,)
@@ -855,7 +909,7 @@ def after_read(
     if admit is not None:
         # No body read_before lets through holds one (it is not lossless): the level
         # of a trash is asked for wherever blocks go to it all the same.
-        above = admit_trash(live, admit, journal, client)
+        above = admit_trash(live, live, admit, journal, client)
     # A body read_body cannot read after is one no write can follow: its
     # requests are counted with those of the whole call.
     with nullcontext() if replace else or_else(way or partial(
@@ -908,19 +962,21 @@ _TOLD_S = 0.05
 class Spent:
     """What a call spent before the requests that read and write the body: `seconds`, all of
     it; `own`, that of its own requests, which a call made again sends too: neither the wait
-    for its turn nor a request sent again; `price`, what those take at their prices;
-    `parsed`, the parse of its markdown; `closing`, what a call made again does not ask
-    (`Came.once`)."""
+    for its turn nor a request sent again; `price`, what those take at their prices, and
+    `look` of it the read of the body of the page once more (`admit_trash`); `parsed`, the
+    parse of its markdown; `closing`, what a call made again does not ask (`Came.once`)."""
 
     seconds: float = 0.0
     own: float = 0.0
     price: float = 0.0
+    look: float = 0.0
     parsed: float = 0.0
     closing: float = 0.0
 
     def __add__(self, more: Spent) -> Spent:
         return Spent(self.seconds + more.seconds, self.own + more.own, self.price + more.price,
-                     self.parsed + more.parsed, self.closing + more.closing)
+                     self.look + more.look, self.parsed + more.parsed,
+                     self.closing + more.closing)
 
     @property
     def reads(self) -> float:
@@ -944,6 +1000,8 @@ class Spent:
         said = "read where the page is"
         if self.price > write_protocol.GET_COST_S:
             said += ", the pages above it with it"
+        if self.look:
+            said += ", and the page and its body again after them"
         return said + (", and to parse the markdown" if self.parsed >= _TOLD_S else "")
 
 
@@ -967,7 +1025,7 @@ class Came:
         now, asked = time.monotonic(), client.asked() - self.asked
         return Spent(now - self.at,
                      max(0.0, now - self.turn - (client.lost_s() - self.lost_s)),
-                     write_protocol.call_seconds(asked), self.parsed, self.closing)
+                     write_protocol.call_seconds(asked), 0.0, self.parsed, self.closing)
 
     @classmethod
     def now(cls, client: NotionClient, arrived: float | None = None,
@@ -1007,7 +1065,8 @@ class Came:
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
                      patches: int, trashed: int, op: str, waited: Spent, *,
                      more: int = 0, long: int = 0, above: Spent = Spent(),
-                     known: Container[str] = (), pace: Pace | None = None) -> None:
+                     known: Container[str] = (), pace: Pace | None = None,
+                     orphans: bool = False) -> None:
     """Refused before anything is written when the write that makes the body
     `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
     each request at its price: the read before, `patches` appends, `long` of them of many
@@ -1018,7 +1077,8 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     went, of a write that cannot be left off half way; it is `busy` too where the
     rest at that pace would end past the wait for the answer
     (`write_protocol.past_answer`). None, of one that stops by the clock
-    (`Writer.until`)."""
+    (`Writer.until`). `orphans`: the read after is for a copy of a synced block that stays
+    without its original (`_orphans`); the refusal says so where the rest alone would fit."""
     gets, seconds = _priced(live, after, patches, trashed, more, known, long)
     spent = waited + above
     code = write_protocol.over_budget(seconds, spent.seconds, spent.again)
@@ -1031,7 +1091,8 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
         went = [f"{took:.1f} s {doing}" for took, doing in (
             (waited.seconds, f"on what goes before its read of the body: {waited.went()}"),
             (above.seconds, "reading the pages above it, for the level the pages and databases "
-                            + "in the blocks need")) if took >= _TOLD_S]
+                            + "in the blocks need, and the page and its body again after them"),
+        ) if took >= _TOLD_S]
         raise Refused("busy", f"this {op} takes about {seconds:.1f} s of requests to "
                       f"Notion, and of the call's {whole:.0f} s went {' and '.join(went)}; "
                       "nothing was written: call again")
@@ -1041,9 +1102,13 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     doing = f"{writing}{trash}{back}".rstrip(", ")
     if seconds <= whole:  # They alone would fit.
         doing += f", with {spent.again:.1f} s before them to {spent.what()}"
+    way = ""
+    if orphans and fits_one_call(live, None, patches, trashed, spent.again):
+        way = (": it is read back because a copy of a synced block stays whose original goes; "
+               "delete the copies on the page in the same call or before it")
     raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
                   f"requests to Notion, about {seconds:.0f} s: reading the body, "
-                  f"{doing}; one call has {whole:.0f} s; nothing was written")
+                  f"{doing}; one call has {whole:.0f} s; nothing was written{way}")
 
 
 def _answered_in_time(seconds: float, op: str, pace: Pace) -> None:
@@ -1263,12 +1328,15 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
         if writer is None or not writer.landed:
             _at_version(conn, page_id, body.render(now), expected,
                         told=writer is not None and writer.updated is None and writer.sent)
+        # The blocks as they were but for what of the write landed: a copy of a synced block
+        # it trashed the original of lists nothing.
+        was = live or [] if writer is None else _without_trashed(live or [], writer)
         for block_id in writer.ahead() if writer is not None else []:
             found = _version_of(now, block_id)
             if found is None:
                 what = "is no longer in the body, where it was read"
                 left = "; nothing more is sent"
-            elif found != _version_of(live or [], block_id):
+            elif found != _version_of(was, block_id):
                 what = "has changed since the body was read"
                 left = ", and is not sent to the trash"
             else:
@@ -1395,7 +1463,10 @@ LEFT_AS = "left_as"
 # The words of a 400 to blocks Notion does not take, as seen live: it names the place in
 # what was sent, or says what of them it does not take. And those to an edit of a page in the
 # trash, which pass once it is back.
-_OF_BLOCKS = re.compile(r"\bbody\.children\b|Nested block depth exceeded|Invalid URL for link")
+# The last three were seen after "Content creation Failed. Fix the following:"; whether
+# Notion begins so of nothing but the blocks sent is not known, and it is not gone by.
+_OF_BLOCKS = re.compile(r"\bbody\.children\b|Nested block depth exceeded|Invalid URL for link"
+                        r"|Invalid image url|Number of cells in table row must match")
 _OF_THE_TRASH = re.compile(r"Can't edit block that is archived")
 
 

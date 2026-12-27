@@ -5,7 +5,6 @@ against a window, when it was last edited.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, tzinfo
@@ -14,6 +13,7 @@ from typing import Any
 from trove.flatten import page_parent, strip_volatile
 from trove.notion import NotionHTTPError
 from trove.sync.write import RunCounters, start_of
+from trove.version import object_of
 
 log = logging.getLogger("trove.sync")
 
@@ -102,9 +102,10 @@ def same_parent(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
 
 def under_held(page: dict, parent_json: str | None) -> bool:
     """Whether Notion names, for the page as read, the very parent Trove holds it under
-    (`pages.parent_json`). False where either does not tell it."""
-    return parent_json is not None and same_parent(
-        json.loads(parent_json), page_parent(page.get("parent")))
+    (`pages.parent_json`). False where either does not tell it, or what is held cannot be
+    read."""
+    held = object_of(parent_json)
+    return held is not None and same_parent(held, page_parent(page.get("parent")))
 
 
 def before_window(page: dict, field_id: str, start: datetime, tz: tzinfo) -> bool:
