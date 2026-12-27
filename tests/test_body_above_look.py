@@ -473,6 +473,36 @@ def test_a_collection_moved_to_another_database_meanwhile_is_looked_at_after_tha
         assert _refreshed(daemon) == {P1, to}
 
 
+@pytest.mark.parametrize("status", [404, 503])
+def test_a_collection_moved_out_of_a_database_not_read_again_is_looked_for_where_it_went(
+    daemon: Daemon, fake: FakeNotion, status: int  # noqa: F811
+) -> None:
+    fake.database(DB_MAIN)["parent"] = {"type": "page_id", "page_id": P2}
+    _blocks, send = _ready(daemon, fake, "update_schema", depth=0)
+    _as_read(daemon, fake, f"/v1/databases/{BASE}", 1, _collection_moved)
+    fake.fail(f"/v1/databases/{BASE}$", status, times=5, method="GET", after=1)
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    assert _refreshed(daemon) == {P1, P2}
+
+
+@pytest.mark.parametrize("read", [0, 1], ids=["never read", "read once"])
+def test_a_database_that_cannot_be_read_is_asked_for_no_more(
+    daemon: Daemon, fake: FakeNotion, read: int  # noqa: F811
+) -> None:
+    """By no look after, that of a request sent again too."""
+    _blocks, send = _ready(daemon, fake, "update_schema", depth=0)
+    fake.fail(f"/v1/databases/{BASE}$", 503, times=9, method="GET", after=read)
+    _repeated_at(fake, DATABASE_READS[-1])
+
+    assert send()["ok"] is True
+
+    assert len(daemon.sent()) == 2
+    assert daemon.since_mark().count(("GET", f"/v1/databases/{BASE}")) == read + 1
+
+
 @pytest.mark.parametrize("what", ["still", "moved", "not read"])
 def test_a_title_reads_the_database_and_the_collection_twice_before_it_is_set(
     daemon: Daemon, fake: FakeNotion, what: str  # noqa: F811

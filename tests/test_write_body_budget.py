@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, journaled_revert, priced
 from test_body import block
+from test_delete_blocks_own_content import _own
 from test_read_body import _put
 
 from trove import body, write_protocol
@@ -568,3 +570,32 @@ def test_a_busy_names_what_the_time_of_the_call_went_on(
     assert busy.value.code == "busy"
     assert f"went 100.0 s on what goes before its read of the body: {went}; nothing was " \
         "written: call again" in busy.value.message
+
+
+def test_what_a_call_made_again_reads_is_named_with_both_bodies_before_its_own(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The place of the page, and the body a revert before it left; then four pages above for
+    the level of the page in the block, and the look after them, of nine."""
+    clock, client = priced(monkeypatch, 18), Asking()
+
+    def asks(many: int) -> None:
+        clock.now += many
+        client.count += many
+
+    since = body_write.Came.now(client)  # type: ignore[arg-type]
+    asks(1)
+    with since.reads_body(client):  # type: ignore[arg-type]
+        asks(1)
+    waited = since.spent(client)  # type: ignore[arg-type]
+    live = [block("toggle", "holder", children=[_own("child_page")])]
+    above = body_write.admit_trash(live, live, lambda _level: asks(4), SimpleNamespace(),  # type: ignore[arg-type]
+                                   client)  # type: ignore[arg-type]
+
+    with pytest.raises(Refused) as large:
+        body_write.within_one_call(live, None, 0, 1, "revert", waited, above=above)
+
+    assert large.value.code == "body_too_large"
+    assert "with 15.0 s before them to read where the page is, the pages above it with it, and " \
+        "the body the revert before it left, and the page and its body again after them; " \
+        in large.value.message

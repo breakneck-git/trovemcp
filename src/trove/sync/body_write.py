@@ -360,10 +360,11 @@ def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
     spent = began.spent(client)
     if (climbed := client.asked() - began.asked) == 0:
         return spent
-    # The page before and after those above it, read for each of the two levels, and the body.
-    place = write_protocol.call_seconds(2 + 2 * climbed)
-    look = place + write_protocol.call_seconds(body_read.reads(live)[0])
-    return spent + Spent(look, look, look, place)
+    # The page before and after those above it, each of them once, and the body.
+    place = write_protocol.call_seconds(2 + climbed)
+    again = write_protocol.call_seconds(body_read.reads(live)[0])
+    look = place + again
+    return spent + Spent(look, look, look, place, again)
 
 
 def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
@@ -904,20 +905,22 @@ class Spent:
     """What a call spent before the requests that read and write the body: `seconds`, all of
     it; `own`, that of its own requests, which a call made again sends too: neither the wait
     for its turn nor a request sent again; `price`, what those take at their prices, `place`
-    of it all but the reads of a body (`Came.reads_body`); `parsed`, the parse of its
-    markdown; `closing`, what a call made again does not ask (`Came.once`)."""
+    of it all but the reads of a body (`Came.reads_body`), and `look` of it those of the body
+    of the page once more (`admit_trash`); `parsed`, the parse of its markdown; `closing`,
+    what a call made again does not ask (`Came.once`)."""
 
     seconds: float = 0.0
     own: float = 0.0
     price: float = 0.0
     place: float = 0.0
+    look: float = 0.0
     parsed: float = 0.0
     closing: float = 0.0
 
     def __add__(self, more: Spent) -> Spent:
         return Spent(self.seconds + more.seconds, self.own + more.own, self.price + more.price,
-                     self.place + more.place, self.parsed + more.parsed,
-                     self.closing + more.closing)
+                     self.place + more.place, self.look + more.look,
+                     self.parsed + more.parsed, self.closing + more.closing)
 
     @property
     def reads(self) -> float:
@@ -941,8 +944,10 @@ class Spent:
         said = "read where the page is"
         if self.place > write_protocol.GET_COST_S:
             said += ", the pages above it with it"
-        if self.price > self.place:
+        if self.price > self.place + self.look:
             said += ", and the body the revert before it left"
+        if self.look:
+            said += ", and the page and its body again after them"
         return said + (", and to parse the markdown" if self.parsed >= _TOLD_S else "")
 
 
@@ -963,7 +968,8 @@ class Came:
         return Spent(now - self.at,
                      max(0.0, now - self.turn - (client.lost_s() - self.lost_s)),
                      write_protocol.call_seconds(asked),
-                     write_protocol.call_seconds(asked - self.body), self.parsed, self.closing)
+                     write_protocol.call_seconds(asked - self.body), 0.0, self.parsed,
+                     self.closing)
 
     @classmethod
     def now(cls, client: NotionClient, arrived: float | None = None,

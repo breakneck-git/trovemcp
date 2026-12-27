@@ -288,8 +288,8 @@ def test_the_reads_of_the_pages_above_come_off_the_call_and_are_named(
     took: float, lands: bool,
 ) -> None:
     """The page lies under THERE, which lies under HERE, held at `delete`: that
-    level alone needs THERE read. The call has 19 s, its own requests take 3, and the look
-    after that read 6: the page, THERE for each of the two levels, the page, the body in 2."""
+    level alone needs THERE read. The call has 18 s, its own requests take 3, and the look
+    after that read 5: the page, THERE once for the two levels, the page, the body in 2."""
     under: dict = {"type": "workspace", "workspace": True}
     for pid in (HERE, THERE, LOOSE):
         fake.put_loose_page({"id": pid, "last_edited_time": NOW, "properties": {"title": {
@@ -306,7 +306,7 @@ delete = ["page:{HERE}"]
     own = _own("child_page")
     _put(fake, LOOSE, [block("paragraph", "p0"), own])
     version = daemon.read_ok(LOOSE)["body_version"]
-    clock = priced(monkeypatch, 19)
+    clock = priced(monkeypatch, 18)
     above: list[str] = []
 
     def reads() -> None:
@@ -325,5 +325,5 @@ delete = ["page:{HERE}"]
         assert answer["ok"] is True, answer
         return
     assert answer["code"] == "busy", answer
-    assert "16.5 s reading the pages above it" in answer["error"], answer
+    assert "15.5 s reading the pages above it" in answer["error"], answer
     assert "0.0 s" not in answer["error"] and "write before it" not in answer["error"], answer

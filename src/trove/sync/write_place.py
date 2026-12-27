@@ -87,6 +87,10 @@ def asked_block_id(value: Any) -> str:
 _CLIMBS_MAX = 2
 
 
+# What was read of a chain of parents, by kind and id; None where it cannot be read.
+_Links = dict[tuple[str, str], dict | None]
+
+
 class Above:
     """The pages above what one write changes, whose bodies name it (`Journal.under`), as the
     last look before its request finds them: each look says where the page or the database
@@ -106,6 +110,7 @@ class Above:
         self._arrived = arrived
         self._parent: Mapping[str, Any] | None = None
         self._source: Mapping[str, Any] | None = None
+        self._unread: Mapping[str, Any] | None = None  # the database `before_source` could not
         self._climbs = 0
         self._row: dict[str, Any] = {}
 
@@ -124,8 +129,9 @@ class Above:
 
     def before_source(self) -> None:
         """The data source given last (`of_source`) is about to be read again: its database is
-        read first, for where it stands now. Each look does so, until a read of it fails."""
-        if self._source is not None:
+        read first, for where it stands now. Each look does so, until a read of it fails: that
+        one is asked for no more, another the data source is found in still is."""
+        if self._source is not None and parent_of(self._source) != self._unread:
             self._read_database(self._source, ahead=True)
 
     def _read_database(self, data_source: Mapping[str, Any], *, ahead: bool = False) -> None:
@@ -136,9 +142,11 @@ class Above:
         if parent is not None:
             self._at(parent, asked, ahead=ahead)
             return
+        if ahead:
+            self._unread = parent_of(data_source)
+            return
         self._climbs = _CLIMBS_MAX
-        if not ahead:
-            self._due_since(asked)
+        self._due_since(asked)
 
     def _at(self, parent: Mapping[str, Any], asked: int, *, ahead: bool = False) -> None:
         """`asked`: the client's count of requests before those made for `parent`. `ahead`:
@@ -372,11 +380,12 @@ class Places:
                                         "looks at where it is"))
 
     def _climb(self, profile: Profile, level: str, page_id: str, page: dict | None, *,
-               every: str = db.PAGES) -> dict | None:
+               every: str = db.PAGES, links: _Links | None = None) -> dict | None:
         """Refused `forbidden` as `allow_page` says: each link of the chain read once, the page
         itself not again when it was read (`page`). The page it went up from, None where it was
-        not read: the rights hang on nothing above it."""
-        cache: dict[tuple[str, str], dict | None] = {}
+        not read: the rights hang on nothing above it. `links`: those read by one look at the
+        page for another level already, and so for this one."""
+        cache: _Links = {} if links is None else links
         if page is not None:
             cache["page", page_id] = page
 
@@ -480,12 +489,17 @@ class Places:
         levels = [level]
 
         def admit(needed: str) -> None:
-            if needed not in levels:
-                asked = self._client.asked()
-                self._allow_live(profile, needed, page_id, live)
-                levels.append(needed)
-                if self._client.asked() != asked:
-                    self._client.look_due()
+            if needed in levels:
+                return
+            asked, links = self._client.asked(), _Links()
+            self._allow_live(profile, needed, page_id, live, links)
+            if self._client.asked() != asked:
+                # All that a look at every level reads above the page, no more and no less:
+                # what this took is the price of that look (`body_write.admit_trash`).
+                for each in levels:
+                    self._allow_live(profile, each, page_id, live, links)
+                self._client.look_due()
+            levels.append(needed)
 
         def look() -> None:
             self.at_place(profile, level, page_id, source, also=levels[1:])
@@ -499,16 +513,17 @@ class Places:
         """The page, where the profile holds `level`, and each level of `also` before it
         (`forbidden`), and where Trove holds it (`version_conflict`), in that order: the one
         check of its place, before the first request and before each repeat. What it gives is
-        the last read, after those of the pages above it (`_read_last`): the version and all
-        else the write goes by are to be looked at in that. `seen`: the page as just
-        read, if it was. `under`: the Notion parent it must be under, in place of
-        where Trove holds it: a move names the parent the page leaves, and pages
+        the last read, after those of the pages above it (`_read_last`), each read once for all
+        the levels: the version and all else the write goes by are to be looked at in that.
+        `seen`: the page as just read, if it was. `under`: the Notion parent it must be under,
+        in place of where Trove holds it: a move names the parent the page leaves, and pages
         outside databases are one collection to Trove."""
         def climb(page: dict | None) -> dict:
             assert page is not None  # `_read_last` was given one
+            links = _Links()
             for each in also:
-                self._allow_live(profile, each, page_id, page)
-            self._allow_at(profile, level, page_id, source, page)
+                self._allow_live(profile, each, page_id, page, links)
+            self._allow_at(profile, level, page_id, source, page, links)
             return page
 
         page = self._read_last(page_id, self._target(page_id) if seen is None else seen, climb)
@@ -533,11 +548,11 @@ class Places:
         return self.at_place(profile, level, page_id, source, now, under=under)
 
     def _allow_at(self, profile: Profile, level: str, page_id: str, source: Source,
-                  page: dict) -> None:
+                  page: dict, links: _Links) -> None:
         """`_allow_live` of a page Trove holds in `source`, which the refusal names where the
         page left it for a place of pages outside databases."""
         try:
-            self._allow_live(profile, level, page_id, page)
+            self._allow_live(profile, level, page_id, page, links)
         except Refused as exc:
             parent = parent_of(page)
             if exc.code != "forbidden" or sources.is_pages(source) \
@@ -603,13 +618,14 @@ class Places:
             raise _a_database(page_id)
         return self._as_row(page)
 
-    def _allow_live(self, profile: Profile, level: str, page_id: str, page: dict) -> None:
+    def _allow_live(self, profile: Profile, level: str, page_id: str, page: dict,
+                    links: _Links) -> None:
         """Refused `forbidden` unless the profile holds `level` where Notion has the
         page: its collection, or for a page outside databases its place. `page`: the
-        page as read now, not read again up the chain."""
+        page as read now, not read again up the chain; `links` as in `_climb`."""
         parent = parent_of(page)
         if parent.get("type") != "data_source_id":
-            self._climb(profile, level, page_id, page)
+            self._climb(profile, level, page_id, page, links=links)
             return
         source = sources.of_data_source(self._conn, self._settings,
                                         str(parent.get("data_source_id")))

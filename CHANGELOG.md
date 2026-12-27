@@ -122,11 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages above the page were read for that right, up to 16 reads: an edit of the page, where the
   write names a version (`update_page`, `trash_page` with `expected_version`, a `revert`), or of
   its body, where `delete_blocks` takes a page or a database with a block, or where a `revert`
-  of a `restore_page` sends the page to the trash; a move of the page out
+  of a `create_page` or a `restore_page` sends the page to the trash; a move of the page out
   of the area of the profile; so with the page another is made under or moved to. The page is
   read once more after those above it, one request more a look. `delete_blocks` of such a block
-  reads the page and its body again, and is refused `body_too_large` or `busy` where the call has
-  no time for that; the `revert` of that `delete_blocks` looks at the place of the page again.
+  reads the page and its body again: one call works on a body of some 55 requests to read with
+  4 pages above, and of some 40 with 15, not of about 125, and is refused `body_too_large` past
+  that, or `busy` where it has no time left for it; the `revert` of that `delete_blocks` looks at
+  the place of the page again.
 - The `revert` of a `create_database` or a `restore_database` counts the rows that go to the
   trash before it sends the request: the rights are checked again after the count.
 - `update_schema_destructive` that deletes or converts a files property and removes options in

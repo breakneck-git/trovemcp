@@ -26,6 +26,7 @@ from test_write_live_place import _body_version
 from test_write_outside import ROOT, STRAY, _id, outside_daemon  # noqa: F401
 from test_write_place_repeat import _wait_out
 
+from trove import write_protocol
 from trove.notion import LOOKS_MAX
 
 # ROOT > _id(100) > ... > _id(104), and _id(110) further down the same chain.
@@ -48,6 +49,14 @@ admin = ["pages"]
 [profiles.two]
 write = ["pages"]
 delete = ["page:{ROOT}"]
+
+[profiles.both]
+write = ["page:{ROOT}"]
+delete = ["page:{ROOT}"]
+
+[profiles.apart]
+write = ["page:{ROOT}"]
+delete = ["page:{_id(102)}"]
 """)
 
 
@@ -394,17 +403,37 @@ def test_a_page_moved_within_the_area_while_its_body_is_read_is_looked_at_whole_
     assert len(daemon.sent()) == (0 if edited else 1)
 
 
+def test_the_look_before_a_repeat_goes_up_from_where_the_last_one_found_the_page(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    send = _restored(daemon, fake)
+    for _time in range(2):
+        _wait_out(fake, "PATCH")
+    # As its body is read before the first repeat: that look finds it under another page, and
+    # is taken whole.
+    _as_asked(fake, f"/v1/blocks/{PAGE}/children",
+              lambda: fake.set_parent(PAGE, {"type": "page_id", "page_id": _id(100)}), nth=2)
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    asked = [(m, p.removeprefix("/v1/pages/")) for m, p in daemon.since_mark()]
+    first, second, third = [n for n, (method, _p) in enumerate(asked) if method == "PATCH"]
+    assert ("GET", CLIMB[0]) in asked[first:second]
+    assert ("GET", CLIMB[0]) not in asked[second:third]
+
+
 # -- the level of what a block holds, asked for after the body is read -------------------
 
 
-def _deletes(d: Daemon, fake: FakeNotion) -> tuple[dict, Send]:
+def _deletes(d: Daemon, fake: FakeNotion, profile: str = "two") -> tuple[dict, Send]:
     """A block that holds a page of its own, and what sends its delete by a profile that holds
-    `write` with no page read, and `delete` by one named above."""
+    `write` with no page read, and `delete` by one named above (`two`)."""
     holder = block("toggle", "holder", children=[_own("child_page")])
     _put(fake, PAGE, [block("paragraph", "p0"), holder])
     version = _body_version(d, PAGE)
     d.mark = len(fake.requests)
-    return holder, lambda: _call(d, "delete_blocks", profile="two", block_ids=[holder["id"]],
+    return holder, lambda: _call(d, "delete_blocks", profile=profile, block_ids=[holder["id"]],
                                  expected_body_version=version)
 
 
@@ -436,18 +465,56 @@ def test_a_page_moved_out_while_those_above_are_read_for_the_level_of_a_block_ke
     assert fake.deletes() == []
 
 
-def test_the_body_read_anew_after_the_level_is_weighed_with_the_call(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+# The page, with those above it for `write`, and the page after them; the body, in three; those
+# above for `delete`; the look: the page, those above it, each once whatever the levels, the
+# page, the body; the DELETE.
+WEIGHED = {"two": 1 + 3 + 4 + (2 + 4 + 3) + 1, "both": 6 + 3 + 4 + (2 + 4 + 3) + 1,
+           "apart": 6 + 3 + 4 + (2 + 4 + 3) + 1}
+
+
+@pytest.mark.parametrize("profile", WEIGHED)
+def test_a_delete_is_weighed_by_what_it_asks_for(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, profile: str
 ) -> None:
-    """Refused before anything is sent where the call has no time for it, not ended with every
-    block left."""
-    _holder, send = _deletes(daemon, fake)
-    # Page 1, body 2, links 4; the look: page 2, links 4, body 2; the DELETE.
-    priced(monkeypatch, 14)
+    """Refused before anything is sent where the time is short of one request, not ended with
+    every block left; with time for all of them it goes."""
+    holder, send = _deletes(daemon, fake, profile)
+    clock = priced(monkeypatch, WEIGHED[profile] - 1)
+
+    def passes() -> None:
+        clock.now += 1
+
+    fake.slow("GET", passes)
+    fake.slow("DELETE", passes)
+
+    short = send()
+
+    assert short.get("code") == "body_too_large", short
+    assert "to read where the page is, the pages above it with it, and the page and its body " \
+        "again after them;" in short["error"], short
+    assert fake.deletes() == []
+
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", WEIGHED[profile])
+    daemon.mark = len(fake.requests)
 
     answer = send()
 
-    assert answer.get("code") == "body_too_large", answer
+    assert answer["ok"] is True, answer
+    assert fake.deletes() == [holder["id"]]
+    assert len(daemon.requests()) == WEIGHED[profile]
+
+
+@pytest.mark.parametrize("profile", ["both", "apart"])
+def test_the_level_a_block_needs_is_the_first_refused_by_the_look(
+    daemon: Daemon, fake: FakeNotion, profile: str
+) -> None:
+    """Of a page moved where the profile holds neither."""
+    _holder, send = _deletes(daemon, fake, profile)
+    _as_asked(fake, f"/v1/pages/{CLIMB[0]}", lambda: fake.set_parent(PAGE, OUT), nth=2)
+
+    answer = send()
+
+    assert answer.get("code") == "forbidden" and "no delete on" in answer["error"], answer
     assert fake.deletes() == []
 
 
