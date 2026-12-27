@@ -613,7 +613,7 @@ def mark_gone(
                 "UPDATE pages SET gone_at = ?, fetched_at = COALESCE(?, fetched_at) "
                 "WHERE id = ?", (at, fetched_at, page_id))
             gone.append(page_id)
-        body_queue.forget(conn, gone)
+        body_queue.gone(conn, gone, db.utc_now())
         count = len(gone)
         if count:
             _touch_state(conn, source.data_source_id)

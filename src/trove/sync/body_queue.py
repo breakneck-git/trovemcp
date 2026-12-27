@@ -12,7 +12,8 @@ a week ago is queued `sweep`, one made by an older render `render`, as is one ke
 under other bounds of a read (`bounds`);
 `sync/bodies.py` takes them off once read. A page gone, out of the window or in a
 collection that keeps no bodies, moved there too, takes its body and its queuing with it
-(`forget`, `forget_unkept`). How the queue of each collection stands goes to
+(`gone`, `forget`, `forget_unkept`), but for the wait for a template of a page gone, which may
+come back before that is over. How the queue of each collection stands goes to
 `sync_state` at each start and round of the worker (`count`), so `inspect_sync`
 says it between two rounds as the last one left it.
 """
@@ -157,15 +158,30 @@ def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str,
     return cursor.rowcount
 
 
+def gone(conn: sqlite3.Connection, page_ids: Iterable[str], now: str) -> None:
+    """Drop the pages' bodies and queuings, inside the caller's transaction that marks them
+    gone; a page back is queued `edited` anew. One that waits for a template (`_FILLING`) at
+    `now` waits on, back before that is over: Notion fills it all the same. Its `queued_at`
+    changes, so a read of it under way is not kept."""
+    page_ids = list(page_ids)
+    waiting = {page_id for page_id in page_ids if conn.execute(
+        f"UPDATE body_queue SET queued_at = ? WHERE page_id = ? AND {_FILLING} "
+        "AND not_before > ?", (now, page_id, now)).rowcount}
+    _drop(conn, page_ids, [page_id for page_id in page_ids if page_id not in waiting])
+
+
 def forget(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:
     """Drop the pages' bodies and queuings, inside the caller's transaction that
-    marks them gone or deletes them, before their rows leave `pages`; a page
-    back is queued `edited` anew."""
+    deletes them, or moves them where no bodies are kept, before their rows leave
+    `pages`."""
     page_ids = list(page_ids)
-    body_search.drop(conn, page_ids)
-    for page_id in page_ids:
-        conn.execute("DELETE FROM bodies WHERE page_id = ?", (page_id,))
-        conn.execute("DELETE FROM body_queue WHERE page_id = ?", (page_id,))
+    _drop(conn, page_ids, page_ids)
+
+
+def _drop(conn: sqlite3.Connection, bodies: list[str], queued: list[str]) -> None:
+    body_search.drop(conn, bodies)
+    conn.executemany("DELETE FROM bodies WHERE page_id = ?", [(p,) for p in bodies])
+    conn.executemany("DELETE FROM body_queue WHERE page_id = ?", [(p,) for p in queued])
 
 
 def forget_unkept(conn: sqlite3.Connection, data_source_ids: Iterable[str]) -> None:

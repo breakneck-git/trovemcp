@@ -55,11 +55,13 @@ STOPPED = "daemon_stopped"
 TEMPLATE_FILL_S = 60
 # The operations that may have changed the body of the page their row names, each with the
 # seconds the sync waits before it reads that body anew. Of a `revert` its row alone does
-# not say what it reverts: a body read once too often is safe.
+# not say what it reverts, nor of a `create_page` whether a template fills its page: a body
+# read once too often, or a minute late, is safe.
 _BODY_READ_AFTER_S = {
     "append_body": 0, "replace_body": 0, "update_block": 0, "delete_blocks": 0,
     "attach_file": 0, "revert": 0,
     "apply_template": TEMPLATE_FILL_S, "apply_template_destructive": TEMPLATE_FILL_S,
+    "create_page": TEMPLATE_FILL_S,
 }
 # The operations that may put pages in the trash, or take them out, with pages under them,
 # which only a sweep of the pages outside databases meets (`sweep_after`,

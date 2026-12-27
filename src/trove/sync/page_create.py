@@ -42,6 +42,7 @@ from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, names_by_id, props_as_read
 from trove.sync.write_journal import (
     LIST_DELAY,
+    TEMPLATE_FILL_S,
     VERSION_UNKNOWN,
     WITHOUT_OUTCOME,
     Failed,
@@ -633,6 +634,18 @@ class PageCreates:
     def _take_made(
         self, journal: Journal, create: _Create, found: _Found,
         *, created: bool, differed: bool = False,
+    ) -> dict:
+        """The made page taken (`_taken`), and its body, where Notion fills it from a
+        template, queued to be read once it had time to."""
+        take = partial(self._taken, journal, create, found, created=created, differed=differed)
+        if create.template is None:
+            return take()
+        return body_write.then_queued(self._conn, journal, found.page["id"], take,
+                                      after_s=TEMPLATE_FILL_S)
+
+    def _taken(
+        self, journal: Journal, create: _Create, found: _Found,
+        *, created: bool, differed: bool,
     ) -> dict:
         """The made page into the row at once, then into the database from the
         answer it came in, then the row done. One found holding something not as
