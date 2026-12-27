@@ -213,6 +213,20 @@ def test_the_revert_trashes_the_database(d: Daemon) -> None:
     assert d.writes()[0]["reverted_by"] == answer["write_id"]
 
 
+def test_a_revert_that_found_the_database_in_the_trash_is_not_reverted(d: Daemon) -> None:
+    """A person put it there, not the revert."""
+    made = make(d, "star_admin")
+    database = d.fake.database(made["database"]["id"])
+    database["in_trash"] = True
+    undone = d.call(op="revert", profile="star_admin", write_id=made["write_id"])
+    assert undone["ok"] is True, undone
+
+    answer = d.call(op="revert", profile="star_admin", write_id=undone["write_id"])
+
+    assert answer.get("code") == "invalid_value" and "nothing to revert" in answer["error"], answer
+    assert database["in_trash"] is True
+
+
 def test_the_revert_takes_admin_on_the_new_collection(d: Daemon) -> None:
     """A revert has the rights of its reverse, trash_database — admin on the
     collection; a page:<id> does not cover a collection's rows nor name it."""

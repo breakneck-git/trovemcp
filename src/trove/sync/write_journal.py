@@ -448,6 +448,16 @@ def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     return json.loads(row["before_json"] or "null")
 
 
+def moved_in_or_out(row: sqlite3.Row, trashed: bool, what: str) -> None:
+    """Refuse the revert of a write that was to put `what` in the trash (`trashed`), or to take
+    it out, and found it there, or out, already: whoever did that, it was not the write. Of one
+    that made `what` the row says nothing before."""
+    before = before_of(row)
+    if isinstance(before, dict) and "in_trash" in before and bool(before["in_trash"]) is trashed:
+        raise Refused("invalid_value", f"write {row['id']} changed nothing: {what} was "
+                      f"{'in' if trashed else 'out of'} the trash before it; nothing to revert")
+
+
 def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     """`after_json` of a row of the journal parsed, {} where it says nothing."""
     return json.loads(row["after_json"] or "null") or {}

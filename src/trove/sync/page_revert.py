@@ -43,6 +43,7 @@ from trove.sync.write_journal import (
     before_of,
     broke_once_sent,
     in_trash,
+    moved_in_or_out,
     past_keep,
     revert_again,
     target_name,
@@ -425,6 +426,8 @@ class PageReverts:
                         f"put back the blocks write {write_id} took out): read_body and look "
                         f"at the page; where those blocks stand, write {write_id} is undone "
                         "already"), exc.status, answered=exc.answered) from None
+            if done in ("trash_page", "restore_page"):
+                moved_in_or_out(row, done == "trash_page", f"page {page_id}")
             journal.open("pending")
             if reverse != "update_page":
                 # A page goes to the trash only as the write left it, fields and body;

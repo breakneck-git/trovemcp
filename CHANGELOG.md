@@ -139,6 +139,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the body was read at once then: the text of the template could be missing from
   `read_body` and `search` until the weekly sweep, and a write at that `body_version` was refused
   `version_conflict`.
+- The `revert` of a `trash_page`, `restore_page`, `trash_database` or `restore_database` that found
+  the page or the database in the trash already, or out of it, is refused `invalid_value`: there
+  is nothing to revert. Before, it undid what a person had done: the `revert` of a `restore_page`
+  of a page that was not in the trash sent the page there. So it is for the `revert` of a revert.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

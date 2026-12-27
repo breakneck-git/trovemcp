@@ -90,6 +90,7 @@ from trove.sync.write_journal import (
     before_of,
     before_repeat,
     failure,
+    moved_in_or_out,
     notion_error,
     send_write,
     sweep_after,
@@ -504,6 +505,7 @@ class AdminWrites:
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             trashes = reverse == "trash_database"
+            moved_in_or_out(row, not trashes, f"database {row['target_id']}")
             return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry,
                                         arrived=arrived,
                                         says=self._rows_of(look.first) if trashes else {})
