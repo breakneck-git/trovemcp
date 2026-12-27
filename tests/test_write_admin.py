@@ -259,7 +259,8 @@ def _on_the_collection(op: str, **request: object) -> Callable[[Daemon], dict]:
      "set_title is given twice"),
     (_changes({"op": "set_icon", "icon": None}, {"op": "set_icon", "icon": None}),
      "set_icon is given twice"),
-    (_changes({"op": "set_title"}), "set_title takes the title as text"),
+    (_changes({"op": "set_title"}), ("title must be the name of the database: a text, "
+      "and not an empty one")),
     (_changes({"op": "rename_property", "name": "A"}),
      "property must be a property name or id"),
     (_changes({"op": "add_property", "name": " ", "type": "number"}),
@@ -426,7 +427,7 @@ def test_a_two_way_relation_points_elsewhere_only_with_admin_on_its_other_side(
 # dual_property, `type` optional. Two-way into one-way by either shape is destructive.
 TO_ONE_WAY = [
     {"data_source_id": DS_PEOPLE, "single_property": {}},
-    {"single_property": {}},
+    {"data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}},
 ]
 
 
@@ -1370,6 +1371,18 @@ def test_a_database_is_not_left_without_a_title(
 
     assert answer["code"] == "invalid_value" and "title" in answer["error"], answer
     assert db_patches(fake) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("title", ["", "  ", "\u200b", 5], ids=ascii)
+def test_a_collection_is_not_left_without_a_title(
+    daemon: Daemon, fake: FakeNotion, title: object, dry_run: bool
+) -> None:
+    """Notion calls its database `New database` then."""
+    answer = schema_call(daemon, [{"op": "set_title", "title": title}], dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value" and "title" in answer["error"], answer
+    assert source_patches(fake) == []
 
 
 def test_a_description_is_emptied_and_put_back(daemon: Daemon, fake: FakeNotion) -> None:

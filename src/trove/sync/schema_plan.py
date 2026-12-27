@@ -19,6 +19,7 @@ from trove.settings import bare, canonical_id
 from trove.write_base import (
     OPTION_KINDS,
     Refused,
+    as_compared,
     left_out,
     line_breaks,
     named_by,
@@ -228,8 +229,9 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
 
 def check_relation(name: str, config: Any) -> None:
     """Refused `invalid_value` where the config a request gives relation `name` is no
-    object, has a key other than its own, or a target or a mode that is no text: wherever
-    a request gives one, a new database's too."""
+    object, has a key other than its own, a target or a mode that is no text, or no target:
+    wherever a request gives one, a new database's too. Notion takes no relation without a
+    target, one that has it already neither (seen live)."""
     if not isinstance(config, dict):
         raise Refused("invalid_value", f"config of relation {name} must be an object")
     if unknown := sorted(set(config) - set(_RELATION_KEYS)):
@@ -241,6 +243,12 @@ def check_relation(name: str, config: Any) -> None:
     for key in ("data_source_id", "type"):
         if not isinstance(config.get(key, ""), str):
             raise Refused("invalid_value", f"{key} in the config of relation {name} must be text")
+    if not config.get("data_source_id"):
+        raise Refused(
+            "invalid_value",
+            f"config of relation {name} names no target: a relation is pointed by "
+            "data_source_id, one that keeps its target too",
+        )
 
 
 # Seen live: such a name is given with a number after it, "Amount 1", in any order of the
@@ -313,12 +321,12 @@ def _plan_config(plan: Plan, name: str, prop: dict, config: Any, *,
         )
     if kind == "relation":
         check_relation(name, config)
-        if target := canonical_id(config.get("data_source_id", "")):
+        if target := canonical_id(config["data_source_id"]):
             # As the API spells it: so the schema read holds it, here and after the PATCH.
             config = {**config, "data_source_id": target}
     held = prop.get("relation") or {}
     elsewhere = kind == "relation" and (
-        ("data_source_id" in config and config["data_source_id"] != held.get("data_source_id"))
+        config["data_source_id"] != held.get("data_source_id")
         or any(mode != held.get("type") for mode in _relation_modes(config))
     )
     if elsewhere and not destructive:
@@ -351,8 +359,7 @@ def two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) ->
     two-way relations, where Notion keeps the property of their other side: the
     target of each two-way relation it asks for, and the target a two-way relation
     of `live` (the schema read) leaves — pointed elsewhere, made one-way, deleted or
-    made another type. A relation that names no target points where the property in
-    `live` points now."""
+    made another type. Each relation asked for names its target (`check_relation`)."""
     targets: set[str] = set()
     for key, value in props.items():
         held = ((by_id(live, key) or {}) if live is not None else {}).get("relation")
@@ -360,8 +367,6 @@ def two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) ->
         config = value.get("relation") if isinstance(value, dict) else None
         if isinstance(config, dict):
             target = config.get("data_source_id")
-            if target is None and isinstance(held, dict):
-                target = held.get("data_source_id")
             both_ways = two_way(config)
             if both_ways and isinstance(target, str):
                 targets.add(target)
@@ -553,11 +558,20 @@ def page_level(source: Mapping[str, Any], key: str) -> Any:
     return strip_file(source.get(key)) if key == "icon" else source.get(key) or []
 
 
+def check_title(title: Any) -> str:
+    """The title a request gives a database or its collection; Refused where that leaves it
+    none. Notion takes an empty one, and from the answer on calls the database `New database`
+    (seen live): what was sent is then not what is read, and a write whose answer was lost
+    could not be told to have landed."""
+    if not isinstance(title, str) or not as_compared(title):
+        raise Refused("invalid_value", "title must be the name of the database: a text, and not "
+                                       "an empty one")
+    return title
+
+
 def _plan_page_level(plan: Plan, op: str, change: dict, live: dict) -> None:
     if op == "set_title":
-        title = change.get("title")
-        if not isinstance(title, str):
-            raise Refused("invalid_value", "set_title takes the title as text")
+        title = check_title(change.get("title"))
         plan.body["title"] = rich_text("title", title)
         plan.cut += left_out(op, line_breaks(title))
         plan.before["title"] = page_level(live, "title")

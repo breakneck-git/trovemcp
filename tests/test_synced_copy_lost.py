@@ -16,6 +16,7 @@ from daemon import P1, Daemon
 from db_fixtures import page_id
 from fake_notion import FakeNotion
 from support import FakeClock
+from test_append_body import priced
 from test_body import block, other
 from test_read_body import _put
 from test_sync_bodies import (
@@ -276,7 +277,7 @@ def test_a_copy_that_lists_what_it_did_with_its_original_deleted_is_not_told_for
 ) -> None:
     """Notion was not seen to answer so: the body after is read, not reckoned."""
     top, _held = _with_original(fake)
-    monkeypatch.setattr(fake, "_original_in_trash", lambda block_id: False)
+    monkeypatch.setattr(fake, "_original_in_trash", lambda block_id: None)
 
     made = _write(daemon, "delete_blocks", block_ids=[top])
 
@@ -349,3 +350,159 @@ def test_a_write_made_before_the_loss_is_not_put_back(daemon: Daemon, fake: Fake
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert len(fake.block_updates()) == sent
     assert _write(daemon, "update_block", block_id=mine, markdown="mine")["ok"] is True
+
+
+# -- an original deleted among other blocks ---------------------------------------
+
+
+OTHER = "00000000-0000-4000-8000-0000000000ef"
+
+
+def _original(block_id: str = ORIGINAL, *inside: dict[str, Any]) -> dict[str, Any]:
+    return {**other("synced_block", {"synced_from": None}), "id": block_id, "has_children": True,
+            "children": [*inside] or [block("paragraph", "inside the original")]}
+
+
+def _copy_as(original: dict[str, Any]) -> dict[str, Any]:
+    return {**_copy(original["id"]), "children": [*original["children"]]}
+
+
+def _reads(daemon: Daemon) -> int:
+    """How many times the body of P1 was read since the mark."""
+    return sum(method == "GET" and path.startswith(f"/v1/blocks/{P1}/children")
+               for method, path in daemon.since_mark())
+
+
+def _deleted_and_put_back(daemon: Daemon, fake: FakeNotion, gone: str, *, reads: int) -> None:
+    """The delete of block `gone` gives the version of the body it leaves, by `reads` of it,
+    and its revert the one before."""
+    before = _version(daemon)
+    daemon.mark = len(fake.requests)
+
+    made = daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=[gone],
+                       expected_body_version=before)
+
+    assert made["ok"] is True and made["revertible"] is True and "warning" not in made, made
+    assert _reads(daemon) == reads
+    assert made["body_version"] == _version(daemon) != before
+    back = daemon.revert(made["write_id"])
+    assert back["ok"] is True and back["body_version"] == _version(daemon) == before, back
+
+
+def test_another_block_deleted_beside_an_original_and_its_copy_costs_no_read_after(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    original, last = _original(), block("paragraph", "last")
+    _put(fake, P1, [_copy_as(original), original, last])
+
+    _deleted_and_put_back(daemon, fake, last["id"], reads=1)
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["itself", "a block round it"])
+def test_an_original_in_an_original_that_is_deleted_is_gone_for_its_copies_too(
+    daemon: Daemon, fake: FakeNotion, wrapped: bool
+) -> None:
+    inner = _original(OTHER)
+    outer = _original(ORIGINAL, inner)
+    top = block("toggle", "around", children=[outer]) if wrapped else outer
+    _put(fake, P1, [block("paragraph", "mine"), _copy_as(inner), top])
+
+    _deleted_and_put_back(daemon, fake, top["id"], reads=2)
+
+
+def test_copies_of_both_an_original_and_one_in_it_stay_empty(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    inner = _original(OTHER)
+    outer = _original(ORIGINAL, inner)
+    _put(fake, P1, [block("paragraph", "mine"), _copy_as(inner), _copy_as(outer), outer])
+
+    _deleted_and_put_back(daemon, fake, outer["id"], reads=2)
+
+
+def test_a_copy_in_a_toggle_whose_original_is_deleted(daemon: Daemon, fake: FakeNotion) -> None:
+    original = _original()
+    _put(fake, P1, [block("toggle", "holds", children=[_copy_as(original)]), original])
+
+    _deleted_and_put_back(daemon, fake, original["id"], reads=2)
+
+
+def test_a_block_that_holds_a_copy_deleted_after_its_original_and_a_wait(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The body is read again before the second: the copy in it lists nothing now, by the
+    first alone."""
+    original = _original()
+    holds = block("toggle", "holds", children=[block("paragraph", "beside"), _copy_as(original)])
+    _put(fake, P1, [block("paragraph", "mine"), holds, original])
+    fake.fail(f"/blocks/{holds['id']}$", 429, times=1, method="DELETE", retry_after="0")
+
+    made = _write(daemon, "delete_blocks", block_ids=[original["id"], holds["id"]])
+
+    assert made["ok"] is True and made["trashed"] == 2, made
+    assert made["body_version"] == _version(daemon)
+
+
+@pytest.mark.parametrize("payload", [
+    {"synced_from": "x"}, {"synced_from": ["x"]}, {"synced_from": {}},
+    {"synced_from": {"type": "block_id", "block_id": None}},
+    {"synced_from": {"type": "block_id", "block_id": 5}}, "x", None,
+], ids=["a text", "a list", "nothing", "null", "a number", "all a text", "all null"])
+def test_a_copy_that_does_not_name_its_original_stops_no_write(
+    daemon: Daemon, fake: FakeNotion, payload: Any
+) -> None:
+    original = _original()
+    copy = {**_copy_as(original), "synced_block": payload}
+    _put(fake, P1, [block("paragraph", "mine"), copy, original])
+
+    made = _write(daemon, "delete_blocks", block_ids=[original["id"]])
+
+    assert made["ok"] is True, made
+    assert fake.deletes() == [original["id"]]
+
+
+# -- the limit of one call --------------------------------------------------------
+
+
+# The body: P1 in 1, and 1 for each of the copy, its original and 10 toggles.
+BODY_READS = 1 + 1 + 1 + 1 + 10
+
+
+def _large(fake: FakeNotion) -> tuple[dict[str, Any], dict[str, Any]]:
+    original = _original()
+    copy = _copy_as(original)
+    _put(fake, P1, [*[block("toggle", f"t{n}", children=[block("paragraph", "x")])
+                      for n in range(10)], copy, original])
+    return copy, original
+
+
+def test_a_delete_that_leaves_a_copy_with_no_original_says_why_it_reads_the_body_twice(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy, original = _large(fake)
+    priced(monkeypatch, BODY_READS + 4)
+
+    alone = _write(daemon, "delete_blocks", block_ids=[original["id"]])
+
+    assert alone["code"] == "body_too_large", alone
+    assert "a copy of a synced block stays whose original goes" in alone["error"], alone
+    assert "in the same call or before it" in alone["error"], alone
+    assert fake.deletes() == []
+
+    both = _write(daemon, "delete_blocks", block_ids=[original["id"], copy["id"]])
+
+    assert both["ok"] is True and both["trashed"] == 2, both
+
+
+def test_a_delete_too_large_without_the_second_read_does_not_blame_the_copy(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _copy_of_it, original = _large(fake)
+    version = _version(daemon)
+    priced(monkeypatch, BODY_READS - 2)
+
+    answer = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                         block_ids=[original["id"]], expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert "original" not in answer["error"], answer

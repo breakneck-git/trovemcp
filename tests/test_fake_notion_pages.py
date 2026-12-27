@@ -12,11 +12,12 @@ import json
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, P1
+from daemon import DS_MAIN, DS_OTHER, O21, P1
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
 from test_body import block
 from test_read_body import _put
+from test_write_synced_copy import ORIGINAL, _copy, _original_on_o21
 
 from trove.notion import NotionClient, NotionHTTPError
 
@@ -241,3 +242,52 @@ def test_a_page_under_a_row_in_the_trash_is_served_in_the_trash(
     assert len(client.block_children(CHILD)["results"]) == 1
     fake.restore(P1)
     assert client.get_page(CHILD)["in_trash"] is False
+
+
+@pytest.mark.parametrize("taken", ["the original", "a block round it"])
+def test_a_copy_of_a_synced_block_whose_original_went_to_the_trash(
+    client: NotionClient, fake: FakeNotion, taken: str
+) -> None:
+    """Not found where the original itself was deleted, an empty list where a block round it
+    was; what it held once that is back (seen live)."""
+    original, copy = _original_on_o21(), _copy()
+    round_it = block("toggle", "around", children=[original])
+    copy["children"] = original["children"]
+    _put(fake, O21, [round_it])
+    _put(fake, P1, [copy])
+    gone = ORIGINAL if taken == "the original" else round_it["id"]
+    held = client.block_children(copy["id"])["results"]
+
+    client.delete_block(gone)
+
+    if taken == "the original":
+        error = refused(lambda: client.block_children(copy["id"]))
+        assert (error.status, error.code) == (404, "object_not_found")
+        assert ORIGINAL in str(error.message)
+    else:
+        assert client.block_children(copy["id"])["results"] == []
+    client.update_block(gone, {"in_trash": False})
+    assert client.block_children(copy["id"])["results"] == held != []
+
+
+@pytest.mark.parametrize("config", [
+    {}, {"type": "dual_property", "dual_property": {}}, {"database_id": DS_OTHER},
+], ids=["nothing", "a mode", "a database"])
+def test_a_relation_that_names_no_data_source_is_a_validation_error(
+    client: NotionClient, config: dict
+) -> None:
+    """In Notion's own words (seen live), of a property held as of a new one."""
+    asked = {"relation": config}
+    said = "Link.relation.data_source_id should be defined, instead was `undefined`."
+
+    new = refused(lambda: client.patch_data_source(DS_MAIN, {"properties": {"Link": asked}}))
+    held = refused(lambda: client.patch_data_source(DS_MAIN, {"properties": {"eown": asked}}))
+    made = refused(lambda: client.create_database({
+        "parent": {"type": "page_id", "page_id": P1},
+        "initial_data_source": {"properties": {"Name": {"title": {}}, "Link": asked}}}))
+
+    assert [(e.status, e.code) for e in (new, held, made)] == [(400, "validation_error")] * 3
+    assert new.message == f"body failed validation: body.properties.{said}"
+    assert made.message == \
+        f"body failed validation: body.initial_data_source.properties.{said}"
+    assert "eown.relation.data_source_id should be defined" in str(held.message)

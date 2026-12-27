@@ -1115,6 +1115,7 @@ class FakeNotion:
             kinds = [k for k in spec if k not in _SCHEMA_KEYS]
             if len(kinds) > 1:
                 raise _invalid(f"properties.{key} names more than one type")
+            _pointed(f"body.properties.{key}", spec)
             if name is None:
                 if not kinds:
                     raise _invalid(f"properties.{key}: a new property needs its type")
@@ -1626,26 +1627,29 @@ class FakeNotion:
         if block_id not in self._children and block_id not in self._pages \
                 and block_id not in self._blocks:
             raise _Rejected(404, "object_not_found", "no such block")
-        if self._original_in_trash(block_id):
-            raise _Rejected(404, "object_not_found", "no such block")
-        if self._above_in_trash(block_id):
+        gone = self._original_in_trash(block_id)
+        if gone is not None and gone == self._copied(block_id):
+            raise _Rejected(404, "object_not_found", f"Could not find block with ID: {gone}.")
+        if gone is not None or self._above_in_trash(block_id):
             # As live Notion answers a page under one in the trash: its body
             # listed empty (read by id, the page is in the trash too).
             return self._without_cursor(_listed([], query))
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
 
-    def _original_in_trash(self, block_id: str) -> bool:
-        """Whether the block is a copy of a synced block whose original was deleted: live
-        Notion answers 404 to the listing of the copy at once, and lists it as before once the
-        original is back. ASSUMPTION: so too where a block round the original was deleted."""
+    def _original_in_trash(self, block_id: str) -> str | None:
+        """The block that was deleted, where the block is a copy of a synced block: its
+        original, or one round that. Live Notion answers the listing of the copy 404 in the
+        first case, with an empty list in the second, and as before once the block is back,
+        from the first read after the change on (seen on one connection). `has_children` of the
+        copy stays true in the first; in the second that was not asked, and is left so here."""
         if not self._trashed_blocks:
-            return False
+            return None
         above = self._copied(block_id)
         while above is not None and above not in self._trashed_blocks:
             above = next((oid for oid, blocks in self._children.items()
                           if any(b["id"] == above for b in blocks) and not self._copied(oid)),
                          None)
-        return above is not None
+        return above
 
     def _copied(self, block_id: str) -> str | None:
         """The id of the original where the block is a copy of a synced block."""
@@ -1733,6 +1737,7 @@ class FakeNotion:
             ((body.get("initial_data_source") or {}).get("properties") or {}).items()
         ):
             (kind,) = [k for k in config if k not in ("name", "description", "type")]
+            _pointed(f"body.initial_data_source.properties.{name}", config)
             properties[name] = {"id": "title" if kind == "title" else f"p{n}", "name": name,
                                 "type": kind, kind: config[kind]}
         if not any(p["type"] == "title" for p in properties.values()):
@@ -2236,6 +2241,14 @@ def _editable(page: dict | None) -> None:
 
 def _invalid(message: str) -> _Rejected:
     return _Rejected(400, "validation_error", message)
+
+
+def _pointed(where: str, asked: dict) -> None:
+    """A property of a schema request, refused where it is a relation that names no data
+    source, a new one or one held (seen live, in these words)."""
+    if "relation" in asked and (asked["relation"] or {}).get("data_source_id") is None:
+        raise _invalid(f"body failed validation: {where}.relation.data_source_id should be "
+                       "defined, instead was `undefined`.")
 
 
 # The levels of blocks a page holds, one of the top level being 1: the 40th is a

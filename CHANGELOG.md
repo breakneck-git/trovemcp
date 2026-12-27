@@ -100,13 +100,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where the names differ in no letter or digit of ASCII, `.` or `-` (`①.txt` and `②.txt` are both
   `.txt` as uploads) and one of the two is of a long name or was put there by an earlier version:
   a new file beside one such is enough.
-- `update_database` refuses an empty title, `invalid_value`, as `create_database` does. Notion
-  takes one and calls the database `New database`: with its answer lost, a write that had landed
-  was `outcome_unknown`. A title of nothing but characters Notion leaves out is refused by both.
+- `update_database`, and a `set_title` of `update_schema`, refuse an empty title,
+  `invalid_value`, as `create_database` does. Notion takes one and calls the database
+  `New database`: with its answer lost, a write that had landed was `outcome_unknown`. A title of
+  nothing but characters Notion leaves out is refused by all three.
+- `add_property`, `set_config`, `change_type` and `create_database` refuse a relation whose config
+  names no `data_source_id`, `invalid_value`, and say to point it by that; so a `dry_run` does. A
+  `set_config` of a relation that keeps its target names it too. Before, the request was sent, and
+  Notion refused it.
 - `read_body`, `search` and `query` say how long a block that another program deleted through the
   API may stay in what the sync keeps, and one it brought back be missing from it: Notion does
-  not mark the page edited (seen of blocks of the top level; a nested one was not asked), so
-  until the weekly sweep.
+  not mark the page edited (seen of a block of the top level and of one in a toggle), so until
+  the weekly sweep.
 - `read_body` of a page gives the pages under it as they are after `trash_page`,
   `restore_page`, `move_page` or `create_page` of one of them, a `revert` of these, or one that
   said `outcome_unknown`; of one in a block of the body too (a toggle, a column), where the
@@ -339,7 +344,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not find, has its body read, kept by the sync and written as any other; the copy is read as
   empty, and `lossless` is false, as with any copy. A `delete_blocks` of an original whose copy
   is on the same page answers the `body_version` the page then has, and its `revert` brings the
-  original back. Any other write made while the original was found is refused
+  original back where it stood at the end of the page or of its block. It reads the body twice:
+  past some 60 requests to read it is refused `body_too_large`, which says to delete the copies in
+  the same call or before it. Any other write made while the original was found is refused
   `version_conflict` by `revert`. Before, `read_body`, each write of the body and its `revert`
   were refused `notion_error` with a 404, and the sync kept the body as it was before, or none.
 - `update_view` with an empty `name`, or one of spaces alone, says that a name is not to be empty.
@@ -1075,8 +1082,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the target.
 - `add_property`, `change_type` and `create_database` refuse a relation whose config has a key it
   does not take, such as `database_id`, and say to point it by `data_source_id`, as `set_config`
-  did. Before, the config was sent to Notion as given, and a two-way relation that named its other
-  side so was not checked against what the profile may do there.
+  did. Before, the config was sent as given, and Notion refused it in words that did not say
+  what to point the relation by.
 - A write of a date spelled `2026-01-15 09:00` or `20260115` whose answer was lost is found to have
   landed. It ended `outcome_unknown`.
 - A write whose answer was lost is sent again over a date with a time that Python cannot hold, such

@@ -302,12 +302,13 @@ def _delete_open(
                     for t in targets if body_read.holds_body(t)}
     # A block left with no children may read otherwise, and so may a copy of a synced block
     # left without its original: the body after is read.
-    otherwise = _orphans(live, gone) or any(
+    orphans = _orphans(live, gone)
+    otherwise = orphans or any(
         parent is not None and all(bare(c["id"]) in gone for c in parent.get("children") or [])
         for parent in parents)
     kept = None if otherwise else live
     within_one_call(live, pruned(live, gone) if otherwise else None, 0, len(writer.old),
-                     "delete_blocks", waited, above=above)
+                     "delete_blocks", waited, above=above, orphans=orphans)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
     journal.update(after_json=canonical_json(writer.kept()))
@@ -1002,7 +1003,8 @@ class Came:
 def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | None,
                      patches: int, trashed: int, op: str, waited: Spent, *,
                      more: int = 0, long: int = 0, above: Spent = Spent(),
-                     known: Container[str] = (), pace: Pace | None = None) -> None:
+                     known: Container[str] = (), pace: Pace | None = None,
+                     orphans: bool = False) -> None:
     """Refused before anything is written when the write that makes the body
     `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
     each request at its price: the read before, `patches` appends, `long` of them of many
@@ -1013,7 +1015,8 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     went, of a write that cannot be left off half way; it is `busy` too where the
     rest at that pace would end past the wait for the answer
     (`write_protocol.past_answer`). None, of one that stops by the clock
-    (`Writer.until`)."""
+    (`Writer.until`). `orphans`: the read after is for a copy of a synced block that stays
+    without its original (`_orphans`); the refusal says so where the rest alone would fit."""
     gets, seconds = _priced(live, after, patches, trashed, more, known, long)
     spent = waited + above
     code = write_protocol.over_budget(seconds, spent.seconds, spent.again)
@@ -1037,9 +1040,13 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     doing = f"{writing}{trash}{back}".rstrip(", ")
     if seconds <= whole:  # They alone would fit.
         doing += f", with {spent.again:.1f} s before them to {spent.what()}"
+    way = ""
+    if orphans and fits_one_call(live, None, patches, trashed, spent.again):
+        way = (": it is read back because a copy of a synced block stays whose original goes; "
+               "delete the copies on the page in the same call or before it")
     raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
                   f"requests to Notion, about {seconds:.0f} s: reading the body, "
-                  f"{doing}; one call has {whole:.0f} s; nothing was written")
+                  f"{doing}; one call has {whole:.0f} s; nothing was written{way}")
 
 
 def _answered_in_time(seconds: float, op: str, pace: Pace) -> None:

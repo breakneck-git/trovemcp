@@ -76,8 +76,12 @@ def names_original(block: dict) -> bool:
 
 
 def original_of(copy: dict) -> str | None:
-    """The id of the original of `copy` of a synced block; None where it names none."""
-    return ((copy.get("synced_block") or {}).get("synced_from") or {}).get("block_id")
+    """The id of the original of `copy` of a synced block; None where it names none, or in a
+    form Trove does not know."""
+    payload = copy.get("synced_block")
+    source = payload.get("synced_from") if isinstance(payload, dict) else None
+    named = source.get("block_id") if isinstance(source, dict) else None
+    return named if isinstance(named, str) else None
 
 
 def own_blocks(blocks: list[dict], *, copies: bool = True) -> Iterator[dict]:

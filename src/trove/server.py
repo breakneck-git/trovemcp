@@ -675,7 +675,8 @@ Where = Annotated[dict[str, Any] | None, Field(description=(
     "{\"any_of\": [{...}, {...}]} keeps items that meet any one of the conditions.\n"
     "{\"body\": {\"contains\": \"text\"}} looks in titles and page bodies, where the sync keeps "
     f"bodies; the text is {BODY_MIN_TEXT} to {BODY_TEXT_MAX} characters. A block another "
-    "program deleted through the API may be found for a week more."))]
+    "program deleted through the API may be found for a week more, and one it brought back be "
+    "missed as long."))]
 Fields = Annotated[list[str] | None, Field(description=(
     "The fields to give of each item; without it, every property. 'id' and 'version' always "
     "come. The page's own 'icon' and 'parent' come only when named here. No paths."))]
@@ -1005,7 +1006,8 @@ def build_server(tools: Tools) -> MCPServer:
                 "of the first place it holds the text ('…' where the body goes on; null when "
                 "only the title holds it, or when 'degraded' says the body index is being "
                 "rebuilt and the text was found by its markdown). A copy of a synced block, and "
-                "a block another program deleted through the API, are found by what the body held "
+                "a block another program deleted or brought back through the API, are found by "
+                "what the body held "
                 "when it was last read, until the weekly sweep, as in read_body. "
                 "'count' is how many pages matched, 'returned' how "
                 f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}).\n"

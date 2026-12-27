@@ -125,10 +125,10 @@ RETRY_REST = 3
 # clock may say more of it, the host asleep meanwhile: no more is counted (`Worker._took`).
 TRY_MAX_S = REQUEST_S + 1
 # A body is read again this long after it was last read (`sweep`): not every change of it
-# moves the `last_edited_time` of the page. Seen live, of blocks of the top level: one deleted
-# through the API moves none, a paragraph or a copy of a synced block, nor does such a copy
-# brought back, nor a page under it that goes to the trash, comes back or is moved (one made
-# there does); a nested one was not asked. An edit of a block of the third level moves it.
+# moves the `last_edited_time` of the page. Seen live: a block deleted through the API moves
+# none, nor does one brought back, a paragraph of the top level or in a toggle, a copy of a
+# synced block; nor a page under it that goes to the trash, comes back or is moved, nor a page
+# or a database under it renamed (a page made there does). An edit of a nested block moves it.
 # Whether a block a person deletes in the app does was not asked. An edit of a synced
 # block moves that of the page of the original, not of the page that holds a copy.
 SWEEP_S = 7 * 24 * 3600

@@ -1809,8 +1809,8 @@ there, is known by the name Notion gives of its upload. It was seen to give that
 whether it does later is not known, and without it such a `revert` is refused. If the answers of
 two files were both lost, one of them such a file, and their names differ in no letter or digit
 of ASCII, `.` or `-`, Trove may not choose between them, though the other is a new one that kept
-its name: sending it again says `outcome_unknown`. So it always is with two names like `①.txt`
-and `②.txt`, which have no such letter or digit to differ in.
+its name: sending it again says `outcome_unknown`. Two names like `①.txt` and `②.txt` have no
+such letter or digit to differ in.
 
 Refused even there: a file whose name, or that of a folder between it and the one you named,
 begins with a dot; a symbolic link that leads out of the folders; one of several hard links to a
@@ -2215,7 +2215,8 @@ elsewhere, making it one-way, deleting it or changing its type — needs `admin`
 on the collection it leaves, on the same terms. A relation is taken for two-way
 unless its config says `single_property`; one into its own collection needs the
 level on that collection only, and a one-way relation, which changes no other
-schema, needs no level on its target.
+schema, needs no level on its target. Every config of a relation names its target by
+`data_source_id`, that of one which keeps it too: Notion takes none without.
 
 Every write tool takes `dry_run`: it checks everything and returns the request
 it would send, without sending it (the first one for `append_body` and `replace_body`;
@@ -2318,7 +2319,10 @@ changed meanwhile are left as they are, and the write stops. Where a block to be
 trash holds a page or a database, and pages above the page are read for the right to that, the
 page and its body are read once more before the first request, too: one such `delete_blocks`
 works on a body of some 55 requests to read with 4 pages read above, and of some 40 with 15,
-where without them it is about 125, and is refused `body_too_large` past that. Every write of a
+where without them it is about 125, and is refused `body_too_large` past that. One that deletes
+the original of a synced block and leaves a copy of it on the page reads the body once more after,
+and works on one of some 60 requests to read: past that, delete the copies in the same call or
+before it. Every write of a
 body looks at the place of the page and the rights there at the same moments: a page moved
 meanwhile gets nothing more. A look that had to wait itself is taken anew,
 three times in all at most, then the write stops.
@@ -2442,7 +2446,8 @@ names the same way by hand, what was left trashed with the blocks that stood bef
 in Notion.
 
 After an `append_body`, a `replace_body`, or a `delete_blocks` that
-took the last children of a block, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
+took the last children of a block, or the original of a synced block whose copy stays on the
+page, the body is read once more. Where it is not the body the write left — someone edited it meanwhile, or
 Notion keeps the text in another form — the write has landed, but its answer has
 `body_version` null and a `warning` (null and no `warning` where that body could
 not be read), and its `revert` is refused
@@ -2567,7 +2572,7 @@ whole, and nothing of it is put back.
 with any. Into a collection it adds to the schema the properties the page has and the
 collection lacks, and values may be lost: `dry_run` lists them in `adds_to_schema` and
 `values_lost`. A value that Notion did not keep when the page left is not written back. A page
-moved from the top of the workspace has no revert.
+moved from the top of the workspace, or from under a block, has no revert.
 
 **After an answer that was lost.** A revert of an `append_body` or a `delete_blocks` whose
 outcome is not known does not stop the next one: call `revert` again with the same `write_id`.
@@ -2646,8 +2651,9 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   of an edit (Notion stamps edits to the minute), and in any case a week after
   its last read, or up to an hour later (those due are looked for once an hour):
   Notion does not mark a page edited when another program deletes a block of it, or
-  brings one back, through the API (seen of blocks of the top level; a nested one was not
-  asked), or when it moves a page under it, sends it to the trash or brings it back.
+  brings one back, through the API (seen of a block of the top level and of one in a
+  toggle), when it renames a page or a database under it, or when it moves a page
+  under it, sends it to the trash or brings it back.
   Whether it does when someone renames a page under it in the app was not asked.
   So a page or a database in a block waits for that week too where the daemon could not read
   which page the block is in: the block is in the trash, not shared or more than 16 blocks
