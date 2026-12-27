@@ -11,7 +11,7 @@ itself, need the level on that collection only. Every name and id is invented.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -235,6 +235,83 @@ def test_a_revert_of_a_two_way_relation_needs_admin_on_its_other_side(
 
     assert answer["code"] == "forbidden", answer
     assert len(source_patches(fake)) == 1
+
+
+def _renamed_other_side(admin: Daemon) -> int:
+    """The id of a write that gave the other side of Owner another name: it has a revert, and
+    that one puts a relation back."""
+    config = {"data_source_id": DS_PEOPLE, "type": "dual_property",
+              "dual_property": {"synced_property_name": "Owners"}}
+    made = schema_call(admin, [{"op": "set_config", "property": "Owner", "config": config}],
+                       profile="with_people")
+    assert made["ok"] is True, made
+    return made["write_id"]
+
+
+def _row_holds(admin: Daemon, write_id: int, change: Callable[[dict], object]) -> None:
+    """The one property the row holds from before the write, as `change` makes it."""
+    held = json.loads(next(r["before_json"] for r in admin.writes() if r["id"] == write_id))
+    (prop,) = held["properties"].values()
+    change(prop)
+    with admin.conn:
+        admin.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                           (json.dumps(held), write_id))
+
+
+ROW_WITHOUT_TARGET = pytest.mark.parametrize("change", [
+    lambda prop: prop["relation"].pop("data_source_id"),
+    lambda prop: prop["relation"].update(data_source_id=None),
+    lambda prop: prop["relation"].update(data_source_id=""),
+    lambda prop: prop["relation"].update(data_source_id=[DS_PEOPLE]),
+    lambda prop: prop["relation"].update(database_id=prop["relation"].pop("data_source_id")),
+    lambda prop: prop.update(relation=None),
+    lambda prop: prop.update(relation="text"),
+    lambda prop: prop.pop("relation"),
+], ids=["no key", "null", "empty", "a list", "a database", "no config", "a text", "no relation"])
+
+
+@ROW_WITHOUT_TARGET
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("profile", ["owner", "with_people"])
+def test_a_revert_to_a_relation_whose_target_the_row_does_not_hold_is_refused(
+    admin: Daemon, fake: FakeNotion, profile: str, change: Callable[[dict], object],
+    dry_run: bool
+) -> None:
+    write_id = _renamed_other_side(admin)
+    _row_holds(admin, write_id, change)
+
+    answer = admin.revert(write_id, profile=profile, dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert "holds no target of relation 'Owner'" in answer["error"], answer
+    assert len(source_patches(fake)) == 1
+
+
+@ROW_WITHOUT_TARGET
+def test_a_revert_of_a_revert_to_a_relation_without_its_target_is_refused(
+    admin: Daemon, fake: FakeNotion, change: Callable[[dict], object]
+) -> None:
+    back = admin.revert(_renamed_other_side(admin), profile="with_people")
+    assert back["ok"] is True, back
+    _row_holds(admin, back["write_id"], change)
+
+    answer = admin.revert(back["write_id"], profile="owner")
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    assert len(source_patches(fake)) == 2
+
+
+def test_a_revert_puts_back_a_relation_with_a_key_a_request_does_not_take(
+    admin: Daemon, fake: FakeNotion
+) -> None:
+    """What the row holds is the answer of Notion, which may say more than a request does."""
+    write_id = _renamed_other_side(admin)
+    _row_holds(admin, write_id, lambda prop: prop["relation"].update(database_id=UNSYNCED))
+
+    answer = admin.revert(write_id, profile="with_people")
+
+    assert answer["ok"] is True, answer
+    assert len(source_patches(fake)) == 2
 
 
 def _make(d: Daemon, profile: str, properties: dict, **extra: object) -> dict:

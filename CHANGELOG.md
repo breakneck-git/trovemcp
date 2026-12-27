@@ -107,7 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `add_property`, `set_config`, `change_type` and `create_database` refuse a relation whose config
   names no `data_source_id`, `invalid_value`, and say to point it by that; so a `dry_run` does. A
   `set_config` of a relation that keeps its target names it too. Before, the request was sent, and
-  Notion refused it.
+  Notion refused it. A `revert` of a `set_config` whose row in the journal holds no target of the
+  relation is refused in the same way.
 - `read_body`, `search` and `query` say how long a block that another program deleted through the
   API may stay in what the sync keeps, and one it brought back be missing from it: Notion does
   not mark the page edited (seen of a block of the top level and of one in a toggle), so until

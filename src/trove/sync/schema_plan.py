@@ -227,6 +227,13 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
     )
 
 
+def names_target(config: Any) -> bool:
+    """Whether the config of a relation, of a request or of a row of the journal, names what
+    it points at: `two_way_targets` goes by that name, and Notion takes no relation without."""
+    target = config.get("data_source_id") if isinstance(config, dict) else None
+    return isinstance(target, str) and bool(target)
+
+
 def check_relation(name: str, config: Any) -> None:
     """Refused `invalid_value` where the config a request gives relation `name` is no
     object, has a key other than its own, a target or a mode that is no text, or no target:
@@ -243,7 +250,7 @@ def check_relation(name: str, config: Any) -> None:
     for key in ("data_source_id", "type"):
         if not isinstance(config.get(key, ""), str):
             raise Refused("invalid_value", f"{key} in the config of relation {name} must be text")
-    if not config.get("data_source_id"):
+    if not names_target(config):
         raise Refused(
             "invalid_value",
             f"config of relation {name} names no target: a relation is pointed by "
@@ -359,7 +366,7 @@ def two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) ->
     two-way relations, where Notion keeps the property of their other side: the
     target of each two-way relation it asks for, and the target a two-way relation
     of `live` (the schema read) leaves — pointed elsewhere, made one-way, deleted or
-    made another type. Each relation asked for names its target (`check_relation`)."""
+    made another type. Each relation asked for names its target (`names_target`)."""
     targets: set[str] = set()
     for key, value in props.items():
         held = ((by_id(live, key) or {}) if live is not None else {}).get("relation")
@@ -630,6 +637,9 @@ def plan_back(after: dict, before: dict, live: dict) -> Plan:
         else:  # set_config
             kind = old["type"]
             config = old.get(kind) or {}
+            if kind == "relation" and not names_target(config):
+                raise Refused("invalid_value", f"the journal holds no target of relation "
+                              f"{now['name']!r} to put back: point it by set_config")
             plan.props()[pid] = {kind: config}
             plan.checks.append(_configured(pid, kind, config))
     return plan
