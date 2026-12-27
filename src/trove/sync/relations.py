@@ -44,7 +44,7 @@ from trove.sync.write import (
     stored_schema,
     upsert_pages,
 )
-from trove.version import page_version
+from trove.version import object_of, page_version
 
 log = logging.getLogger("trove.sync")
 
@@ -158,7 +158,8 @@ def _relation_pids(schema: dict, *props: dict[str, Any]) -> set[str]:
         if isinstance(prop, dict) and prop.get("type") == "relation" and prop.get("id")
     }
     for values in props:
-        pids |= {pid for pid, prop in values.items() if prop.get("type") == "relation"}
+        pids |= {pid for pid, prop in values.items()
+                 if isinstance(prop, dict) and prop.get("type") == "relation"}
     return pids
 
 
@@ -207,7 +208,7 @@ def sides(conn: sqlite3.Connection, page_ids: Iterable[str]) -> dict[str, set[st
         return out
     for page_id in ids:
         found = conn.execute("SELECT props_json FROM pages WHERE id = ?", (page_id,)).fetchone()
-        props = json.loads(found[0]) if found is not None else {}
+        props = (object_of(found[0]) or {}) if found is not None else {}
         for pid in _relation_pids({}, props):
             out[page_id] |= relation_ids(props, pid)
     needles = {page_id: json.dumps(page_id) for page_id in ids}

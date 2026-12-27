@@ -508,6 +508,14 @@ class AdminWrites:
             return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry,
                                         arrived=arrived,
                                         says=self._rows_of(look.first) if trashes else {})
+        # What the write left is all an edit made since is known by. The trash above has no
+        # need of it: the op says what was done.
+        if not after or before.keys() - after.keys():
+            raise Refused(
+                "invalid_value",
+                f"write {row['id']} holds no state it left to compare with: whether someone "
+                "changed it since is not known, and a revert could erase that. Write back by "
+                "hand what should be as it was (the row's before_json)")
         if reverse == "update_view":
             journal.reverts = row["id"]
             look = self._view(journal, profile, reverse, row["target_id"])

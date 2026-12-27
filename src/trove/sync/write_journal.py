@@ -32,8 +32,8 @@ from trove.notion import (
 from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same, is_id
 from trove.sync import body_queue, write
-from trove.sync.rewrite import SPOILED_WRITE, rewrite
-from trove.version import canonical_json
+from trove.sync.rewrite import rewrite, spoiled_write
+from trove.version import canonical_json, object_of
 from trove.write_base import (
     ABOVE,
     Refused,
@@ -465,11 +465,7 @@ def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
 
 def _said(after: str | None) -> dict[str, Any]:
     """The `after_json` of any row, one spoiled too: {} where it is no JSON or no object."""
-    try:
-        held = after_of({"after_json": after})
-    except (ValueError, RecursionError):
-        return {}
-    return held if isinstance(held, dict) else {}
+    return object_of(after) or {}
 
 
 def _kept(op: str, after: str | None, now: str) -> dict[str, Any]:
@@ -510,7 +506,7 @@ def scrub_signed_links(conn: sqlite3.Connection,
     columns = ("before_json", "after_json")
     linked = " OR ".join(f"{c} LIKE '%expiry_time%' OR {c} LIKE '%\"url\"%'" for c in columns)
     return rewrite(conn, "writes", columns, linked, strip_record, marked,
-                   after=int(mark[0]) if mark else 0, stop=stop, spoiled=SPOILED_WRITE)
+                   after=int(mark[0]) if mark else 0, stop=stop, spoiled=spoiled_write)
 
 
 @contextmanager

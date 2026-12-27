@@ -323,13 +323,13 @@ def render(conn: sqlite3.Connection, render_rev: int, now: str) -> None:
 
 def bounds(conn: sqlite3.Connection, blocks_max: int, gets_max: int, now: str) -> None:
     """Queue `render` every body kept too large under bounds of a read other
-    than these (or none said, kept before they were written down with it), not
-    queued yet: under these it may be read whole. Inside the caller's
-    transaction; run again, it adds none."""
+    than these (or none said, kept before they were written down with it, or what
+    is said cannot be read), not queued yet: under these it may be read whole.
+    Inside the caller's transaction; run again, it adds none."""
+    said = "IIF(json_valid(too_large), json_extract(too_large, '$.{}'), NULL)".format
     conn.execute(
         "INSERT OR IGNORE INTO body_queue(page_id, reason, queued_at) "
         "SELECT page_id, 'render', ? FROM bodies WHERE too_large IS NOT NULL "
-        "AND (IFNULL(json_extract(too_large, '$.blocks_max'), -1) != ? "
-        "OR IFNULL(json_extract(too_large, '$.gets_max'), -1) != ?)",
+        f"AND (IFNULL({said('blocks_max')}, -1) != ? OR IFNULL({said('gets_max')}, -1) != ?)",
         (now, blocks_max, gets_max),
     )

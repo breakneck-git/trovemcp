@@ -21,30 +21,34 @@ log = logging.getLogger("trove.sync.rewrite")
 
 # The rows one transaction goes through: how long another process waits to write.
 BATCH = 500
-# What is left of a text of the journal of writes that cannot be read: it may hold what Trove
-# does not keep, and every reader of a row takes this as saying nothing.
-SPOILED_WRITE = "null"
+
+
+def spoiled_write(_row_id: int) -> str:
+    """What is left of a text of the journal of writes that cannot be read (`rewrite`): it may
+    hold what Trove does not keep, and every reader of a row takes this as saying nothing."""
+    return "null"
 
 
 def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where: str,
             keep: Callable[[Any], Any], then: Callable[[list[int], int], None],
             after: int = 0, stop: threading.Event | None = None,
-            spoiled: str | None = None) -> int:
+            spoiled: Callable[[int], str | None] = lambda _row_id: None) -> int:
     """Leave the JSON `columns` of the rows of `table` past the rowid `after`, those that
     `where` picks, as `keep` makes them; how many rows changed. `then` is called in the
     transaction of each batch with the rowids it changed and the last it went through.
     `stop` set ends it between two batches, and the caller asks it whether all the rows
     were gone through. After a stop of any kind, the batches before it stand. A text that is
-    no JSON, or too deep to be read, is left as `spoiled` (None: as it is), and stops nothing:
-    the daemon would start on it no more."""
+    no JSON, or too deep to be read, is left as `spoiled` says by its rowid (None: as it is),
+    and stops nothing: the daemon would start on it no more."""
 
     def kept_of(row_id: int, text: str) -> str:
         try:
             return _kept(text, keep)
         except (ValueError, RecursionError):
+            left = spoiled(row_id)
             log.warning("row %s of %s holds a text that cannot be read as JSON: %s", row_id, table,
-                        "left as it is" if spoiled is None else f"left as {spoiled}")
-            return text if spoiled is None else spoiled
+                        "left as it is" if left is None else f"left as {left}")
+            return text if left is None else left
 
     changed = 0
     while stop is None or not stop.is_set():

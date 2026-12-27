@@ -156,8 +156,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read. Before, it ended with a traceback, at every start. What such a row held is dropped, for it
   may be of a person or a signed link, where the start looks for these, and the log names the row.
   `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
-- A full pass reads anew a schema the database holds spoiled. Before, every pass over that
-  collection failed.
+- A row of a page or a collection that is no JSON, or nested too deep to be read, stops nothing
+  of `trove-sync`: neither its start, nor a pass, the reading of page bodies or the building of
+  their index. A full pass reads anew what Notion still has; for a page outside databases, it is
+  the one of once a day. Before, each pass over the collection failed until the row was mended by
+  hand. The start empties such a row where nothing reads it anew, a page marked gone or a
+  collection in `[sync] exclude`: it may hold what is not kept of a person.
+- The `revert` of an `update_database`, `update_view` or `update_schema`, or of a revert of one, is
+  refused `invalid_value` where the journal does not hold what the write left: whether someone
+  changed it since is not known. Before, with a row emptied since, the revert wrote over the edit
+  of a person.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

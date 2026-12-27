@@ -492,16 +492,23 @@ def test_a_start_stopped_part_way_is_made_whole_by_the_next(
     assert kept == {t: rows for t, rows in dump(whole).items() if t != "sync_state"}
 
 
-@pytest.mark.parametrize("spoiled", ['{"object": "user", "email": "', '["user", ' + "[" * 200_000],
-                         ids=["cut short", "too deep"])
+UNREADABLE = pytest.mark.parametrize(
+    "spoiled", ['{"object": "user", "email": "' + MAIL, '["user", "' + MAIL + '", ' + "[" * 200_000],
+    ids=["cut short", "too deep"])
+
+
+@UNREADABLE
 def test_a_text_the_scrub_cannot_read_stops_no_start(
     old: sqlite3.Connection, spoiled: str
 ) -> None:
-    """One of the journal may hold what Trove does not keep, and says nothing any more; that
-    of a page or a collection stands until a full pass reads it anew. The rows after it are
-    gone through."""
-    old.execute("UPDATE pages SET props_json = ? WHERE rowid = (SELECT min(rowid) FROM pages)",
-                (spoiled,))
+    """Nothing reads anew a row of the journal or a page marked gone: what such a text holds
+    of a person goes with all of it. That of a live page or of a collection stands until a
+    full pass reads it anew: emptied, it would answer for no value where there is one. The
+    rows after it are gone through."""
+    gone, live = (old.execute(
+        f"SELECT min(rowid) FROM pages WHERE gone_at IS {null}").fetchone()[0]
+        for null in ("NOT NULL", "NULL"))
+    old.execute("UPDATE pages SET props_json = ? WHERE rowid IN (?, ?)", (spoiled, gone, live))
     old.execute("UPDATE data_sources SET schema_json = ? WHERE rowid = 1", (spoiled,))
     old.execute("UPDATE writes SET before_json = ? WHERE id = (SELECT min(id) FROM writes)",
                 (spoiled,))
@@ -509,9 +516,12 @@ def test_a_text_the_scrub_cannot_read_stops_no_start(
     assert people.scrub(old) > 0
 
     held = dump(old)
-    holds_no_mail(held)
     assert old.execute("SELECT before_json FROM writes ORDER BY id").fetchone()[0] == "null"
-    assert old.execute("SELECT props_json FROM pages ORDER BY rowid").fetchone()[0] == spoiled
+    texts = dict(old.execute("SELECT rowid, props_json FROM pages").fetchall())
+    assert (texts.pop(gone), texts.pop(live)) == ("{}", spoiled)
+    schemas = dict(old.execute("SELECT rowid, schema_json FROM data_sources").fetchall())
+    assert schemas.pop(1) == spoiled
+    holds_no_mail([texts, schemas, held["writes"]])
     assert people.scrub(old) == 0
     assert dump(old) == held
 
@@ -610,11 +620,13 @@ def _body_kept(path: Path, page_id: str, deadline_s: float = 30) -> bool:
     return False
 
 
+@UNREADABLE
 def test_the_process_leaves_no_address_in_the_database_or_the_answers(
-    tmp_path: Path, short_dir: Path, fake: FakeNotion
+    tmp_path: Path, short_dir: Path, fake: FakeNotion, spoiled: str
 ) -> None:
     """`trove-sync` over a database of an older version and a Notion that gives the
-    addresses: neither the file nor an answer has one."""
+    addresses: neither the file nor an answer has one. Nor does the file where a collection
+    taken out of the sync since holds a text that cannot be read: no pass reads it anew."""
     schema = {"Name": _p("title", "Name", "title"), **{
         name: _p(pid, name, prop["type"]) for name, (pid, prop) in zip(
             ("Who", "Notes", "Check", "Made by", "Edited by", "Crew"),
@@ -630,8 +642,16 @@ def test_the_process_leaves_no_address_in_the_database_or_the_answers(
     path = tmp_path / "t.db"
     conn = db.open_writer(path)
     older_rows(conn, [])
+    with write.transaction(conn):
+        conn.execute("INSERT INTO data_sources(id, collection, schema_json) VALUES (?, ?, ?)",
+                     (DS_MAIN, "left_out", spoiled))
+        conn.execute(
+            "INSERT INTO pages(id, data_source_id, props_json, version, last_edited_time, "
+            "created_time, synced_at) VALUES (?, ?, ?, '', ?, ?, ?)",
+            (P1, DS_MAIN, spoiled, *["2026-10-16T10:00:00.000Z"] * 3))
     db.close_writer(conn, path)
-    config = CONFIG + "\n[bodies]\nenabled = true\n"
+    config = (CONFIG.replace("[sync]\n", f'[sync]\nexclude = ["{DS_MAIN.upper()}"]\n')
+              + "\n[bodies]\nenabled = true\n")
     proc = subprocess.Popen([trove_sync()], env=process_env(tmp_path, fake.base_url, config),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:

@@ -19,7 +19,6 @@ gone and the window stands still until the field is back.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -57,7 +56,7 @@ from trove.sync.pages import (
     seen_of,
 )
 from trove.sync.write import RunCounters
-from trove.version import page_version
+from trove.version import object_of, page_version
 
 log = logging.getLogger("trove.sync.passes")
 
@@ -764,10 +763,13 @@ def _stored(
     found = conn.execute(
         "SELECT props_json, incomplete_json FROM pages WHERE id = ?", (page_id,)
     ).fetchone()
-    if found is None:
-        return None, None
-    cut = found["incomplete_json"]
-    return json.loads(found["props_json"]), json.loads(cut) if cut else None
+    return (None, None) if found is None else _held(found)
+
+
+def _held(row: sqlite3.Row) -> tuple[dict, dict | None]:
+    """The properties and the cut fields of a stored row. No property where they cannot be
+    read, which is not a new page: each relation read now moved (`relations.diff`)."""
+    return object_of(row["props_json"]) or {}, object_of(row["incomplete_json"])
 
 
 def left_source(page: dict, source: Source, database_id: str | None = None) -> bool | None:
@@ -1143,11 +1145,7 @@ def write_through(
     row = relations.row_of(
         client, page, fetched_at or now, settings.sync.relation_page_limit)
     write.upsert_pages(conn, source, [row], now, keep_body=settings.keeps_bodies(source))
-    old = json.loads(stored["props_json"]) if stored is not None else {}
-    old_cut = (
-        json.loads(stored["incomplete_json"])
-        if stored is not None and stored["incomplete_json"] else None
-    )
+    old, old_cut = _held(stored) if stored is not None else ({}, None)
     moved = relations.diff(old, row.props, schema, row.incomplete, old_cut)
     if moved:
         relations.reread_reverse(

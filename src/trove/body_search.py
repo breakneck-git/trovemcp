@@ -51,6 +51,7 @@ from trove import body, db
 from trove.errors import TroveError
 from trove.flatten import flatten_value
 from trove.naming import folded
+from trove.version import object_of
 
 TABLE = "body_search"
 NEXT = "body_search_next"
@@ -250,8 +251,11 @@ def _tables(conn: sqlite3.Connection, rowid: int) -> list[str]:
 
 
 def _state(conn: sqlite3.Connection) -> dict[str, Any] | None:
+    """How the index stands (`_write_state`); None where that is not recorded, or cannot be
+    read: the index is built anew then."""
     row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (KEY,)).fetchone()
-    return None if row is None else json.loads(row[0])
+    state = None if row is None else object_of(row[0])
+    return state if state is not None and {"rev", "process", "upto"} <= state.keys() else None
 
 
 def _write_state(conn: sqlite3.Connection, process: str | None, upto: int | None,
@@ -293,8 +297,8 @@ def _insert(conn: sqlite3.Connection, tables: Iterable[str], rowid: int, props_j
 
 def title(props_json: str) -> str:
     """The page's title as text, as the index holds it: its one property of type title,
-    whatever the id."""
-    for prop in json.loads(props_json).values():
+    whatever the id. Empty where the page cannot be read: its body is found by its own text."""
+    for prop in (object_of(props_json) or {}).values():
         if isinstance(prop, dict) and prop.get("type") == "title":
             value = flatten_value(prop)
             return value if isinstance(value, str) else ""

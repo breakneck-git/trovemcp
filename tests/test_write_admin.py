@@ -1454,6 +1454,83 @@ def test_revert_of_a_database_leaves_an_edit_made_right_after_the_write(
     assert fake.database(DB_MAIN)[key] == edited
 
 
+def _database_locked(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done = d.call(op="update_database", profile="owner", collection="example_db",
+                  is_locked=True, title="Ours")
+    return done, lambda: d.fake.database(DB_MAIN).update(is_locked=False)
+
+
+def _database_put_back(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done, _edit = _database_locked(d)
+    undone = d.call(op="revert", profile="owner", write_id=done["write_id"])
+    return undone, lambda: d.fake.database(DB_MAIN).update(is_locked=True)
+
+
+def _view_named(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    (view,) = views_of(d.fake)
+    done = d.call(op="update_view", profile="owner", view_id=view["id"], name="Ours", sorts=None)
+    return done, lambda: d.fake.views()[view["id"]].update(name="Edited")
+
+
+def _collection_titled(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done = schema_call(d, [{"op": "set_title", "title": "Ours"}])
+    return done, lambda: d.fake.source(DS_MAIN).update(title=words("Edited"))
+
+
+def _property_renamed(d: Daemon) -> tuple[dict, Callable[[], object]]:
+    done = schema_call(d, [{"op": "rename_property", "property": "Notes", "name": "Ours"}])
+    return done, lambda: renamed(d.fake, "enot", "Edited")
+
+
+@pytest.mark.parametrize("left", ["null", "{}", "a part"])
+@pytest.mark.parametrize("edited", [True, False], ids=["edited since", "as it was left"])
+@pytest.mark.parametrize("wrote", [
+    _database_locked, _database_put_back, _view_named, _collection_titled, _property_renamed,
+], ids=["database", "revert of a database", "view", "title of a collection", "schema"])
+def test_a_row_that_does_not_say_what_its_write_left_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion, wrote: Callable, edited: bool, left: str
+) -> None:
+    """There is nothing to know an edit made since by, and the revert would write over it."""
+    done, edit = wrote(daemon)
+    assert done["ok"] is True, done
+    if left == "a part":  # the row lacks one of what the write changed
+        held = json.loads(daemon.conn.execute(
+            "SELECT after_json FROM writes WHERE id = ?", (done["write_id"],)).fetchone()[0])
+        held.pop(next(key for key in ("is_locked", "name", "title", "properties") if key in held))
+        left = json.dumps(held)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (left, done["write_id"]))
+    if edited:
+        edit()
+    asked = [r[:3] for r in fake.requests if r[0] != "GET"]
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "holds no state" in answer["error"]
+    assert [r[:3] for r in fake.requests if r[0] != "GET"] == asked
+
+
+@pytest.mark.parametrize("left", ["null", "{}"])
+@pytest.mark.parametrize("op", ["trash_database", "restore_database"])
+def test_the_trash_of_a_database_is_undone_whatever_its_row_says_it_left(
+    daemon: Daemon, fake: FakeNotion, op: str, left: str
+) -> None:
+    """The op says what was done, and in the trash or out of it is all there is to put back."""
+    trashed = op == "trash_database"
+    fake.database(DB_MAIN)["in_trash"] = not trashed
+    done = daemon.call(op=op, profile="owner", collection="example_db")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (left, done["write_id"]))
+
+    undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.database(DB_MAIN)["in_trash"] is not trashed
+
+
 # -- views ------------------------------------------------------
 
 

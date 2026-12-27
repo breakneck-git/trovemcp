@@ -24,7 +24,7 @@ from trove.notion import BROUGHT_BACK, IN_TRASH, STOPPED, RequestStats
 from trove.schema_map import property_name
 from trove.settings import Source
 from trove.sync import body_queue
-from trove.version import canonical_json
+from trove.version import canonical_json, object_of
 
 
 @dataclass
@@ -139,7 +139,7 @@ def change_schema(
             "SELECT schema_json, schema_prev_json FROM data_sources WHERE id = ?",
             (source.data_source_id,),
         ).fetchone()
-        old = _object(row["schema_json"]) if row is not None else None
+        old = object_of(row["schema_json"]) if row is not None else None
         made = change(old)
         if made is None:
             return False
@@ -163,16 +163,6 @@ def change_schema(
         )
         _touch_state(conn, source.data_source_id)
     return True
-
-
-def _object(text: str | None) -> dict | None:
-    """The object kept as the JSON `text`; None where there is none, or it cannot be read: what
-    is read of Notion next is kept in its place."""
-    try:
-        held = json.loads(text) if text else None
-    except (ValueError, RecursionError):
-        return None
-    return held if isinstance(held, dict) else None
 
 
 def schemas_not_ahead(conn: sqlite3.Connection, now: str) -> None:
@@ -205,7 +195,7 @@ def _former_names(prev_json: str | None, old: Any, new: Any) -> str | None:
     at the end; a name the new schema has leaves the journal. An unreadable journal
     starts anew. None when nothing is left.
     """
-    table = (_object(prev_json) or {}).get("properties")
+    table = (object_of(prev_json) or {}).get("properties")
     # A whole schema kept before the journal reads the same way: every entry has
     # id, name and type, the rest (a select's options) is dropped; names still in
     # use leave it below. An entry without a string id or type is dropped too: the
@@ -238,16 +228,17 @@ def _former_names(prev_json: str | None, old: Any, new: Any) -> str | None:
 
 
 def schema_held(conn: sqlite3.Connection, source: Source) -> dict | None:
-    """The collection's schema as last stored, empty if none was read yet; None where the
-    sync has not met the collection."""
+    """The collection's schema as last stored, empty if none was read yet or it cannot be
+    read; None where the sync has not met the collection."""
     row = conn.execute(
         "SELECT schema_json FROM data_sources WHERE id = ?", (source.data_source_id,)
     ).fetchone()
-    return None if row is None else json.loads(row["schema_json"] or "{}")
+    return None if row is None else object_of(row["schema_json"]) or {}
 
 
 def stored_schema(conn: sqlite3.Connection, source: Source) -> dict:
-    """The collection's schema as last stored; empty if none was read yet."""
+    """The collection's schema as last stored; empty if none was read yet, or it cannot be
+    read."""
     return schema_held(conn, source) or {}
 
 
@@ -508,7 +499,9 @@ def unchanged(
     cut only by the request limit is, unless `limit` is above the one it was cut
     at: another try would meet the same limit. Nor is one whose icon or parent
     the row does not hold as listed (`_shown_json`): not read yet, or changed
-    with no edit to the page; a key the listing lacks could not fill it."""
+    with no edit to the page; a key the listing lacks could not fill it. Nor one whose
+    properties or cut fields cannot be read: the pages outside databases have no other
+    pass that would write them anew."""
     row = conn.execute(
         "SELECT incomplete_json, props_json, icon_json, parent_json FROM pages "
         "WHERE id = ? AND data_source_id = ? "
@@ -517,12 +510,13 @@ def unchanged(
     ).fetchone()
     if row is None:
         return False
-    held = (row["icon_json"], row["parent_json"])
+    shown = (row["icon_json"], row["parent_json"])
     if any(listed is not None and listed != kept
-           for listed, kept in zip(_shown_json(page), held, strict=True)):
+           for listed, kept in zip(_shown_json(page), shown, strict=True)):
         return False
-    cut = json.loads(row["incomplete_json"]) if row["incomplete_json"] else {}
-    if _held_as_listed(page, row["props_json"], cut):
+    held = object_of(row["props_json"])
+    cut = object_of(row["incomplete_json"]) if row["incomplete_json"] else {}
+    if held is None or cut is None or _held_as_listed(page, held, cut):
         return False
     return all(isinstance(c, dict) and c.get("limit", 0) >= limit for c in cut.values())
 
@@ -535,19 +529,16 @@ def _shown_json(page: dict) -> tuple[str | None, str | None]:
     return icon, parent
 
 
-def _held_as_listed(page: dict, props_json: str, cut: dict) -> bool:
-    """Whether the row holds a field the listing gives cut (`capped`) as that slice,
-    though it does not say it is cut: a page outside databases was once written so,
-    not completed. Read only where the listing has such a field."""
+def _held_as_listed(page: dict, held: dict, cut: dict) -> bool:
+    """Whether the row holds (`held`) a field the listing gives cut (`capped`) as that
+    slice, though it does not say it is cut: a page outside databases was once written so,
+    not completed."""
     # pages reads this module: imported here, not at the top.
     from trove.sync.pages import props_as_read
 
     listed = props_as_read(page)
-    slices = {pid: prop for pid, prop in listed.items() if capped(prop) and pid not in cut}
-    if not slices:
-        return False
-    held = json.loads(props_json)
-    return any(held.get(pid) == prop for pid, prop in slices.items())
+    return any(held.get(pid) == prop for pid, prop in listed.items()
+               if capped(prop) and pid not in cut)
 
 
 def read_times(
@@ -668,7 +659,7 @@ def prune_window(
             "SELECT id, props_json FROM pages WHERE data_source_id = ?",
             (source.data_source_id,),
         ).fetchall():
-            moment = start_of(json.loads(props_json), field_id, tz)
+            moment = start_of(object_of(props_json) or {}, field_id, tz)
             if moment is not None and moment < start:
                 old.append(page_id)
         conn.execute(
@@ -712,8 +703,8 @@ def _delete(conn: sqlite3.Connection, source: Source, ids: Collection[str], at: 
         (page_id, source.data_source_id),
     ).fetchone()) is not None]
     if source.data_source_id != db.PAGES and any(
-            row["gone_at"] is None and row["parent_json"] is not None
-            and json.loads(row["parent_json"]).get("type") in ELSEWHERE for row in rows):
+            row["gone_at"] is None
+            and (object_of(row["parent_json"]) or {}).get("type") in ELSEWHERE for row in rows):
         note_sweep(conn, at)
     deleted = [row["id"] for row in rows]
     body_queue.forget(conn, deleted)
@@ -894,9 +885,11 @@ def _forget(conn: sqlite3.Connection, ds_ids: Collection[str]) -> None:
 
 
 def _confirmed(conn: sqlite3.Connection) -> dict[str, str]:
-    """data source id -> when it was confirmed gone, as recorded."""
+    """data source id -> when it was confirmed gone, as recorded; none where the record
+    cannot be read: each is confirmed anew by its next full pass."""
     row = conn.execute("SELECT value FROM sync_meta WHERE key = ?", (db.GONE_KEY,)).fetchone()
-    return {} if row is None else json.loads(row[0])
+    held = (object_of(row[0]) or {}) if row is not None else {}
+    return {ds_id: at for ds_id, at in held.items() if isinstance(at, str)}
 
 
 def record_full(conn: sqlite3.Connection, collection: str, at: str, error: str | None) -> None:
