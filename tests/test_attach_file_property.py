@@ -417,10 +417,11 @@ def test_a_file_that_is_gone_after_the_write_is_named(
     assert _patched(daemon) == 1
 
 
-def test_one_of_two_equal_files_that_is_gone_after_the_write_is_named(
+def test_one_of_two_files_of_one_name_that_is_gone_after_the_write_is_named(
     daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    _files(fake).extend([dict(LINK), dict(LINK)])
+    """Two links: of one name and one url Notion keeps one (seen live)."""
+    _files(fake).extend([dict(LINK), {**LINK, "external": {"url": "https://example.com/other"}}])
     real = fake._files
     monkeypatch.setattr(fake, "_files", lambda *a: real(*a)[1:])
 
