@@ -616,7 +616,8 @@ def _is_change(change: Any) -> bool:
 def held_properties(held: Mapping[str, Any]) -> dict[str, dict]:
     """The properties a row of a schema change holds by id, from before it or from after,
     that can be read: each an object with a name and a type, the options and the groups of one
-    that has them each with an id and a name. A spoiled one is not held."""
+    that has them, where they are said, a list of them, each with an id and a name. A spoiled
+    one is not held."""
     props = held.get("properties")
     return {pid: prop for pid, prop in props.items() if _is_property(prop)} \
         if isinstance(props, dict) else {}
@@ -629,8 +630,9 @@ def _is_property(prop: Any) -> bool:
     if prop["type"] not in OPTION_KINDS or config is None:
         return True
     return isinstance(config, dict) and all(
-        isinstance(listed, list) and all(_named_by(one, "id", "name") for one in listed)
-        for listed in (config.get(key) or [] for key in ("options", "groups")))
+        listed is None
+        or isinstance(listed, list) and all(_named_by(one, "id", "name") for one in listed)
+        for listed in (config.get(key) for key in ("options", "groups")))
 
 
 def _named_by(held: Any, *keys: str) -> bool:

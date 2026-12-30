@@ -202,12 +202,16 @@ def _statements(pattern: str) -> list[tuple[str, str]]:
             if isinstance(node, ast.Constant) and re.search(pattern, text)]
 
 
+# The journal, or a table whose name is given, as a statement names it after a keyword or a comma:
+# in quotes or not, by its database or not.
+JOURNAL = r"""(\s+|(?=["`\[]))(["`\[]?\w+["`\]]?\s*\.\s*)?["`\[]?(writes\b|\{table\})"""
 # What a statement that reads the journal may ask for with no `db.rows_read`: nothing of it is a
 # text that can be spoiled. The states of a row are the table's own (its CHECK).
-NO_TEXT = r"SELECT\s+(1|id|state|MAX\((row)?id\)|rowid)\s+FROM\s+(writes\b|\{|(?=\())"
-# A read of the journal, or of a table whose name is given.
-READS = (r"\bSELECT\b.*(\b(FROM|JOIN)|,)\s+(writes\b|\{table\})"
-         r"|\b(UPDATE|INTO|FROM)\s+(writes\b|\{table\}).*\bRETURNING\b")
+NO_TEXT = (r"SELECT\s+(1|id|state|MAX\((row)?id\)|rowid)\s+FROM"
+           rf"({JOURNAL}|\s+\{{|\s+(?=\())")
+# A read of the journal, or of such a table.
+READS = (rf"\bSELECT\b.*(\b(FROM|JOIN)|,){JOURNAL}"
+         rf"|\b(UPDATE|INTO|FROM){JOURNAL}.*\bRETURNING\b")
 # Read by the merge of the branch that writes this file: till then its reads stay as they are.
 READS_LATER = {"sync/body_revert.py"}
 
@@ -254,6 +258,16 @@ def test_the_texts_of_the_journal_are_read_in_one_place() -> None:
     'c.execute("SELECT op FROM  writes")',
     'c.execute("select op from writes")',
     'c.execute("SELECT op FROM pages, writes")',
+    """c.execute('SELECT op FROM "writes"')""",
+    """c.execute('SELECT op FROM"writes"')""",
+    'c.execute("SELECT op FROM [writes]")',
+    'c.execute("SELECT op FROM `writes`")',
+    'c.execute("SELECT op FROM main.writes")',
+    """c.execute('SELECT op FROM "main" . "writes"')""",
+    'c.execute("SELECT op FROM pages, main.writes")',
+    """c.execute(f'SELECT op FROM "{table}"')""",
+    'c.execute(f"SELECT op FROM main.{table}")',
+    'c.execute("UPDATE main.writes SET state = state RETURNING op")',
     'c.execute("SELECT w.op FROM pages JOIN writes AS w")',
     'c.execute(f"SELECT op FROM {table}")',
     'c.execute(sql="SELECT op FROM writes")',
@@ -272,6 +286,9 @@ def test_a_text_of_the_journal_read_any_other_way_is_seen(read: str) -> None:
     'db.rows_read(c, f"SELECT op FROM {table} " + w)',
     'sql = "SELECT op FROM writes"\nrows_read(c, sql, ())',
     'c.execute("SELECT id FROM writes WHERE op = ?")',
+    """c.execute('SELECT id FROM "writes" WHERE op = ?')""",
+    'c.execute("SELECT id FROM main.writes WHERE op = ?")',
+    """c.execute('SELECT op FROM "writes_v3"')""",
     'c.execute("SELECT title FROM pages WHERE id IN (SELECT 1 FROM writes)")',
     'c.execute("SELECT op FROM writes_v3")',
 ])

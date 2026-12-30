@@ -1455,7 +1455,7 @@ def _removed_options(row: sqlite3.Row, held_before: Mapping[str, Any]) -> str:
         if gone:
             parts.append(f"{(old or {}).get('name')}: " + ", ".join(
                 f"{o['name']!r} ({o.get('color')})" for o in gone))
-        if not held or (ids is not None and len(gone) < len(set(ids))):
+        if not held or (ids is not None and len(gone) < len(ids)):
             lost.append(name)
         elif not gone:
             unsaid.append(name)

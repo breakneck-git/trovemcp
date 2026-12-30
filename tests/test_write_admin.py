@@ -1198,6 +1198,10 @@ UNSAID_AFTER: dict[str, Callable[[dict], object]] = {
     "a configuration of null": lambda left: {**left, left["type"]: None},
     "an empty configuration": lambda left: {**left, left["type"]: {}},
     "options of null": lambda left: {**left, left["type"]: {"options": None}},
+    "options of 0": lambda left: {**left, left["type"]: {"options": 0}},
+    "options of false": lambda left: {**left, left["type"]: {"options": False}},
+    "options of an empty text": lambda left: {**left, left["type"]: {"options": ""}},
+    "options of an empty object": lambda left: {**left, left["type"]: {"options": {}}},
 }
 
 

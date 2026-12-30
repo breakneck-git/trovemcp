@@ -209,7 +209,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Where a `create_page` or an `add_comment` was left without an outcome and its row does not say
   when it ended, another that lost its answer is refused `ambiguous_retry` where the page or the
   comment it finds may be of that one: with no `idempotency_key`, for a day after it was sent;
-  with one, for as long as the row is there, for it may have been sent again since.
+  with one, for as long as the row is there, for it may have been sent again since. So it is
+  with no `idempotency_key` too where the row does not say when it was sent either.
 - The refusal of the `revert` of an `update_schema_destructive` says all that the write did.
   Before, one that pointed a relation elsewhere was said to have deleted a property or changed
   its type, and of one that removed options and did more, the options alone were told. Where the
