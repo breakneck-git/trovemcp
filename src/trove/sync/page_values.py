@@ -358,8 +358,8 @@ def unchanged(before: Any, now: Any) -> bool:
 def icon_as(page: dict, icon: Any) -> bool:
     """Whether the page's icon is `icon`, as asked: the one rule of an icon, a file's
     signed link left out (`strip_file`), an emoji with its variation selector or
-    without."""
-    return _one_emoji(strip_file(page.get("icon"))) == _one_emoji(strip_file(icon))
+    without, a custom emoji by its id."""
+    return _icon_compared(strip_file(page.get("icon"))) == _icon_compared(strip_file(icon))
 
 
 def icon_as_left(page: dict, left: Any, write_id: int | None) -> None:
@@ -372,11 +372,18 @@ def icon_as_left(page: dict, left: Any, write_id: int | None) -> None:
                       "hand")
 
 
-def _one_emoji(icon: Any) -> Any:
-    if not isinstance(icon, dict) or icon.get("type") != "emoji":
+def _icon_compared(icon: Any) -> Any:
+    if not isinstance(icon, dict):
         return icon
-    emoji = unicodedata.normalize("NFC", icon.get("emoji") or "").replace("\ufe0f", "")
-    return {**icon, "emoji": emoji}
+    if icon.get("type") == "emoji":
+        emoji = unicodedata.normalize("NFC", icon.get("emoji") or "").replace("\ufe0f", "")
+        return {**icon, "emoji": emoji}
+    if icon.get("type") == "custom_emoji":
+        custom = icon.get("custom_emoji")
+        held = custom.get("id") if isinstance(custom, dict) else None
+        # Its link and its name are the workspace's, and change under the same emoji.
+        return ("custom_emoji", bare(held)) if isinstance(held, str) else icon
+    return icon
 
 
 def found_as(planned: Planned, prop: dict | None) -> bool:
