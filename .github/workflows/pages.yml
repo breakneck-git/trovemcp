@@ -50,22 +50,39 @@ jobs:
           persist-credentials: false
       # Until a release main names the version before it, the latest on PyPI, while
       # its page may describe what only main has. So the code beside the page has to
-      # be that of the release it names.
+      # be that of the release it names, and every tool the page lists has to be in
+      # that code: site/ of main on a branch from the tag passes the first alone.
       # tests/test_site.py reads the versions of the page by the same pattern, and
       # runs the scripts of this job.
       - name: The page is of code that is released
         run: |
           set -euo pipefail
-          version="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html | sort -u | paste -sd' ' -)"
+          version="$({ grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html || true; } | sort -u | paste -sd' ' -)"
+          if [ -z "$version" ]; then
+            echo "::error::site/index.html names no version, so there is no release to compare src/ with"
+            exit 1
+          fi
           tag="v$version"
           if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" > /dev/null; then
             echo "::error::site/index.html names version $version, and there is no tag $tag"
             exit 1
           fi
           if ! git diff --quiet "refs/tags/$tag" HEAD -- src/; then
-            echo "::error::the page is of code that release $tag does not have: src/ differs from that of the tag. Make a branch from the tag $tag, change only the page there, and run this workflow on main with that branch as ref"
+            echo "::error::the page is of code that release $tag does not have: src/ differs from that of the tag. Make a branch from the tag $tag, change only the page of the tag there (do not take site/ from main), run uv run pytest tests/test_site.py on it, and run this workflow on main with that branch as ref"
             exit 1
           fi
+          tools="$({ grep -oE '<li><span>[a-z_]+</span></li>' site/index.html || true; } | sed -E 's/<[^>]*>//g')"
+          if [ -z "$tools" ]; then
+            echo "::error::site/index.html lists no tool in the way this step reads the list"
+            exit 1
+          fi
+          for tool in $tools; do
+            # The name is registered as it is, or through a constant of the module.
+            if ! grep -rqE "(name=|^[A-Z_]+ = )\"$tool\"" src/; then
+              echo "::error::site/index.html names the tool $tool, which release $tag does not have: change only the page of the tag, do not take site/ from main"
+              exit 1
+            fi
+          done
           echo "PAGE_VERSION=$version" >> "$GITHUB_ENV"
       # The page tells a visitor to install the version it names, so it is
       # deployed only while that is the latest one on PyPI: not one PyPI lacks,

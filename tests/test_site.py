@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import textwrap
 import tomllib
@@ -248,21 +249,27 @@ def _write(repo: Path, files: dict[str, str]) -> None:
     _git(repo, "commit", "-m", "Change")
 
 
+def _page(command: str, *tools: str) -> str:
+    listed = "".join(f"<li><span>{tool}</span></li>\n" for tool in tools or ("status",))
+    return f"<code>{command}</code>\n<ul>\n{listed}</ul>\n"
+
+
 @pytest.fixture
 def released(tmp_path: Path) -> Path:
     """A repository at the commit of its release 0.1.0, which its page names."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init")
-    _write(repo, {"src/app.py": "status = 1\n", "server.json": "{}\n",
-                  "site/index.html": "<code>pip install app==0.1.0</code>\n"})
+    _write(repo, {"src/app.py": 'tool(name="status")\n', "server.json": "{}\n",
+                  "site/index.html": _page("pip install app==0.1.0")})
     _git(repo, "tag", "-a", "v0.1.0", "-m", "0.1.0")
     return repo
 
 
-def _deploy(repo: Path) -> subprocess.CompletedProcess[str]:
+def _deploy(repo: Path, latest: str = "0.1.0") -> subprocess.CompletedProcess[str]:
     """Run the scripts of pages.yml one after another, as its job does, up to one that
-    fails. For them the latest version on PyPI is 0.1.0."""
+    fails. For them the latest version on PyPI is `latest`; a wait for another ends at
+    its first pause."""
     workflow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
     scripts = [
         textwrap.dedent(body)
@@ -272,7 +279,7 @@ def _deploy(repo: Path) -> subprocess.CompletedProcess[str]:
     # An expression is put into a script as text, so an input in one would be run.
     assert not [script for script in scripts if "${{" in script]
     (tools := repo.parent / "tools").mkdir()
-    for name, script in {"curl": "", "jq": "echo 0.1.0\n"}.items():
+    for name, script in {"curl": "", "jq": f"echo {latest}\n", "sleep": "exit 1\n"}.items():
         (tools / name).write_text(f"#!/bin/sh\n{script}", encoding="utf-8")
         (tools / name).chmod(0o755)
     (passed_on := repo.parent / "github_env").touch()
@@ -294,7 +301,7 @@ def test_the_page_of_a_release_is_deployed(released: Path) -> None:
 
 
 def test_a_fix_of_the_page_alone_is_deployed_between_releases(released: Path) -> None:
-    _write(released, {"site/index.html": "<code>pip install 'app==0.1.0'</code>\n",
+    _write(released, {"site/index.html": _page("pip install 'app==0.1.0'"),
                       "README.md": "The page is fixed.\n"})
     done = _deploy(released)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -315,3 +322,55 @@ def test_a_page_of_a_version_with_no_tag_is_refused(released: Path) -> None:
     done = _deploy(released)
     assert done.returncode == 1, done.stdout + done.stderr
     assert "no tag v0.1.0" in done.stdout
+
+
+def test_a_page_that_names_no_version_is_refused_in_words(released: Path) -> None:
+    _write(released, {"site/index.html": _page("pip install app")})
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "names no version" in done.stdout
+
+
+def test_a_page_with_a_tool_that_the_code_lacks_is_refused(released: Path) -> None:
+    """The page of main on a branch from the tag: src/ is that of the release, and the
+    page is not."""
+    _write(released, {"site/index.html": _page("pip install app==0.1.0", "status", "inspect")})
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "names the tool inspect" in done.stdout
+    assert "change only the page of the tag" in done.stdout
+
+
+def test_a_page_with_no_list_of_tools_is_refused(released: Path) -> None:
+    _write(released, {"site/index.html": "<code>pip install app==0.1.0</code>\n"})
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "lists no tool" in done.stdout
+
+
+def test_the_tools_of_this_page_are_found_in_this_code(tmp_path: Path) -> None:
+    """The workflow finds a tool by the way the code registers it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    shutil.copytree(ROOT / "src", repo / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    _write(repo, {"server.json": "{}\n", "site/index.html": PAGE})
+    _git(repo, "tag", "-a", f"v{PROJECT['version']}", "-m", "Release")
+    done = _deploy(repo, latest=PROJECT["version"])
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_version_that_pypi_does_not_give_as_the_latest_is_not_deployed(
+        released: Path) -> None:
+    done = _deploy(released, latest="0.0.9")
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert "the latest on PyPI is 0.0.9" in done.stdout
+
+
+def test_nothing_is_deployed_before_the_checks_have_passed() -> None:
+    """The deployment comes after the last script, and no step is skipped, is run after a
+    failure or has its failure ignored."""
+    workflow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
+    steps = workflow.split("\n    steps:\n")[1]
+    assert steps.rindex(" run:") < steps.index("uses: actions/deploy-pages@")
+    assert not re.findall(r"^[ -]+(?:if|continue-on-error):.*", steps, re.MULTILINE)

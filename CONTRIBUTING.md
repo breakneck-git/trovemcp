@@ -106,9 +106,12 @@ Then for each release:
    failed jobs of that run: what is already published is skipped.
 
    To change the page between releases, make a branch from the tag of the last
-   release, change `site/` there and push the branch. Then run `pages.yml` by hand
-   on `main`, with the branch as `ref`: it refuses a page whose `src/` is not that
-   of the release, as the page of `main` may describe what is not released yet.
+   release, change the page of that tag there (do not take `site/` from `main`
+   whole), run `uv run pytest tests/test_site.py` on the branch and push it. Then
+   run `pages.yml` by hand on `main`, with the branch as `ref`: it refuses a page
+   whose `src/` is not that of the release, or which lists a tool the release does
+   not have, as the page of `main` may describe what is not released yet. Its
+   other words are checked by nobody but you.
    Make the change on `main` too where it holds there, or the next release undoes it.
 6. To raise the `mcp-publisher` the workflow uses, set `MCP_PUBLISHER_VERSION` to
    its release tag and `MCP_PUBLISHER_SHA256` to the digest of
