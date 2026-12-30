@@ -132,7 +132,7 @@ def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two items four deep: each alone takes 12 requests, two of them the reads
-    that find the block to write under. A call of 11 holds neither, and the
+    that find the block to write under. A call of 10 holds neither, and the
     refusal does not say that a smaller piece still fits."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]

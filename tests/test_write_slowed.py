@@ -293,7 +293,8 @@ def test_a_pause_before_the_read_of_the_body_does_not_make_a_slow_read_fast(
 
 
 @pytest.mark.parametrize(("many", "pause", "landed"), [(60, 5, True), (100, 5, False),
-                                                       (0, 148, True), (0, 170, False)])
+                                                       (0, 148, True), (0, 149, False),
+                                                       (0, 170, False)])
 def test_an_edit_is_sent_again_only_where_it_ends_within_the_wait(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     many: int, pause: int, landed: bool,

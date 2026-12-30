@@ -280,8 +280,11 @@ def key_mismatch(earlier: sqlite3.Row, made: str) -> Refused:
 
 
 def in_trash(page_id: str) -> Refused:
-    """The refusal of a write to a page that is in the trash."""
-    return Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+    """The refusal of a write to a page that is in the trash: by itself, or with a page or a
+    database above it, whose restore alone brings it back. Which, the look at the page does
+    not say."""
+    return Refused("invalid_value", f"page {page_id} is in the trash: restore it first, or the "
+                   "page or the database above it that it went there with")
 
 
 def other_listed(journal: Journal, earlier: sqlite3.Row, made: str) -> None:

@@ -21,6 +21,7 @@ from test_write_live_place import _body_version
 from test_write_outside import _id, outside_daemon  # noqa: F401
 from test_write_place_repeat import _wait_out
 from test_write_read_last import (  # noqa: F401 - `_profiles` is a fixture
+    CLIMB,
     OUT,
     PAGE,
     Send,
@@ -208,6 +209,47 @@ def test_a_page_put_in_the_trash_while_its_body_is_read_is_not_written(
     assert len(daemon.sent()) == int(waits), daemon.sent()
 
 
+@PROFILE
+@pytest.mark.parametrize("what", ["append_body", "delete_blocks", "add_comment on a block"])
+@pytest.mark.parametrize("waits", [False, True], ids=["at once", "after a wait"])
+def test_a_page_in_the_trash_and_out_of_the_area_is_not_said_to_be_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, what: str, profile: str, waits: bool
+) -> None:
+    """What became of a page the profile does not hold is not told."""
+    send = _ready(daemon, fake, what, profile)
+
+    def gone() -> None:
+        fake.trash(PAGE)
+        fake.set_parent(PAGE, OUT)
+
+    if waits:
+        _wait_at_first(fake, what, gone)
+    else:
+        _as_asked(fake, f"/v1/blocks/{PAGE}/children", gone)
+
+    answer = send()
+
+    assert answer.get("code") == "forbidden", answer
+    assert "in the trash" not in answer["error"], answer
+    assert len(daemon.sent()) == int(waits), daemon.sent()
+
+
+@pytest.mark.parametrize("what", ["append_body", "replace_body", "delete_blocks",
+                                  "add_comment on a block"])
+def test_a_page_above_moved_out_while_the_read_of_the_body_waited_is_seen(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """The page itself stays under the same parent: the look due after the wait goes up."""
+    send = _ready(daemon, fake, what, "area")
+    fake.fail(f"^/v1/blocks/{PAGE}/children$", 429, 1, method="GET", code="rate_limited",
+              retry_after="30", then=lambda: fake.set_parent(CLIMB[1], OUT))
+
+    answer = send()
+
+    assert answer.get("code") == "forbidden", answer
+    assert daemon.sent() == []
+
+
 def test_a_page_put_in_the_trash_between_two_requests_gets_nothing_more(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -265,3 +307,32 @@ def test_a_page_moved_during_every_look_is_not_written(daemon: Daemon, fake: Fak
     assert answer.get("code") == "notion_error", answer
     assert daemon.sent() == []
     assert places and len(daemon.since_mark()) < 20 * (LOOKS_MAX + 1)
+
+
+@pytest.mark.parametrize("what", ["append_body", "delete_blocks", "add_comment"])
+def test_a_page_in_the_trash_with_one_above_it_is_written_once_that_one_is_back(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    """Restoring the page itself does not bring it back then: the refusal names the way."""
+    if what == "add_comment":
+        fake.trash(_id(103))
+        daemon.mark = len(fake.requests)
+
+        def send() -> dict:
+            return _call(daemon, what, profile="both", text="note")
+    else:
+        send = _ready(daemon, fake, what, "both")
+        # The last look at the page finds it: its body was read whole before that.
+        _as_asked(fake, f"/v1/blocks/{PAGE}/children", lambda: _as_asked(
+            fake, f"/v1/pages/{PAGE}", lambda: fake.trash(_id(103))))
+
+    answer = send()
+
+    assert answer.get("code") == "invalid_value", answer
+    assert ("restore it first, or the page or the database above it that it went there with"
+            in answer["error"])
+    assert daemon.sent() == []
+
+    fake.restore(_id(103))
+    again = send()
+    assert again["ok"] is True, again

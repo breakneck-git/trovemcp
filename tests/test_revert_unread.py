@@ -457,5 +457,6 @@ def test_the_revert_of_a_delete_blocks_whose_body_after_was_not_read_says_so(
 
     assert _refused(daemon, done["write_id"]) == (
         NOT_KNOWN.format(id=done["write_id"])
-        + "read_body, then bring back from the page history in Notion what is left of the "
-        f"delete: {under['id']}")
+        + "read_body, then see that none of them stands on another page now (brought back, it "
+        "would be there twice), then bring back from the page history in Notion what is left of "
+        f"the delete: {under['id']}")

@@ -32,6 +32,9 @@ from test_sync_bodies import (
 from test_sync_bodies import fake as sync_fake  # noqa: F401
 from test_write_synced_copy import ORIGINAL, _copy, _setup, _version
 
+from trove.settings import bare
+from trove.sync import body_write
+
 
 def _lost(fake: FakeNotion, held: dict[str, Any], status: int = 404, **how: Any) -> None:
     """The children of the block `held` are answered `status` from here on."""
@@ -332,7 +335,7 @@ def test_replace_body_is_refused_for_the_copy_and_not_for_the_404(
 
     answer = _write(daemon, "replace_body", markdown="new")
 
-    assert answer["ok"] is False and "404" not in answer["error"], answer
+    assert answer["ok"] is False and "HTTP 404" not in answer["error"], answer
     assert (answer["code"], answer["error"]) == (there["code"], there["error"])
 
 
@@ -576,6 +579,11 @@ def test_the_advice_of_a_delete_that_leaves_a_copy_with_no_original_is_one_that_
     before, _, then = said.partition("; then ")
     assert ("before it, in a call of their own" in said) == apart, said
     assert ("in the same call" in said) == (not apart), said
+    # A block goes in place of the original in it: only the copies may go before.
+    assert ("or before it" in said) == (
+        not apart and all(name[0] in "co" for name in together)), said
+    assert said.count("(any text of its own goes too)") == sum(
+        name in "tu" for name in together), said
     if apart:
         first = [i for i in others if i in before]
         last = [i for i in others if i in then] or [ids["o"]]
@@ -589,6 +597,86 @@ def test_the_advice_of_a_delete_that_leaves_a_copy_with_no_original_is_one_that_
         answer = _write(daemon, "delete_blocks", block_ids=block_ids)
         assert answer["ok"] is True and answer["left"] == [], answer
     assert len(fake.block_ids(P1)) == 30 + (shape == "a copy beside another block")
+
+
+def test_the_advice_names_what_was_asked_for_and_is_to_go_in_the_call_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The original of a copy asked for holds nothing but a copy of the other original asked
+    for: it goes first, and its copy with it."""
+    original = _original()
+    outer = _original("00000000-0000-4000-8000-0000000000b0", _copy_as(original))
+    copy = {**_copy_as(outer), "id": "00000000-0000-4000-8000-0000000000b1"}
+    _put(fake, P1, [*(_holds(f"x{n}", block("paragraph", "x")) for n in range(30)),
+                    outer, copy, original])
+    priced(monkeypatch, _body_requests(daemon, fake) + 2)
+
+    answer = _write(daemon, "delete_blocks", block_ids=[original["id"], copy["id"]])
+
+    assert answer["code"] == "body_too_large" and fake.deletes() == [], answer
+    said = answer["error"].partition("whose original goes; ")[2]
+    first, _, rest = said.partition(" before it, in a call of their own")
+    assert outer["id"] in first and copy["id"] in first, said
+    assert rest == f", and leave {copy['id']} out of this one", said
+    for block_ids in ([outer["id"], copy["id"]], [original["id"]]):
+        gone = _write(daemon, "delete_blocks", block_ids=block_ids)
+        assert gone["ok"] is True and gone["left"] == [], gone
+    assert len(fake.block_ids(P1)) == 30
+
+
+def test_a_block_asked_for_that_a_copy_lists_too_is_one_block_of_the_advice(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _original()
+    copy = {**_copy_as(original), "id": "00000000-0000-4000-8000-0000000000c0"}
+    line = block("paragraph", "line")
+    other = _original("00000000-0000-4000-8000-0000000000b0", line, block("paragraph", "stays"))
+    _put(fake, P1, [*(_holds(f"x{n}", block("paragraph", "x")) for n in range(30)),
+                    copy, {**_copy_as(other), "id": "00000000-0000-4000-8000-0000000000b1"},
+                    other, original])
+    priced(monkeypatch, _body_requests(daemon, fake) + 3)
+
+    answer = _write(daemon, "delete_blocks", block_ids=[line["id"], original["id"]])
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith(
+        f"delete the copies on the page ({copy['id']}) in the same call or before it"), answer
+
+
+def test_no_advice_on_copies_is_given_where_none_loses_its_original(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body is read once more for a block left with nothing in it."""
+    line = block("paragraph", "x")
+    _put(fake, P1, [*(_holds(f"x{n}", block("paragraph", "x")) for n in range(30)),
+                    _holds("t", line)])
+    priced(monkeypatch, _body_requests(daemon, fake) + 1)
+
+    answer = _write(daemon, "delete_blocks", block_ids=[line["id"]])
+
+    assert answer["code"] == "body_too_large", answer
+    assert "original" not in answer["error"] and "delete block" not in answer["error"], answer
+
+
+def test_the_advice_goes_over_the_blocks_once_and_not_for_each_asked_for(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """5000 blocks, 4000 of them asked for, took over a minute."""
+    original = _original()
+    lines = [block("paragraph", f"p{n}") for n in range(500)]
+    live = [original, {**_copy_as(original), "id": "00000000-0000-4000-8000-0000000000c0"}, *lines]
+    looked = [0]
+
+    def counted(block_id: str) -> str:
+        looked[0] += 1
+        return bare(block_id)
+
+    gone = {bare(original["id"]), *(bare(b["id"]) for b in lines[:400])}
+    monkeypatch.setattr("trove.sync.body_write.bare", counted)
+
+    body_write._without_orphans(live, gone, 0.0)
+
+    assert 0 < looked[0] < 20 * len(live)
 
 
 def test_no_advice_is_given_where_none_goes(

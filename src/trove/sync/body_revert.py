@@ -64,6 +64,7 @@ import math
 import sqlite3
 from collections.abc import Callable, Container, Iterator, Mapping
 from functools import partial
+from itertools import chain
 from typing import Any, NamedTuple, overload
 
 from trove import body, write_protocol
@@ -146,9 +147,23 @@ _BRING_ONE_BACK = "bring a block back"
 DELETE_FROM_HISTORY = "bring back from the page history in Notion what is left of the delete"
 
 
-def from_history(left: list[str]) -> str:
-    """`DELETE_FROM_HISTORY`, with the blocks `left` in the trash named."""
-    return f"{DELETE_FROM_HISTORY}: {', '.join(left)}" if left else DELETE_FROM_HISTORY
+def _seen_first(left: list[str], read: Container[str]) -> str:
+    """What comes before bringing the blocks `left` back from the page history, but for those
+    `read` in the trash: someone may have moved one to another page."""
+    return "" if all(b in read for b in left) else (
+        "see that none of them stands on another page now (brought back, it would be there "
+        "twice), then ")
+
+
+def from_history(left: list[str], read: Container[str] = ()) -> str:
+    """`DELETE_FROM_HISTORY`, with the blocks `left` in the trash named (`_seen_first`)."""
+    return (f"{_seen_first(left, read)}{DELETE_FROM_HISTORY}: {', '.join(left)}"
+            if left else DELETE_FROM_HISTORY)
+
+
+def _not_in(live: list[dict[str, Any]], block_ids: list[str]) -> list[str]:
+    """Those of `block_ids` that are not in the body `live`."""
+    return [b for b in block_ids if found_block(live, b, None) is None]
 
 
 def not_at_the_end(write_id: int | None, trashed: list[str]) -> Refused:
@@ -214,8 +229,9 @@ def undelete(
     writer.unsent = journal
     writer.mode = "restore"
     writer.under = under_of(siblings)
-    with or_else(lambda: from_history(trashed if since.found is None else [
-            b for b in trashed if found_block(since.found.live, b, None) is None])):
+    with or_else(lambda: from_history(
+            trashed if since.found is None else _not_in(since.found.live, trashed),
+            since.looked)):
         _look_now(client, since, since.reads(conn, client, page_id), above, look)
         return guarded(conn, journal, page_id, writer, partial(
             _undelete_open, conn, client, journal, page_id, trashed, siblings, expected,
@@ -328,7 +344,7 @@ def _undelete_open(
         if copy is not None:
             raise inside_copy(copy, stood[0])
     # A block whose restore landed with its answer lost is in the body again.
-    away = [block_id for block_id in trashed if found_block(live, block_id, None) is None]
+    away = _not_in(live, trashed)
     # The body after holds the blocks back.
     children = _reads_back(live, page_id, away, siblings, reads)
     # The seconds of the call by which its read begins, to be answered in time.
@@ -933,9 +949,10 @@ def unappended_at(conn: sqlite3.Connection, live: list[dict[str, Any]], page_id:
 
 
 def _missing(block_ids: list[str]) -> str:
-    """The way on for the blocks of a delete that no revert of it brings back."""
-    return ("read_body, and bring back from the page history in Notion those of the delete's "
-            f"blocks that are missing: {', '.join(block_ids)}")
+    """The way on for the blocks of a delete that no revert of it brings back: one of them at
+    the least was not read in the trash (`_seen_first`)."""
+    return (f"read_body, and {_seen_first(block_ids, ())}bring back from the page history in "
+            f"Notion those of the delete's blocks that are missing: {', '.join(block_ids)}")
 
 
 def gone_again(live: list[dict[str, Any]], made: list[str], left: list[str],
@@ -943,14 +960,14 @@ def gone_again(live: list[dict[str, Any]], made: list[str], left: list[str],
     """What is said of the blocks of delete `write_id` (`made`) that a revert brought back, for
     they are not of those `left` to bring back, and that are not in the body `live`; None with
     none: a trash of the delete whose answer was lost may land after that revert sent it again."""
-    gone = [b for b in made if b not in left and found_block(live, b, None) is None]
+    gone = _not_in(live, [b for b in made if b not in left])
     if not gone:
         return None
     several = len(gone) > 1
     return (f"block{'s' if several else ''} {', '.join(gone)}, brought back by a revert before "
             f"of write {write_id}, {'are' if several else 'is'} no longer in the body: a trash "
             "of the delete landed late, or someone moved or deleted "
-            f"{'them' if several else 'it'}; {_missing(as_they_stood([*gone, *left], siblings))}")
+            f"{'them' if several else 'it'}; {_missing(as_they_stood([*gone, *_not_in(live, left)], siblings))}")
 
 
 def undeleted_at(conn: sqlite3.Connection, live: list[dict[str, Any]], page_id: str,
@@ -1670,15 +1687,15 @@ class Reverts:
         page, where the last of them left it; None with nothing. That one may have written
         nothing, the part at the start being there before it: the part is of the last that
         wrote some of it."""
-        reverts = list(self._moved_by_reverts(write_id, False))
-        if not reverts:
+        # The rows before the last are read only where it wrote nothing.
+        reverts = self._moved_by_reverts(write_id, False)
+        last = next(reverts, None)
+        if last is None or last[1].get("copied") is not False:
             return None
-        last, progress = reverts[0]
-        if progress.get("copied") is not False \
-                or not (progress.get("written") or progress.get("at_start")):
-            return None
-        by = next((row["id"] for row, its in reverts if its.get("written")), last["id"])
-        return Part.of(by, progress)
+        wrote = next((r for r in chain([last], reverts) if r[1].get("written")), None)
+        if last[1].get("at_start"):
+            return Part.of((wrote or last)[0]["id"], last[1])
+        return None if wrote is None else Part.of(wrote[0]["id"], wrote[1])
 
     def _moved_by_reverts(self, write_id: int, unkept: bool, below: int | None = None,
                           ) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:

@@ -559,18 +559,20 @@ def _orphans(blocks: list[dict[str, Any]], gone: set[str]) -> bool:
     return bool(lost) and held(blocks)
 
 
+def _tops(level: list[dict[str, Any]], ids: set[str]) -> Iterator[dict[str, Any]]:
+    """The blocks of `ids` (bare) that are in no other of them, nor in a copy."""
+    for b in level:
+        if bare(b["id"]) in ids:
+            yield b
+        elif not body_read.is_copy(b):
+            yield from _tops(b.get("children") or [], ids)
+
+
 def _with_none_left(live: list[dict[str, Any]], gone: set[str]) -> list[dict[str, Any]] | None:
     """The blocks to delete for those of `gone` (bare ids) to go and the body after not to be
     read: with each original its copies, and a block nothing would be left in, in place of what
     is in it. None where a copy stands in a copy of another block, and is not deleted here."""
     gone = set(gone)
-
-    def tops(level: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
-        for b in level:
-            if bare(b["id"]) in gone:
-                yield b
-            elif not body_read.is_copy(b):
-                yield from tops(b.get("children") or [])
 
     def more(level: list[dict[str, Any]], lost: set[str]) -> Iterator[str]:
         for b in level:
@@ -587,7 +589,7 @@ def _with_none_left(live: list[dict[str, Any]], gone: set[str]) -> list[dict[str
 
     while found := set(more(live, set(_originals(live, gone)))):
         gone |= found
-    return None if _orphans(live, gone) else list(tops(live))
+    return None if _orphans(live, gone) else list(_tops(live, gone))
 
 
 def _without_orphans(live: list[dict[str, Any]], gone: set[str], again: float) -> str:
@@ -599,32 +601,33 @@ def _without_orphans(live: list[dict[str, Any]], gone: set[str], again: float) -
         return fits_one_call(live, None, 0, len(blocks), again)
 
     def said(blocks: list[dict[str, Any]]) -> str:
-        """Those of `blocks` not asked for."""
-        blocks = [b for b in blocks if bare(b["id"]) not in gone]
         copies = [b["id"] for b in blocks if body_read.is_copy(b)]
         return ", and ".join([
             *([f"the copies on the page ({', '.join(copies)})"] if copies else []),
-            *(f"block {b['id']} in place of all that is in it"
+            *(f"block {b['id']} in place of all that is in it (any text of its own goes too)"
               for b in blocks if not body_read.is_copy(b))])
 
     together = _with_none_left(live, gone)
     if together is None:
         return ""
+    more = [b for b in together if bare(b["id"]) not in gone]
     if goes(live, together):
         if all(body_read.is_copy(b) or bare(b["id"]) in gone for b in together):
-            return f"delete {said(together)} in the same call or before it"
-        return f"in the same call delete {said(together)}"
+            return f"delete {said(more)} in the same call or before it"
+        return f"in the same call delete {said(more)}"
     # All but the blocks asked for, or that go in place of them.
-    first = _with_none_left(live, {bare(b["id"]) for b in together if not any(
-        _anywhere([b], block_id) for block_id in gone)})
+    first = _with_none_left(live, {bare(b["id"]) for b in together if not _anywhere([b], gone)})
     if not first or not goes(live, first):
         return ""
     rest = pruned(live, {bare(b["id"]) for b in first})
     then = _with_none_left(rest, gone)
     if then is None or not goes(rest, then):
         return ""
-    after = said(then)
+    after = said([b for b in then if bare(b["id"]) not in gone])
+    # Asked for, and gone by then: this call made again is refused for them.
+    asked = [b["id"] for b in _tops(first, gone)]
     return (f"delete {said(first)} before it, in a call of their own"
+            + (f", and leave {', '.join(asked)} out of this one" if asked else "")
             + (f"; then {after}" if after else ""))
 
 
@@ -655,7 +658,7 @@ def copy_holding(blocks: list[dict[str, Any]], block_id: str) -> dict[str, Any] 
     depth; None when it is in none."""
     for b in blocks:
         children = b.get("children") or []
-        if body_read.is_copy(b) and _anywhere(children, block_id):
+        if body_read.is_copy(b) and _anywhere(children, {bare(block_id)}):
             return b
         held = copy_holding(children, block_id)
         if held is not None:
@@ -663,9 +666,9 @@ def copy_holding(blocks: list[dict[str, Any]], block_id: str) -> dict[str, Any] 
     return None
 
 
-def _anywhere(blocks: list[dict[str, Any]], block_id: str) -> bool:
-    return any(bare(b["id"]) == bare(block_id) or _anywhere(b.get("children") or [], block_id)
-               for b in blocks)
+def _anywhere(blocks: list[dict[str, Any]], ids: set[str]) -> bool:
+    """Whether one of `ids` (bare) is in the tree, at any depth, in a copy too."""
+    return any(bare(b["id"]) in ids or _anywhere(b.get("children") or [], ids) for b in blocks)
 
 
 def inside_copy(copy: dict[str, Any], block_id: str) -> Refused:

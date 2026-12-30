@@ -797,6 +797,25 @@ def _first_lost(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatc
     return write_id, going, read["markdown"]
 
 
+def _replaced(daemon: Daemon, fake: FakeNotion) -> int:
+    """A replace_body of a body whose copy takes several requests."""
+    _put(fake, P1, [_item(f"p{n}", _item("x", _item("y", _item("z")))) for n in range(3)])
+    write_id = daemon.call(op="replace_body", profile="editor", page_id=P1, markdown="n1\n\nn2",
+                           expected_body_version=daemon.read_ok()["body_version"])["write_id"]
+    assert isinstance(write_id, int)
+    return write_id
+
+
+def _part_written(daemon: Daemon, fake: FakeNotion, write_id: int) -> int:
+    """The row of a revert of the write broken off with a part of the body before written."""
+    fake.fail(r"^/v1/blocks/[^/]+/children$", 400, 1, method="PATCH", after=1,
+              code="validation_error")
+    part = daemon.revert(write_id)
+    fake.clear_failures()
+    assert part["code"] == "partial_write", part
+    return int(part["write_id"])
+
+
 @LATE
 @pytest.mark.parametrize("kind", FIRST)
 def test_a_copy_of_the_first_block_goes_in_its_place_before_a_new_one_is_trashed(
@@ -985,6 +1004,60 @@ def test_a_part_of_the_copy_at_the_start_is_known_after_a_revert_that_wrote_noth
     assert again["ok"] is True and again["left"] == [], again
     assert daemon.read_ok()["markdown"] == before
     assert fake.block_ids(P1)[1:] == going[1:]
+
+
+@pytest.mark.parametrize("nothing", ["refused", "its answer lost"])
+def test_a_part_at_the_end_is_known_after_a_revert_that_wrote_nothing(
+    daemon: Daemon, fake: FakeNotion, nothing: str
+) -> None:
+    write_id = _replaced(daemon, fake)
+    parts = [_part_written(daemon, fake, write_id) for _ in range(2)]
+    if nothing == "refused":
+        fake.fail(r"^/v1/blocks/[^/]+/children$", 400, 1, method="PATCH", code="validation_error")
+    else:
+        fake.fail(r"^/v1/blocks/[^/]+/children$", 502, 2, method="PATCH")
+    assert daemon.revert(write_id)["code"] in ("notion_error", "outcome_unknown")
+    fake.clear_failures()
+    fake._children[P1].append(block("paragraph", "someone's"))
+
+    again = daemon.revert(write_id)
+
+    assert again["code"] == "version_conflict", again
+    assert (f"write {parts[-1]}, a revert of write {write_id} broken off, left a part of the body "
+            "before at the end of the page") in again["error"], again
+
+
+def test_the_part_at_the_start_is_of_the_last_revert_that_wrote_some(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _going, _before = _first_lost(daemon, fake, monkeypatch, True, FIRST["nested"]())
+    parts = [_part_written(daemon, fake, write_id) for _ in range(2)]
+    fake.fail(rf"^/v1/blocks/{P1}/children$", 502, 2, method="PATCH")
+    assert daemon.revert(write_id)["code"] == "outcome_unknown"
+    fake.clear_failures()
+    fake._children[P1].append(block("paragraph", "someone's"))
+
+    again = daemon.revert(write_id)
+
+    assert again["code"] == "version_conflict", again
+    assert (f"write {parts[-1]}, a revert of write {write_id} broken off, left a part of the body "
+            "before at the start of the page") in again["error"], again
+
+
+def test_a_row_of_an_earlier_revert_that_cannot_be_read_does_not_stop_the_next(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last revert says all there is to know."""
+    write_id, _going, before = _first_lost(daemon, fake, monkeypatch, True, FIRST["nested"]())
+    first, _last = [_part_written(daemon, fake, write_id) for _ in range(2)]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            ('{"written": 1, "of', first))
+
+    again = daemon.revert(write_id)
+
+    assert again["ok"] is True, again
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_copy_written_whole_and_not_read_back_is_not_said_to_be_the_body_before(

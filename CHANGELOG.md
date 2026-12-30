@@ -155,10 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
   in `list_writes` keeps the page as last read before the request.
 - A page put in the trash in Notion while `append_body`, `replace_body`, `update_block`,
-  `delete_blocks`, the `revert` of one of them or `add_comment` was on its way is no longer
-  written: the call is refused `invalid_value`, "is in the trash: restore it first". Before, the
-  request was sent all the same: a change went into the trashed page, or Notion's own error came
-  back.
+  `delete_blocks`, the `revert` of one of them, `apply_template`, `apply_template_destructive`,
+  `add_comment` or an `attach_file` into its body was on its way is no longer written: the call is
+  refused `invalid_value`, "is in the trash: restore it first", and says that it may be a page or a
+  database above it that is to be restored. Before, the request was sent all the same: a change
+  went into the trashed page, or Notion's own error came back. Where the page is in the trash
+  before its body is read, the call is refused as before: `notion_error`, for Notion answers that
+  read with a 404. `apply_template`, `add_comment` and `attach_file` do not read the body.
 - The `revert` of a `restore_page`, or of the `revert` of a `trash_page`, no longer sends to the
   trash an edit a person made as the page came back, where Notion's answer to that request was
   lost. Before, the page read after it was taken for the page as the write left it, the edit with
@@ -448,6 +451,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `delete_blocks` that finds a block a revert before brought back gone again, as
   where a trash whose answer was lost lands late, names it and the blocks left to bring back from
   the page history.
+- Where the `revert` of a `delete_blocks` sends to the page history for blocks it did not read in
+  the trash, it says to see first that none of them stands on another page now. Before, it did not:
+  a block someone had moved there, brought back, stood in both places.
+- The `revert` of a `replace_body` refused `version_conflict` says that a `revert` before left a
+  part of the body before at the end of the page also where one after that lost the answer to its
+  first request and wrote nothing. Before, it said only that the body had changed.
 - The `revert` of a `delete_blocks` whose block may go to the trash yet leaves that block where it
   stands also where slow reads leave no time to send it there again. Before, it was `busy` each
   time.

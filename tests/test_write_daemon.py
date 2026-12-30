@@ -407,7 +407,7 @@ def test_a_second_lost_answer_is_not_retried_again(daemon: Daemon, fake: FakeNot
     answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                          properties={"Amount": 9})
     assert answer["ok"] is False and answer["code"] == "notion_error", answer
-    assert "502" in answer["error"]
+    assert "HTTP 502" in answer["error"]
     assert len(fake.patches()) == 2
     assert daemon.writes()[0]["state"] == "failed"
 
@@ -428,7 +428,7 @@ def test_a_refusal_of_notion_is_passed_on_with_its_message(
     answer = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
                          properties={"Amount": 9})
     assert answer["code"] == "notion_error", answer
-    assert "403" in answer["error"] and "restricted_resource" in answer["error"]
+    assert "HTTP 403" in answer["error"] and "restricted_resource" in answer["error"]
     assert "scripted failure" in answer["error"]
     assert len(fake.patches()) == 1
     row = daemon.writes()[0]

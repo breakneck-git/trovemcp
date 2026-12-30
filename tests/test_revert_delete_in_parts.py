@@ -38,6 +38,9 @@ from trove.notion import LOOKS_MAX
 from trove.sync import body_read, outside
 from trove.sync.write_journal import UNSENT
 
+# What is said first of blocks whose place was not read.
+SEE = ("see that none of them stands on another page now (brought back, it would be there twice), "
+       "then ")
 HISTORY = "bring back from the page history in Notion what is left of the delete"
 
 
@@ -64,9 +67,10 @@ def _not_read(write_id: int, left: bool) -> str:
 
 
 def _says_the_way(answer: dict[str, Any], fake: FakeNotion, gone: list[str]) -> None:
-    """The refusal ends with those of `gone` still in the trash, and the way to them."""
+    """The refusal ends with those of `gone` still in the trash, and the way to them. None of
+    them was read: someone may have moved one."""
     left = [b for b in gone if b in fake._trashed_blocks]
-    assert left and answer["error"].endswith(f"{HISTORY}: {', '.join(left)}"), answer
+    assert left and answer["error"].endswith(f"{SEE}{HISTORY}: {', '.join(left)}"), answer
 
 
 def _calls(daemon: Daemon, clock: Clock, write_id: int, gone: list[str],
@@ -1030,6 +1034,23 @@ def test_the_look_that_leaves_no_time_to_bring_a_block_back_is_in_the_price(
     assert len(daemon.sent()) == sent, answer
 
 
+@KNOWN
+def test_blocks_read_in_the_trash_are_not_to_be_looked_for_on_another_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    """Reads faster than their price leave the time to read the blocks of a delete whose outcome
+    is not known; one that is done is refused with none of them read."""
+    clock, write_id, gone, _before = _far(daemon, fake, monkeypatch, known, 4, 124, went=3)
+    _takes(fake, clock, "GET", 0.3)
+    clock.now = 0
+
+    answer = daemon.revert(write_id, profile="area")
+
+    assert answer.get("code") == "body_too_large", answer
+    assert answer["error"].endswith(f"{HISTORY}: {', '.join(gone)}"), answer
+    assert (SEE in answer["error"]) == known, answer
+
+
 def test_a_look_that_waits_every_time_ends_the_revert_with_nothing_sent(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1150,6 +1171,27 @@ def test_blocks_come_back_unread_where_a_look_a_wait_asked_for_takes_the_time_of
     assert daemon.read_ok(LOOSE)["markdown"] == before
 
 
+@KNOWN
+def test_a_slow_look_that_a_wait_asked_for_brings_nothing_back_where_the_read_after_would_fit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    """At its price the look leaves the time to read the body after: only what it took does not,
+    and the call made again does without it."""
+    stay = 35
+    clock, write_id, gone, before = _far(daemon, fake, monkeypatch, known, 16, stay, holds=False)
+    last = fake._children[LOOSE][stay - 1]["id"]
+    _pause(fake, f"^/v1/blocks/{last}/children", lambda: _takes(fake, clock, "GET", 2.5))
+    clock.now, sent = 0, len(daemon.sent())
+
+    answer = daemon.revert(write_id, profile="area")
+
+    assert answer.get("code") == "busy" and answer["error"].endswith("call again"), answer
+    assert len(daemon.sent()) == sent
+    _takes(fake, clock, "GET", 0.77)
+    _calls(daemon, clock, write_id, gone, unread=None, profile="area")
+    assert daemon.read_ok(LOOSE)["markdown"] == before
+
+
 # -- a block brought back that is gone again ---------------------------------------------------
 
 
@@ -1181,7 +1223,7 @@ def test_a_block_whose_trash_lands_once_it_is_back_is_named_with_those_left(
         assert f"block {late}, brought back by a revert before" in answer["error"], answer
         assert "nothing was written" in answer["error"], answer
         assert answer["error"].endswith(
-            "bring back from the page history in Notion those of the delete's blocks that are "
+            f"{SEE}bring back from the page history in Notion those of the delete's blocks that are "
             f"missing: {', '.join(b for b in gone if b in [late, *left])}"), answer
     assert len(daemon.sent()) == sent
 
@@ -1192,3 +1234,35 @@ def test_a_block_whose_trash_lands_once_it_is_back_is_named_with_those_left(
     _calls(daemon, clock, write_id, left)
 
     assert daemon.read_ok()["markdown"] == before
+
+
+def test_a_block_a_person_brought_back_is_not_named_with_those_missing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, write_id, _before = _dear(daemon, fake, monkeypatch, 1, 59, 0.77)
+    clock.now = 0
+    first = daemon.revert(write_id)
+    back = _after(daemon, first["write_id"])["restored_ids"][1]
+    by_hand, left = first["left"][0], first["left"][1:]
+    fake._trash_block(back)
+    fake._update_block(by_hand, {"in_trash": False})
+    clock.now = 0
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "version_conflict" and by_hand not in answer["error"], answer
+    assert answer["error"].endswith(f"missing: {', '.join([back, *left])}"), answer
+
+
+def test_a_delete_that_left_a_body_not_known_names_the_blocks_to_bring_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, gone, _before = _three_gone(daemon, fake, monkeypatch)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
+                            (write_id,))
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "version_conflict", answer
+    _says_the_way(answer, fake, gone)

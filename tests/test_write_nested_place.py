@@ -447,7 +447,8 @@ def test_a_page_that_stays_while_the_read_of_its_body_waited_is_written(
     """The page is read after the wait and, where the body is read after that once more, right
     before the request too. An append reads the page once after the wait, and whether as the
     look after a wait or as the last one before the request does not show here: that the wait
-    alone calls for a look is held by the tests of a page moved meanwhile."""
+    alone calls for a look is held by
+    `test_a_page_above_moved_out_while_the_read_of_the_body_waited_is_seen`."""
     case = place_ready(daemon, fake, what)
     _pause(fake, BODY, after=_reads_first(what))
 
