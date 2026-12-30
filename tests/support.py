@@ -1,6 +1,6 @@
 """What test modules share beside the daemon: the API version, a client of the fake
 Notion, an empty fake, a port nobody listens on, a clock a test moves, a reader of
-bodies already under way, the warning of a write less one kind of it, what a file is known
+bodies already under way and a round of it, the warning of a write less one kind of it, what a file is known
 by and the `sqlite3` programs there are."""
 
 from __future__ import annotations
@@ -9,10 +9,11 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,7 +22,7 @@ import pytest
 from fake_notion import FakeNotion
 
 from trove.notion import NotionClient
-from trove.settings import SyncSettings
+from trove.settings import Settings, SyncSettings
 from trove.sync import bodies
 
 NOTION_VERSION = SyncSettings().notion_version
@@ -55,6 +56,25 @@ def aged(worker: bodies.Worker) -> bodies.Worker:
     where a new process starts it empty."""
     worker._carried = worker._cap()
     return worker
+
+
+def body_reader(conn: sqlite3.Connection, fake: FakeNotion, settings: Settings) -> bodies.Worker:
+    """The reader of bodies of a database whose bodies the test needs kept. It waits for the
+    fake as long as a machine under load takes: at the limits of the product three slow
+    answers in a row end its round with no body kept and no word of it."""
+    client = NotionClient("synthetic-token-0000", version=NOTION_VERSION, base_url=fake.base_url,
+                          sleep=lambda s: None, timeout_s=120, request_s=120)
+    return aged(bodies.Worker(conn, client, settings,
+                              lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC)))
+
+
+def bodies_read(worker: bodies.Worker, conn: sqlite3.Connection, *pages: str) -> None:
+    """A start of the sync and one round of its queue, and each of `pages` has its body kept
+    after it: a test of what is answered from a copy says so here where there is none."""
+    worker.start()
+    worker.drain(60, threading.Event())
+    kept = {row[0] for row in conn.execute("SELECT page_id FROM bodies")}
+    assert kept.issuperset(pages), f"the sync kept no body of {set(pages) - kept}"
 
 
 def client_for(

@@ -662,6 +662,91 @@ def test_a_comment_on_a_block_is_not_made_by_a_body_cut_by_the_trash(
     assert fake.comments() == []
 
 
+@pytest.mark.parametrize("asked", [
+    {}, {"after": CHILD}, {"after": "the next of a call before"}, {"anchor": "last"},
+], ids=["from the start", "from the page", "from a block", "of a block"])
+def test_the_comments_of_a_page_under_one_in_the_trash_are_told_as_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    asked: dict[str, str]
+) -> None:
+    """Notion lists no block of such a page and says that is all: with none looked at, the
+    comments on them would be answered as not there."""
+    _family(fake)
+    item, _inside, last = _tree(fake, CHILD)
+    _commented(fake, item, last)
+    if asked.get("after") not in (None, CHILD):
+        with monkeypatch.context() as few:
+            few.setattr(body_read, "CALL_GETS_MAX", 5)
+            asked = {"after": daemon.call(op="list_comments", page_id=CHILD)["next"]}
+        assert asked["after"] != CHILD
+    fake.trash(TOP)
+
+    answer = daemon.call(op="list_comments", page_id=CHILD, **asked)
+
+    _cut(answer, TOP)
+    assert "comments" not in answer
+
+
+def test_a_comment_on_a_block_of_a_page_under_one_in_the_trash_is_told_as_in_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.set_parent(P1, _row_of(DS_MAIN))
+    _tree(fake)
+    _at_listing(fake, P1, lambda: _trash_above(fake))
+
+    answer = daemon.call(op="add_comment", profile="editor", page_id=P1, text="a note",
+                         anchor="last")
+
+    _cut(answer, f"database {DATABASE}")
+    assert fake.comments() == []
+
+
+def _trash_above(fake: FakeNotion) -> None:
+    """The database of the page goes to the trash, and its pages with it."""
+    fake.database(DATABASE).update(in_trash=True)
+
+
+def test_the_comments_of_an_empty_page_take_one_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [])
+    fake._create_comment({"parent": {"page_id": P1}, "rich_text": [
+        {"type": "text", "text": {"content": "a note"}}]})
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="list_comments", page_id=P1)
+
+    assert answer["ok"] is True and len(answer["comments"]) == 1, answer
+    assert answer.get("next") is None
+    assert [path.split("?")[0] for path in _gets(daemon)] == [
+        "/v1/comments", f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children", f"/v1/pages/{P1}"]
+
+
+def test_the_comments_of_a_page_with_blocks_take_no_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _tree(fake)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="list_comments", page_id=P1)
+
+    assert answer["ok"] is True and answer["comments"] == [], answer
+    assert f"/v1/pages/{P1}" not in _gets(daemon)
+
+
+def test_the_comments_of_an_empty_page_go_on_from_a_call_that_ended_at_the_look(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _put(fake, P1, [])
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 3)
+
+    first = daemon.call(op="list_comments", page_id=P1)
+
+    assert first["ok"] is True and first["next"] == P1, first
+    second = daemon.call(op="list_comments", page_id=P1, after=first["next"])
+    assert second == {"ok": True, "comments": []}
+
+
 # -- the sync ------------------------------------------------------------------------
 
 

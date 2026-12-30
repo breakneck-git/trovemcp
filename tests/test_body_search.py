@@ -17,7 +17,6 @@ import dataclasses
 import json
 import sqlite3
 import sys
-import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,8 +38,8 @@ from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from support import (
-    NOTION_VERSION,
-    aged,
+    bodies_read,
+    body_reader,
     empty_fake,  # noqa: F401 - fixture
 )
 from test_body import block
@@ -50,7 +49,6 @@ from test_server_write import _env, _text
 from trove import body_search, db
 from trove.catalog import Catalog
 from trove.errors import BadCondition, DatabaseBusy
-from trove.notion import NotionClient
 from trove.server import Tools
 from trove.settings import BodySettings, Settings
 from trove.sync import bodies, body_queue, body_read, write
@@ -77,22 +75,18 @@ class Bodies:
     def __init__(self, sync_db: SyncDb, fake: FakeNotion) -> None:
         self.sync_db = sync_db
         self.fake = fake
+        self.pages: list[str] = []
 
     def put(self, page: str, *texts: str) -> None:
+        self.pages.append(page)
         self.fake.put_children(page, [block("paragraph", text) for text in texts])
 
     def worker(self, settings: Settings | None = None) -> bodies.Worker:
-        client = NotionClient("synthetic-token-0000", version=NOTION_VERSION,
-                              base_url=self.fake.base_url, sleep=lambda s: None)
-        return aged(bodies.Worker(self.sync_db.conn, client,
-                                  settings or kept_settings(self.sync_db),
-                                  lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC)))
+        return body_reader(self.sync_db.conn, self.fake, settings or kept_settings(self.sync_db))
 
     def read(self, settings: Settings | None = None) -> None:
         """A start of the sync and one round of its queue."""
-        worker = self.worker(settings)
-        worker.start()
-        worker.drain(60, threading.Event())
+        bodies_read(self.worker(settings), self.sync_db.conn, *self.pages)
 
 
 @pytest.fixture

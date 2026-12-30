@@ -161,6 +161,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error` still for a page
   deleted for good or not shared with the integration. The page is looked at only after such a 404,
   and where it is out of the trash by then its body is asked for once more.
+- `list_comments` of a page under a page or a database in the trash is refused `body_not_kept`,
+  naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
+  lists no block of such a page: the answer was `ok` without the comments on its blocks and no
+  word of them, or that the anchor matches no block. One request more for a page with no blocks,
+  and none for any other.
 - `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under
   one that is, says so and names what to restore. Before, of a page under one in the trash it said
   that the block may have been moved or deleted, and to send the file under another name: a second

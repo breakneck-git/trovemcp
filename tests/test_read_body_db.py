@@ -14,9 +14,7 @@ import dataclasses
 import json
 import sqlite3
 import sys
-import threading
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +24,8 @@ from fake_notion import FakeNotion
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 from support import (
-    NOTION_VERSION,
-    aged,
+    bodies_read,
+    body_reader,
     empty_fake,  # noqa: F401 - fixture
 )
 from test_body import block
@@ -35,9 +33,7 @@ from test_server_write import Stub, _env, _payload, _refusal
 
 from trove import body_held, db
 from trove.body import render
-from trove.notion import NotionClient
 from trove.settings import BodySettings
-from trove.sync import bodies
 from trove.sync.write_journal import CutByTrash
 
 LIVE = {"ok": True, "markdown": "live text\n", "body_version": "v-live", "lossless": True}
@@ -69,12 +65,8 @@ class Setup:
             self.fake.put_children(page, blocks)
         settings = dataclasses.replace(settings_for(self.path),
                                        bodies=BodySettings(enabled=True, rpm=600))
-        client = NotionClient("synthetic-token-0000", version=NOTION_VERSION,
-                              base_url=self.fake.base_url, sleep=lambda s: None)
-        worker = aged(bodies.Worker(self.sync.conn, client, settings,
-                                    lambda: datetime(2026, 10, 18, 8, 1, tzinfo=UTC)))
-        worker.start()
-        worker.drain(60, threading.Event())
+        bodies_read(body_reader(self.sync.conn, self.fake, settings), self.sync.conn,
+                    *(page for page, _blocks in pages))
 
     def daemon_up(self, reply: dict[str, Any] = LIVE) -> Stub:
         self.stub = Stub(self.socket, (json.dumps(reply) + "\n").encode())

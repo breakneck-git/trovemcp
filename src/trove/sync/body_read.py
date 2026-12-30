@@ -352,10 +352,16 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
     reader = Reader(client)
     blocks = tree(conn, client, page_id, reader)
     if not blocks:
-        found = in_trash(client, reader, page_id)
-        if found is not None:
-            raise CutByTrash(found)
+        check_empty(client, reader, page_id)
     return _answer(blocks, with_ids)
+
+
+def check_empty(client: NotionClient, reader: Reader, page_id: str) -> None:
+    """`CutByTrash` when the page whose body Notion gave empty, or one above it, is in the
+    trash (`in_trash`), looked at by `reader`."""
+    found = in_trash(client, reader, page_id)
+    if found is not None:
+        raise CutByTrash(found)
 
 
 def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:

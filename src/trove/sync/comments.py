@@ -438,9 +438,9 @@ def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
     # The page of the listing held at each depth, so climbing back asks nothing twice.
     held: _Held = {}
     for depth in range(1, len(stack)):
-        _stand(reader, page_id, stack, depth, held)
+        _stand(client, reader, page_id, stack, depth, held)
     while stack:
-        blocks, following, n = _stand(reader, page_id, stack, len(stack), held)
+        blocks, following, n = _stand(client, reader, page_id, stack, len(stack), held)
         if n == len(blocks):
             if following is not None:
                 stack[-1] = _Level(following, None, False)
@@ -468,18 +468,21 @@ def _walk(client: NotionClient, reader: body_read.Reader, page_id: str,
 _Held = dict[int, tuple[tuple[str, str | None], list[dict], str | None]]
 
 
-def _stand(reader: body_read.Reader, page_id: str, stack: list[_Level], depth: int,
-           held: _Held) -> tuple[list[dict], str | None, int]:
+def _stand(client: NotionClient, reader: body_read.Reader, page_id: str, stack: list[_Level],
+           depth: int, held: _Held) -> tuple[list[dict], str | None, int]:
     """The page of the listing level `depth` of `stack` stands in, the cursor
     after it, and the index of the first block in it not behind. A block moved
     down the listing is followed, the level's cursor with it; one no longer under
-    its parent is refused."""
+    its parent is refused. A page with no blocks at all is looked for in the trash
+    (`body_read.check_empty`): under one in it, those it has are not listed."""
     while True:
         at = stack[depth - 1]
         parent = page_id if depth == 1 else str(stack[depth - 2].block)
         key = (parent, at.cursor)
         if depth not in held or held[depth][0] != key:
             held[depth] = (key, *reader.page_of(page_id, parent, at.cursor))
+            if held[depth] == ((page_id, None), [], None):
+                body_read.check_empty(client, reader, page_id)
         _, blocks, following = held[depth]
         if at.block is None:
             return blocks, following, 0
@@ -607,7 +610,11 @@ def _anchored_block(conn: sqlite3.Connection, client: NotionClient, page_id: str
     if not isinstance(anchor, str) or not anchor.strip():
         raise Refused("invalid_value", "anchor must be a fragment of the text of one block "
                       "of the page, as read_body gives it")
-    found = [b for b in _blocks(body_read.tree(conn, client, page_id, reader))
+    reader = reader or body_read.Reader(client)
+    tree = body_read.tree(conn, client, page_id, reader)
+    if not tree:
+        body_read.check_empty(client, reader, page_id)
+    found = [b for b in _blocks(tree)
              if any(spelled(anchor) in spelled(t) for t in _texts(b))]
     if len(found) != 1:
         raise Refused("invalid_value", f"anchor matches {len(found)} blocks of page "
