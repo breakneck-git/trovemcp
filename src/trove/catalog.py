@@ -177,6 +177,9 @@ _GONE_UNCHECKED = ("COALESCE((SELECT r.gone_unchecked FROM sync_runs r WHERE r.k
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema, {db.GONE_AT} AS gone_at, "
            f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
+# The longest `before_json` or `after_json` the list of `list_writes` reads: a row holds up to
+# megabytes, and reading and stripping fifty such takes seconds to show nothing of them.
+PARSED_CHARS_MAX = 100_000
 # What `inspect_sync` and `list_writes` answer of a row, by name: a column a newer schema
 # adds is no key of the answer. Each is in the file from `db.MIN_READ_SCHEMA` on.
 _RUN_COLUMNS = (
@@ -737,7 +740,9 @@ class Answer:
         daemon (`answered_after`). `row_id` is that row alone, `before_id` the rows older
         than that one. A `before` or `after` that is more than `value_chars` characters of JSON
         as answered is None, with `<key>_cut` and `<key>_chars`; one that cannot be read
-        as JSON is left out."""
+        as JSON is left out. With `value_chars`, one stored as more than `PARSED_CHARS_MAX`
+        characters is not read at all: it is None and cut whatever it would show or hold,
+        and `<key>_chars` is the length of the stored text."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -769,13 +774,16 @@ class Answer:
             for key in ("before", "after"):
                 raw = item.pop(f"{key}_json")
                 answered = answered_after if key == "after" else strip_record
-                try:
-                    value = None if raw is None else answered(json.loads(raw))
-                    # Measured as it is sent (`answers.as_json`), not as the row holds it.
-                    chars = (0 if value is None or value_chars is None
-                             else len(json.dumps(value, ensure_ascii=False)))
-                except (ValueError, RecursionError):
-                    continue  # what it said is lost, and the other rows are not
+                if raw is not None and value_chars is not None and len(raw) > PARSED_CHARS_MAX:
+                    value, chars = None, len(raw)
+                else:
+                    try:
+                        value = None if raw is None else answered(json.loads(raw))
+                        # Measured as it is sent (`answers.as_json`), not as the row holds it.
+                        chars = (0 if value is None or value_chars is None
+                                 else len(json.dumps(value, ensure_ascii=False)))
+                    except (ValueError, RecursionError):
+                        continue  # what it said is lost, and the other rows are not
                 if value_chars is not None and chars > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": chars})
                 else:

@@ -200,11 +200,13 @@ def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
     value = prop.get(kind) if isinstance(kind, str) else None
     if value is None or value is False or value in ("", []):
         return True
+    if kind not in ("verification", "status"):
+        return False
+    if not isinstance(value, Mapping):
+        return False  # not what Notion sends for one: somebody's value, for all that is known
     if kind == "verification":
         return (value.get("state") == "unverified" and not value.get("date")
                 and not value.get("verified_by"))
-    if kind != "status":
-        return False
     default = default_option(known)
     if default is not None:
         return bool(value.get("name") == default)

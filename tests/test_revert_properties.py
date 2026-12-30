@@ -24,7 +24,7 @@ from fake_notion import FakeNotion
 from test_write_cut_synced import MANY, _start
 
 from trove.catalog import Catalog
-from trove.sync import passes
+from trove.sync import page_values, passes
 
 TARGET = page_id(77)
 GONE = (" is not among the properties of the page now: it was deleted, or it links to a "
@@ -362,6 +362,15 @@ def test_a_page_does_not_go_to_the_trash_with_a_value_that_came_since(
 
     _refused(_reverted(daemon, fake, write, "wide"), "changed after it was read: New; ")
     assert not fake.page(pid).get("in_trash")
+
+
+@pytest.mark.parametrize("kind", ["verification", "status"])
+@pytest.mark.parametrize("value", ["unverified", ["x"], 7], ids=["text", "list", "number"])
+def test_a_verification_or_a_status_that_is_no_object_is_not_taken_for_empty(
+    kind: str, value: Any
+) -> None:
+    """Told by the rule alone: the version of a page takes no such value yet."""
+    assert page_values._empty({"type": kind, kind: value}, {}) is False
 
 
 @TRASHES

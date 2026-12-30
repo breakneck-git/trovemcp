@@ -23,7 +23,7 @@ from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 from support import empty_fake  # noqa: F401 - fixture
 from test_body_search import Bodies, kept, kept_settings  # noqa: F401 - fixtures
 
-from trove.catalog import Catalog
+from trove.catalog import PARSED_CHARS_MAX, Catalog
 from trove.server import Tools
 from trove.write_base import Refused
 from trove.write_protocol import ANSWER_CHARS_MAX, WRITE_VALUE_CHARS_MAX
@@ -178,6 +178,45 @@ def test_a_long_after_says_how_long_what_it_would_show_is(sync_db: SyncDb) -> No
     assert row["after"] is None
     assert row["after_cut"] is True
     assert row["after_chars"] == len(json.dumps(BIG))
+
+
+def sized(chars: int, letter: str) -> dict[str, str]:
+    """An object of `chars` characters of JSON as answered, filled with `letter`."""
+    return {"text": letter * (chars - len(json.dumps({"text": ""})))}
+
+
+@pytest.mark.parametrize("letter", ["v", "ж"], ids=["latin", "not escaped as answered"])
+def test_a_value_of_exactly_the_bound_is_shown_and_one_longer_is_not(
+    sync_db: SyncDb, letter: str
+) -> None:
+    exact = sized(WRITE_VALUE_CHARS_MAX, letter)
+    journal(sync_db, exact, sized(WRITE_VALUE_CHARS_MAX + 1, letter))
+
+    row = tools_for(sync_db).list_writes()["writes"][0]
+
+    assert row["before"] == exact
+    assert (row["after"], row["after_chars"]) == (None, WRITE_VALUE_CHARS_MAX + 1)
+
+
+def test_a_stored_text_past_the_bound_of_reading_is_left_out_unread(sync_db: SyncDb) -> None:
+    """What it would show is short, but is not looked for: the length told is of the text
+    as the row holds it. One of exactly the bound is read, and measured as ever."""
+    def held(chars: int) -> dict[str, Any]:
+        return {**SMALL, "fields": sized(chars - len(json.dumps({**SMALL, "fields": 0})) + 1,
+                                         "f")}
+
+    past, at = held(PARSED_CHARS_MAX + 1), held(PARSED_CHARS_MAX)
+    assert (len(json.dumps(past)), len(json.dumps(at))) == (PARSED_CHARS_MAX + 1,
+                                                            PARSED_CHARS_MAX)
+    [one, two] = [journal(sync_db, SMALL, after)[0] for after in (past, at)]
+
+    rows = {row["id"]: row for row in tools_for(sync_db).list_writes()["writes"]}
+
+    assert rows[one]["after"] is None
+    assert (rows[one]["after_cut"], rows[one]["after_chars"]) == (True, PARSED_CHARS_MAX + 1)
+    assert rows[two]["after"] == SMALL
+    whole = tools_for(sync_db).list_writes(id=one)["writes"][0]
+    assert whole["after"] == SMALL
 
 
 def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
