@@ -2328,8 +2328,9 @@ and works on one of some 60 requests to read: past that, delete the copies in th
 before it. Where a block would be left with nothing in it, that takes the second read too:
 delete that block in place of what is in it. The refusal names them. Every write of a
 body looks at the place of the page and the rights there at the same moments, and reads the page
-once more right before its first request: a page moved meanwhile gets nothing more. A look that
-had to wait itself is taken anew, three times in all at most, then the write stops.
+once more right before its first request: a page moved or put in the trash meanwhile gets nothing
+more. A look that had to wait itself is taken anew, three times in all at most, then the write
+stops.
 An edit made in Notion while the call runs with no such wait, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.
 So does an old block moved to another page while `replace_body` runs with no such wait,

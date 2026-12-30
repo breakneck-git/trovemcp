@@ -154,6 +154,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a page that was not in the trash sent the page there. So it is for the `revert` of a revert,
   and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
   in `list_writes` keeps the page as last read before the request.
+- A page put in the trash in Notion while `append_body`, `replace_body`, `update_block`,
+  `delete_blocks`, the `revert` of one of them or `add_comment` was on its way is no longer
+  written: the call is refused `invalid_value`, "is in the trash: restore it first". Before, the
+  request was sent all the same: a change went into the trashed page, or Notion's own error came
+  back.
 - The `revert` of a `restore_page`, or of the `revert` of a `trash_page`, no longer sends to the
   trash an edit a person made as the page came back, where Notion's answer to that request was
   lost. Before, the page read after it was taken for the page as the write left it, the edit with

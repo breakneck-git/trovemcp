@@ -44,6 +44,7 @@ from trove.sync.write_journal import (
     allow,
     before_repeat,
     failure,
+    in_trash,
     read,
 )
 from trove.version import canonical_json
@@ -488,7 +489,9 @@ class Places:
         Whatever was read since, the page is read once more right before the first request that
         writes (`last` of `NotionClient.before_repeat`), one request: under the parent it had
         when its place was looked at, what was found of that place holds; under another the
-        whole look is due."""
+        whole look is due. In the trash it is refused then, and at a look before a repeat: a
+        write that puts the page itself in the trash, or takes it out, declares its own look in
+        place of both."""
         since = self._client.pauses()
         live = self.allow_held(profile, level, source, page_id)
         levels = [level]
@@ -511,14 +514,22 @@ class Places:
             nonlocal seen, asked_at
             seen = self.at_place(profile, level, page_id, source, also=levels[1:])
             asked_at = self._client.asked()
+            stands(seen)
 
         def last() -> None:
-            nonlocal asked_at
-            if self._client.asked() == asked_at:
-                return
-            if parent_of(self._target(page_id)) != parent_of(seen):
-                self._client.look_due()
-            asked_at = self._client.asked()
+            nonlocal seen, asked_at
+            if self._client.asked() != asked_at:
+                page = self._target(page_id)
+                asked_at = self._client.asked()
+                if parent_of(page) != parent_of(seen):
+                    self._client.look_due()
+                    return
+                seen = page
+            stands(seen)
+
+        def stands(page: dict) -> None:
+            if flagged_gone(page):
+                raise in_trash(page_id)
 
         with before_repeat(self._client, look, since=since, last=last):
             yield live, admit

@@ -1,7 +1,6 @@
-"""The page is the last thing a write that reads its body reads before the first request that writes: its
-place, which the rights go by, is read before the body, and the body may take long to read. A
-person who takes the page out of the area meanwhile stops the write. Between the requests of one
-write it is not read again.
+"""A write that reads the body of a page reads the page once more right before its first
+request: where the page is then, and whether it is in the trash, decides whether anything is
+sent. Between the requests of one write the page is not read again.
 
 The pages are those of `test_write_read_last`: `PAGE` is four links below the page whose area
 the profile holds. Every id and text is invented.
@@ -182,6 +181,59 @@ def _as_page_read_last(fake: FakeNotion, then: Callable[[], object]) -> None:
     """`then` as anything is read after the page, or, with nothing read after it, as the page
     itself is."""
     _as_asked(fake, f"/v1/pages/{PAGE}", then)
+
+
+@WRITE
+@pytest.mark.parametrize("waits", [False, True], ids=["at once", "after a wait"])
+@pytest.mark.parametrize("moved", [False, True], ids=["in its place", "moved"])
+def test_a_page_put_in_the_trash_while_its_body_is_read_is_not_written(
+    daemon: Daemon, fake: FakeNotion, what: str, waits: bool, moved: bool
+) -> None:
+    send = _ready(daemon, fake, what, "both")
+
+    def gone() -> None:
+        fake.trash(PAGE)
+        if moved:
+            fake.set_parent(PAGE, THERE)
+
+    if waits:
+        _wait_at_first(fake, what, gone)
+    else:
+        _as_asked(fake, f"/v1/blocks/{PAGE}/children", gone)
+
+    answer = send()
+
+    assert answer.get("code") == "invalid_value", answer
+    assert f"page {PAGE} is in the trash: restore it first" in answer["error"]
+    assert len(daemon.sent()) == int(waits), daemon.sent()
+
+
+def test_a_page_put_in_the_trash_between_two_requests_gets_nothing_more(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The second request waits out a 429, and the look after the wait finds the page gone."""
+    send = _by_body("append_body", markdown="\n\n".join(f"n{n}" for n in range(150)))(
+        daemon, fake, "both")
+    daemon.mark = len(fake.requests)
+    _wait_out(fake, "PATCH", lambda: fake.trash(PAGE), after=1)
+
+    answer = send()
+
+    assert answer.get("code") == "partial_write", answer
+    assert f"page {PAGE} is in the trash: restore it first" in answer["error"]
+    assert len(daemon.sent()) == 2, daemon.sent()  # the second is the one the 429 answered
+
+
+def test_a_comment_on_a_page_in_the_trash_is_not_sent(daemon: Daemon, fake: FakeNotion) -> None:
+    """Nothing is read after the page here: its first read tells."""
+    fake.trash(PAGE)
+    daemon.mark = len(fake.requests)
+
+    answer = _call(daemon, "add_comment", profile="both", text="note")
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "is in the trash: restore it first" in answer["error"]
+    assert daemon.sent() == []
 
 
 @WRITE
