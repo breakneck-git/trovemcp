@@ -364,6 +364,15 @@ def test_a_name_that_the_code_does_not_register_a_tool_by_is_not_a_tool(
     assert "names the tool inspect" in done.stdout
 
 
+def test_a_part_of_the_name_of_a_tool_is_not_a_tool(released: Path) -> None:
+    _write(released, {"src/app.py": _registration('"status"') + _registration('"read_body"'),
+                      "site/index.html": _page("pip install app==0.1.0", "status", "read")})
+    _git(released, "tag", "-f", "-a", "v0.1.0", "-m", "0.1.0")
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "names the tool read," in done.stdout
+
+
 def test_a_tool_registered_by_a_constant_of_another_module_is_found(released: Path) -> None:
     _write(released, {"src/names.py": 'INSPECT = "inspect"\n',
                       "src/app.py": _registration('"status"') + _registration("INSPECT"),
@@ -380,6 +389,7 @@ def test_a_tool_registered_by_a_constant_of_another_module_is_found(released: Pa
     '<li>\n<span>inspect</span></li>',
     '<LI><code>inspect</code></LI>',
     '<li><span>status</span></li><li><em>inspect</em></li>',
+    '<li\n class="new"><span>inspect</span></li>',
 ])
 def test_an_item_of_the_list_that_is_not_read_as_a_tool_is_refused(
         released: Path, item: str) -> None:
