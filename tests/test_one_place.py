@@ -9,7 +9,10 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
+
+import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "trove"
 
@@ -169,58 +172,111 @@ def _said(pattern: str) -> list[str]:
     return [file for file, _text in _statements(pattern)]
 
 
-def _statements(pattern: str) -> list[tuple[str, str]]:
-    """The strings of the package that match `pattern`, each with its file, relative to it. A
-    docstring is none: it is read by people, and says names as they are."""
-    found = []
+def _strings(tree: ast.Module) -> Iterator[tuple[ast.expr, str]]:
+    """The strings of a module and what each says, one built of parts and each of its parts
+    too: what is in the braces of one is told by its source. A docstring is none: it is read by
+    people, and says names as they are."""
+    nodes = list(ast.walk(tree))
+    docs = {id(node.body[0].value) for node in nodes
+            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+            and node.body and isinstance(node.body[0], ast.Expr)}
+    for node in nodes:
+        if isinstance(node, ast.JoinedStr):
+            yield node, "".join(
+                f"{{{ast.unparse(part.value)}}}" if isinstance(part, ast.FormattedValue)
+                else str(getattr(part, "value", "")) for part in node.values)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and id(node) not in docs:
+            yield node, node.value
+
+
+def _modules() -> Iterator[tuple[str, ast.Module]]:
+    """The files of the package, relative to it."""
     for path in sorted(SRC.rglob("*.py")):
-        nodes = list(ast.walk(ast.parse(path.read_text("utf-8"))))
-        docs = {id(node.body[0].value) for node in nodes
-                if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef
-                              | ast.AsyncFunctionDef)
-                and node.body and isinstance(node.body[0], ast.Expr)}
-        found += [(str(path.relative_to(SRC)), node.value) for node in nodes
-                  if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                  and id(node) not in docs and re.search(pattern, node.value)]
-    return found
+        yield str(path.relative_to(SRC)), ast.parse(path.read_text("utf-8"))
+
+
+def _statements(pattern: str) -> list[tuple[str, str]]:
+    """The strings of the package that match `pattern`, each with its file, relative to it."""
+    return [(file, text) for file, tree in _modules() for node, text in _strings(tree)
+            if isinstance(node, ast.Constant) and re.search(pattern, text)]
 
 
 # What a statement that reads the journal may ask for with no `db.rows_read`: nothing of it is a
 # text that can be spoiled. The states of a row are the table's own (its CHECK).
-NO_TEXT = r"SELECT (1|id|state|MAX\(id\)) FROM writes\b"
+NO_TEXT = r"SELECT\s+(1|id|state|MAX\((row)?id\)|rowid)\s+FROM\s+(writes\b|\{|(?=\())"
+# A read of the journal, or of a table whose name is given.
+READS = (r"\bSELECT\b.*(\b(FROM|JOIN)|,)\s+(writes\b|\{table\})"
+         r"|\b(UPDATE|INTO|FROM)\s+(writes\b|\{table\}).*\bRETURNING\b")
 # Read by the merge of the branch that writes this file: till then its reads stay as they are.
 READS_LATER = {"sync/body_revert.py"}
 
 
-def _reads_of_the_journal() -> list[tuple[str, str, str]]:
-    """The statements that read the table `writes`, each with its file and the name of the
-    function it is given to: of one built of parts, its parts in a row."""
-    found = []
-    for path in sorted(SRC.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text("utf-8"))):
-            if not isinstance(node, ast.Call):
-                continue
-            name = node.func.attr if isinstance(node.func, ast.Attribute) else \
-                getattr(node.func, "id", "")
-            for given in node.args:
-                sql = "".join(part.value for part in ast.walk(given)
-                              if isinstance(part, ast.Constant) and isinstance(part.value, str)) \
-                    if isinstance(given, ast.Constant | ast.JoinedStr) else ""
-                if re.search(r"SELECT\b.*\b(FROM|JOIN) writes\b", sql, re.DOTALL):
-                    found.append((str(path.relative_to(SRC)), name, sql))
-    return found
+def _reads_past_rows_read(tree: ast.Module) -> list[str]:
+    """The statements that read a text of the journal and are not given to `rows_read`, as
+    `rows_read(conn, sql)` or by a name of the module that no `execute` is given.
+
+    Not seen: a statement whose `SELECT` and table are in strings apart (`"SELECT op FROM " +
+    table`), a table given under another name than `table`, and a view or a query with a name
+    (`WITH`) over the journal."""
+    given = [arg for call in ast.walk(tree) if isinstance(call, ast.Call)
+             and getattr(call.func, "attr", getattr(call.func, "id", "")) == "rows_read"
+             for arg in (*call.args[1:2], *(k.value for k in call.keywords if k.arg == "sql"))]
+    read = {id(node) for arg in given for node in ast.walk(arg)}
+    names = {arg.id for arg in given if isinstance(arg, ast.Name)}
+    names -= {arg.id for call in ast.walk(tree) if isinstance(call, ast.Call)
+              and getattr(call.func, "attr", "").startswith("execute")
+              for arg in call.args if isinstance(arg, ast.Name)}
+    read |= {id(node) for one in ast.walk(tree) if isinstance(one, ast.Assign)
+             and all(isinstance(t, ast.Name) and t.id in names for t in one.targets)
+             for node in ast.walk(one.value)}
+    parts = {id(part) for whole in ast.walk(tree) if isinstance(whole, ast.JoinedStr)
+             for part in whole.values}
+    flags = re.IGNORECASE | re.DOTALL
+    return [sql for node, sql in _strings(tree) if id(node) not in read | parts
+            and re.search(READS, re.sub(NO_TEXT, "", sql, flags=flags), flags)]
 
 
 def test_the_texts_of_the_journal_are_read_in_one_place() -> None:
     """`db.rows_read`: a text that is no UTF-8 fails the statement that asks for it any other
     way, and with it the start of the daemon, a pass or a call that only passes the row by."""
-    reads = [read for read in _reads_of_the_journal() if read[0] not in READS_LATER]
-    assert len([name for _file, name, _sql in reads if name == "rows_read"]) >= 15
-    assert [read for read in reads if read[1] != "rows_read"
-            and not re.match(NO_TEXT, read[2])] == []
-    # A statement with a name is given by it.
-    assert _spelled(r"execute\(\s*_TRIMMABLE\b|execute\(sql, \(\*args, limit\)") == []
+    assert [(file, sql) for file, tree in _modules() if file not in READS_LATER
+            for sql in _reads_past_rows_read(tree)] == []
     assert _spelled(r"text_factory = ") == ["db.py"] * 2
+
+
+@pytest.mark.parametrize("read", [
+    'c.execute("SELECT op FROM writes")',
+    'c.execute(f"SELECT op FROM writes {w}")',
+    'c.execute("SELECT op FROM writes " + w)',
+    'c.execute("SELECT op FROM writes {}".format(w))',
+    'c.execute("SELECT op FROM\\nwrites")',
+    'c.execute("SELECT op FROM  writes")',
+    'c.execute("select op from writes")',
+    'c.execute("SELECT op FROM pages, writes")',
+    'c.execute("SELECT w.op FROM pages JOIN writes AS w")',
+    'c.execute(f"SELECT op FROM {table}")',
+    'c.execute(sql="SELECT op FROM writes")',
+    'c.execute("UPDATE writes SET state = state RETURNING op")',
+    'c.execute("SELECT 1 FROM writes UNION SELECT op FROM writes")',
+    'c.execute("SELECT op FROM writes" if w else "SELECT id FROM writes")',
+    'sql = "SELECT op FROM writes"\nc.execute(sql)',
+    'sql = "SELECT op FROM writes"\nrows_read(c, sql)\nc.execute(sql)',
+])
+def test_a_text_of_the_journal_read_any_other_way_is_seen(read: str) -> None:
+    assert len(_reads_past_rows_read(ast.parse(read))) == 1
+
+
+@pytest.mark.parametrize("read", [
+    'db.rows_read(c, "SELECT op FROM writes")',
+    'db.rows_read(c, f"SELECT op FROM {table} " + w)',
+    'sql = "SELECT op FROM writes"\nrows_read(c, sql, ())',
+    'c.execute("SELECT id FROM writes WHERE op = ?")',
+    'c.execute("SELECT title FROM pages WHERE id IN (SELECT 1 FROM writes)")',
+    'c.execute("SELECT op FROM writes_v3")',
+])
+def test_what_reads_no_text_of_the_journal_or_reads_it_whole_is_let_by(read: str) -> None:
+    assert _reads_past_rows_read(ast.parse(read)) == []
 
 
 def test_what_a_row_of_the_journal_holds_is_named_for_the_reader_in_one_place() -> None:

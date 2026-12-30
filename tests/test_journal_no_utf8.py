@@ -76,12 +76,18 @@ def _updated(d: Daemon) -> int:
 
 def _create(d: Daemon, name: str = "New", **more: object) -> dict:
     return d.call(op="create_page", profile="whole", parent={"collection": MAIN.name},
-                  properties={"Name": name}, idempotency_key=KEY, **more)
+                  properties={"Name": name}, **{"idempotency_key": KEY, **more})
 
 
 def _comment(d: Daemon, said: str = "seen", **more: object) -> dict:
     return d.call(op="add_comment", profile="whole", page_id=P1, text=said,
-                  idempotency_key=KEY, **more)
+                  **{"idempotency_key": KEY, **more})
+
+
+def _sent(fake: FakeNotion) -> int:
+    """How many requests to make a page or a comment Notion got."""
+    return sum(method == "POST" and path in ("/v1/pages", "/v1/comments")
+               for method, path, _, _ in fake.requests)
 
 
 def _in_words(answer: dict) -> None:
@@ -129,13 +135,13 @@ def test_the_key_of_a_row_that_is_done_makes_no_second(
     first = made(daemon)
     assert first["ok"] is True, first
     _spoil(daemon, first["write_id"], column)
-    posts = len(fake.posts())
+    posts = _sent(fake)
 
     for more in ({"dry_run": True}, {}):
         _in_words(made(daemon, **more))
         _in_words(made(daemon, "Another", **more))
 
-    assert len(fake.posts()) == posts
+    assert _sent(fake) == posts
 
 
 def _lost(d: Daemon, fake: FakeNotion, made: Callable[..., dict]) -> int:
@@ -156,20 +162,80 @@ def test_the_key_of_a_row_left_without_an_outcome_makes_no_second(
 ) -> None:
     write_id = _lost(daemon, fake, made)
     _spoil(daemon, write_id, column)
-    posts = len(fake.posts())
+    posts = _sent(fake)
 
     dry = made(daemon, *said, dry_run=True)
     answer = made(daemon, *said)
 
     _in_words(dry)
     _in_words(answer)
-    assert len(fake.posts()) == posts
+    assert _sent(fake) == posts
     if column in TIMES:
         assert dry["code"] == answer["code"] == "invalid_value", (dry, answer)
         assert answer["error"].count("cannot be read") == 1 and KEY not in answer["error"]
         assert "new idempotency_key" in answer["error"]
         assert daemon.conn.execute("SELECT state FROM writes WHERE id = ?",
                                    (write_id,)).fetchone()[0] == "unknown"
+
+
+@pytest.mark.parametrize("refused", [400, 429])
+def test_a_row_given_back_to_the_call_it_was_of_keeps_its_texts(
+    daemon: Daemon, fake: FakeNotion, refused: int
+) -> None:
+    """The bytes of each are those they were, and a text yet: none is made a BLOB."""
+    whose = ("caller", "profile", "profiles_sha")
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=False)
+    write_id = _create(daemon)["write_id"]
+    long_ago = db.stamp(db.now_utc() - timedelta(hours=1))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET created_at = ?, finished_at = ?",
+                            (long_ago, long_ago))
+    for column in whose:
+        _spoil(daemon, write_id, column)
+    held = ("SELECT state, " + ", ".join(f"typeof({c}), hex({c})" for c in whose)
+            + " FROM writes WHERE id = ?")
+    before = daemon.conn.execute(held, (write_id,)).fetchone()
+    sent = _sent(fake)
+    fake.fail("^/v1/pages$", refused, times=9, method="POST")
+
+    answer = _create(daemon)
+
+    assert answer["code"] == "notion_error" and _sent(fake) > sent, answer
+    after = daemon.conn.execute(held, (write_id,)).fetchone()
+    assert after[0] == "failed" and tuple(after)[1:] == tuple(before)[1:]
+
+
+def test_a_reason_that_cannot_be_read_says_what_can_be_of_it(daemon: Daemon) -> None:
+    """That the daemon broke once the request was sent, as the journal is searched for it."""
+    for reason in (write_journal.LANDED_THEN_FAILED, "notion_error"):
+        write_id = _updated(daemon)
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET state = 'failed', reason = ? WHERE id = ?",
+                                (f"{reason}: OSError", write_id))
+        _spoil(daemon, write_id, "reason")
+
+    rows = db.rows_read(daemon.conn, f"SELECT reason, {write_journal.WITHOUT_OUTCOME} AS lost "
+                        "FROM writes ORDER BY id")
+
+    assert [write_journal.broke_once_sent(row) for row in rows] == [True, False]
+    assert [bool(row["lost"]) for row in rows] == [True, False]
+
+
+@pytest.mark.parametrize("column", TIMES)
+def test_a_file_that_may_be_of_a_row_whose_time_cannot_be_read_is_not_taken_for_another(
+    daemon: Daemon, fake: FakeNotion, sender: Any, column: str  # noqa: F811
+) -> None:
+    """Two files of one name were sent to a property and lost their answers, the second landed;
+    when it was sent cannot be read, so the first may have landed since."""
+    put = in_property_repeat
+    first = put._lost(daemon, fake, sender, landed=False)
+    ours = put._lost(daemon, fake, sender, landed=True, data=put.OTHER)
+    _spoil(daemon, ours["id"], column)
+
+    answer, _ = put._put(daemon, sender, data=put.OTHER)
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert f"the one of write {first['id']}," in answer["error"], answer
 
 
 @pytest.mark.parametrize("column", TIMES)
@@ -187,6 +253,72 @@ def test_a_row_whose_time_cannot_be_read_may_have_made_what_another_lost(
     _spoil(daemon, lost + 1, column)
 
     assert _create(daemon)["code"] == "ambiguous_retry"
+
+
+DAY = timedelta(days=1)
+
+
+def _aged(d: Daemon, write_id: int, ago: timedelta) -> None:
+    at = db.stamp(db.now_utc() - ago)
+    with d.conn:
+        d.conn.execute("UPDATE writes SET created_at = ?, finished_at = ? WHERE id = ?",
+                       (at, at, write_id))
+
+
+@pytest.mark.parametrize(("keyed", "state", "ago", "spoiled", "stands_in"), [
+    (False, "unknown", 30 * DAY, ("finished_at",), False),
+    (False, "unknown", 30 * DAY, ("created_at",), False),
+    (False, "unknown", 30 * DAY, TIMES, True),
+    # The longest of a call that waits out a 429 for each request it makes is hours.
+    (False, "unknown", 0.9 * DAY, ("finished_at",), True),
+    # Sent again with its key, and nobody knows when.
+    (True, "unknown", 30 * DAY, ("finished_at",), True),
+    # Not ended, as far as the journal knows.
+    (False, "pending", 30 * DAY, ("finished_at",), True),
+])
+@pytest.mark.parametrize("made", [_create, _comment])
+def test_a_row_whose_end_cannot_be_read_is_in_the_way_no_longer_than_a_call_lasts(
+    daemon: Daemon, fake: FakeNotion, made: Callable[..., dict], keyed: bool, state: str,
+    ago: timedelta, spoiled: tuple[str, ...], stands_in: bool
+) -> None:
+    """Of a write sent once, with no key: it ended within a call of its opening."""
+    fake.fail("^/v1/(pages|comments)$", 503, times=1, method="POST", applied=False)
+    old = made(daemon) if keyed else made(daemon, idempotency_key=None)
+    assert old["code"] == "outcome_unknown", old
+    _aged(daemon, old["write_id"], ago)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = ?", (state,))
+    for column in spoiled:
+        _spoil(daemon, old["write_id"], column)
+
+    # As `create_page` looks for a page it lost by itself, and a comment only by its key.
+    fake.fail("^/v1/(pages|comments)$", 503, times=1, method="POST", applied=True)
+    answer = made(daemon, idempotency_key="another")
+    if made is _comment:
+        assert answer["code"] == "outcome_unknown", answer
+        answer = made(daemon, idempotency_key="another")
+
+    if stands_in:
+        assert answer["code"] == "ambiguous_retry", answer
+        assert f"another write {old['write_id']} left without" in answer["error"], answer
+    else:
+        assert answer["ok"] is True, answer
+
+
+def test_a_file_may_be_sent_again_long_after_its_row_was_opened(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """With no key: an `attach_file` finds its row by the file. When it was last sent cannot be
+    read, so the block may be of it."""
+    old = in_body._lost(daemon, fake, sender, landed=False)
+    in_body._lost(daemon, fake, sender, landed=True, name="q4.pdf")
+    _aged(daemon, old["id"], 30 * DAY)
+    _spoil(daemon, old["id"], "finished_at")
+
+    answer, _ = in_body._again(daemon, sender, name="q4.pdf")
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert f"write {old['id']}" in answer["error"], answer
 
 
 @EACH_COLUMN

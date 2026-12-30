@@ -367,8 +367,9 @@ class Earlier:
         `row` was opened: the file looked for was not there yet when the list of `row` was made
         (`namesakes`). One whose row says nothing may be of any place and any file."""
         others = db.rows_read(
-            self._conn, "SELECT id, state, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
-            f"AND op = 'attach_file' AND id != ? AND {WITHOUT_OUTCOME} ORDER BY id",
+            self._conn, "SELECT id, state, created_at, finished_at, 0 AS sent_once, after_json "
+            f"FROM writes WHERE target_id = ? AND op = 'attach_file' AND id != ? "
+            f"AND {WITHOUT_OUTCOME} ORDER BY id",
             (asked.page_id, row["id"]))
         place = None if asked.field is None else asked.field.pid
         opened = moment_of(row["created_at"])

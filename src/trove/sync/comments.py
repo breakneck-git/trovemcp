@@ -63,6 +63,7 @@ from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
 from trove.sync.body_write import warned
 from trove.sync.write_journal import (
+    SENT_ONCE,
     WITHOUT_OUTCOME,
     Failed,
     Journal,
@@ -352,7 +353,8 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
 
     def open_other(found: dict) -> int | None:
         return open_before(db.rows_read(
-            conn, "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'add_comment' "
+            conn, f"SELECT id, state, created_at, finished_at, {SENT_ONCE} "
+            "FROM writes WHERE op = 'add_comment' "
             f"AND id != ? AND {WITHOUT_OUTCOME} "
             f"AND COALESCE({says('block_id')}, target_id) = ? "
             f"AND {says('comment_id')} IS NULL ORDER BY id",

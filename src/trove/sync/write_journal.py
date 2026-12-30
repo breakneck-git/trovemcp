@@ -160,8 +160,11 @@ def landed_then_failed(exc: BaseException) -> str:
 def broke_once_sent(row: sqlite3.Row | Mapping[str, Any]) -> bool:
     """Whether the row's reason says that its daemon broke once a request of the
     write was sent (`landed_then_failed`): its `after_json` may say less than
-    landed. `WITHOUT_OUTCOME` says it in SQL."""
-    return (row["reason"] or "").startswith(LANDED_THEN_FAILED)
+    landed. `WITHOUT_OUTCOME` says it in SQL, and so of a reason that cannot be read whole
+    (`db.rows_read`)."""
+    reason = row["reason"] or ""
+    return (reason.decode(errors="replace") if isinstance(reason, bytes) else reason
+            ).startswith(LANDED_THEN_FAILED)
 
 
 # A row of a write left without an outcome, as SQL: pending, `unknown`, or `failed` once
@@ -169,6 +172,11 @@ def broke_once_sent(row: sqlite3.Row | Mapping[str, Any]) -> bool:
 # have made what a look of another write finds (`open_before`).
 WITHOUT_OUTCOME = (f"(state IN ('pending', '{UNKNOWN}') OR (state = 'failed' "
                    f"AND reason LIKE '{LANDED_THEN_FAILED}%'))")
+
+# Whether no call but the one that opened it sent the request of a create_page or an
+# add_comment, as SQL: with a key, a later one may have (`retry_keyed`). An attach_file has no
+# key, and may be sent again all the same (`Journal.send_again`).
+SENT_ONCE = "idempotency_key IS NULL AS sent_once"
 
 
 def made_from(created_at: str) -> datetime:
@@ -209,17 +217,23 @@ def ended_at(row: sqlite3.Row) -> datetime | None:
 
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     """The first of `rows` (other writes left without an outcome, each with its
-    `id`, `state`, `created_at` and `finished_at`) that may have made what Notion made at
-    `made`, or None: one opened before it and, unless it is still pending, whose
+    `id`, `state`, `created_at`, `finished_at` and `sent_once`) that may have made what Notion
+    made at `made`, or None: one opened before it and, unless it is still pending, whose
     POST was lost after it (each less or plus `LOOK_BACK`) — a row lost long
-    before cannot have made it now. One whose time cannot be read (`moment_of`) may have.
+    before cannot have made it now. One whose time cannot be read (`moment_of`) may have,
+    but for a row `sent_once`, by one call alone (`SENT_ONCE`): it was lost within a day of its
+    opening, `db.SWEEP_S`. The longest a call lasts after it is what it waits after 429s
+    (`RETRY_AFTER_MAX_S` each, two for a request): a quarter of an hour for a create, and
+    hours for a comment on a block whose every parent is read again before each repeat.
     Which rows could have made it at all is the caller's: a create of the same collection, a
     comment on the same page or block."""
     for row in rows:
-        opened = moment_of(row["created_at"])
+        opened, ended = moment_of(row["created_at"]), ended_at(row)
         if opened is not None and _less_look_back(opened) > made:
             continue
-        if lost_long_before(ended_at(row), made):
+        if ended is None and opened is not None and row["sent_once"] and row["state"] != "pending":
+            ended = opened + timedelta(seconds=db.SWEEP_S)
+        if lost_long_before(ended, made):
             continue
         return int(row["id"])
     return None
@@ -977,11 +991,14 @@ class Journal:
             (self.id,)).fetchone())
 
     def update(self, **fields: Any) -> None:
-        """Write fields into the open row, its state left as it is."""
+        """Write fields into the open row, its state left as it is. A text of a row that cannot
+        be read (`db.rows_read`) goes back as the text it was."""
         fields = _spelled(fields)
+        sets = ", ".join(f"{k} = CAST(? AS TEXT)" if isinstance(value, bytes) else f"{k} = ?"
+                         for k, value in fields.items())
         with write.transaction(self._conn):
             self._conn.execute(
-                f"UPDATE writes SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
+                f"UPDATE writes SET {sets} WHERE id = ?",
                 (*fields.values(), self.id),
             )
 

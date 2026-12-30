@@ -167,9 +167,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   person or a signed link, where the start looks for these, and the log names the row: for the
   links in the rows written since it last looked, for what is of a person in all of them, on the
   first start after an older version. So it starts where its mark of how far it looked for the
-  links is no number, or one below 0 or past the last row: it looks from the first row. Bytes
-  that are no UTF-8 in a row it looks into still end the start, as before. `list_writes` answers
-  without a `before` or an `after` it cannot read; before, it failed whole.
+  links is no number, or one below 0 or past the last row: it looks from the first row.
+  `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
 - `attach_file` and `revert` go by such a row no more, whether a start dropped what it held or
   not. The `revert` of an `attach_file` is
   refused `invalid_value` with the way on by hand, and so is the same file sent again; before,
@@ -189,7 +188,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `idempotency_key` was an `internal_error`. `list_writes` shows the bytes it cannot read as `�`. A
   `create_page` or an `add_comment` whose answer was lost, called again with its
   `idempotency_key`, is refused `invalid_value` where the row does not say when it was sent:
-  whether it made the page or the comment cannot be looked for.
+  whether it made the page or the comment cannot be looked for. Where it is the
+  `idempotency_key` itself that is damaged, no call finds the row by it: called again with that
+  key, both make a second page or comment, and nothing tells of it.
+  Where a `create_page` or an `add_comment` was left without an outcome and its row does not say
+  when it ended, another that lost its answer is refused `ambiguous_retry` where the page or the
+  comment it finds may be of that one: with no `idempotency_key`, for a day after it was sent;
+  with one, for as long as the row is there, for it may have been sent again since.
 - The refusal of the `revert` of an `update_schema_destructive` says all that the write did.
   Before, one that pointed a relation elsewhere was said to have deleted a property or changed
   its type, and of one that removed options and did more, the options alone were told. Where the

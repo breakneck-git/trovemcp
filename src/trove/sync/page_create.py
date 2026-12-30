@@ -42,6 +42,7 @@ from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, names_by_id, props_as_read
 from trove.sync.write_journal import (
     LIST_DELAY,
+    SENT_ONCE,
     VERSION_UNKNOWN,
     WITHOUT_OUTCOME,
     Failed,
@@ -584,7 +585,8 @@ class PageCreates:
         """Another create of the collection without an outcome that may have made
         `page`, or None (`open_before`)."""
         return open_before(db.rows_read(
-            self._conn, "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'create_page' "
+            self._conn, f"SELECT id, state, created_at, finished_at, {SENT_ONCE} "
+            "FROM writes WHERE op = 'create_page' "
             f"AND id != ? AND collection = ? AND {WITHOUT_OUTCOME} "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),
