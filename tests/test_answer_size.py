@@ -154,6 +154,32 @@ def test_a_long_before_is_left_out_of_the_list_and_says_how_long(sync_db: SyncDb
     assert "after_cut" not in row
 
 
+def test_what_the_list_does_not_show_does_not_count_against_the_bound(
+    sync_db: SyncDb,
+) -> None:
+    """A row keeps for Trove each property of the page as the write left it, and a row an
+    older version wrote may hold the signed link of a file: neither is answered."""
+    held = {f"p{n:03}": "f" * 20 for n in range(100)}
+    icon = {"type": "file", "file": {"url": "https://example.test/" + "s" * 3000}}
+    journal(sync_db, {"icon": icon}, {**SMALL, "fields": held})
+
+    row = tools_for(sync_db).list_writes()["writes"][0]
+
+    assert row["before"] == {"icon": {"type": "file", "file": {}}}
+    assert row["after"] == SMALL
+    assert not {"before_cut", "after_cut", "before_chars", "after_chars"} & set(row)
+
+
+def test_a_long_after_says_how_long_what_it_would_show_is(sync_db: SyncDb) -> None:
+    journal(sync_db, SMALL, {**BIG, "fields": {"p001": "f" * 100}})
+
+    row = tools_for(sync_db).list_writes()["writes"][0]
+
+    assert row["after"] is None
+    assert row["after_cut"] is True
+    assert row["after_chars"] == len(json.dumps(BIG))
+
+
 def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
     [one, two] = journal(sync_db, BIG, SMALL, n=2)
 

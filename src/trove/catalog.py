@@ -735,8 +735,9 @@ class Answer:
         raw property objects the row holds as JSON, by `strip_record`: a row an older
         version wrote may not be cleaned yet; `after` without what a row keeps for the
         daemon (`answered_after`). `row_id` is that row alone, `before_id` the rows older
-        than that one. A `before` or `after` of more than `value_chars` characters is None,
-        with `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out."""
+        than that one. A `before` or `after` that is more than `value_chars` characters of JSON
+        as answered is None, with `<key>_cut` and `<key>_chars`; one that cannot be read
+        as JSON is left out."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -767,14 +768,18 @@ class Answer:
             item = dict(row)
             for key in ("before", "after"):
                 raw = item.pop(f"{key}_json")
-                if raw is not None and value_chars is not None and len(raw) > value_chars:
-                    item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
+                answered = answered_after if key == "after" else strip_record
+                try:
+                    value = None if raw is None else answered(json.loads(raw))
+                    # Measured as it is sent (`answers.as_json`), not as the row holds it.
+                    chars = (0 if value is None or value_chars is None
+                             else len(json.dumps(value, ensure_ascii=False)))
+                except (ValueError, RecursionError):
+                    continue  # what it said is lost, and the other rows are not
+                if value_chars is not None and chars > value_chars:
+                    item.update({key: None, f"{key}_cut": True, f"{key}_chars": chars})
                 else:
-                    answered = answered_after if key == "after" else strip_record
-                    try:
-                        item[key] = None if raw is None else answered(json.loads(raw))
-                    except (ValueError, RecursionError):
-                        continue  # what it said is lost, and the other rows are not
+                    item[key] = value
             out.append(item)
         return out
 
