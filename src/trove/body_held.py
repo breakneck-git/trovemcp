@@ -1,7 +1,7 @@
 """What a body held while its page is in the trash says (`held`).
 
-The sync writes it into the queue row of a body it read empty while the page,
-or one above it, is in the trash (`sync/bodies.py`), and finds it there again
+The sync writes it into the queue row of a body it read empty, or in part, while the
+page, or one above it, is in the trash (`sync/bodies.py`), and finds it there again
 to try the read anew (`sync/body_queue.release`); the server finds it in the
 same row to answer the copy kept rather than the empty body (`catalog`). The
 words live here, outside the sync, so the server reads them without loading it.

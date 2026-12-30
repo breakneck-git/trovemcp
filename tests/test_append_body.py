@@ -1502,9 +1502,10 @@ def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
 def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # read_body asks for the children of each block with has_children, listed
-    # or not: 1 + 1 + 2 before, one append, and after the new item with its
-    # child one more: 4 + 1 + 5 = 10 > 9 (6 if the empty ones were not counted).
+    # read_body asks for the children of each block with has_children, listed or not, and
+    # where there are none for the page and for the children again: 1 + 1 + 2 * 3 before,
+    # one append, and after the new item with its child one more: 8 + 1 + 9 = 18 > 9 (6 if
+    # the empty ones were not counted, 10 if they were as any other).
     empty = [{**block("toggle", "t"), "has_children": True} for _ in range(2)]
     _put(fake, P1, empty)
     for b in empty:
@@ -1514,7 +1515,7 @@ def test_a_block_notion_says_has_children_is_counted_as_its_read_even_with_none(
 
     answer = _append(daemon, "- y\n\n  - z\n", expected_body_version=version)
 
-    assert answer["code"] == "body_too_large" and "10 requests" in answer["error"], answer
+    assert answer["code"] == "body_too_large" and "18 requests" in answer["error"], answer
     assert fake.appends() == []
 
 

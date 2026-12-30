@@ -371,10 +371,11 @@ class PageWrites:
         """PATCH `in_trash` and take the page from the PATCH's answer. `page`: the
         page as `Places.allow_held` read it, of `profile` at `level`. `arrived`: when the
         call came. `body_since`: a write and the version of the body it left, which the body
-        must still be at (`unknown` or none: whether it is cannot be told). `then`: the way
-        out a version_conflict names. `reverts`: the write a revert undoes and the properties
-        its row holds as the page after it, by id; a field changed since that the row
-        does not hold is told by the write, not named.
+        must still be at (`unknown` or none: whether it is cannot be told), asked for only
+        where that page is out of the trash: Notion lists the body of one in it 404, and
+        nothing goes there with it. `then`: the way out a version_conflict names. `reverts`:
+        the write a revert undoes and the properties its row holds as the page after it, by
+        id; a field changed since that the row does not hold is told by the write, not named.
 
         The PATCH carries no condition (Notion takes none), so an edit made past
         the daemon after the last look goes with the page. The look is taken again
@@ -386,9 +387,10 @@ class PageWrites:
         names = names_by_id(schema)
         read = self.read_whole(page)
         version = page_values.version_of(read)
-        if body_since is not None and body_since[1] in (None, VERSION_UNKNOWN):
+        look_into = None if flagged_gone(page) else body_since
+        if look_into is not None and look_into[1] in (None, VERSION_UNKNOWN):
             raise Refused("version_conflict", "cannot tell whether the body changed since "
-                          f"write {body_since[0]}; {then}")
+                          f"write {look_into[0]}; {then}")
         moved = expected is not None and page_values.moved(page, read, expected)
         # Before the body is read: the page is read again after it, below after its body, else
         # by the look those reads make due (`write_place.Above`).
@@ -398,7 +400,7 @@ class PageWrites:
 
         # What goes to the trash with the page, for the answer. The version of a body holds
         # each page and database in it: every reading at the same version says the same.
-        inside: dict[str, Any] = {}
+        inside: dict[str, Any] = {} if body_since is None else body_read.told_inside([])
 
         def body_edited(since: tuple[int, Any]) -> bool:
             # Not `version_after`, which answers `unknown` for any failure: a body
@@ -412,9 +414,9 @@ class PageWrites:
             return True
 
         # All that is read from here to the PATCH is of one look, the page after its body.
-        since = None if body_since is None else self._client.pauses()
-        edited = body_since is not None and body_edited(body_since)
-        if body_since is not None and not (moved or edited):
+        since = None if look_into is None else self._client.pauses()
+        edited = look_into is not None and body_edited(look_into)
+        if look_into is not None and not (moved or edited):
             # The page was read before its body: a move, or a field changed, while
             # the body was read is seen only by reading the page again. The page alone: an
             # edit of the body while those above it were read would not be seen.
@@ -475,10 +477,12 @@ class PageWrites:
                     raise Failed("version_conflict", conflict(read, False, True))
 
             # With a body to look at, the page is read after it whatever it was before: its
-            # place is asked for of the page as the look before found it.
+            # place is asked for of the page as the look before found it. In the trash then,
+            # it is read first: whether there is a body to look at goes by where it is now.
             page, read = self._still_at(
                 profile, level, page_id, source, expected,
-                page if seen is None and body_since is not None else seen,
+                page if seen is None and body_since is not None and not flagged_gone(page)
+                else seen,
                 lambda now: conflict(now, True, False),
                 body=None if body_since is None else body_still)
             if not lost:
@@ -553,10 +557,11 @@ class PageWrites:
         before its PATCH goes again: its place (`Places.at_place`), then the version, else
         `version_conflict`, in the words `conflict` has for the page as read now,
         its lists whole. `seen`: the page as just read, if it was. `body`: the look at its body,
-        which raises: between the two, the page read again after it. A look that cannot be taken
-        fails as that (`notion_error`, `sync_down`), not as an edit."""
+        which raises: between the two, the page read again after it; not taken of a page in the
+        trash (`flip`). A look that cannot be taken fails as that (`notion_error`, `sync_down`),
+        not as an edit."""
         seen = self._places.at_place(profile, level, page_id, source, seen)
-        if body is not None:
+        if body is not None and not flagged_gone(seen):
             body()
             seen = self._places.read_again(profile, level, page_id, source, seen)
         read = self.read_whole(seen)

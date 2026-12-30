@@ -64,7 +64,9 @@ the page and the pages above it are read by id, and where some are in the trash
 the read is not kept, the copy before (if any) stays, and the page waits as a
 failed read does, its error `body_held.held` naming the topmost of them, a database
 whose rows went with it too, until that page, or a row of that database, is written
-back live (`body_queue.release`).
+back live (`body_queue.release`). A page that goes to the trash while its body is read gives
+nothing under a block that has children: `body_read.Reader.listed` looks at the trash itself
+then, and the read ends the same way.
 
 The requests a round sends for the bodies of a collection, and how many of its
 bodies it finished, are added to the collection's `sync_runs` row of kind

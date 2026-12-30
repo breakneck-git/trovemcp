@@ -479,7 +479,7 @@ def _stand(reader: body_read.Reader, page_id: str, stack: list[_Level], depth: i
         parent = page_id if depth == 1 else str(stack[depth - 2].block)
         key = (parent, at.cursor)
         if depth not in held or held[depth][0] != key:
-            held[depth] = (key, *reader.page(parent, at.cursor))
+            held[depth] = (key, *reader.page_of(page_id, parent, at.cursor))
         _, blocks, following = held[depth]
         if at.block is None:
             return blocks, following, 0

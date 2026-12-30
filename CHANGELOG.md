@@ -143,6 +143,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one call no longer takes away an option a person added in Notion while the rows were read for
   the files they hold: the schema is read once more after the rows, and the call is refused
   `version_conflict`. One request more a look.
+- A page that goes to the trash while its body is read, or the page or the database above it,
+  no longer passes for one with less text. Notion lists nothing under a block of it then, and
+  answers as if that were all: what is in a list item or a toggle was missing from `read_body`
+  with no word of it, from the comments of `list_comments`, and from the copy of the sync, for up
+  to a week after the page was back; a write or a `revert` could go by such a body, and give or
+  keep its `body_version`. Now `read_body` answers the copy of the sync with a `warning`, or
+  `body_not_kept` where there is none, naming what to restore; a write, a `revert` and a call for
+  comments are refused `body_not_kept`, nothing sent; the sync keeps the copy before. A page back
+  by then is read whole. Two requests more to read a body for each block Notion says has children
+  and lists none of, and none for any other.
 - The sync reads a body that Notion fills from a template of `apply_template` or `create_page`
   once it had the minute for it, also where the body is written again before that, or a write of
   it is refused for it changed, the page or a page under it is written, the page goes to the
@@ -161,6 +171,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
   in `list_writes` keeps the page as last read before the request. The refusal names the tool that
   does it all the same, and so does that of a write reverted by such a revert.
+- The `revert` of a `create_page` or a `restore_page` whose page a person has put in the trash since
+  says `ok`, with the page where it is, `in_trash` true before and after in `diff` and `inside`
+  empty. Before, it was refused `notion_error`, HTTP 404: Notion does not give the body of a page in
+  the trash, and the `revert` asked for it. A body Notion does not give of a page out of the trash
+  stops the `revert` as before.
 - `trove-sync` starts on a journal of writes with a row that cannot be read: it is no JSON, is
   nested too deep, or holds half of a character or a file whose type is no name. Before, it
   ended with a traceback, at every start. What such a row held is dropped, for it may be of a

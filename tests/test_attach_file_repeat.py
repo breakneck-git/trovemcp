@@ -1728,6 +1728,12 @@ def test_a_file_put_there_before_the_page_went_to_the_trash_is_told_as_before(
 
     answer, asked = _again(daemon, sender, **place)
 
+    if answered == "lost" and "property" not in place:
+        # Notion does not list the body of a page in the trash: it is looked at once back.
+        assert (answer["code"], asked) == ("outcome_unknown", False), answer
+        fake.restore(P1)
+        answer, asked = _again(daemon, sender, **place)
+
     assert (answer.get("ok"), answer.get("created"), asked) == (True, False, False), answer
     assert answer["write_id"] == first["write_id"]
 

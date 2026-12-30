@@ -144,10 +144,13 @@ def test_a_body_before_too_large_for_notion_is_left_to_the_page_history(
 
 
 @pytest.mark.parametrize("landed", [0, 1])
-def test_a_page_in_the_trash_as_its_body_before_is_written_is_reverted_once_it_is_back(
+def test_a_page_that_goes_to_the_trash_as_its_body_before_is_written_is_told_the_way_on(
     daemon: Daemon, fake: FakeNotion, landed: int
 ) -> None:
-    """Notion refuses the edit of the page, not what the body before holds."""
+    """Notion refuses the edit of the page, not what the body before holds: with nothing
+    written the revert goes again once the page is back. With a part written the body is read
+    for what it holds now, and Notion does not list that of a page in the trash: the way is by
+    hand, from the row that holds the body before."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
     done = _replace(daemon, "new\n")
     sent = []
@@ -164,8 +167,16 @@ def test_a_page_in_the_trash_as_its_body_before_is_written_is_reverted_once_it_i
     assert "Can't edit block that is archived" in stopped["error"], stopped
     assert f"{100 * landed} of 102 blocks were written" in stopped["error"], stopped
     assert "would be refused so too" not in stopped["error"], stopped
-    assert "page history" not in stopped["error"], stopped
     fake.restore(P1)
+    if landed:
+        assert f"the body before is in 'before' of write {done['write_id']}" in stopped["error"]
+        mark = len(fake.requests)
+        again = daemon.revert(done["write_id"])
+        assert again["ok"] is False, again
+        assert f"'before' of write {done['write_id']}" in again["error"], again
+        assert [r for r in fake.requests[mark:] if r[0] != "GET"] == []
+        return
+    assert "page history" not in stopped["error"], stopped
     assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
 
 

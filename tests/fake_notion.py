@@ -1630,11 +1630,33 @@ class FakeNotion:
         gone = self._original_in_trash(block_id)
         if gone is not None and gone == self._copied(block_id):
             raise _Rejected(404, "object_not_found", f"Could not find block with ID: {gone}.")
-        if gone is not None or self._above_in_trash(block_id):
+        page = self._page_round(block_id)
+        if gone is not None or page is not None and self._above_in_trash(page):
             # As live Notion answers a page under one in the trash: its body
             # listed empty (read by id, the page is in the trash too).
             return self._without_cursor(_listed([], query))
+        if page is not None and self._pages[page]["in_trash"]:
+            if page == block_id:
+                raise _Rejected(404, "object_not_found",
+                                f"Could not find block with ID: {block_id}.")
+            return self._without_cursor(_listed([], query))
         return self._without_cursor(_listed(self._children.get(block_id, []), query))
+
+    def _page_round(self, block_id: str) -> str | None:
+        """The page the block is in, at any depth, or the page itself, looked for only while
+        a page or a database is in the trash: live Notion lists the body of a page in the
+        trash 404, and answers the listing of a block in it 200 with nothing, though the
+        block says `has_children` as before (measured, a toggle); all of it as before once
+        the page is back. Under a page or a database in the trash the first listing is 200
+        and empty too (measured)."""
+        if not any(one.get("in_trash") for one in (*self._pages.values(),
+                                                   *self._databases.values())):
+            return None
+        within: str | None = block_id
+        while within is not None and within not in self._pages:
+            within = next((oid for oid, blocks in self._children.items()
+                           if any(b["id"] == within for b in blocks)), None)
+        return within
 
     def _original_in_trash(self, block_id: str) -> str | None:
         """The block that was deleted, where the block is a copy of a synced block: its
@@ -1675,10 +1697,13 @@ class FakeNotion:
                 return True
             seen.add(above["id"])
             parent = above.get("parent") or {}
-        # A row of a wiki database in the trash (measured, read by id).
+        # A row of a database in the trash (measured, read by id and its body listed; a row
+        # of a wiki database, read by id).
+        if parent.get("type") == "data_source_id" and parent.get("data_source_id") in self._sources:
+            return self.source_in_trash(parent["data_source_id"])
         database = self._databases.get(parent.get("database_id", "")) \
             if parent.get("type") == "database_id" else None
-        return rows and database is not None and database["in_trash"] is True
+        return database is not None and database.get("in_trash") is True
 
     def _database(self, db_id: str, body: Any) -> dict:
         """GET or PATCH a database."""

@@ -77,6 +77,9 @@ def _kept(d: Daemon, fake: FakeNotion, op: str, depth: int = 0) -> list[str]:
         {"type": "block_id", "block_id": blocks[-1]} if blocks
         else {"type": "page_id", "page_id": P1})
     if op == "restore_database":
+        # The bodies of its rows are read first: in the trash they would be held as not read.
+        _listed(fake)
+        _keep(d)
         assert _call(d, "trash_database")["ok"] is True
     _listed(fake)
     _keep(d)

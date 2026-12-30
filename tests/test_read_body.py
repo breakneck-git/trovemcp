@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -391,6 +391,13 @@ def test_an_empty_body_under_a_page_in_the_trash_is_body_not_kept(
 WIKI, WIKI_DS = page_id(613), "00000000-0000-4000-c000-000000000613"
 
 
+def _at_look(fake: FakeNotion, pid: str, then: Callable[[], object]) -> None:
+    """`then` before the page is read by id, to know whether it is in the trash: the request
+    is told to wait, and sent again."""
+    fake.fail(rf"^/v1/pages/{pid}$", 429, 1, method="GET", code="rate_limited",
+              retry_after="1", then=then)
+
+
 def _row_of(fake: FakeNotion, kind: str) -> dict:
     """An empty row of a database under TOP, both in the trash, as Notion serves a row
     while its database is there; the database, as the fake holds it."""
@@ -436,8 +443,11 @@ def test_a_row_of_a_database_that_went_with_its_page_says_to_restore_the_page(
 def test_a_row_alone_in_the_trash_says_to_restore_the_row(
     daemon: Daemon, fake: FakeNotion, above: Any
 ) -> None:
-    """Its database is not in the trash, or the integration may not read it."""
+    """Its database is not in the trash, or the integration may not read it. The row goes
+    there once its body is listed: of one there before, Notion lists none (404)."""
     _row_of(fake, "database")["in_trash"] = False
+    fake.restore(CHILD)
+    _at_look(fake, CHILD, lambda: fake.trash(CHILD))
     if above != "live":
         fake.fail(rf"^/v1/databases/{WIKI}$", above, times=1, method="GET",
                   code="object_not_found" if above == 404 else "restricted_resource")
@@ -488,7 +498,7 @@ def test_the_databases_above_count_among_the_reads_of_the_trash(
 def test_an_empty_row_out_of_the_trash_asks_nothing_of_its_database(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    _row_of(fake, "database")
+    _row_of(fake, "database")["in_trash"] = False
     fake.restore(CHILD)
     daemon.mark = len(fake.requests)
 
@@ -504,7 +514,7 @@ def test_the_pages_above_a_row_of_a_wiki_database_end_at_the_row(
     _family(fake)
     _put(fake, CHILD, [])
     fake.set_parent(CHILD, {"type": "database_id", "database_id": TOP})
-    fake.trash(CHILD)
+    _at_look(fake, CHILD, lambda: fake.trash(CHILD))
     daemon.mark = len(fake.requests)
 
     answer = _read(daemon, CHILD)

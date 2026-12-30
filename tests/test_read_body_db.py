@@ -37,7 +37,8 @@ from trove import body_held, db
 from trove.body import render
 from trove.notion import NotionClient
 from trove.settings import BodySettings
-from trove.sync import bodies, body_read
+from trove.sync import bodies
+from trove.sync.write_journal import CutByTrash
 
 LIVE = {"ok": True, "markdown": "live text\n", "body_version": "v-live", "lossless": True}
 EDITED = "2026-10-17T10:00:00.000Z"
@@ -337,7 +338,7 @@ def test_a_held_body_says_how_to_read_it_again_as_the_daemon_does(
     the same way: the advice of the daemon's refusal, word for word."""
     _held_under(setup, markdown)
     advice = body_held.restore(MEMBER)
-    assert advice in str(body_read.trash_refused(MEMBER))
+    assert advice in str(CutByTrash(MEMBER))
 
     result = setup.read(LOAN, args)
     text = (_payload(result)["warning"] if markdown is not None and not args
@@ -434,7 +435,7 @@ def test_a_page_gone_from_the_sync_under_the_trash_is_the_daemons_body_not_kept(
 # Between the trash of the page or one above it and the next round of bodies: the
 # copy is not held yet, and read anew (queued `edited`), and the daemon refuses
 # the empty body Notion gives there.
-_REFUSED = body_read.trash_refused(MEMBER)
+_REFUSED = CutByTrash(MEMBER)
 _TRASHED = {"ok": False, "code": _REFUSED.code, "error": str(_REFUSED)}
 
 
@@ -473,13 +474,14 @@ def test_a_body_refused_live_under_the_trash_answers_its_copy_as_stale(
 
 def test_the_daemon_refuses_a_body_not_kept_for_the_trash_alone() -> None:
     """The server answers the copy for the daemon's `body_not_kept` (`_whole_body`):
-    the daemon says it of a body read empty under the trash, in one place."""
+    the daemon says it of a body read empty or in part under the trash, in one place."""
     sync = Path(__file__).resolve().parents[1] / "src" / "trove" / "sync"
     found = [(path.name, line) for path in sorted(sync.glob("*.py"))
              for line in path.read_text(encoding="utf-8").splitlines()
              if '"body_not_kept"' in line]
-    assert [name for name, _ in found] == ["body_read.py"], found
-    assert "body_held.trashed(found)" in found[0][1], found
+    assert [name for name, _ in found] == ["write_journal.py"], found
+    said = CutByTrash(MEMBER)
+    assert said.code == "body_not_kept" and body_held.trashed(MEMBER) in said.message
 
 
 def test_a_body_refused_live_under_the_trash_is_refused_with_ids(setup: Setup) -> None:

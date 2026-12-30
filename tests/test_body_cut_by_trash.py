@@ -1,0 +1,556 @@
+"""A page that goes to the trash while its body is read, or the page or the database above it:
+Notion lists nothing under a block of it from then on, though the block says it has children,
+and answers 200. Such a body is not whole: it is not answered, kept, compared nor written by.
+A block that says so of a page out of the trash has none, and the body round it is whole.
+Notion is the fake on 127.0.0.1; every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from daemon import DS_MAIN, P1, Daemon
+from fake_notion import FakeNotion, database_of
+from support import FakeClock
+from test_body import block
+from test_read_body import (
+    CHILD,
+    TOP,
+    _at_look,
+    _family,
+    _put,
+    daemon,  # noqa: F401 - a fixture, with a page outside databases
+)
+from test_sync_bodies import (
+    DS_A,
+    T0,
+    loan,
+    loose_page,
+    page_id,
+    put_body,
+    queued,
+    run_once,
+    runner_for,
+    settings_for,
+    stored,
+    worker_for,
+)
+from test_sync_bodies import fake as sync_fake  # noqa: F401
+
+from trove import body_held
+from trove.sync import bodies, body_read
+
+DATABASE = database_of(DS_MAIN)
+WHOLE = "first\n\n- item\n\n  inside\n\nlast\n"
+
+
+def _blocks() -> list[dict]:
+    return [block("paragraph", "first"),
+            block("bulleted_list_item", "item", children=[block("paragraph", "inside")]),
+            block("paragraph", "last")]
+
+
+def _tree(fake: FakeNotion, on: str = P1) -> tuple[dict, dict, dict]:
+    """A body of a block with one child between two others: the block, its child, the last."""
+    first, item, last = _blocks()
+    _put(fake, on, [first, item, last])
+    return item, item["children"][0], last
+
+
+def _row_of(ds_id: str) -> dict:
+    """The parent of a row as Notion gives it, its database named."""
+    return {"type": "data_source_id", "data_source_id": ds_id, "database_id": database_of(ds_id)}
+
+
+def _at_listing(fake: FakeNotion, of: str, then: Callable[[], object], *, after: int = 0) -> None:
+    """`then` between two requests of a read, before the children of `of` are listed; `after`
+    lets that many listings of them through first. The request is told to wait, and sent again."""
+    fake.fail(rf"^/v1/blocks/{of}/children", 429, 1, method="GET", after=after,
+              code="rate_limited", retry_after="1", then=then)
+
+
+def _gets(daemon: Daemon) -> list[str]:  # noqa: F811
+    return [path for method, path in daemon.since_mark() if method == "GET"]
+
+
+def _cut(answer: dict, by: str) -> None:
+    assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
+    assert f"restore {by} from the trash" in answer["error"], answer
+    assert "markdown" not in answer and "body_version" not in answer, answer
+
+
+# -- read_body -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("with_ids", [False, True])
+@pytest.mark.parametrize("gone", ["the page", "the page above", "its database"])
+def test_a_body_cut_by_the_trash_is_not_answered(
+    daemon: Daemon, fake: FakeNotion, gone: str, with_ids: bool  # noqa: F811
+) -> None:
+    on, by, trash = {
+        "the page": (P1, P1, lambda: fake.trash(P1)),
+        "the page above": (CHILD, TOP, lambda: fake.trash(TOP)),
+        "its database": (P1, f"database {DATABASE}",
+                         lambda: fake.database(DATABASE).update(in_trash=True)),
+    }[gone]
+    _family(fake)
+    fake.set_parent(P1, _row_of(DS_MAIN))
+    item, _inside, _last = _tree(fake, on)
+    whole = daemon.read_ok(on)
+    assert whole["markdown"] == WHOLE
+    _at_listing(fake, item["id"], trash)
+
+    _cut(daemon.call(op="read_body", page_id=on, with_ids=with_ids), by)
+
+
+def test_a_body_cut_deeper_is_not_answered(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    deep = block("toggle", "deep", children=[block("paragraph", "deepest")])
+    _put(fake, P1, [block("toggle", "top", children=[deep])])
+    _at_listing(fake, deep["id"], lambda: fake.trash(P1))
+
+    _cut(daemon.call(op="read_body", page_id=P1), P1)
+
+
+@pytest.mark.parametrize("of", ["a block", "the page"])
+def test_a_body_cut_past_the_first_page_of_a_listing_is_not_answered(
+    daemon: Daemon, fake: FakeNotion, of: str  # noqa: F811
+) -> None:
+    _family(fake)
+    many = [block("paragraph", f"p{n}") for n in range(101)]
+    item = block("toggle", "item", children=many)
+    _put(fake, CHILD, [item] if of == "a block" else many)
+    listed = item["id"] if of == "a block" else CHILD
+    _at_listing(fake, listed, lambda: fake.trash(TOP), after=1)
+
+    _cut(daemon.call(op="read_body", page_id=CHILD), TOP)
+
+
+def test_a_page_back_before_the_look_at_the_trash_is_read_whole(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    item, _inside, _last = _tree(fake)
+    whole = daemon.read_ok()
+    _at_listing(fake, item["id"], lambda: fake.trash(P1))
+    _at_look(fake, P1, lambda: fake.restore(P1))
+
+    assert daemon.read_ok() == whole
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_look_at_the_trash_that_fails_refuses_the_read(
+    daemon: Daemon, fake: FakeNotion, status: int  # noqa: F811
+) -> None:
+    item, _inside, _last = _tree(fake)
+    fake.put_children(item["id"], [])
+    fake.fail(rf"^/v1/pages/{P1}$", status, times=99, method="GET")
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and f"HTTP {status}" in answer["error"], answer
+
+
+def _requests(tree: list[dict], known: tuple[str, ...] = ()) -> int:
+    return body_read.reads(tree, known)[0]
+
+
+def test_a_block_with_no_children_that_says_it_has_some_is_read_as_one_with_none(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Of a page out of the trash: the page is read by id and the block listed again, and
+    what a write counts for the read is what the read takes."""
+    item, _inside, _last = _tree(fake)
+    fake.put_children(item["id"], [])
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.read_ok()
+
+    asked = _gets(daemon)
+    listed = f"/v1/blocks/{item['id']}/children"
+    assert [path.split("?")[0] for path in asked[2:]] == [listed, f"/v1/pages/{P1}", listed]
+    assert answer["markdown"] == "first\n\n- item\n\nlast\n" and answer["lossless"] is True
+    first, held, last = _blocks()
+    tree = [first, {**held, "has_children": True, "children": []}, last]
+    assert len(asked) == _requests(tree) == 5
+    assert daemon.read_ok() == answer
+
+
+def test_a_body_with_children_everywhere_it_says_asks_nothing_of_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _tree(fake)
+    daemon.mark = len(fake.requests)
+
+    daemon.read_ok()
+
+    asked = _gets(daemon)
+    assert len(asked) == _requests(_blocks()) == 3
+    assert not any("/v1/pages/" in path for path in asked), asked
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_what_a_copy_of_a_synced_block_lists_asks_nothing_of_the_trash(
+    daemon: Daemon, fake: FakeNotion, inside: bool  # noqa: F811
+) -> None:
+    """A copy lists nothing while the page of its original is in the trash, and a block in
+    it likewise: neither says anything of the page the copy is on."""
+    held: dict[str, Any] = {**block("toggle", "held"), "has_children": True}
+    copy: dict[str, Any] = {"object": "block", "id": "00000000-0000-4000-a000-0000000c0b1e",
+            "type": "synced_block", "has_children": True,
+            "synced_block": {"synced_from": {
+                "type": "block_id", "block_id": "00000000-0000-4000-a000-0000000c0b1f"}}}
+    _put(fake, P1, [block("paragraph", "mine"), copy])
+    fake.put_children(copy["id"], [held] if inside else [])
+    fake.put_children(held["id"], [])
+    daemon.mark = len(fake.requests)
+
+    assert daemon.read_ok()["markdown"].startswith("mine\n")
+
+    asked = _gets(daemon)
+    assert not any("/v1/pages/" in path for path in asked), asked
+    tree = [block("paragraph", "mine"), {**copy, "children": [held] if inside else []}]
+    assert len(asked) == _requests(tree) == (4 if inside else 3)
+
+
+# -- the writes ----------------------------------------------------------------------
+
+
+OPS = ["append_body", "replace_body", "update_block", "delete_blocks"]
+
+
+def _asked(op: str, item: dict, last: dict) -> dict[str, Any]:
+    return {"append_body": {"markdown": "added\n"},
+            "replace_body": {"markdown": "- new\n\n  under\n"},
+            "update_block": {"markdown": "- other\n", "block_id": item["id"]},
+            "delete_blocks": {"block_ids": [last["id"]]}}[op]
+
+
+def _write(daemon: Daemon, op: str, version: str, **asked: Any) -> dict:  # noqa: F811
+    return daemon.call(op=op, page_id=P1, profile="wide", expected_body_version=version, **asked)
+
+
+@pytest.mark.parametrize("op", OPS)
+def test_a_write_whose_read_of_the_body_is_cut_sends_nothing(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    item, _inside, last = _tree(fake)
+    version = daemon.read_ok()["body_version"]
+    daemon.mark = len(fake.requests)
+    _at_listing(fake, item["id"], lambda: fake.trash(P1))
+
+    answer = _write(daemon, op, version, **_asked(op, item, last))
+
+    _cut(answer, P1)
+    assert daemon.sent() == []
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"], row["before_json"]) == ("failed", "body_not_kept", None)
+    fake.restore(P1)
+    again = _write(daemon, op, version, **_asked(op, item, last))
+    assert again["ok"] is True, again
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body", "delete_blocks"])
+def test_the_version_after_a_write_is_not_that_of_a_body_cut_by_the_trash(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    item, inside, last = _tree(fake)
+    version = daemon.read_ok()["body_version"]
+    asked = _asked(op, item, last)
+    if op == "delete_blocks":
+        # A body one block of which is left with no children is read after.
+        other = block("toggle", "other", children=[block("paragraph", "alone")])
+        _put(fake, P1, [item, other])
+        version = daemon.read_ok()["body_version"]
+        asked = {"block_ids": [other["children"][0]["id"]]}
+    if op == "replace_body":
+        def trash() -> None:
+            _at_listing(fake, fake.block_ids(P1)[0], lambda: fake.trash(P1))
+        fake.fail(rf"^/v1/blocks/{P1}/children", 429, 1, method="GET", after=1,
+                  code="rate_limited", retry_after="1", then=trash)
+    else:
+        _at_listing(fake, item["id"], lambda: fake.trash(P1), after=1)
+
+    answer = _write(daemon, op, version, **asked)
+
+    assert answer["ok"] is True and answer["body_version"] is None, answer
+    assert "warning" not in answer, answer  # nothing says someone edited it
+    row = daemon.writes()[-1]
+    assert (row["state"], row["version_after"]) == ("done", "unknown"), row
+    assert inside["id"]
+
+
+def test_a_lost_answer_and_a_look_cut_by_the_trash_leave_the_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The look at the body before the request is sent again: what it found says nothing of
+    whether the one before landed."""
+    item, _inside, last = _tree(fake)
+    version = daemon.read_ok()["body_version"]
+    fake.fail(f"/v1/blocks/{last['id']}$", 502, 1, method="DELETE")
+    _at_listing(fake, item["id"], lambda: fake.trash(P1), after=1)
+
+    answer = _write(daemon, "delete_blocks", version, block_ids=[last["id"]])
+
+    assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    assert daemon.writes()[-1]["state"] == "unknown"
+
+
+@pytest.mark.parametrize("op", OPS)
+def test_a_revert_whose_read_of_the_body_is_cut_sends_nothing(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    item, _inside, last = _tree(fake)
+    version = daemon.read_ok()["body_version"]
+    done = _write(daemon, op, version, **_asked(op, item, last))
+    assert done["ok"] is True, done
+    nested = item["id"] if op != "replace_body" else fake.block_ids(P1)[0]
+    daemon.mark = len(fake.requests)
+    _at_listing(fake, nested, lambda: fake.trash(P1))
+
+    _cut(daemon.revert(done["write_id"], profile="wide"), P1)
+
+    assert daemon.sent() == []
+    fake.restore(P1)
+    undone = daemon.revert(done["write_id"], profile="wide")
+    assert undone["ok"] is True, undone
+    assert daemon.read_ok()["markdown"] == WHOLE
+
+
+def test_a_page_made_whose_body_is_cut_by_the_trash_has_no_version_known(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    def trash() -> None:
+        (made,) = fake.children
+        fake.trash(made)
+
+    fake.fail(r"^/v1/blocks/[^/]+/children", 429, 1, method="GET", after=1,
+              code="rate_limited", retry_after="1", then=trash)
+
+    answer = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                         properties={"Name": "Deep"}, body="- item\n\n  inside\n\nlast\n")
+
+    assert answer["ok"] is True, answer
+    assert json.loads(daemon.writes()[-1]["after_json"])["body_version"] == "unknown", answer
+
+
+# -- the comments --------------------------------------------------------------------
+
+
+def _commented(fake: FakeNotion, *on: dict) -> None:
+    for one in on:
+        fake._create_comment({"parent": {"block_id": one["id"]}, "rich_text": [
+            {"type": "text", "text": {"content": "a note"}}]})
+
+
+def test_the_comments_of_a_body_cut_by_the_trash_are_not_answered_as_all(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    item, inside, last = _tree(fake)
+    _commented(fake, inside, last)
+    _at_listing(fake, item["id"], lambda: fake.trash(P1))
+
+    answer = daemon.call(op="list_comments", page_id=P1)
+
+    _cut(answer, P1)
+    assert "comments" not in answer
+
+
+def test_the_comments_round_a_block_with_no_children_that_says_it_has_some_are_all_read(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    item, _inside, last = _tree(fake)
+    fake.put_children(item["id"], [])
+    _commented(fake, item, last)
+
+    answer = daemon.call(op="list_comments", page_id=P1)
+
+    assert answer["ok"] is True and len(answer["comments"]) == 2, answer
+    assert answer.get("next") is None
+
+
+@pytest.mark.parametrize("gets", range(5, 12))
+def test_the_comments_go_on_from_a_call_that_ended_at_the_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, gets: int  # noqa: F811
+) -> None:
+    item, _inside, last = _tree(fake)
+    fake.put_children(item["id"], [])
+    _commented(fake, item, last)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", gets)
+
+    got: list[dict] = []
+    asked: dict[str, Any] = {}
+    for _ in range(9):
+        answer = daemon.call(op="list_comments", page_id=P1, **asked)
+        assert answer["ok"] is True, answer
+        got += answer["comments"]
+        if not (after := answer.get("next")):
+            break
+        asked = {"after": after}
+
+    assert len(got) == 2 and len({one["id"] for one in got}) == 2, got
+
+
+def test_a_comment_on_a_block_is_not_made_by_a_body_cut_by_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Cut, it would say that no block holds the text, or that only one does."""
+    item, _inside, _last = _tree(fake)
+    _at_listing(fake, item["id"], lambda: fake.trash(P1))
+
+    answer = daemon.call(op="add_comment", profile="editor", page_id=P1, text="a note",
+                         anchor="last")
+
+    _cut(answer, P1)
+    assert fake.comments() == []
+
+
+# -- the sync ------------------------------------------------------------------------
+
+
+ABOVE, UNDER = 601, 602
+
+
+def _kept(conn, fake: FakeNotion, clock: FakeClock, gone: str) -> tuple[int, dict, str]:
+    """A page whose body the sync keeps, and a block of it with a child: the number of the
+    page, the block, what is to go to the trash as the words of a held body name it."""
+    first, item, last = _blocks()
+    n = UNDER if gone == "the page above" else 1
+    if n == UNDER:
+        fake.put_loose_page(loose_page(ABOVE))
+        fake.put_loose_page(loose_page(UNDER), {"type": "page_id", "page_id": page_id(ABOVE)})
+    else:
+        fake.put_page(DS_A, loan(1))
+        fake.set_parent(page_id(1), _row_of(DS_A))
+    put_body(fake, page_id(n), [first, item, last])
+    run_once(runner_for(conn, fake, clock, settings_for()), clock)
+    assert stored(conn, n)["markdown"] == WHOLE
+    clock.advance(bodies.SWEEP_S + 60)  # read again by the sweep of bodies
+    return n, item, {"the page": page_id(1), "the page above": page_id(ABOVE),
+                     "its database": body_held.database(database_of(DS_A))}[gone]
+
+
+def _flip(fake: FakeNotion, gone: str, *, back: bool = False) -> None:
+    if gone == "its database":
+        fake.database(database_of(DS_A)).update(in_trash=not back)
+    else:
+        (fake.restore if back else fake.trash)(page_id(ABOVE if gone == "the page above" else 1))
+
+
+def _before_page(monkeypatch: pytest.MonkeyPatch, of: str, then: Callable[[], object]) -> None:
+    """`then` once, before the reader of the sync lists the children of `of`."""
+    real = body_read.Reader.page
+    left = [then]
+
+    def page(self: body_read.Reader, block_id: str, cursor: str | None):
+        if block_id == of and left:
+            left.pop()()
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(body_read.Reader, "page", page)
+
+
+@pytest.mark.parametrize("gone", ["the page", "the page above", "its database"])
+def test_the_sync_does_not_keep_a_body_cut_by_the_trash(
+    conn, sync_fake, monkeypatch: pytest.MonkeyPatch, gone: str  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    n, item, by = _kept(conn, sync_fake, clock, gone)
+    worker = worker_for(conn, sync_fake, clock)
+    before = stored(conn, n)
+    _before_page(monkeypatch, item["id"], lambda: _flip(sync_fake, gone))
+
+    worker.drain(60, threading.Event())
+
+    after = stored(conn, n)
+    assert (after["markdown"], after["body_version"]) == (WHOLE, before["body_version"])
+    held = body_held.held(by)
+    assert after["error"] == held and queued(conn)[page_id(n)]["last_error"] == held
+    _flip(sync_fake, gone, back=True)
+    clock.advance(6 * 3600 + 60)
+    worker.drain(60, threading.Event())
+    assert stored(conn, n)["error"] is None and page_id(n) not in queued(conn)
+    assert stored(conn, n)["markdown"] == WHOLE
+
+
+def test_the_sync_keeps_no_body_for_a_page_first_read_cut_by_the_trash(
+    conn, sync_fake, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    first, item, last = _blocks()
+    sync_fake.put_page(DS_A, loan(1))
+    put_body(sync_fake, page_id(1), [first, item, last])
+    _before_page(monkeypatch, item["id"], lambda: sync_fake.trash(page_id(1)))
+
+    run_once(runner_for(conn, sync_fake, clock, settings_for()), clock)
+
+    row = stored(conn, 1)
+    assert row is None or row["markdown"] is None, row
+    assert queued(conn)[page_id(1)]["last_error"] == body_held.held(page_id(1))
+
+
+def test_the_sync_keeps_a_body_with_a_block_that_says_it_has_children_and_has_none(
+    conn, sync_fake  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    first, item, last = _blocks()
+    sync_fake.put_page(DS_A, loan(1))
+    put_body(sync_fake, page_id(1), [first, item, last])
+    sync_fake.put_children(item["id"], [])
+
+    run_once(runner_for(conn, sync_fake, clock, settings_for()), clock)
+
+    row = stored(conn, 1)
+    assert (row["markdown"], row["error"]) == ("first\n\n- item\n\nlast\n", None)
+    assert page_id(1) not in queued(conn)
+
+
+def test_a_look_at_the_trash_that_got_no_answer_is_sent_again_and_the_read_goes_on(
+    conn, sync_fake  # noqa: F811
+) -> None:
+    """What was read of the body before is not read anew."""
+    clock = FakeClock(T0, stop_after=1)
+    n, item, _by = _kept(conn, sync_fake, clock, "the page")
+    sync_fake.put_children(item["id"], [])
+    worker = worker_for(conn, sync_fake, clock)
+    worker.notion_answers = False  # Notion is away: nothing is held against the page
+    path = f"/v1/pages/{page_id(n)}"
+    sync_fake.fail(f"^{path}$", 500, times=3, method="GET")
+    mark = len(sync_fake.requests)
+
+    worker.drain(60, threading.Event())
+    assert stored(conn, n)["markdown"] == WHOLE and queued(conn)[page_id(n)]["attempts"] == 0
+    clock.advance(120)
+    worker.drain(60, threading.Event())
+
+    assert stored(conn, n)["markdown"] == "first\n\n- item\n\nlast\n"
+    asked = [one[1].split("?")[0] for one in sync_fake.requests[mark:]]
+    assert asked.count(f"/v1/blocks/{page_id(n)}/children") == 1, asked
+    assert asked.count(path) == 4 and asked.count(f"/v1/blocks/{item['id']}/children") == 2, asked
+
+
+def test_a_look_at_the_database_that_got_no_answer_is_sent_again_and_the_read_goes_on(
+    conn, sync_fake, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """As that at the page: the body read before it is not read anew."""
+    clock = FakeClock(T0, stop_after=1)
+    n, item, held = _kept(conn, sync_fake, clock, "its database")
+    _before_page(monkeypatch, item["id"], lambda: _flip(sync_fake, "its database"))
+    worker = worker_for(conn, sync_fake, clock)
+    worker.notion_answers = False  # Notion is away: nothing is held against the page
+    path = f"/v1/databases/{database_of(DS_A)}"
+    sync_fake.fail(f"^{path}$", 500, times=3, method="GET")
+    mark = len(sync_fake.requests)
+
+    worker.drain(60, threading.Event())
+    assert queued(conn)[page_id(n)]["attempts"] == 0
+    clock.advance(120)
+    worker.drain(60, threading.Event())
+
+    assert stored(conn, n)["markdown"] == WHOLE
+    assert queued(conn)[page_id(n)]["last_error"] == body_held.held(held)
+    asked = [one[1].split("?")[0] for one in sync_fake.requests[mark:]]
+    assert asked.count(f"/v1/blocks/{page_id(n)}/children") == 1, asked
+    assert asked.count(path) == 4 and asked.count(f"/v1/blocks/{item['id']}/children") == 1, asked

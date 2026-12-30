@@ -397,6 +397,92 @@ def test_a_write_whose_revert_changed_nothing_names_the_tool_and_not_that_revert
     assert fake.page(page["id"])["in_trash"] is not trashed
 
 
+def body_reads(fake: FakeNotion, page_id: str, mark: int) -> list[str]:
+    """The requests for the body of the page since `mark`."""
+    return [path for _, path, *_ in fake.requests[mark:]
+            if path.startswith(f"/v1/blocks/{page_id}")]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("known", [True, False], ids=["", "body not known after the write"])
+@pytest.mark.parametrize("op", ["create_page", "restore_page"])
+def test_the_body_of_a_page_in_the_trash_already_is_not_asked_for(
+        daemon: Daemon, fake: FakeNotion, op: str, known: bool, dry_run: bool) -> None:  # noqa: F811
+    """Notion lists it 404; and nothing is to go to the trash with the page."""
+    def unread() -> None:
+        if not known:
+            fake.fail("^/v1/blocks/", status=500, times=99, method="GET")
+
+    if op == "create_page":
+        unread()
+    page = done = made(daemon)
+    if op == "restore_page":
+        trash(daemon, page)
+        unread()
+        done = daemon.call(op=op, profile="keeper", page_id=page["id"])
+    fake.clear_failures()
+    fake.page(page["id"])["in_trash"] = True
+    mark = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="keeper", write_id=done["write_id"],
+                         dry_run=dry_run)
+
+    assert answer["ok"] is True, answer
+    assert (answer["diff"], answer["inside"]) == ({"in_trash": [True, True]}, [])
+    assert body_reads(fake, page["id"], mark) == []
+
+
+@pytest.mark.parametrize("op", ["create_page", "restore_page"])
+def test_a_body_not_found_of_a_page_out_of_the_trash_stops_the_revert(
+        daemon: Daemon, fake: FakeNotion, op: str) -> None:  # noqa: F811
+    """The page is read, its body 404: whether that was edited is not known."""
+    page = done = made(daemon)
+    if op == "restore_page":
+        trash(daemon, page)
+        done = daemon.call(op=op, profile="keeper", page_id=page["id"])
+    fake.fail(f"^/v1/blocks/{page['id']}/children", status=404, times=99, method="GET",
+              code="object_not_found")
+    mark = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+    fake.clear_failures()
+
+    assert_failed(daemon, fake, page, answer, "notion_error")
+    assert "PATCH" not in sent(fake, page["id"], mark)
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_page_in_the_trash_still_as_the_revert_is_sent_again_has_no_body_to_read(
+        daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+    page = made(daemon)
+    fake.page(page["id"])["in_trash"] = True
+    fail_the_patch(fake, page["id"], how)
+    mark = len(fake.requests)
+
+    answer = revert_create(daemon, page)
+
+    assert answer["ok"] is True, answer
+    assert body_reads(fake, page["id"], mark) == []
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_page_brought_back_and_edited_before_the_revert_is_sent_again(
+        daemon: Daemon, fake: FakeNotion, how: str) -> None:  # noqa: F811
+    """In the trash when the call came, so its body was not read: it is read now."""
+    page = made(daemon)
+    fake.page(page["id"])["in_trash"] = True
+
+    def back() -> None:
+        fake.page(page["id"])["in_trash"] = False
+        add_paragraph(fake, page["id"])
+
+    fail_the_patch(fake, page["id"], how, back)
+
+    answer = revert_create(daemon, page)
+
+    assert_kept(daemon, fake, page, answer, "body")
+
+
 def test_a_write_whose_revert_moved_the_page_names_that_revert(
         daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
     page = made(daemon)

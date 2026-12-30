@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
-from trove import db, write_protocol
+from trove import body_held, db, write_protocol
 from trove.flatten import strip_record
 from trove.notion import (
     NOT_SENT,
@@ -126,6 +126,17 @@ class LookBroke(Failed):
     def __init__(self, exc: Exception) -> None:
         super().__init__("internal_error", f"internal error: {type(exc).__name__}")
         self.reason = type(exc).__name__
+
+
+class CutByTrash(Failed):
+    """A body read while `found`, its page or one above it, is in the trash
+    (`body_read.in_trash`): what Notion gives of it then is not the body, a part of it or
+    nothing. `kept` holds the body in the sync until that one is back (`body_held.held`)."""
+
+    def __init__(self, found: str) -> None:
+        super().__init__("body_not_kept",
+                         f"{body_held.trashed(found)}; {body_held.restore(found)}",
+                         answered=True, kept=body_held.held(found))
 
 
 class Unknown(Exception):
@@ -1181,8 +1192,8 @@ def before_repeat(client: NotionClient, look: Callable[[], object], *,
 def found_changed(exc: Failed | Unknown) -> bool:
     """Whether what ended a write once a request had gone is what a look at the page
     found: the page not where it was, or not as it was read. Not a failure of Notion's,
-    a stop or a bug of ours."""
-    return isinstance(exc, Failed) and not isinstance(exc, LookBroke) \
+    a stop or a bug of ours, nor a body cut by the trash, which does not say what is in it."""
+    return isinstance(exc, Failed) and not isinstance(exc, (LookBroke, CutByTrash)) \
         and exc.code not in ("notion_error", "sync_down")
 
 
