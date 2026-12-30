@@ -317,7 +317,8 @@ def _delete_open(
         for parent in parents)
     kept = None if otherwise else live
     within_one_call(live, pruned(live, gone) if otherwise else None, 0, len(writer.old),
-                     "delete_blocks", waited, above=above, orphans=orphans)
+                     "delete_blocks", waited, above=above,
+                     instead=partial(_without_orphans, live, gone) if orphans else None)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
     journal.update(after_json=canonical_json({"left": writer.old, **writer.kept()}))
@@ -344,6 +345,14 @@ TRASHED_AS = {"child_page": ("a page", "trash_page"),
               "child_database": ("a database", "trash_database")}
 
 
+def look_due(client: NotionClient, began: Came) -> float:
+    """What the look at the place of the page takes at its price that `admit`, asked for a level
+    since `began`, made due (`Places.held`): the page before and after those above it, each of
+    them once. 0 where it read none."""
+    climbed = client.asked() - began.asked
+    return write_protocol.call_seconds(2 + climbed) if climbed else 0.0
+
+
 def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
                 admit: Callable[[str], None], journal: Journal, client: NotionClient) -> Spent:
     """The level the trash of `targets`, blocks of the body `live`, needs for the pages and
@@ -368,10 +377,8 @@ def admit_trash(targets: list[dict[str, Any]], live: list[dict[str, Any]],
                       f"trash takes level {level}, as {tool} does; {exc.message}; nothing was "
                       "written: call by a profile that holds the level") from None
     spent = began.spent(client)
-    if (climbed := client.asked() - began.asked) == 0:
+    if not (place := look_due(client, began)):
         return spent
-    # The page before and after those above it, each of them once, and the body.
-    place = write_protocol.call_seconds(2 + climbed)
     again = write_protocol.call_seconds(body_read.reads(live)[0])
     look = place + again
     return spent + Spent(look, look, look, look=again)
@@ -517,6 +524,75 @@ def _orphans(blocks: list[dict[str, Any]], gone: set[str]) -> bool:
                    for b in level if bare(b["id"]) not in gone)
 
     return bool(lost) and held(blocks)
+
+
+def _with_none_left(live: list[dict[str, Any]], gone: set[str]) -> list[dict[str, Any]] | None:
+    """The blocks to delete for those of `gone` (bare ids) to go and the body after not to be
+    read: with each original its copies, and a block nothing would be left in, in place of what
+    is in it. None where a copy stands in a copy of another block, and is not deleted here."""
+    gone = set(gone)
+
+    def tops(level: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        for b in level:
+            if bare(b["id"]) in gone:
+                yield b
+            elif not body_read.is_copy(b):
+                yield from tops(b.get("children") or [])
+
+    def more(level: list[dict[str, Any]], lost: set[str]) -> Iterator[str]:
+        for b in level:
+            children = b.get("children") or []
+            if bare(b["id"]) in gone:
+                continue
+            if body_read.is_copy(b):
+                if _copy_of(b, lost):
+                    yield bare(b["id"])
+            elif children and all(bare(c["id"]) in gone for c in children):
+                yield bare(b["id"])
+            else:
+                yield from more(children, lost)
+
+    while found := set(more(live, set(_originals(live, gone)))):
+        gone |= found
+    return None if _orphans(live, gone) else list(tops(live))
+
+
+def _without_orphans(live: list[dict[str, Any]], gone: set[str], again: float) -> str:
+    """What to delete besides the blocks of `gone` (bare ids), originals of synced blocks among
+    them, for one call to have the time, `again` seconds spent before (`fits_one_call`): their
+    copies in the same call, or, with no time for all of it, in one before. Empty where neither
+    goes."""
+    def goes(live: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> bool:
+        return fits_one_call(live, None, 0, len(blocks), again)
+
+    def said(blocks: list[dict[str, Any]]) -> str:
+        """Those of `blocks` not asked for."""
+        blocks = [b for b in blocks if bare(b["id"]) not in gone]
+        copies = [b["id"] for b in blocks if body_read.is_copy(b)]
+        return ", and ".join([
+            *([f"the copies on the page ({', '.join(copies)})"] if copies else []),
+            *(f"block {b['id']} in place of all that is in it"
+              for b in blocks if not body_read.is_copy(b))])
+
+    together = _with_none_left(live, gone)
+    if together is None:
+        return ""
+    if goes(live, together):
+        if all(body_read.is_copy(b) or bare(b["id"]) in gone for b in together):
+            return f"delete {said(together)} in the same call or before it"
+        return f"in the same call delete {said(together)}"
+    # All but the blocks asked for, or that go in place of them.
+    first = _with_none_left(live, {bare(b["id"]) for b in together if not any(
+        _anywhere([b], block_id) for block_id in gone)})
+    if not first or not goes(live, first):
+        return ""
+    rest = pruned(live, {bare(b["id"]) for b in first})
+    then = _with_none_left(rest, gone)
+    if then is None or not goes(rest, then):
+        return ""
+    after = said(then)
+    return (f"delete {said(first)} before it, in a call of their own"
+            + (f"; then {after}" if after else ""))
 
 
 def _without_trashed(live: list[dict[str, Any]], writer: Writer, *,
@@ -964,7 +1040,9 @@ class Spent:
     it; `own`, that of its own requests, which a call made again sends too: neither the wait
     for its turn nor a request sent again; `price`, what those take at their prices, and
     `look` of it the read of the body of the page once more (`admit_trash`); `parsed`, the
-    parse of its markdown; `closing`, what a call made again does not ask (`Came.once`)."""
+    parse of its markdown; `closing`, what a call made again does not ask (`Came.once`);
+    `paused`, what a look that a wait alone asked for took at the least: it is in `seconds`,
+    and in neither `own` nor `price`, for a call made again does without it."""
 
     seconds: float = 0.0
     own: float = 0.0
@@ -972,11 +1050,12 @@ class Spent:
     look: float = 0.0
     parsed: float = 0.0
     closing: float = 0.0
+    paused: float = 0.0
 
     def __add__(self, more: Spent) -> Spent:
         return Spent(self.seconds + more.seconds, self.own + more.own, self.price + more.price,
                      self.look + more.look, self.parsed + more.parsed,
-                     self.closing + more.closing)
+                     self.closing + more.closing, self.paused + more.paused)
 
     @property
     def reads(self) -> float:
@@ -1066,7 +1145,7 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
                      patches: int, trashed: int, op: str, waited: Spent, *,
                      more: int = 0, long: int = 0, above: Spent = Spent(),
                      known: Container[str] = (), pace: Pace | None = None,
-                     orphans: bool = False) -> None:
+                     instead: Callable[[float], str] | None = None) -> None:
     """Refused before anything is written when the write that makes the body
     `live` the body `after` does not fit in one call (`write_protocol.over_budget`),
     each request at its price: the read before, `patches` appends, `long` of them of many
@@ -1077,8 +1156,9 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     went, of a write that cannot be left off half way; it is `busy` too where the
     rest at that pace would end past the wait for the answer
     (`write_protocol.past_answer`). None, of one that stops by the clock
-    (`Writer.until`). `orphans`: the read after is for a copy of a synced block that stays
-    without its original (`_orphans`); the refusal says so where the rest alone would fit."""
+    (`Writer.until`). `instead`: the read after is for a copy of a synced block that stays
+    without its original (`_orphans`); given what a call made again spends before, it says
+    what to delete for a call with no such read, and the refusal says both; empty: none goes."""
     gets, seconds = _priced(live, after, patches, trashed, more, known, long)
     spent = waited + above
     code = write_protocol.over_budget(seconds, spent.seconds, spent.again)
@@ -1103,9 +1183,9 @@ def within_one_call(live: list[dict[str, Any]], after: list[dict[str, Any]] | No
     if seconds <= whole:  # They alone would fit.
         doing += f", with {spent.again:.1f} s before them to {spent.what()}"
     way = ""
-    if orphans and fits_one_call(live, None, patches, trashed, spent.again):
-        way = (": it is read back because a copy of a synced block stays whose original goes; "
-               "delete the copies on the page in the same call or before it")
+    if instead is not None and (said := instead(spent.again)):
+        way = ": it is read back because a copy of a synced block stays whose original goes; " \
+            + said
     raise Refused("body_too_large", f"this {op} takes {gets + patches + trashed} "
                   f"requests to Notion, about {seconds:.0f} s: reading the body, "
                   f"{doing}; one call has {whole:.0f} s; nothing was written{way}")

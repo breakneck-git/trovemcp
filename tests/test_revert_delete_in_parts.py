@@ -33,7 +33,7 @@ from test_write_stopped import _row
 
 from trove import db, sources, write_protocol
 from trove.notion import LOOKS_MAX
-from trove.sync import outside
+from trove.sync import body_read, outside
 from trove.sync.write_journal import UNSENT
 
 HISTORY = "bring back from the page history in Notion what is left of the delete"
@@ -59,6 +59,12 @@ def _not_read(write_id: int, left: bool) -> str:
     again = f"revert write {write_id} again for the blocks left, and " if left else ""
     return ("one call has no time to read the body once more after the blocks are back, and its "
             f"body_version is not known: {again}read_body before writing the body again")
+
+
+def _says_the_way(answer: dict[str, Any], fake: FakeNotion, gone: list[str]) -> None:
+    """The refusal ends with those of `gone` still in the trash, and the way to them."""
+    left = [b for b in gone if b in fake._trashed_blocks]
+    assert left and answer["error"].endswith(f"{HISTORY}: {', '.join(left)}"), answer
 
 
 def _calls(daemon: Daemon, clock: Clock, write_id: int, gone: list[str],
@@ -190,7 +196,8 @@ def test_a_delete_the_last_call_would_not_bring_back_whole_is_refused_by_the_fir
     answer = daemon.revert(write_id)
 
     assert answer.get("code") == "body_too_large", answer
-    assert "nothing was written" in answer["error"] and answer["error"].endswith(HISTORY), answer
+    assert "nothing was written" in answer["error"], answer
+    _says_the_way(answer, fake, gone)
     assert len(daemon.sent()) == sent
 
 
@@ -256,6 +263,7 @@ def test_a_delete_one_call_brings_no_block_of_back_says_what_does(
     """The read of the body and the one block take more than a call: the next would be
     refused so too."""
     clock, write_id, _before = _dear(daemon, fake, monkeypatch, 123, 1, 0.77)
+    gone = next(iter(_after(daemon, write_id)["siblings"].values()))
     fake._trash_block(_after(daemon, write_id)["may_go"])
     if known:
         with daemon.conn:
@@ -272,8 +280,35 @@ def test_a_delete_one_call_brings_no_block_of_back_says_what_does(
         answer = daemon.revert(write_id, dry_run=dry_run)
         assert answer.get("code") == "body_too_large", answer
         assert "nothing was written" in answer["error"], answer
-        assert answer["error"].endswith(HISTORY), answer
+        _says_the_way(answer, fake, gone)
     assert len(daemon.sent()) == sent
+
+
+def test_a_refusal_for_the_page_history_names_no_block_that_stands_in_the_body(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete lost the answer to its last DELETE, and that block did not go."""
+    _clock, write_id, _before = _dear(daemon, fake, monkeypatch, 123, 2, 0.77)
+    stands = _after(daemon, write_id)["may_go"]
+    assert stands in fake.block_ids(PAGE)
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "body_too_large" and stands not in answer["error"], answer
+    _says_the_way(answer, fake, next(iter(_after(daemon, write_id)["siblings"].values())))
+
+
+def test_a_body_too_large_to_be_read_once_is_refused_with_all_the_blocks_named(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, gone, _before = _three_gone(daemon, fake, monkeypatch)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 1)  # the body takes two
+    sent = len(daemon.sent())
+
+    answer = daemon.revert(write_id)
+
+    assert answer.get("code") == "body_too_large" and len(daemon.sent()) == sent, answer
+    _says_the_way(answer, fake, gone)
 
 
 def test_the_revert_of_a_part_of_a_revert_says_how_the_blocks_are_trashed_again(
@@ -709,10 +744,12 @@ LOOSE, ABOVE = page_id(500), [page_id(600 + n) for n in range(16)]
 
 
 def _far(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool,
-         links: int, stay: int, went: int = 40) -> tuple[Clock, int, list[str], str]:
+         links: int, stay: int, went: int = 40, holds: bool = True
+         ) -> tuple[Clock, int, list[str], str]:
     """A delete of a page in the body and of `went` blocks after it, by a profile that holds the
     level for that page `links` above the body: the reads up to there make a look at the place of
-    the page due before the first block comes back. Before them `stay` blocks with children."""
+    the page due before the first block comes back. Before them `stay` blocks with children.
+    Not `holds`: of the blocks alone, by a profile that holds every level there: no look is due."""
     under: dict = {"type": "workspace", "workspace": True}
     for pid in (*ABOVE[-links:], LOOSE):
         fake.put_loose_page({"id": pid, "last_edited_time": NOW, "properties": {"title": {
@@ -723,12 +760,13 @@ def _far(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, know
     outside.outside_pass(daemon.conn, daemon.client, daemon.settings, pages, NOW)
     daemon.profiles_path.write_text(PROFILES + f"""
 [profiles.area]
-write = ["page:{LOOSE}"]
+write = ["page:{LOOSE if holds else ABOVE[-links]}"]
 delete = ["page:{ABOVE[-links]}"]
 """)
     toggles = [block("toggle", f"t{n}", children=[block("paragraph", "u")]) for n in range(stay)]
     own = _own("child_page")
-    blocks = [*toggles, own, *(block("paragraph", f"p{n}") for n in range(went))]
+    blocks = [*toggles, *([own] if holds else []),
+              *(block("paragraph", f"p{n}") for n in range(went))]
     _put(fake, LOOSE, blocks)
     fake.put_loose_page({"id": own["id"], "last_edited_time": NOW, "properties": {"title": {
         "id": "title", "type": "title", "title": text("Sub")}}}, under)
@@ -788,7 +826,8 @@ def test_the_look_that_leaves_no_time_to_bring_a_block_back_is_in_the_price(
 
     assert answer.get("code") == "body_too_large", answer
     assert "the pages above it with it" in answer["error"], answer
-    assert answer["error"].endswith(HISTORY) and len(daemon.sent()) == sent, answer
+    _says_the_way(answer, fake, gone)
+    assert len(daemon.sent()) == sent, answer
 
 
 def test_a_look_that_waits_every_time_ends_the_revert_with_nothing_sent(
@@ -806,3 +845,150 @@ def test_a_look_that_waits_every_time_ends_the_revert_with_nothing_sent(
     assert len(daemon.sent()) == sent
     fake.clear_failures()
     assert daemon.revert(write_id)["left"] == [] and daemon.read_ok()["markdown"] == before
+
+
+# -- requests at a pace that changes, or not --------------------------------------------------
+
+
+def _takes(fake: FakeNotion, clock: Clock, method: str, took: float) -> None:
+    fake.slow(method, lambda: setattr(clock, "now", clock.now + took))
+
+
+def _with_children(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, stay: int,
+                   many: int, get: float) -> tuple[Clock, int, list[str], str]:
+    """A delete of the last `many` of blocks with a child each, `stay` before them, and then
+    reads that take `get`."""
+    clock = _timed(daemon, fake, monkeypatch, get)
+    blocks = [block("toggle", f"t{n}", children=[block("paragraph", "u")])
+              for n in range(stay + many)]
+    _put(fake, PAGE, blocks)
+    before = daemon.read_ok()["markdown"]
+    gone = [b["id"] for b in blocks[stay:]]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 300)  # the delete alone
+    clock.now = 0
+    write_id = _delete(daemon, gone)["write_id"]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 100)
+    return clock, write_id, gone, before
+
+
+@pytest.mark.parametrize(("stay", "many", "get"), [(63, 60, 0.3), (104, 22, 0.3), (110, 15, 0.3)])
+def test_a_revert_that_goes_at_an_even_pace_is_not_refused_for_a_pace_that_may_come(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, stay: int, many: int,
+    get: float
+) -> None:
+    clock, write_id, gone, before = _with_children(daemon, fake, monkeypatch, stay, many, get)
+
+    _calls(daemon, clock, write_id, gone, unread=None)
+
+    assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize(("stay", "many", "patch", "then"), [
+    (63, 60, 2.5, 0.77), (104, 22, 5.0, 0.77)], ids=["between the calls", "part way"])
+def test_a_later_call_notion_leaves_no_time_names_the_blocks_left_and_the_way(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, stay: int, many: int,
+    patch: float, then: float
+) -> None:
+    """Notion slows down between the calls, or while the blocks come back: what is back stays,
+    and nothing more is written."""
+    clock, write_id, gone, before = _with_children(daemon, fake, monkeypatch, stay, many, 0.3)
+    _takes(fake, clock, "PATCH", patch)
+    clock.now = 0
+    first = daemon.revert(write_id)
+    assert first["ok"] is True and first["restored"] > 0 and first["left"], first
+    _takes(fake, clock, "GET", then)
+    while True:
+        clock.now, sent, stood = 0, len(daemon.sent()), fake.block_ids(PAGE)
+        answer = daemon.revert(write_id)
+        if not answer["ok"]:
+            break
+        assert answer["restored"] > 0, answer
+
+    assert answer["code"] == "body_too_large" and "nothing was written" in answer["error"], answer
+    assert (len(daemon.sent()), fake.block_ids(PAGE)) == (sent, stood)
+    assert set(gone[:first["restored"]]) <= set(stood)
+    _says_the_way(answer, fake, gone)
+    assert daemon.read_ok()["markdown"] != before
+
+
+@KNOWN
+@pytest.mark.parametrize("which", [1, 2], ids=["the first call", "the second"])
+def test_a_look_that_a_wait_alone_asks_for_is_busy_and_not_too_large(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool, which: int
+) -> None:
+    """The call made again takes no such look, and brings blocks back."""
+    clock, write_id, gone, before = _far(daemon, fake, monkeypatch, known, 16, 95, holds=False)
+    if which == 2:
+        clock.now = 0
+        first = daemon.revert(write_id, profile="area")
+        assert first["ok"] is True and first["restored"] > 0, first
+        gone = first["left"]
+    _pause(fake, f"^/v1/pages/{LOOSE}$")
+    clock.now, sent = 0, len(daemon.sent())
+
+    answer = daemon.revert(write_id, profile="area")
+
+    assert answer.get("code") == "busy" and answer["error"].endswith("call again"), answer
+    assert len(daemon.sent()) == sent
+    _calls(daemon, clock, write_id, gone, unread=None, profile="area")
+    assert daemon.read_ok(LOOSE)["markdown"] == before
+
+
+@KNOWN
+def test_blocks_come_back_unread_where_a_look_a_wait_asked_for_takes_the_time_of_the_read_after(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    clock, write_id, _gone, before = _far(daemon, fake, monkeypatch, known, 16, 50, holds=False)
+    _pause(fake, f"^/v1/pages/{LOOSE}$")
+    clock.now = 0
+
+    first = daemon.revert(write_id, profile="area")
+
+    assert first["ok"] is True and first["restored"] > 0, first
+    assert first["body_version"] is None and "read_body" in first["warning"], first
+    _calls(daemon, clock, write_id, first["left"], unread=None, profile="area")
+    assert daemon.read_ok(LOOSE)["markdown"] == before
+
+
+# -- a block brought back that is gone again ---------------------------------------------------
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["done", "its outcome not known"])
+def test_a_block_whose_trash_lands_once_it_is_back_is_named_with_those_left(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    """The DELETE whose answer was lost lands after a revert sent its own and brought the block
+    back, that revert `lost` or done: none goes on, and the page history has them all."""
+    clock, write_id, before = _dear(daemon, fake, monkeypatch, 1, 59, 0.77)
+    kept = _after(daemon, write_id)
+    late, gone = kept["may_go"], next(iter(kept["siblings"].values()))
+    if lost:
+        fake.fail(rf"^/v1/blocks/{gone[2]}$", 502, 2, method="PATCH")
+    clock.now = 0
+    first = daemon.revert(write_id)
+    assert (first.get("code"), late in fake.block_ids(PAGE)) == (
+        "outcome_unknown" if lost else None, True), first
+    fake.clear_failures()
+    left = _after(daemon, first["write_id"])["left"]
+    assert left and late not in left, left
+    stood = fake.block_ids(PAGE).index(late)
+    fake._trash_block(late)
+    sent = len(daemon.sent())
+    for _ in range(2):
+        clock.now = 0
+        answer = daemon.revert(write_id)
+        assert answer.get("code") == "version_conflict", answer
+        assert f"block {late}, brought back by a revert before" in answer["error"], answer
+        assert "nothing was written" in answer["error"], answer
+        assert answer["error"].endswith(
+            "bring back from the page history in Notion those of the delete's blocks that are "
+            f"missing: {', '.join(b for b in gone if b in [late, *left])}"), answer
+    assert len(daemon.sent()) == sent
+
+    # Back where it stood, by a person: the revert goes on.
+    fake._update_block(late, {"in_trash": False})
+    listed = fake._children[PAGE]
+    listed.insert(stood, listed.pop())
+    _calls(daemon, clock, write_id, left)
+
+    assert daemon.read_ok()["markdown"] == before

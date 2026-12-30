@@ -409,7 +409,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one call has no time for it: the blocks are back, `body_version` is null, and `warning` says to
   `read_body` before the next write of the body. Before, it was refused `body_too_large`. It still
   is where the body is too large to be read once and one block brought back; the refusal comes
-  with the first call and names the page history in Notion.
+  with the first call, before anything is written, and names the blocks and the page history in
+  Notion. Where Notion slows down between the calls, or while the blocks come back, it may come
+  with a later one: the blocks brought back stay, and it names the others. A look at the place of
+  the page that a wait alone asked for makes it `busy`.
+- The `revert` of a `delete_blocks` that finds a block a revert before brought back gone again, as
+  where a trash whose answer was lost lands late, names it and the blocks left to bring back from
+  the page history.
 - The `revert` of a `delete_blocks` whose block may go to the trash yet leaves that block where it
   stands also where slow reads leave no time to send it there again. Before, it was `busy` each
   time.
@@ -433,8 +439,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty, and `lossless` is false, as with any copy. A `delete_blocks` of an original whose copy
   is on the same page answers the `body_version` the page then has, and its `revert` brings the
   original back where it stood at the end of the page or of its block. It reads the body twice:
-  past some 60 requests to read it is refused `body_too_large`, which says to delete the copies in
-  the same call or before it. Any other write made while the original was found is refused
+  past some 60 requests to read it is refused `body_too_large`, which names the copies to delete in
+  the same call or before it, and the block to delete in place of what is in it where that would
+  leave it empty. Any other write made while the original was found is refused
   `version_conflict` by `revert`. Before, `read_body`, each write of the body and its `revert`
   were refused `notion_error` with a 404, and the sync kept the body as it was before, or none.
 - `update_view` with an empty `name`, or one of spaces alone, says that a name is not to be empty.

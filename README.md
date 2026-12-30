@@ -2323,7 +2323,8 @@ works on a body of some 55 requests to read with 4 pages read above, and of some
 where without them it is about 125, and is refused `body_too_large` past that. One that deletes
 the original of a synced block and leaves a copy of it on the page reads the body once more after,
 and works on one of some 60 requests to read: past that, delete the copies in the same call or
-before it. Every write of a
+before it. Where a block would be left with nothing in it, that takes the second read too:
+delete that block in place of what is in it. The refusal names them. Every write of a
 body looks at the place of the page and the rights there at the same moments: a page moved
 meanwhile gets nothing more. A look that had to wait itself is taken anew,
 three times in all at most, then the write stops.
@@ -2453,9 +2454,14 @@ time for, from the first, and names the rest in `left`: call `revert` on the sam
 again until `left` is empty. Leave the body as it is between the calls: an edit stops the next
 one with `version_conflict`, and once it is undone the `revert` goes on. Where one call has no
 time to read a large body once more after the blocks, they are back all the same: `body_version`
-is null, and `warning` says to `read_body` before you write the body again. Where a call has no
-time to read the body and bring back one block, the first is refused `body_too_large`, with
-nothing written: the page history in Notion brings the blocks back.
+is null, and `warning` says to `read_body` before you write the body again. Where one of the
+calls would have no time to read the body and bring back one block, the first is refused
+`body_too_large`, with nothing written: the page history in Notion brings the blocks back. Where
+Notion slows down between the calls, or while the blocks come back, a later call may be refused
+so: the blocks brought back stay, and the refusal names the others, which come back from the page
+history. Where the trash of a block the `delete_blocks` lost the answer to lands once a call has
+brought the block back, the next is `version_conflict`, and names that block and those left: they
+come back from the page history.
 
 After an `append_body`, a `replace_body`, or a `delete_blocks` that
 took the last children of a block, or the original of a synced block whose copy stays on the

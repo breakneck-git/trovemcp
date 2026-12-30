@@ -507,3 +507,134 @@ def test_a_delete_too_large_without_the_second_read_does_not_blame_the_copy(
 
     assert answer["code"] == "body_too_large", answer
     assert "original" not in answer["error"], answer
+
+
+def _holds(name: str, *inside: dict[str, Any]) -> dict[str, Any]:
+    return block("toggle", name, children=[*inside])
+
+
+# What stands on the page beside the original, and the calls the refusal of its delete alone
+# asks for. In them `o` is the original, `c0`, `c1`.. its copies, `t` and `u` toggles.
+SHAPES: dict[str, tuple[Any, list[list[str]]]] = {
+    "copies at the top": (lambda o, c, t, u: [*c, o], [["c0", "c1", "o"]]),
+    "a copy alone in a block": (lambda o, c, t, u: [t(c[0]), c[1], o], [["t", "c1", "o"]]),
+    "a copy beside another block": (
+        lambda o, c, t, u: [t(block("paragraph", "b"), *c), o], [["c0", "c1", "o"]]),
+    "the original alone in a block": (lambda o, c, t, u: [*c, t(o)], [["c0", "c1", "t"]]),
+    "all in one block": (lambda o, c, t, u: [t(*c, o)], [["t"]]),
+    "a copy alone in a block alone in a block": (
+        lambda o, c, t, u: [t(u(c[0])), c[1], o], [["t", "c1", "o"]]),
+}
+
+
+def _shape(fake: FakeNotion, shape: str) -> dict[str, str]:
+    """The page of that shape, 30 toggles before it, and the ids of its blocks by name."""
+    original = _original()
+    copies = [{**_copy_as(original), "id": f"00000000-0000-4000-8000-0000000000c{n}"}
+              for n in range(2)]
+    ids = {"o": original["id"], **{f"c{n}": c["id"] for n, c in enumerate(copies)}}
+
+    def named(name: str) -> Any:
+        def make(*inside: dict[str, Any]) -> dict[str, Any]:
+            made = _holds(name, *inside)
+            ids[name] = made["id"]
+            return made
+        return make
+
+    body = SHAPES[shape][0](original, copies, named("t"), named("u"))
+    _put(fake, P1, [*(_holds(f"x{n}", block("paragraph", "x")) for n in range(30)), *body])
+    return ids
+
+
+def _body_requests(daemon: Daemon, fake: FakeNotion) -> int:
+    """Those that read the body of P1: the page, and the children of it and of its blocks."""
+    daemon.mark = len(fake.requests)
+    _version(daemon)
+    return 1 + sum(path.partition("?")[0].endswith("/children")
+                   for _m, path in daemon.since_mark())
+
+
+@pytest.mark.parametrize("apart", [False, True], ids=["in the same call", "in a call before"])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_advice_of_a_delete_that_leaves_a_copy_with_no_original_is_one_that_goes(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, shape: str, apart: bool
+) -> None:
+    """Carried out as it is said. `apart`: one call has no time for all of it."""
+    ids = _shape(fake, shape)
+    [together] = SHAPES[shape][1]
+    if apart and len(together) == 1:
+        pytest.skip("one block is one call")
+    priced(monkeypatch, _body_requests(daemon, fake) + len(together) - apart)
+
+    alone = _write(daemon, "delete_blocks", block_ids=[ids["o"]])
+
+    assert alone["code"] == "body_too_large" and fake.deletes() == [], alone
+    said = alone["error"].partition("a copy of a synced block stays whose original goes; ")[2]
+    assert said, alone
+    others = [ids[name] for name in together if name != "o"]
+    before, _, then = said.partition("; then ")
+    assert ("before it, in a call of their own" in said) == apart, said
+    assert ("in the same call" in said) == (not apart), said
+    if apart:
+        first = [i for i in others if i in before]
+        last = [i for i in others if i in then] or [ids["o"]]
+        assert {*first, *last} == {ids[name] for name in together}, said
+        calls = [first, last]
+    else:
+        assert all(i in before for i in others), said
+        calls = [[ids[name] for name in together]]
+    assert not any(ids[name] in said for name in ids if name not in together), said
+    for block_ids in calls:
+        answer = _write(daemon, "delete_blocks", block_ids=block_ids)
+        assert answer["ok"] is True and answer["left"] == [], answer
+    assert len(fake.block_ids(P1)) == 30 + (shape == "a copy beside another block")
+
+
+def test_no_advice_is_given_where_none_goes(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One call reads the body and trashes one block: not the copies, nor those before it."""
+    ids = _shape(fake, "copies at the top")
+    version = _version(daemon)
+    priced(monkeypatch, _body_requests(daemon, fake) + 1)
+
+    alone = daemon.call(op="delete_blocks", profile="editor", page_id=P1, block_ids=[ids["o"]],
+                        expected_body_version=version)
+
+    assert alone["code"] == "body_too_large", alone
+    assert alone["error"].endswith("nothing was written"), alone
+
+
+def test_no_advice_is_given_where_the_rest_does_not_go_without_the_copies(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One call has the time for the copies, and none for all the blocks asked for."""
+    ids = _shape(fake, "copies at the top")
+    others = fake.block_ids(P1)[:20]
+    version = _version(daemon)
+    priced(monkeypatch, _body_requests(daemon, fake) + 2)
+
+    answer = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                         block_ids=[*others, ids["o"]], expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith("nothing was written"), answer
+
+
+def test_no_advice_is_given_where_a_copy_stands_in_a_copy_of_another_block(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is in a copy lives with its original: it is not deleted here."""
+    original = _original()
+    outer = _original(OTHER, _copy_as(original))
+    _put(fake, outer["id"], outer["children"])
+    _put(fake, P1, [*(_holds(f"x{n}", block("paragraph", "x")) for n in range(30)),
+                    _copy_as(outer), original])
+    version = _version(daemon)
+    priced(monkeypatch, _body_requests(daemon, fake) + 5)
+
+    answer = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                         block_ids=[original["id"]], expected_body_version=version)
+
+    assert answer["code"] == "body_too_large", answer
+    assert answer["error"].endswith("nothing was written"), answer
