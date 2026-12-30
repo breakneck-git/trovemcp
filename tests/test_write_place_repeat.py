@@ -109,11 +109,12 @@ def _comment_block(c: Case) -> dict:
 Send = Callable[[Case], dict]
 # Each write: what is done to the page first, what is sent, the method of its first
 # request that writes, the reads of the page itself when nothing waits: one more, right before
-# that request, where the call read anything else since the first.
+# that request, where the call read anything else since the first, or of a page brought back,
+# after its body is read.
 WRITES: dict[str, tuple[Send | None, Send, str, int]] = {
     "trash_page": (None, _trash, "PATCH", 1),
-    "restore_page": (_trash, _restore, "PATCH", 1),
-    "revert of a trash_page": (_trash, Case.revert, "PATCH", 1),
+    "restore_page": (_trash, _restore, "PATCH", 2),
+    "revert of a trash_page": (_trash, Case.revert, "PATCH", 2),
     "revert of a restore_page": (_restore, Case.revert, "PATCH", 2),
     "revert of a create_page": (_create, Case.revert, "PATCH", 2),
     "apply_template": (None, _template, "PATCH", 1),

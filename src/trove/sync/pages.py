@@ -144,6 +144,17 @@ def edited_at(page: Mapping[str, Any]) -> datetime:
     return moment
 
 
+def edited_since(answered: dict, now: dict) -> bool:
+    """Whether the page, live as Notion `answered` a write of it, was edited by the time it was
+    read `now`, or that cannot be told. Notion dates an edit to the minute: one of the same
+    minute is told by who made it. Not seen: a block deleted, which moves neither (seen live
+    of one deleted through the API), and an edit of that minute by the same connection."""
+    def edit(page: dict) -> tuple[Any, Any]:
+        return (page.get("last_edited_by") or {}).get("id"), page.get("last_edited_time")
+
+    return flagged_gone(now) or None in edit(answered) or edit(answered) != edit(now)
+
+
 def refused(exc: EditTimeRefused, counters: RunCounters | None) -> None:
     """A page refused for its edit time: the warning, and the run's
     `pages_refused` where there is a run to count it in."""

@@ -167,6 +167,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to trash the page all the same, use `trash_page` with `expected_version`, as the refusal says.
   Where the edit is of a field, the `version` the write answers with is of the page before it, so
   a write by that version is refused too.
+- So it is where Notion's answer came, and the person edited the body before Trove had read it: the
+  `revert` is refused `version_conflict`. Before, the edit was taken for the body the page came
+  back with, and went to the trash with it. The page is read once more after its body for this, one
+  request more for a `restore_page` and for the `revert` of a `trash_page`; where that read fails,
+  the page is back all the same, and the `revert` is refused.
 - The `revert` of a `create_page` no longer sends to the trash with the page an edit a person made
   before the call had ended: of the body, between Notion's answer and the read of the body after
   it; of the body or of a field the call did not set, where the answer was lost; of any of these

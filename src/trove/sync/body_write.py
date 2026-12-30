@@ -136,6 +136,7 @@ from trove.notion import (
 from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
 from trove.sync import body_queue, body_read, write, write_area
+from trove.sync.pages import edited_since
 from trove.sync.write_journal import (
     UNKNOWN,
     VERSION_UNKNOWN,
@@ -1774,29 +1775,36 @@ def _either(kept: list[dict[str, Any]] | None, writer: Writer,
     return [v for v in (_reckoned(kept, writer), _reckoned(kept, writer, more=1)) if v]
 
 
-def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
-    """The version of the page's body read after a write, for its row; `unknown`
-    when it cannot be read (`read_after`)."""
-    return read_after(conn, client, page_id, None)[0]
+def version_after(conn: sqlite3.Connection, client: NotionClient, page: dict) -> str:
+    """The version of the body of a page brought back from the trash, for its row, `page`
+    being the answer to the request that did it; `unknown` when it cannot be read, or the
+    page was edited since that answer (`read_after`)."""
+    return read_after(conn, client, page["id"], None, answered=page)[0]
 
 
 def read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                left: list[dict[str, Any]] | None,
                back: dict[str, list[str]] | None = None, *,
-               known: Mapping[str, list[dict]] | None = None) -> tuple[str, bool]:
+               known: Mapping[str, list[dict]] | None = None,
+               answered: dict | None = None) -> tuple[str, bool]:
     """The version of the page's body read after a write, and whether that body is
     the one the write `left` (True with none given), the blocks `back` besides, each at
     the end of its parent (`at_the_end`), what is in them not known: the version of
     another is `unknown`. So is that of a body that cannot be read, of which nothing more is
     known. A bug of ours in the read is logged, not raised: the write already landed,
     and its answer is still the client's. A stop is raised. `known`: the children the
-    read is given, by block (`body_read.Reader`)."""
+    read is given, by block (`body_read.Reader`). `answered`: the page as the answer to the
+    write gave it, where nothing else tells an edit from what the write left: the page is read
+    once more after its body, and one edited since (`pages.edited_since`) is not known."""
     try:
-        now = body_read.tree(conn, client, page_id, body_read.Reader(client, known=known))
+        reader = body_read.Reader(client, known=known)
+        now = body_read.tree(conn, client, page_id, reader)
         back = back or {}
         ours = {bare(block_id) for under in back.values() for block_id in under}
         if left is not None and not (at_the_end(now, page_id, back)
                                      and body.alike(left, pruned(now, ours))):
+            return VERSION_UNKNOWN, False
+        if answered is not None and edited_since(answered, reader.get(client.get_page, page_id)):
             return VERSION_UNKNOWN, False
         return body.render(now).version, True
     except (Failed, Refused):

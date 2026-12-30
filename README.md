@@ -2487,8 +2487,13 @@ is the one the page was made with, and is refused if anybody edited it since. Th
 `delete_blocks` is refused, for `revertible` is false. The body of a page that `restore_page`
 brought back is not known to Trove: where it could not be read, or Notion's answer to the request
 that brought the page back was lost, the `revert` is refused `version_conflict`, even where nobody
-edited the page: `trash_page` with `expected_version` trashes it. A page in the body renamed meanwhile, by an `update_page` through Trove
-too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
+edited the page: `trash_page` with `expected_version` trashes it. After a lost answer, `page` in the
+answer of `restore_page` may already hold an edit made since, while its `version` is of the page
+before that edit: a write by that `version` is refused. With the answer there, the page is read once
+more after its body, and where someone edited it meanwhile, or it could not be read, that `revert`
+is refused so too. A block deleted in those seconds, and an edit made in the same minute by the
+connection Trove writes with, may not be seen. A page in the body renamed meanwhile, by an
+`update_page` through Trove too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body` or a
 `delete_blocks` is such a write itself; an edit made inside a block that the last

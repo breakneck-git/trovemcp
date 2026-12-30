@@ -13,8 +13,10 @@ from collections.abc import Callable
 
 import pytest
 from daemon import DS_OTHER, Daemon
-from fake_notion import FakeNotion
+from fake_notion import BOT_ID, PERSON_ID, FakeNotion
 from test_write_create import create, daemon  # noqa: F401
+
+from trove.sync import body_read
 
 # How the first PATCH fails: rate limited, or its answer lost without the write.
 FAILURES = {
@@ -536,3 +538,154 @@ def test_a_field_edited_as_the_answer_to_a_trash_was_lost_stops_its_revert(
     assert answer.get("code") == "version_conflict", answer
     assert "Name" in answer["error"]
     assert fake.page(page["id"])["in_trash"]
+
+
+# The answer to the PATCH that brings a page back came: when a person edits the page, by the
+# request of the daemon the edit is just before.
+MOMENTS = {"before its body is read": "/children", "once its body is read": ""}
+
+
+def as_live(fake: FakeNotion, page_id: str, moment: str, then: Callable[[], object]) -> list[bool]:
+    """Run `then` once, before the first GET of `moment` after the page is out of the trash."""
+    done: list[bool] = []
+    paths = {"/children": f"/v1/blocks/{page_id}/children", "": f"/v1/pages/{page_id}"}
+    path = paths[MOMENTS[moment]]
+
+    def now() -> None:
+        method, last, *_ = fake.requests[-1]
+        if not done and method == "GET" and last.split("?")[0] == path \
+                and not fake.page(page_id).get("in_trash"):
+            done.append(True)
+            then()
+
+    # What is read before the PATCH is of a page in the trash.
+    fake.slow("GET", now)
+    return done
+
+
+def by_a_person(fake: FakeNotion, page_id: str, edited: str) -> None:
+    """An edit in the minute of the PATCH: Notion gives the time of an edit to the minute."""
+    EDITS[edited](fake, page_id)
+    fake.page(page_id)["last_edited_by"] = {"object": "user", "id": PERSON_ID}
+
+
+def body_kept(d: Daemon, write_id: int) -> str:
+    row = next(r for r in d.writes() if r["id"] == write_id)
+    assert row["state"] == "done", row
+    kept: str = json.loads(row["after_json"])["body_version"]
+    return kept
+
+
+@pytest.mark.parametrize("edited", EDITS)
+@pytest.mark.parametrize("moment", MOMENTS)
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_an_edit_after_the_answer_to_a_restore_is_not_taken_for_its_own(
+        daemon: Daemon, fake: FakeNotion, by: str, moment: str, edited: str) -> None:  # noqa: F811
+    page = made(daemon)
+    gone = trash(daemon, page)
+    done = as_live(fake, page["id"], moment, lambda: by_a_person(fake, page["id"], edited))
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    assert done
+    # The fields told are those of the answer, not of the page read after its body.
+    assert back["version"] == page["version"]
+    assert back["page"]["Name"] == "Made by us"
+    assert body_kept(daemon, back["write_id"]) == "unknown"
+
+    assert_left_live(daemon, fake, page, back["write_id"])
+
+
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_page_nobody_edited_since_a_restore_is_read_once_after_its_body(
+        daemon: Daemon, fake: FakeNotion, by: str) -> None:  # noqa: F811
+    page = made(daemon)
+    gone = trash(daemon, page)
+    mark = len(fake.requests)
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    asked = [(method, path.split("?")[0]) for method, path, *_ in fake.requests[mark:]]
+    patched = asked.index(("PATCH", f"/v1/pages/{page['id']}"))
+    assert asked[patched + 1:] == [("GET", f"/v1/blocks/{page['id']}"),
+                                   ("GET", f"/v1/blocks/{page['id']}/children"),
+                                   ("GET", f"/v1/pages/{page['id']}")]
+    # Who edited the page is for the daemon alone.
+    row = next(r for r in daemon.writes() if r["id"] == back["write_id"])
+    assert BOT_ID not in json.dumps([back, dict(row)], default=str)
+
+    undone = daemon.call(op="revert", profile="keeper", write_id=back["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.page(page["id"])["in_trash"]
+
+
+def edited_later(page: dict) -> None:
+    """By the connection Trove writes by, in another minute."""
+    page["last_edited_time"] = "2026-11-01T09:00:00.000Z"
+
+
+def without(key: str) -> Callable[[dict], object]:
+    return lambda page: page.pop(key)
+
+
+@pytest.mark.parametrize("change", [
+    edited_later, without("last_edited_by"), without("last_edited_time"),
+    lambda page: page.update(in_trash=True),
+], ids=["another minute", "no editor", "no time", "in the trash again"])
+def test_a_page_not_as_the_answer_to_a_restore_gave_it_has_its_body_unknown(
+        daemon: Daemon, fake: FakeNotion,  # noqa: F811
+        change: Callable[[dict], object]) -> None:
+    page = made(daemon)
+    trash(daemon, page)
+    done = as_live(fake, page["id"], "once its body is read",
+                   lambda: change(fake.page(page["id"])))
+    back = bring_back(daemon, page, {}, "restore_page")
+    assert back["ok"] is True, back
+    assert done
+    assert body_kept(daemon, back["write_id"]) == "unknown"
+
+
+def test_an_answer_to_a_restore_that_names_no_editor_leaves_the_body_unknown(
+        daemon: Daemon, fake: FakeNotion,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither the answer nor the page after it says who edited it: alike, and nothing told."""
+    page = made(daemon)
+    trash(daemon, page)
+    patch = fake._patch_page
+
+    def unsigned(page_id: str, body: dict) -> dict:
+        answer = patch(page_id, body)
+        answer.pop("last_edited_by", None)
+        return answer
+
+    monkeypatch.setattr(fake, "_patch_page", unsigned)
+    back = bring_back(daemon, page, {}, "restore_page")
+    assert back["ok"] is True, back
+    assert body_kept(daemon, back["write_id"]) == "unknown"
+
+
+@pytest.mark.parametrize("status", [404, 502])
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_restore_whose_page_cannot_be_read_after_its_body_is_done(
+        daemon: Daemon, fake: FakeNotion, by: str, status: int) -> None:  # noqa: F811
+    page = made(daemon)
+    gone = trash(daemon, page)
+    of_page = f"^/v1/pages/{page['id']}$"
+    fake.slow("PATCH", lambda: fake.fail(of_page, status, times=50, method="GET"))
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    assert back["version"] == page["version"]
+    assert body_kept(daemon, back["write_id"]) == "unknown"
+
+
+def test_the_read_of_the_page_after_its_body_is_within_the_reads_of_one_call(
+        daemon: Daemon, fake: FakeNotion,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    page = made(daemon)
+    trash(daemon, page)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)  # the body takes both
+    mark = len(fake.requests)
+    back = bring_back(daemon, page, {}, "restore_page")
+    assert back["ok"] is True, back
+    assert fake.requests[-1][1].split("?")[0] == f"/v1/blocks/{page['id']}/children"
+    assert sent(fake, page["id"], mark)[-1] == "PATCH"
+    assert body_kept(daemon, back["write_id"]) == "unknown"
