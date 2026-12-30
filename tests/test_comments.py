@@ -368,6 +368,8 @@ def test_a_comment_made_whose_row_cannot_be_read_is_answered_with_why_it_has_no_
     assert "comment_id" not in again and len(fake.comments()) == 1
     assert f"write {made['write_id']} made the comment" in again["warning"], again
     assert "could not be read" in again["warning"] and "list_comments" in again["warning"]
+    # An empty list is not that there is none: one resolved is not listed.
+    assert "resolved" in again["warning"], again
 
 
 def test_a_write_sent_again_and_open_still_holds_the_retry(

@@ -260,7 +260,8 @@ def _done(earlier: sqlite3.Row) -> dict:
             **({} if "comment_id" in after else {"warning": (
                 f"write {earlier['id']} made the comment, but its journal row does not say which "
                 "one it is, for what it held could not be read: look for it with "
-                f"{LIST_COMMENTS}")})}
+                f"{LIST_COMMENTS}. That gives no comment resolved since: one it does not give "
+                "may be there all the same, so do not add another for that alone")})}
 
 
 def _kept_request(earlier: sqlite3.Row, page_id: str) -> dict:

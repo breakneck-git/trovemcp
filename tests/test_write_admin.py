@@ -1118,7 +1118,8 @@ def test_the_options_a_change_removed_are_named_though_its_answer_gave_none(
 
 
 # What a row holds from before its write where that is lost: nothing, or no object.
-LOST_BEFORE = pytest.mark.parametrize("lost", ["null", "5", '"text"', "[1]", '{"properties": '])
+LOST_BEFORE = pytest.mark.parametrize(
+    "lost", ["null", "5", '"text"', "[1]", '{"properties": ', "{}"])
 
 
 @LOST_BEFORE
@@ -1132,8 +1133,114 @@ def test_a_change_that_removed_options_no_row_names_says_they_are_lost(
     said = _not_reverted(daemon, done)
 
     assert f"write {done['write_id']} removed options" in said, said
-    assert f"before write {done['write_id']} is lost" in said and "add_options" in said, said
-    assert "None" not in said and "`before`" not in said, said
+    assert f"what 'Status' held before write {done['write_id']} is lost" in said, said
+    assert "add_options" in said and "None" not in said and "`before`" not in said, said
+
+
+OF_STATUS = {"op": "remove_options", "property": "Status", "options": ["Beta"]}
+OF_LABELS = {"op": "remove_options", "property": "Labels", "options": ["x"]}
+
+
+@pytest.mark.parametrize("lost, kept", [("Status", "Labels: 'x'"), ("Labels", "Status: 'Beta'")])
+def test_the_options_the_row_holds_are_named_beside_those_it_does_not(
+    daemon: Daemon, fake: FakeNotion, lost: str, kept: str
+) -> None:
+    done = schema_call(daemon, [OF_STATUS, OF_LABELS], op="update_schema_destructive")
+    held = _held(daemon, done, "before_json")
+    del held["properties"][fake.source(DS_MAIN)["properties"][lost]["id"]]
+    _before_is(daemon, done, json.dumps(held))
+
+    said = _not_reverted(daemon, done)
+
+    assert f"removed options: {kept}" in said, said
+    assert f"what '{lost}' held before write {done['write_id']} is lost" in said, said
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_options_the_row_names_and_does_not_hold_are_lost(
+    daemon: Daemon, fake: FakeNotion, beside: bool
+) -> None:
+    done = schema_call(daemon, [OF_STATUS], op="update_schema_destructive")
+    held = _held(daemon, done, "after_json")
+    ids = held["changes"][0]["options"]
+    held["changes"][0]["options"] = [*(ids if beside else []), "no such id"]
+    _after_is(daemon, done, held)
+
+    said = _not_reverted(daemon, done)
+
+    assert f"what 'Status' held before write {done['write_id']} is lost" in said, said
+    assert ("Status: 'Beta'" in said) is beside, said
+
+
+def test_the_options_of_a_property_held_as_one_that_has_none_are_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = schema_call(daemon, [OF_STATUS], op="update_schema_destructive")
+    held = _held(daemon, done, "before_json")
+    status = fake.source(DS_MAIN)["properties"]["Status"]["id"]
+    held["properties"][status] = {"name": "Status", "type": "number", "number": 5}
+    _before_is(daemon, done, json.dumps(held))
+
+    said = _not_reverted(daemon, done)
+
+    assert f"what 'Status' held before write {done['write_id']} is lost" in said, said
+
+
+def test_options_a_row_of_an_older_version_removed_are_not_told_where_it_holds_none_after(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """It names them by nothing but what the property held before and after."""
+    done = schema_call(daemon, [OF_STATUS], op="update_schema_destructive")
+    held = _held(daemon, done, "after_json")
+    del held["changes"][0]["options"]
+    _after_is(daemon, done, held)
+    assert "removed options: Status: 'Beta'" in _not_reverted(daemon, done)
+    _after_is(daemon, done, {**held, "properties": {}})
+
+    said = _not_reverted(daemon, done)
+
+    assert "is lost" in said and "'Alpha'" not in said, said
+    _after_is(daemon, done, held)
+    _before_is(daemon, done, "null")
+    assert "is lost" in _not_reverted(daemon, done)
+
+
+def test_a_relation_pointed_elsewhere_is_not_told_as_a_property_deleted(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = schema_call(daemon, [ELSEWHERE], op="update_schema_destructive",
+                       profile="owner_and_people")
+
+    said = _not_reverted(daemon, done)
+
+    assert f"write {done['write_id']} pointed a relation elsewhere" in said, said
+    assert "deleted" not in said and "set_config" in said and "the row's `before`" in said, said
+
+
+def test_a_relation_pointed_elsewhere_whose_target_before_is_lost_sends_to_no_row(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    done = schema_call(daemon, [ELSEWHERE, OF_STATUS], op="update_schema_destructive",
+                       profile="owner_and_people")
+    held = _held(daemon, done, "before_json")
+    del held["properties"][fake.source(DS_MAIN)["properties"]["Owner"]["id"]]
+    _before_is(daemon, done, json.dumps(held))
+
+    said = _not_reverted(daemon, done)
+
+    assert "pointed a relation elsewhere" in said and "`before`" not in said, said
+
+
+def test_all_that_a_destructive_change_did_is_told(daemon: Daemon, fake: FakeNotion) -> None:
+    done = schema_call(daemon, [OF_STATUS, ELSEWHERE,
+                                {"op": "delete_property", "property": "Notes"}],
+                       op="update_schema_destructive", profile="owner_and_people")
+
+    said = _not_reverted(daemon, done)
+
+    for did in ("removed options: Status: 'Beta'", "pointed a relation elsewhere",
+                "deleted a property or changed its type"):
+        assert f"write {done['write_id']} {did}" in said, said
 
 
 @pytest.mark.parametrize("lost", [
@@ -1204,6 +1311,22 @@ def test_a_view_deleted_whose_row_holds_none_of_it_is_made_again_by_hand(
 
     assert "the view before write" in said and "is lost" in said, said
     assert "create_view" in said and "`before`" not in said, said
+
+
+# A two-way relation made a one-way one to another database.
+ELSEWHERE = {"op": "set_config", "property": "Owner", "config": {
+    "data_source_id": DS_OTHER, "type": "single_property", "single_property": {}}}
+
+
+def _held(daemon: Daemon, done: dict, column: str) -> dict:
+    assert done["ok"] is True, done
+    return json.loads(daemon.writes()[-1][column])
+
+
+def _after_is(daemon: Daemon, done: dict, held: dict) -> None:
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(held), done["write_id"]))
 
 
 def _before_is(daemon: Daemon, done: dict, held: str) -> None:

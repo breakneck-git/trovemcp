@@ -336,7 +336,35 @@ def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
     assert len(fake.patches()) == 1
     refused = hosted.call(op="revert", profile="owner", write_id=done["write_id"])
     assert refused["code"] == "invalid_value" and "kept.txt" in refused["error"], refused
+    assert "does not say" not in refused["error"], refused
     assert len(fake.patches()) == 1
+
+
+@pytest.mark.parametrize("spoiled", [
+    [1], "text", {"Files": 5}, {"Files": "text"}, {"Files": ["text"]},
+    {"Files": [{"files": ["kept.txt"]}]}, {"Files": [{"page_id": P1}]},
+    {"Files": [{"page_id": P1, "files": "kept.txt"}]},
+    {"Files": [{"page_id": P1, "files": [5]}]},
+], ids=["a list", "a text", "pages that are a number", "pages that are a text",
+        "a page that is a text", "no page id", "no files", "files that are a text",
+        "a name that is a number"])
+def test_files_a_change_lost_that_its_row_does_not_name_are_said_to_be_lost(
+    hosted: Daemon, fake: FakeNotion, spoiled: object
+) -> None:
+    done = schema(hosted, LOSING[0])
+    held = json.loads(hosted.writes()[-1]["before_json"])
+    with hosted.conn:
+        hosted.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?", (
+            json.dumps({**held, "lost_files": {"Other": held["lost_files"]["Files"], **spoiled}
+                        if isinstance(spoiled, dict) else spoiled}), done["write_id"]))
+
+    refused = hosted.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert refused["code"] == "invalid_value", refused
+    assert "deleted a property" in refused["error"], refused
+    assert "files Notion hosted, and its journal row does not say which" in refused["error"], refused
+    # What can be read of them is named.
+    assert ("Other: 1 page" in refused["error"]) is isinstance(spoiled, dict), refused
 
 
 @pytest.mark.parametrize("change", LOSING)

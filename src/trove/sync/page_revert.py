@@ -97,6 +97,14 @@ REVERSE_LEVEL: Mapping[str, str] = {
     op: OP_LEVEL["attach_file" if op == TAKE_OFF else op] for op in REVERSE.values()}
 
 
+def _whole_among_others(write_id: int, by: int) -> str:
+    """`body_revert.left_at_the_end`, where revert `by` left all of the body before and its row
+    does not say which blocks stood before that copy."""
+    return (f"this call wrote nothing, but write {by}, a revert of write {write_id} broken off, "
+            "left all of that body at the end of the page; which blocks stood before it, the "
+            f"journal row of write {by} does not say either: {body_write.FROM_HISTORY}")
+
+
 class PageReverts:
     """The reverts of writes, by their rows."""
 
@@ -414,8 +422,9 @@ class PageReverts:
                     # The way by a whole copy is by what stood before it, in the row of that
                     # revert: where that is lost too, there is none.
                     by, whole = part_by
-                    then = body_revert.left_at_the_end(
-                        write_id, by, whole and isinstance(before_of(last[0]), str))
+                    then = body_revert.left_at_the_end(write_id, by, whole) \
+                        if not whole or isinstance(before_of(last[0]), str) \
+                        else _whole_among_others(write_id, by)
                 if lost_start is not None:
                     # The body is still to write, and no row holds it.
                     raise Refused(

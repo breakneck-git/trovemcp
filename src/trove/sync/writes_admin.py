@@ -102,6 +102,7 @@ from trove.sync.write_journal import read as _read
 from trove.sync.write_place import Places, parent_of
 from trove.version import canonical_json, schema_hash
 from trove.write_base import (
+    OPTION_KINDS,
     Refused,
     left_out,
     line_breaks,
@@ -468,35 +469,7 @@ class AdminWrites:
         if not isinstance(before, dict):
             before = None
         if done == "update_schema_destructive":
-            hosted = _lost_named((before or {}).get("lost_files") or {})
-            by_hand = (f"; the files Notion hosted are attached again by hand: {hosted}"
-                       if hosted else "")
-            if not schema_plan.says_changes(after_of(row)):
-                raise Refused(
-                    "invalid_value",
-                    f"what write {row['id']} did to the schema cannot be read in its journal "
-                    "row: it deleted a property, changed its type, removed options of it or "
-                    "pointed a relation elsewhere. The values the pages held do not come back "
-                    "by the API — restore them by hand in Notion (page history), then write the "
-                    "schema as it was" + (f" ({ROW_BEFORE})" if before else "") + by_hand)
-            removed = _removed_options(row, before or {})
-            if removed is not None:
-                raise Refused(
-                    "invalid_value",
-                    f"write {row['id']} removed options"
-                    + (f": {removed}" if removed else
-                       f"; {lost_before(row['id'], 'the schema')}")
-                    + ". An option comes back "
-                    "by add_options under its name and colour; the values the pages held "
-                    "do not come back by the API",
-                )
-            raise Refused(
-                "invalid_value",
-                f"write {row['id']} deleted a property or changed its type: its values are "
-                "gone from Notion, and only Notion can bring them back — restore the "
-                "property by hand there (page history), then write the schema as it was"
-                + by_hand,
-            )
+            raise Refused("invalid_value", _not_brought_back(row, before or {}))
         reverse = REVERSE.get(done)
         if done == "delete_view":
             raise Refused(
@@ -1411,33 +1384,102 @@ def _plain(title: Any) -> str:
     )
 
 
-def _removed_options(row: sqlite3.Row, held_before: Mapping[str, Any]) -> str | None:
+def _not_brought_back(row: sqlite3.Row, before: Mapping[str, Any]) -> str:
+    """Why an update_schema_destructive has no revert, and how to go on by hand: all it did, as
+    its row says (`schema_plan.says_changes`), and what it holds from before it (`before`)."""
+    write_id, after = row["id"], after_of(row)
+    changes = after["changes"] if schema_plan.says_changes(after) else []
+    ops = {change["op"] for change in changes}
+    did = []
+    if "remove_options" in ops:
+        did.append(f"write {write_id} removed options{_removed_options(row, before)}. An option "
+                   "comes back by add_options under its name and colour; the values the pages "
+                   "held do not come back by the API")
+    if "set_config" in ops:
+        held = schema_plan.held_properties(before)
+        did.append(f"write {write_id} pointed a relation elsewhere, or made a two-way one "
+                   "one-way: the values the pages held, and the other side of a two-way one, do "
+                   "not come back by the API — point it back with set_config"
+                   + (f" ({ROW_BEFORE})" if any(change["property"] in held for change in changes
+                                                if change["op"] == "set_config") else "")
+                   + ", then restore the values by hand in Notion (page history)")
+    if ops & {"delete_property", "change_type"}:
+        did.append(f"write {write_id} deleted a property or changed its type: its values are "
+                   "gone from Notion, and only Notion can bring them back — restore the "
+                   "property by hand there (page history), then write the schema as it was"
+                   + _files_gone(before))
+    return ". ".join(did) or (
+        f"what write {write_id} did to the schema cannot be read in its journal row: it deleted "
+        "a property, changed its type, removed options of it or pointed a relation elsewhere. "
+        "The values the pages held do not come back by the API — restore them by hand in Notion "
+        "(page history), then write the schema as it was"
+        + (f" ({ROW_BEFORE})" if before else "") + _files_gone(before))
+
+
+def _files_gone(before: Mapping[str, Any]) -> str:
+    """What the refusal of a revert says of the files Notion hosted that a schema change lost,
+    as its row holds them from before it (`_loses_hosted`): nothing where it lost none."""
+    lost = before.get("lost_files") or {}
+    held = {name: pages for name, pages in lost.items()
+            if isinstance(pages, list) and all(map(_is_lost_page, pages))} \
+        if isinstance(lost, dict) else {}
+    return (f"; the files Notion hosted are attached again by hand: {_lost_named(held)}"
+            if held else "") + (
+        "" if held == lost else f"; it lost {'other ' if held else ''}files Notion hosted, and "
+        "its journal row does not say which")
+
+
+def _is_lost_page(page: Any) -> bool:
+    return (isinstance(page, dict) and isinstance(page.get("page_id"), str)
+            and isinstance(page.get("files"), list)
+            and all(isinstance(name, str) for name in page["files"]))
+
+
+def _removed_options(row: sqlite3.Row, held_before: Mapping[str, Any]) -> str:
     """The options a destructive schema change took away, as its row, which says what it
     changed (`schema_plan.says_changes`), holds them from before (`held_before`):
-    `Property: 'Name' (colour), ...`; empty where it does not hold a
-    property they were of, None when it took none."""
+    `: Property: 'Name' (colour), ...`; then the properties of which it does not hold them all."""
     after = after_of(row)
     before = schema_plan.held_properties(held_before)
     now = schema_plan.held_properties(after)
-    parts: list[str] | None = None
+    parts, lost = [], []
     for change in after["changes"]:
         if change["op"] != "remove_options":
             continue
-        old = before.get(change["property"])
-        if not old:
-            return ""
-        parts = parts or []
-        kind = old["type"]
-        held = (old.get(kind) or {}).get("options") or []
-        if "options" in change:
-            gone = [o for o in held if o["id"] in change["options"]]
-        else:  # a row of an earlier version: those the property does not hold after
-            kept = {o.get("id") for o in ((now.get(change["property"]) or {}).get(kind) or {})
-                    .get("options") or []}
-            gone = [o for o in held if o["id"] not in kept]
-        parts.append(f"{old.get('name')}: " + ", ".join(
-            f"{o['name']!r} ({o.get('color')})" for o in gone))
-    return None if parts is None else "; ".join(parts)
+        old, left = before.get(change["property"]), now.get(change["property"])
+        gone, whole = _options_gone(change.get("options"), old, left)
+        if gone:
+            parts.append(f"{(old or {}).get('name')}: " + ", ".join(
+                f"{o['name']!r} ({o.get('color')})" for o in gone))
+        if not whole:
+            known = old or left
+            lost.append(repr(known["name"]) if known else "a property")
+    held = f"what {' and '.join(lost)} held"
+    return (f": {'; '.join(parts)}" if parts else "") + (
+        f"; {lost_before(row['id'], held)}" if lost else "")
+
+
+def _options_gone(ids: list[str] | None, old: dict | None, left: dict | None
+                  ) -> tuple[list[dict], bool]:
+    """The options a change took from a property held as `old` before it and as `left` after,
+    and whether that is all of them. `ids`: those it names; a row of an earlier version names
+    none, and took those the property does not hold after."""
+    held = _options_of(old)
+    if ids is not None:
+        gone = [o for o in held if o["id"] in ids]
+        return gone, len(gone) == len(set(ids))
+    if left is None:
+        return [], False
+    kept = {o["id"] for o in _options_of(left)}
+    gone = [o for o in held if o["id"] not in kept]
+    return gone, bool(gone)
+
+
+def _options_of(prop: dict | None) -> list[dict]:
+    """The options of a property a row holds (`schema_plan.held_properties`)."""
+    if prop is None or prop["type"] not in OPTION_KINDS:
+        return []
+    return (prop.get(prop["type"]) or {}).get("options") or []
 
 
 def _lost_shown(plan: schema_plan.Plan) -> dict[str, Any]:

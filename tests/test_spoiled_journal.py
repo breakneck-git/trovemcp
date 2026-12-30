@@ -361,6 +361,23 @@ def test_the_blocks_before_a_copy_are_not_told_by_a_row_whose_before_is_lost(
     said = _refused(daemon, daemon.revert(write_id, dry_run=dry_run), "invalid_value")
 
     assert "page history in Notion" in said and "'before' of write" not in said, said
+    # The copy is whole all the same.
+    assert "left all of that body at the end of the page" in said and "a part" not in said, said
+
+
+def test_a_copy_written_to_an_empty_page_is_told_by_the_row_that_says_it_was_empty(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id = _replaced(daemon, fake, old=3, new=0)[0]
+    fake.fail(TO_BODY, 503, 3, method="GET", after=1)
+    assert daemon.revert(write_id)["code"] == "partial_write"
+    fake.clear_failures()
+    assert json.loads(daemon.writes()[-1]["before_json"]) == ""
+    daemon.spoiled(write_id, "before_json")
+
+    said = daemon.revert(write_id)["error"]
+
+    assert f"in 'before' of write {write_id + 1}" in said, said
 
 
 @pytest.mark.parametrize(("wrote", "spoiled"), [

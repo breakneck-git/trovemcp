@@ -177,10 +177,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `revert` of a write of a body, or of a revert of one, that needs the body before is refused
   `invalid_value`: it is to be brought back from the page history in Notion. So it is for the
   `revert` of an `update_block` and an `update_page`. No refusal of a `revert` sends to a
-  `before` that is lost. That of an `update_schema_destructive` that removed options says so;
-  before, it named the options as `None: .`. `add_comment` called again with the
-  `idempotency_key` of a comment made, whose row cannot be read, answers with a `warning` why
-  there is no `comment_id`.
+  `before` that is lost. That of an `update_schema_destructive` that removed options says so,
+  beside the options its row does hold; before, it named them as `None: .`. So it says where the
+  row does not name the files Notion hosted that were lost; before, `internal_error`.
+  `add_comment` called again with the `idempotency_key` of a comment made, whose row cannot be
+  read, answers with a `warning` why there is no `comment_id`.
+- The refusal of the `revert` of an `update_schema_destructive` says all that the write did.
+  Before, one that pointed a relation elsewhere was said to have deleted a property or changed
+  its type, and of one that removed options and did more, the options alone were told.
 - A row of a page or a collection that is no JSON, nested too deep or with half of a character
   stops nothing of `trove-sync`: neither its start, nor a pass, the reading of page bodies or
   the building of their index. A full pass reads anew what Notion still has; for a page outside
