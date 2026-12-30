@@ -176,14 +176,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request more for a `restore_page` and for the `revert` of a `trash_page`; where that read fails,
   the page is back all the same, and the `revert` is refused.
 - The `revert` of a `create_page` no longer sends to the trash with the page an edit a person made
-  before the call had ended: of the body, between Notion's answer and the read of the body after
+  before the call had ended: of the body, or of a relation or a people list of 25 or more the
+  call set, between Notion's answer and the read of the body, or of the rest of the list, after
   it; of the body or of a field the call did not set, where the answer was lost; of any of these
   or of a field it set, where `trove-sync` stopped before the write was done and a call with the
   same `idempotency_key` took the page up. Before, the edit was taken for what the write had left,
   and the `revert` trashed it with no word. Now it is refused `version_conflict` and names
-  `trash_page` with `expected_version` as the way; after a lost answer or such a stop,
-  `not_as_asked` in the answer names a field a person filled in too. A field that an automation of
-  the database fills in a new page is then named the same, and the `revert` refused.
+  `trash_page` with `expected_version` as the way; `not_as_asked` in the answer names such a
+  list, and after a lost answer or such a stop a field a person filled in too. A field that an
+  automation of the database fills in a new page is then named the same, and the `revert` refused.
 - `trove-sync` starts on a journal of writes with a row that is no JSON, or nested too deep to be
   read. Before, it ended with a traceback, at every start. What such a row held is dropped, for it
   may be of a person or a signed link, where the start looks for these, and the log names the row.

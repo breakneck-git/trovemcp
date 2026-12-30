@@ -2056,9 +2056,12 @@ One that does not and was made more than two minutes after the answer was lost i
 another's: the call is refused `ambiguous_retry`, nothing is made, and a new key
 makes it. `not_as_asked` also names a field of the page that the call did not set and that
 is filled in by then, whenever the page was made: that alone does not make it another's.
+Where Notion's answer came, it names a relation or a people list of 25 or more alone: the
+answer holds 25 of it, and a person may have edited it before Trove read the rest.
 A value that an automation of the Notion database, not a person, gave the new page cannot
-be told from an edit: after a lost answer the revert of that page is refused too, with the
-same way. Two installs that share one token and make the same page or comment
+be told from an edit: after a lost answer, or where `trove-sync` stopped before the write
+was done, the revert of that page is refused too, with the same way. Two installs that
+share one token and make the same page or comment
 (same values, same text) in one place within those minutes cannot be told apart:
 the second may answer with the first's, and a revert of its page trash it. Only an
 integration of its own for each install rules that out.

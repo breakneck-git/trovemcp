@@ -401,6 +401,16 @@ def found_as(planned: Planned, prop: dict | None) -> bool:
     )
 
 
+def otherwise(planned: Iterable[Planned], read: Read) -> list[str]:
+    """The names of those of `planned` the page as `read` holds not as asked (`found_as`). Of
+    a list that could not be read whole nothing is told, but one longer than Trove reads is
+    longer than a write sends."""
+    whole, incomplete = read
+    unread = set(incomplete) - (over := over_limit(incomplete))
+    return [p.name for p in planned if p.pid not in unread
+            and (p.pid in over or not found_as(p, whole.get(p.pid)))]
+
+
 def _compared_runs(rich: list[dict]) -> list[dict]:
     """A rich text with each text composed, none of them empty, and no blanks at the ends
     of the whole."""

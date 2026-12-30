@@ -584,7 +584,7 @@ class PageCreates:
         """What of the fields asked, by name, and of the icon `page` holds not as `create`
         asked."""
         props = by_id(page.get("properties") or {})
-        differs = [p.name for p in create.planned if not page_values.found_as(p, props.get(p.pid))]
+        differs = page_values.otherwise(create.planned, (props, {}))
         # A template may set its own icon over the one asked, as it fills the body.
         if create.icon is not None and create.template is None \
                 and not page_values.icon_as(page, create.icon):
@@ -666,9 +666,10 @@ class PageCreates:
         """The made page into the row at once, then into the database from the
         answer it came in, then the row done. One found holding something not as
         asked, or whose body could not be read, keeps no body version: its revert
-        does not trash what may be another's. Nor does one whose body, read after the row is
-        written, is not the one asked: a person edited it since. `differed`: made by
-        another request, whose row does not keep its markdown to hold the body to."""
+        does not trash what may be another's. Nor does one a person edited since: a list
+        the page came cut, whose rest, read after it, is not as asked, or a body, read after
+        the row is written, that is not the one asked. `differed`: made by another request,
+        whose row does not keep its markdown to hold the body to."""
         page, fetched_at = found.page, found.fetched_at
         page_id = page["id"]
         # The id and how the page was held, in one UPDATE: a retry that takes the page
@@ -685,6 +686,11 @@ class PageCreates:
             written = self._page_writes.write_through(create.source, schema, page, fetched_at, None)
             fresh = written is not None
             read = self._page_writes.as_written(page, written)
+            # What the page came without, read after it: a person may have been there first.
+            rest = page_values.cut(by_id(page["properties"]), create.planned)
+            found = found._replace(not_as_asked=tuple(dict.fromkeys((
+                *found.not_as_asked, *page_values.otherwise(
+                    [p for p in create.planned if p.pid in rest], read)))))
             shown, version = page_values.shown(page_id, page, create.names,
                                                page_values.version_of(read))
             live = props_as_read(page)

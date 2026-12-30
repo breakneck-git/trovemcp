@@ -1559,6 +1559,28 @@ def test_a_page_found_not_as_asked_and_broken_after_is_held_so_on_the_retry(
     assert len(fake.posts()) == 1
 
 
+def test_a_page_as_asked_that_a_row_kept_before_learnt_tells_no_body(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row does not say how the page was held to what was asked: its body may be another's
+    though its fields are as asked, and the revert does not trash it."""
+    asked = {"Name": "Known", "Amount": 1}
+    first = create(daemon, "keeper", properties=asked, body="One.", idempotency_key="k-before")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'pending', finished_at = NULL, "
+                            "after_json = json_remove(after_json, '$.held')")
+
+    again = create(daemon, "keeper", properties=asked, body="One.", idempotency_key="k-before")
+
+    assert again["ok"] is True and again["id"] == first["id"], again
+    assert "not_as_asked" not in again, again
+    (row,) = daemon.writes()
+    assert json.loads(row["after_json"])["body_version"] == "unknown"
+    reverted = daemon.revert(again["write_id"], profile="keeper")
+    assert reverted["code"] == "version_conflict", reverted
+    assert fake.page(first["id"])["in_trash"] is False
+
+
 @pytest.mark.parametrize("broken", [False, True], ids=["one call", "broken, then a retry"])
 def test_a_body_unread_by_the_look_but_read_after_leaves_its_version_unknown(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, broken: bool

@@ -1,5 +1,5 @@
 """A page a create_page made that a person edited before its row was done: between the POST and
-the read of the body after it, while a lost answer was looked for, or before a retry with the
+the read of the body after it, or of the rest of a list its page shows cut to 25, while a lost answer was looked for, or before a retry with the
 key took the page by the id its row learnt. The row does not take that edit for what the
 write left, so its revert does not send the edit to the trash with the page: it is refused
 `version_conflict`, naming `trash_page`. A page nobody edited goes to the trash, though Notion
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -93,7 +94,7 @@ def _known(d: Daemon, fake: FakeNotion, *, otherwise: tuple[str, ...] = (),
     with d.conn:
         d.conn.execute(
             "UPDATE writes SET state = 'pending', finished_at = NULL, after_json = ? WHERE id = ?",
-            (json.dumps({"asked": {"parent": {"collection": "example_db"}, "icon": None,
+            (json.dumps({"asked": {"parent": {"collection": "example_db"}, "icon": request.get("icon"),
                                    "properties": request["properties"]},
                          "body_plain": "", "held": {"not_as_asked": list(otherwise), "body_told": True}}),
              made["write_id"]))
@@ -271,6 +272,144 @@ def test_a_retry_takes_the_page_its_row_learnt_with_a_long_list_whole(
     _goes(daemon, fake, again)
 
 
+# -- a list the page shows cut: its rest is read after the page --
+
+MEMBERS = [page_id(n) for n in range(100, 130)]
+ONE_MORE = page_id(131)
+# A list by its property: a member as the page holds it.
+LISTS: dict[str, tuple[str, Callable[[str], dict]]] = {
+    "Owner": ("relation", lambda pid: {"id": pid}),
+    "Who": ("people", lambda pid: {"object": "user", "id": pid}),
+}
+
+
+def _add_one(fake: FakeNotion, name: str) -> None:
+    kind, member = LISTS[name]
+    prop = _made(fake)["properties"][name]
+    prop[kind] = [*prop[kind], member(ONE_MORE)]
+
+
+def _before_the_rest(fake: FakeNotion, name: str, nth: int, then: Callable[[], object]) -> None:
+    """`then` right before the `nth` read of the whole list `name` of the page made."""
+    pid = {"Owner": "eown", "Who": "ewho"}[name]
+    _once(fake, f"/properties/{pid}", then, nth=nth)
+
+
+@pytest.mark.parametrize(("name", "how", "nth"), [
+    ("Owner", "answered", 1), ("Owner", "lost", 1), ("Owner", "learnt", 1),
+    ("Who", "answered", 1), ("Who", "lost", 1), ("Who", "learnt", 1),
+    ("Who", "lost", 2), ("Who", "learnt", 2),
+])
+def test_a_list_added_to_before_its_rest_is_read_is_not_taken_for_the_one_made(
+    daemon: Daemon, fake: FakeNotion, name: str, how: str, nth: int  # noqa: F811
+) -> None:
+    """A page read since is held to what was asked with its lists whole, and people are read
+    once more as it goes into the database: an edit before either read is told."""
+    fake.cut_long_lists()
+    asked: dict[str, Any] = {"properties": {"Name": "Made", name: MEMBERS}, "body": BODY}
+    if how == "lost":
+        _lost(fake)
+    if how == "learnt":
+        _known(daemon, fake, **asked)
+    added = [False]
+
+    def add() -> None:
+        added[0] = True
+        _add_one(fake, name)
+
+    _before_the_rest(fake, name, nth, add)
+
+    answer = create(daemon, "keeper", idempotency_key="k1", **asked)
+
+    assert added[0]
+    assert answer["not_as_asked"] == [name], answer
+    assert _after(daemon, answer["write_id"])["not_as_asked"] == [name]
+    _stays(daemon, fake, answer)
+
+
+@pytest.mark.parametrize("how", ["answered", "lost", "learnt"])
+@pytest.mark.parametrize("name", LISTS)
+def test_a_long_list_nobody_edited_is_as_asked(
+    daemon: Daemon, fake: FakeNotion, name: str, how: str  # noqa: F811
+) -> None:
+    """In whatever order Notion lists it."""
+    fake.cut_long_lists()
+    asked: dict[str, Any] = {"properties": {"Name": "Made", name: MEMBERS}, "body": BODY}
+    if how == "lost":
+        _lost(fake)
+    if how == "learnt":
+        _known(daemon, fake, **asked)
+
+    def turned() -> None:
+        prop = _made(fake)["properties"][name]
+        prop[LISTS[name][0]].reverse()
+
+    _before_the_rest(fake, name, 1, turned)
+
+    _goes(daemon, fake, create(daemon, "keeper", idempotency_key="k1", **asked))
+
+
+def test_a_long_list_that_could_not_be_read_whole_is_not_named(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Whether it was edited is not known: nothing is said of it, and the page stays."""
+    fake.cut_long_lists()
+    fake.fail("/properties/eown", 404, times=1, method="GET")
+
+    answer = create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    _add_one(fake, "Owner")
+    refused = daemon.revert(answer["write_id"], profile="keeper")
+    assert refused["code"] == "version_conflict", refused
+    assert not fake.page(answer["id"])["in_trash"]
+
+
+def test_a_list_grown_past_what_trove_reads_is_named(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Its first 25, all that is held of it, are those asked."""
+    fake.cut_long_lists()
+    settings = daemon.settings
+    monkeypatch.setattr(daemon.service._page_writes, "_settings", replace(
+        settings, sync=replace(settings.sync, relation_page_limit=1)))
+
+    def many() -> None:
+        _made(fake)["properties"]["Who"]["people"] += [
+            {"object": "user", "id": page_id(n)} for n in range(200, 300)]
+
+    _before_the_rest(fake, "Who", 1, many)
+
+    answer = create(daemon, "keeper", properties={"Name": "Made", "Who": MEMBERS[:25]}, body=BODY)
+
+    assert answer["not_as_asked"] == ["Who"], answer
+    _stays(daemon, fake, answer)
+
+
+# -- the icon --
+
+
+@pytest.mark.parametrize("how", ["lost", "learnt"])
+def test_another_icon_on_the_page_taken_is_named(
+    daemon: Daemon, fake: FakeNotion, how: str  # noqa: F811
+) -> None:
+    asked: dict[str, Any] = {"properties": {"Name": "Made"}, "icon": "\U0001f4da", "body": BODY}
+
+    def another() -> None:
+        _made(fake)["icon"] = {"type": "emoji", "emoji": "\U0001f4cc"}
+
+    if how == "lost":
+        _lost(fake, another)
+    else:
+        _known(daemon, fake, **asked)
+        another()
+
+    answer = create(daemon, "keeper", idempotency_key="k1", **asked)
+
+    assert answer["not_as_asked"] == ["icon"], answer
+    _stays(daemon, fake, answer)
+
+
 # -- nobody edited it --
 
 
@@ -297,8 +436,10 @@ def test_a_page_nobody_edited_goes_to_the_trash(
     _goes(daemon, fake, create(daemon, "keeper", idempotency_key="k1", **asked))
 
 
+@pytest.mark.parametrize("asked", [{}, {"Amount": 2}], ids=["not set", "set to another"])
 def test_a_field_notions_answer_came_with_is_no_edit(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    asked: dict[str, Any]
 ) -> None:
     """The answer to the POST is the page as made, whatever it holds: nobody was there yet."""
     real = fake._create_page
@@ -311,7 +452,7 @@ def test_a_field_notions_answer_came_with_is_no_edit(
 
     monkeypatch.setattr(fake, "_create_page", filled)
 
-    _goes(daemon, fake, create(daemon, "keeper", properties={"Name": "Made"}, body=BODY))
+    _goes(daemon, fake, create(daemon, "keeper", properties={"Name": "Made", **asked}, body=BODY))
 
 
 # -- another request with the key --
