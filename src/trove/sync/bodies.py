@@ -92,7 +92,7 @@ from trove.notion import REQUEST_S, NotionClient
 from trove.settings import EDIT_TIME_STEP_S, Settings
 from trove.sync import body_queue, body_read, pages, passes, write
 from trove.sync.body_read import Reader
-from trove.sync.write_journal import Failed
+from trove.sync.write_journal import Failed, queue_first
 from trove.write_base import (
     Refused,
 )
@@ -297,7 +297,7 @@ class Worker:
             body_queue.render(self._conn, body.RENDER_REV, now)
             body_queue.bounds(self._conn, body_read.TREE_BLOCKS_MAX,
                               body_read.TREE_GETS_MAX, now)
-            queued = body_queue.first(self._conn, keeping, now)
+            queued = queue_first(self._conn, keeping, now)
             body_queue.count(self._conn, keeping, now)
             return queued
 

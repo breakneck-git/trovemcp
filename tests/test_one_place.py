@@ -130,9 +130,10 @@ NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 7}
 
 
 def test_the_wait_for_a_template_is_told_by_the_journal_alone() -> None:
-    """`filling_until` tells it, and gives it to the queue at the two places a body is queued
-    as written: by a pass and by the daemon."""
-    assert _spelled(r"\bfilling_until\(") == ["sync/write.py", *["sync/write_journal.py"] * 2]
+    """`filling_until` tells it, and gives it to the queue at the places a body is queued: as
+    written, by a pass and by the daemon, and as a first one (`queue_first`)."""
+    assert _spelled(r"\bfilling_until\(") == ["sync/write.py", *["sync/write_journal.py"] * 3]
+    assert _spelled(r"\bbody_queue\.first\(") == ["sync/write.py", "sync/write_journal.py"]
     assert _spelled(r"\bbody_queue\.edited\(") == ["sync/write.py"]
     assert _spelled(r"\bbody_queue\.refresh\(") == ["sync/write_journal.py"]
     assert {(file, sql.removesuffix(" WHERE page_id = ? AND queued_at = ?"))

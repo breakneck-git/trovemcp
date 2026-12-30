@@ -651,6 +651,22 @@ def read_anew(conn: sqlite3.Connection, page_id: str) -> None:
     body_queue.refresh(conn, page_id, db.utc_now(), filling_until(conn, page_id))
 
 
+def queue_first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) -> int:
+    """`body_queue.first` of the pages of these data sources; how many. One that Notion may
+    still fill from a template (`filling_until`) waits for it: `[bodies]` may be turned on, or a
+    lost queuing be found, within that minute. Inside the caller's transaction; run again, it
+    changes none."""
+    queued = body_queue.first(conn, data_source_ids, now)
+    ops = ", ".join("?" * len(_TEMPLATE_OPS))
+    for (page_id,) in conn.execute(
+            f"SELECT DISTINCT target_id FROM writes WHERE op IN ({ops}) "
+            "AND target_id IN (SELECT page_id FROM body_queue WHERE reason = 'first')",
+            _TEMPLATE_OPS).fetchall():
+        if filling_until(conn, page_id) is not None:
+            read_anew(conn, page_id)
+    return queued
+
+
 def sweep_after_start(conn: sqlite3.Connection, swept_at: str) -> None:
     """Ask anew for the sweep the writes of earlier daemons asked for (`write.note_sweep`):
     a note is in memory alone, and went with its process. Once, where a write of

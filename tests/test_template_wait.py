@@ -365,6 +365,9 @@ def test_a_write_whose_end_cannot_be_read_puts_off_no_body_and_stops_no_pass(
     _pass(daemon)
 
     assert (_queue(daemon)[P1]["not_before"] is not None) is another
+    # What the next reader of the database is given is as before: text, or an error.
+    with pytest.raises(sqlite3.OperationalError, match="UTF-8"):
+        daemon.conn.execute("SELECT CAST(x'ff' AS TEXT)").fetchone()
 
 
 def test_a_database_that_fails_as_the_journal_is_read_fails_the_pass(
@@ -520,6 +523,51 @@ def test_a_page_moved_to_where_bodies_are_kept_waits_for_its_template(
     _pass(daemon)
 
     assert (_queue(daemon)[P1]["not_before"] is not None) is waits
+
+
+def _turned_on(daemons: list[Daemon], short_dir: Path, fake: FakeNotion) -> None:
+    """`[bodies]` turned on and the daemon started again, before any pass (`_Sync` keeps
+    bodies, and `Daemon` makes a pass of its own)."""
+    daemons[-1].close()
+    daemons.append(_daemon(short_dir, fake, keeps=False))
+    _Sync(daemons[-1])
+
+
+def _queuing_lost(daemons: list[Daemon], short_dir: Path, fake: FakeNotion) -> None:
+    """A page met by a full pass with no body and no queuing."""
+    daemons[-1].close()
+    daemons.append(_daemon(short_dir, fake))
+    _pass(daemons[-1])
+
+
+@pytest.mark.parametrize("found", [_turned_on, _queuing_lost])
+@pytest.mark.parametrize("template", ["default", None])
+def test_a_first_body_waits_where_notion_still_fills_it(
+    short_dir: Path, fake: FakeNotion, found: Callable[..., None], template: str | None
+) -> None:
+    daemons = [_daemon(short_dir, fake, keeps=False)]
+    try:
+        page_id = _done(_create(daemons[0], template=template))
+        other = _done(_create(daemons[0], template=None, body="said"))
+        assert _queue(daemons[0]) == {}
+
+        found(daemons, short_dir, fake)
+
+        queue = _queue(daemons[-1])
+        assert (queue[page_id]["not_before"] is not None) is (template is not None), queue
+        assert (queue[other]["reason"], queue[other]["not_before"]) == ("first", None)
+        _Sync(daemons[-1])
+        assert _queue(daemons[-1]) == queue  # queued once
+        if template is not None:
+            sync = _Sync(daemons[-1])
+            _minute_over(daemons[-1], fake, page_id)
+            sync.read(0)
+            assert _copy(daemons[-1], page_id) is None
+            fake._children.setdefault(page_id, []).append(block("paragraph", "FILLED"))
+            sync.read(TEMPLATE_FILL_S + 1)
+            assert "FILLED" in (_copy(daemons[-1], page_id) or "")
+    finally:
+        daemons[-1].close()
 
 
 def test_the_body_of_a_page_made_from_no_template_is_read_at_once(

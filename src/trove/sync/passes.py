@@ -44,7 +44,7 @@ from trove.notion import (
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
 from trove.settings import EDIT_TIME_STEP_S, Settings, Source, bare, zone_of
-from trove.sync import body_queue, relations, write
+from trove.sync import relations, write
 from trove.sync.idle_ends import Attempt, IdleEnds
 from trove.sync.pages import (
     EditTimeRefused,
@@ -56,6 +56,7 @@ from trove.sync.pages import (
     seen_of,
 )
 from trove.sync.write import RunCounters
+from trove.sync.write_journal import queue_first
 from trove.version import object_of, page_version
 
 log = logging.getLogger("trove.sync.passes")
@@ -1105,7 +1106,7 @@ def finish_pass(
     # One transaction: the state never says a pass ended that the journal lacks.
     with write.transaction(conn):
         if error is None and settings.keeps_bodies(source):
-            body_queue.first(conn, [source.data_source_id], now)
+            queue_first(conn, [source.data_source_id], now)
         write.record_attempt(
             conn, source.name, "full", now, error if attempt_failed else None
         )

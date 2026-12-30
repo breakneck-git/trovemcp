@@ -146,7 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sync reads a body that Notion fills from a template of `apply_template` or `create_page`
   once it had the minute for it, also where the body is written again before that, the page or a
   page under it is, the page goes to the trash and comes back, or moves here from a collection
-  that keeps no bodies, `trove-sync` is started again, the clock of the host is set back, or a
+  that keeps no bodies, `trove-sync` is started again, with `[bodies]` turned on in that minute
+  too, the clock of the host is set back, or a
   pass finds the page edited, as the request that applies the template marks it. A page of
   `create_page` whose id did not reach `trove-sync`, for the answer of Notion was lost or it
   stopped before that came, may still be read too early where a pass finds it: a retry with the
