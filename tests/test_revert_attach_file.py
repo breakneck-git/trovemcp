@@ -289,10 +289,11 @@ def test_a_first_revert_refused_says_that_nothing_was_written_at_all(
     assert "nothing was written" in said and "by this call" not in said, said
 
 
-def test_a_file_is_taken_off_where_the_time_left_is_that_of_one_delete(
+def test_a_file_is_taken_off_where_the_time_left_is_that_of_one_delete_and_the_look_before_it(
     daemon: Daemon, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    """What is asked of the time left is the price of one DELETE and no read."""
+    """What is asked of the time left is the price of one DELETE, and of the page read once more
+    right before it."""
     made = _sent(sender)
     asked: list[float] = []
     real = attach_repeat.time_for
@@ -305,7 +306,9 @@ def test_a_file_is_taken_off_where_the_time_left_is_that_of_one_delete(
     monkeypatch.setattr("trove.sync.attach_revert.time_for", time_for)
 
     assert _undo(daemon, made["write_id"])["ok"] is True
-    assert asked and set(asked) == {write_protocol.DELETE_COST_S}
+    assert asked and set(asked) == {write_protocol.GET_COST_S + write_protocol.DELETE_COST_S}
+    assert daemon.since_mark()[-2:] == [
+        ("GET", f"/v1/pages/{P1}"), ("DELETE", f"/v1/blocks/{made['block_id']}")]
 
 
 def _with_children(fake: FakeNotion, shown: dict[str, Any]) -> None:

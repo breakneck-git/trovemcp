@@ -2287,10 +2287,12 @@ version in the answer marks the list cut, as `query` shows it then.
 `move_page`, `trash_page`, `restore_page` and the `revert` of a write of a page look at
 the place of the page and the rights there before their first request, and again before a
 request is sent again, or sent the first time once a read of the call had to wait (a 429,
-a 5xx, a network error). With the place they look at what else the write goes by: the
-version of the page, where the write names one, the body to erase, the place a page is
-moved to, the block a comment is on. What changed meanwhile stops the write. A look that
-had to wait itself is taken anew, three times in all at most, then the write stops. So it is for
+a 5xx, a network error). `apply_template_destructive`, and `add_comment` on a block or in a
+discussion, read the page once more right before their first request. With the place they look at
+what else the write goes by: the version of the page, where the write names one, the body to
+erase, the place a page is moved to, the block a comment is on. What changed meanwhile stops
+the write. A look that had to wait itself is taken anew, three times in all at most, then the
+write stops. So it is for
 `create_page`, with the place the page is made in, and for the writes of level `admin`,
 with the schema, the database and every data source in it, the view, or the place a
 database is made in. With `[bodies]` on, a write that makes a page or a database, moves it, puts
@@ -2325,9 +2327,9 @@ the original of a synced block and leaves a copy of it on the page reads the bod
 and works on one of some 60 requests to read: past that, delete the copies in the same call or
 before it. Where a block would be left with nothing in it, that takes the second read too:
 delete that block in place of what is in it. The refusal names them. Every write of a
-body looks at the place of the page and the rights there at the same moments: a page moved
-meanwhile gets nothing more. A look that had to wait itself is taken anew,
-three times in all at most, then the write stops.
+body looks at the place of the page and the rights there at the same moments, and reads the page
+once more right before its first request: a page moved meanwhile gets nothing more. A look that
+had to wait itself is taken anew, three times in all at most, then the write stops.
 An edit made in Notion while the call runs with no such wait, or after its last
 look, goes to the trash with the block, or is written over by `update_block`.
 So does an old block moved to another page while `replace_body` runs with no such wait,
@@ -2456,7 +2458,9 @@ one with `version_conflict`, and once it is undone the `revert` goes on. Where o
 time to read a large body once more after the blocks, they are back all the same: `body_version`
 is null, and `warning` says to `read_body` before you write the body again. Where one of the
 calls would have no time to read the body and bring back one block, the first is refused
-`body_too_large`, with nothing written: the page history in Notion brings the blocks back. Where
+`body_too_large`, with nothing written: the page history in Notion brings the blocks back. A
+`delete_blocks` whose `revert` would be refused so is itself refused `body_too_large`, with
+nothing written, however few its blocks: delete them in Notion. Where
 Notion slows down between the calls, or while the blocks come back, a later call may be refused
 so: the blocks brought back stay, and the refusal names the others, which come back from the page
 history. Where the trash of a block the `delete_blocks` lost the answer to lands once a call has

@@ -39,6 +39,8 @@ from test_write_place_repeat import _going_on
 from test_write_stopped import _row
 from test_write_trash_window import break_reads
 
+from trove import write_protocol
+
 ENDS = ["no time to send it again", "not read after", "lost twice", "refused after", "page moved"]
 
 
@@ -1559,6 +1561,7 @@ def _dear(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, tog
     gone = [b["id"] for b in blocks[-went - 1:]][::1 if onwards else -1]
     before = daemon.read_ok()["markdown"]
     fake.fail(rf"^/v1/blocks/{gone[-1]}$", 502, 2, method="DELETE")
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 300)  # the delete alone
     first = _delete(daemon, gone)
     assert first.get("code") == "outcome_unknown", first
     fake.clear_failures()

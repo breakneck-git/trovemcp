@@ -74,7 +74,7 @@ def test_a_replace_with_more_new_blocks_than_a_call_trashes_is_reverted_over_sev
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=7)
-    priced(monkeypatch, 5)  # the read before (2) and three DELETEs
+    priced(monkeypatch, 6)  # the reads before (3) and three DELETEs
 
     answers = []
     for _ in range(3):
@@ -96,7 +96,7 @@ def test_an_edit_between_the_parts_of_the_revert_of_a_replace_is_a_version_confl
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     assert _append(daemon, "later")["ok"] is True
@@ -114,7 +114,7 @@ def test_a_block_left_by_the_revert_of_a_replace_moved_away_with_one_like_it_in_
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     version = daemon.read_ok()["body_version"]
@@ -191,7 +191,7 @@ def test_a_revert_trashes_as_many_blocks_as_the_call_holds_and_not_one_fewer(
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n")
     made = fake.block_ids(P1)[1:]
-    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    priced(monkeypatch, 6)  # the reads before (3) and three trashes
 
     answer = daemon.revert(done["write_id"])
 
@@ -203,13 +203,13 @@ def test_a_revert_that_holds_not_one_trash_says_what_one_would_take(
 ) -> None:
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n")
-    priced(monkeypatch, 2.5)  # the read before (2) and half a trash
+    priced(monkeypatch, 3.4)  # the reads before (3) and a part of a trash
 
     answer = daemon.revert(done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
-    assert ("this revert takes 3 requests to Notion, about 3 s: reading the body, "
-            "trashing 1 blocks; one call has 2 s") in answer["error"], answer
+    assert ("this revert takes 4 requests to Notion, about 4 s: reading the body, "
+            "trashing 1 blocks; one call has 3 s") in answer["error"], answer
     assert fake.deletes() == []
 
 
@@ -260,7 +260,7 @@ def test_the_first_block_left_moved_away_with_the_body_at_the_version_left_stops
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     version = daemon.read_ok()["body_version"]
@@ -368,7 +368,7 @@ def test_a_replace_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
 ) -> None:
     write_id, _stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     with_both = daemon.read_ok()["markdown"]
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     part = daemon.revert(write_id)
     assert part["ok"] is True and part["left"] == new[3:], part
     priced(monkeypatch, 100)
@@ -392,7 +392,7 @@ def test_a_replace_is_reverted_anew_once_a_second_part_of_its_revert_was_reverte
     with_both = daemon.read_ok()["markdown"]
     parts = []
     for _round in range(2):
-        priced(monkeypatch, 5)
+        priced(monkeypatch, 6)
         part = daemon.revert(write_id)
         assert part["ok"] is True and part["left"], part
         assert daemon.read_ok()["markdown"] != with_both
@@ -417,7 +417,7 @@ def test_an_append_is_reverted_anew_once_a_part_of_its_revert_was_reverted(
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
     with_all = daemon.read_ok()["markdown"]
-    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    priced(monkeypatch, 6)  # the reads before (3) and three trashes
     part = daemon.revert(done["write_id"])
     assert part["ok"] is True and len(part["left"]) == 2, part
     priced(monkeypatch, 100)
@@ -437,7 +437,7 @@ def test_a_dry_run_with_the_blocks_before_in_place_says_it_writes_none(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     sent = fake.deletes()
 
     first = daemon.call(op="revert", profile="editor", write_id=write_id, dry_run=True)
@@ -459,7 +459,7 @@ def test_a_dry_run_of_the_revert_of_an_append_says_nothing_of_blocks_written(
     dry run names the trash and what is left, and no count of blocks."""
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
-    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    priced(monkeypatch, 6)  # the reads before (3) and three trashes
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"], dry_run=True)
 

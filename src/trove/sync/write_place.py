@@ -483,10 +483,16 @@ class Places:
         that finds it needs another level too asks for it there, `forbidden` where the
         profile does not hold it, and from then on the look holds the page to that level
         as well. What was read before the pages above it are read for that level is old by
-        then: a look is due after them (`NotionClient.look_due`)."""
+        then: a look is due after them (`NotionClient.look_due`).
+
+        Whatever was read since, the page is read once more right before the first request that
+        writes (`last` of `NotionClient.before_repeat`), one request: under the parent it had
+        when its place was looked at, what was found of that place holds; under another the
+        whole look is due."""
         since = self._client.pauses()
         live = self.allow_held(profile, level, source, page_id)
         levels = [level]
+        seen, asked_at = live, self._client.asked()
 
         def admit(needed: str) -> None:
             if needed in levels:
@@ -502,9 +508,19 @@ class Places:
             levels.append(needed)
 
         def look() -> None:
-            self.at_place(profile, level, page_id, source, also=levels[1:])
+            nonlocal seen, asked_at
+            seen = self.at_place(profile, level, page_id, source, also=levels[1:])
+            asked_at = self._client.asked()
 
-        with before_repeat(self._client, look, since=since):
+        def last() -> None:
+            nonlocal asked_at
+            if self._client.asked() == asked_at:
+                return
+            if parent_of(self._target(page_id)) != parent_of(seen):
+                self._client.look_due()
+            asked_at = self._client.asked()
+
+        with before_repeat(self._client, look, since=since, last=last):
             yield live, admit
 
     def at_place(self, profile: Profile, level: str, page_id: str, source: Source,

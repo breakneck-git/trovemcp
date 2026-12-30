@@ -649,9 +649,15 @@ class _Stub:
 
     def look_if_paused(self) -> None: ...
 
+    def look_last(self) -> None: ...
+
+    def last_due(self) -> bool:
+        return False
+
     @contextlib.contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
-                      since: int | None = None) -> Iterator[None]:
+                      since: int | None = None,
+                      last: Callable[[], object] | None = None) -> Iterator[None]:
         look()  # a 429 answered: the look before the request goes again
         yield
 

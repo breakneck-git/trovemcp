@@ -129,11 +129,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its body, where `delete_blocks` takes a page or a database with a block, or where a `revert`
   of a `create_page` or a `restore_page` sends the page to the trash; a move of the page out
   of the area of the profile; so with the page another is made under or moved to. The page is
-  read once more after those above it, one request more a look. `delete_blocks` of such a block
-  reads the page and its body again: one call works on a body of some 55 requests to read with
-  4 pages above, and of some 40 with 15, not of about 125, and is refused `body_too_large` past
-  that, or `busy` where it has no time left for it; the `revert` of that `delete_blocks` looks at
-  the place of the page again.
+  read once more after those above it, one request more a look. A write of a body, under any
+  right, reads the page once more right before its first request too, one request more a call;
+  so do `apply_template_destructive`, and `add_comment` on a block or in a discussion.
+  `delete_blocks` of such a block reads the page and its body again: one call works on a body of
+  some 55 requests to read with 4 pages above, and of some 40 with 15, not of about 125, and is
+  refused `body_too_large` past that, or `busy` where it has no time left for it; the `revert`
+  of that `delete_blocks` looks at the place of the page again.
 - The `revert` of a `create_database` or a `restore_database` counts the rows that go to the
   trash before it sends the request: the rights are checked again after the count.
 - `update_schema_destructive` that deletes or converts a files property and removes options in
@@ -413,6 +415,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Notion. Where Notion slows down between the calls, or while the blocks come back, it may come
   with a later one: the blocks brought back stay, and it names the others. A look at the place of
   the page that a wait alone asked for makes it `busy`.
+- A `delete_blocks` in a body too large for its `revert` to bring one block back is refused
+  `body_too_large`, with nothing written, its `dry_run` too: delete the blocks in Notion. Before,
+  it went through, and its `revert` was refused.
 - The `revert` of a `delete_blocks` that finds a block a revert before brought back gone again, as
   where a trash whose answer was lost lands late, names it and the blocks left to bring back from
   the page history.

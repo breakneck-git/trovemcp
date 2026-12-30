@@ -227,7 +227,8 @@ def _written_back(daemon: Daemon, fake: FakeNotion,
 
     write_id, before, _after_it = _replaced(daemon, fake, old=2, new=3)
     new = fake.block_ids(P1)
-    priced(monkeypatch, 5)  # the read (2), an append, the read after (2): no trash
+    # The read (2), the page once more, an append, the read after (2): no trash.
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new, first
     priced(monkeypatch, 100)
@@ -473,7 +474,8 @@ def test_a_revert_that_ended_by_itself_with_the_body_it_left_not_known_is_not_sa
 
     write_id, before, _after_it = _replaced(daemon, fake, old=2, new=3)
     new = fake.block_ids(P1)
-    priced(monkeypatch, 6)  # the read (2), an append, the read after (2), one trash
+    # The read (2), the page once more, an append, the read after (2), one trash.
+    priced(monkeypatch, 7)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[1:], first
     priced(monkeypatch, 100)
@@ -531,7 +533,7 @@ def test_a_revert_that_only_trashed_stopped_after_a_trash_is_not_said_to_have_wr
     from test_append_body import priced
 
     write_id, stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     priced(monkeypatch, 100)
@@ -731,7 +733,7 @@ def _only_trashed_them_all(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest
 
     write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     after = daemon.read_ok()["markdown"]
-    priced(monkeypatch, 5)  # the read before (2) and three DELETEs
+    priced(monkeypatch, 6)  # the read before (2), the page once more and three DELETEs
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     priced(monkeypatch, 100)

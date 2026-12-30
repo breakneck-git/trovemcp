@@ -159,8 +159,9 @@ def test_the_level_of_the_revert_of_an_append_takes_no_request_more(
     answer = daemon.call(op="revert", profile="wide", write_id=write_id)
 
     assert answer["ok"] is True, answer
-    # Its place, its body (the page as a block, its children, the item's), the trash.
+    # Its place, its body (the page as a block, its children, the item's), the page once more,
+    # the trash.
     assert daemon.since_mark() == [
         ("GET", f"/v1/pages/{P1}"), ("GET", f"/v1/blocks/{P1}"),
         *(("GET", f"/v1/blocks/{b}/children?page_size=100") for b in (P1, item_id)),
-        ("DELETE", f"/v1/blocks/{item_id}")]
+        ("GET", f"/v1/pages/{P1}"), ("DELETE", f"/v1/blocks/{item_id}")]

@@ -164,7 +164,7 @@ class _Block:
                           f"{gone}; nothing to revert")
         _as_it_was(self._files, self._page_id, block, self._made, self._arrived,
                    none_landed=self._none_landed if self.lost is None else None)
-        time_for(self._arrived, write_protocol.call_seconds(gets=0, deletes=1),
+        time_for(self._arrived, write_protocol.call_seconds(gets=1, deletes=1),
                  "take the file off the page")
 
     def send(self) -> None:

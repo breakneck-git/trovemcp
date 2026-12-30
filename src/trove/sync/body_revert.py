@@ -71,7 +71,9 @@ from trove.notion import NotionClient
 from trove.settings import bare
 from trove.sync import body_read, body_write
 from trove.sync.body_write import (
+    BACK_AT_LEAST,
     FROM_HISTORY,
+    LAST_LOOK,
     LEFT_AS,
     BodyChanged,
     Came,
@@ -220,11 +222,6 @@ def undelete(
             reads or {}, writer, made=made, dry_run=dry_run, since=since, yet=yet))
 
 
-# The blocks one call of the revert of a delete_blocks is to have the time to bring back, for
-# the revert to be made at all: the others are left for a revert again.
-_BACK_AT_LEAST = 1
-
-
 def _look_now(client: NotionClient, since: Came, found: Found, above: Spent,
               due: float) -> None:
     """The look at the place of the page a write is due to take before its first request
@@ -345,7 +342,7 @@ def _undelete_open(
     look = body_read.reads(going)[0] - 1 if going else 0
     # A wait before this call is not in that price: the next may have the time. But for a look
     # that wait asked for: blocks come back with no read of the body after them.
-    whole = fits_one_call(live, live, _BACK_AT_LEAST, len(going), waited.again + waited.paused,
+    whole = fits_one_call(live, live, BACK_AT_LEAST, len(going), waited.again + waited.paused,
                           more=children + look)
     rest = [block_id for block_id in trashed if yet is None or block_id != yet.block_id]
     # The rest alone, that block left where it stands.
@@ -360,11 +357,12 @@ def _undelete_open(
     writer.old = [b for b in trashed if b in [*away, *(block["id"] for block in going)]]
     # Of the reads of the blocks in the trash, the price has that of the first at the most: what
     # they take of the call is left for a revert again.
-    within_one_call(live, live if whole else None, min(_BACK_AT_LEAST, len(writer.old)),
+    within_one_call(live, live if whole else None, min(BACK_AT_LEAST, len(writer.old)),
                     len(going), "revert", waited,
-                    more=look + (children if whole else _BACK_AT_LEAST))
+                    more=look + (children if whole else BACK_AT_LEAST))
     looked, why, moved = _in_their_place(
-        client, away, siblings, since, write_protocol.call_seconds(look, deletes=len(going)))
+        client, away, siblings, since,
+        write_protocol.call_seconds(look + LAST_LOOK, deletes=len(going)))
     if why is not None and moved:
         # In the trash there, whatever the body this call goes on from was told by.
         raise BodyChanged(f"{why}; nothing was written; " + to_move_back(
@@ -377,7 +375,7 @@ def _undelete_open(
             looked.insert(writer.old.index(block["id"]), block)
     # The read after is left out where it leaves no time to bring a block back.
     whole = whole and since.spent(client).seconds + write_protocol.call_seconds(
-        look, _BACK_AT_LEAST, len(going)) <= read_by
+        look + LAST_LOOK, BACK_AT_LEAST, len(going)) <= read_by
     writer.until = since.at + min(write_protocol.CALL_SECONDS_MAX,
                                   read_by if whole else math.inf)
     # The last read may have taken longer than the ones before it told.
@@ -396,8 +394,8 @@ def _undelete_open(
         # reckoned at the pace of this one: refused for a slower one that may never come, a
         # delete that goes in parts would be left to the page history. Where Notion slows down
         # on the way, a later call is refused, and names the blocks left.
-        within_one_call(live, None, _BACK_AT_LEAST, 0, "revert", Spent(*[waited.again] * 3),
-                        more=_BACK_AT_LEAST + _reads_back(
+        within_one_call(live, None, BACK_AT_LEAST, 0, "revert", Spent(*[waited.again] * 3),
+                        more=BACK_AT_LEAST + _reads_back(
                             live, page_id, [b for b in writer.old[:-1] if b in away], siblings,
                             reads))
     stays = None if yet is None or going else (
@@ -1245,9 +1243,9 @@ class Reverts:
         if progress.get("may_go") in [None, *trashed]:
             # The level the restore takes is asked for later, and the place of the page looked
             # at again then (`_look_now`): the page before and after those above it, for two
-            # levels, at the most. What the revert has the time for beside these, it reads
-            # itself.
-            above = 0 if progress.get("own") == [] else 3 * MAX_DEPTH + 2
+            # levels, at the most; and the page right before the first block comes back. What the
+            # revert has the time for beside these, it reads itself.
+            above = LAST_LOOK + (0 if progress.get("own") == [] else 3 * MAX_DEPTH + 2)
             looked, why, moved = _in_their_place(
                 self._client, trashed, siblings, since, write_protocol.call_seconds(above))
             if why is not None and moved:

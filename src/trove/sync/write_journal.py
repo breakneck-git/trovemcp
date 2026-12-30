@@ -983,15 +983,19 @@ def once_sent() -> Iterator[None]:
 
 @contextmanager
 def before_repeat(client: NotionClient, look: Callable[[], object], *,
-                  also: bool = False, since: int | None = None) -> Iterator[None]:
+                  also: bool = False, since: int | None = None,
+                  last: Callable[[], object] | None = None) -> Iterator[None]:
     """`look` taken before each time a write sent inside is sent again after a 429
-    (`NotionClient.before_repeat`, `since` as there), with `also` after the look
+    (`NotionClient.before_repeat`, `since` and `last` as there), with `also` after the look
     declared around it; what stops the write is `Failed` (`once_sent`)."""
-    def looked() -> None:
-        with once_sent():
-            look()
+    def stops(take: Callable[[], object]) -> Callable[[], None]:
+        def taken() -> None:
+            with once_sent():
+                take()
+        return taken
 
-    with client.before_repeat(looked, also=also, since=since):
+    with client.before_repeat(stops(look), also=also, since=since,
+                              last=None if last is None else stops(last)):
         yield
 
 

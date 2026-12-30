@@ -330,7 +330,7 @@ def test_a_body_of_every_block_is_written_back(
 
 
 @pytest.mark.parametrize("what, gets, patches, deletes", [
-    ("append_body", 17, 4, 0), ("replace_body", 17, 4, 2), ("revert of a replace_body", 17, 4, 2)])
+    ("append_body", 18, 4, 0), ("replace_body", 18, 4, 2), ("revert of a replace_body", 18, 4, 2)])
 def test_without_a_pause_a_write_sends_the_requests_it_did(
     daemon: Daemon, fake: FakeNotion, what: str, gets: int, patches: int, deletes: int
 ) -> None:
@@ -444,13 +444,18 @@ def test_a_page_moved_while_the_read_of_its_body_waited_is_not_written(
 def test_a_page_that_stays_while_the_read_of_its_body_waited_is_written(
     daemon: Daemon, fake: FakeNotion, what: str
 ) -> None:
+    """The page is read after the wait and, where the body is read after that once more, right
+    before the request too: of an append the first of the two is the last."""
     case = place_ready(daemon, fake, what)
     _pause(fake, BODY, after=_reads_first(what))
 
     answer = WRITES[what][1](case)
 
     assert answer["ok"] is True, answer
-    assert _reads(daemon, fake, P2) == WRITES[what][3] + 1
+    assert _reads(daemon, fake, P2) == WRITES[what][3] + (what != "append_body")
+    asked = daemon.since_mark()
+    first = next(n for n, (method, _path) in enumerate(asked) if method != "GET")
+    assert asked[first - 1] == ("GET", f"/v1/pages/{P2}")
 
 
 @pytest.mark.parametrize("what", ["replace_body", "update_block", "delete_blocks",
@@ -507,8 +512,8 @@ def test_a_request_whose_every_look_before_the_repeat_waited_is_not_sent_again(
     case = place_ready(daemon, fake, what)
     method, partial = TWICE[what]
     _wait_out(fake, method, status=502 if lost else 429)
-    for look in range(LOOKS_MAX):  # the read of the page, the first of each look
-        _pause(fake, f"^/v1/pages/{P2}$", after=WRITES[what][3] + look)
+    for read in range(2 * LOOKS_MAX):  # each read of the page: a look makes two at the most
+        _pause(fake, f"^/v1/pages/{P2}$", after=WRITES[what][3] + read)
 
     answer = WRITES[what][1](case)
 

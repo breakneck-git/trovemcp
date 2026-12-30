@@ -467,9 +467,9 @@ def test_a_page_moved_out_while_those_above_are_read_for_the_level_of_a_block_ke
 
 # The page, with those above it for `write`, and the page after them; the body, in three; those
 # above for `delete`; the look: the page, those above it, each once whatever the levels, the
-# page, the body; the DELETE.
-WEIGHED = {"two": 1 + 3 + 4 + (2 + 4 + 3) + 1, "both": 6 + 3 + 4 + (2 + 4 + 3) + 1,
-           "apart": 6 + 3 + 4 + (2 + 4 + 3) + 1}
+# page, the body; the page once more; the DELETE.
+WEIGHED = {"two": 1 + 3 + 4 + (2 + 4 + 3) + 1 + 1, "both": 6 + 3 + 4 + (2 + 4 + 3) + 1 + 1,
+           "apart": 6 + 3 + 4 + (2 + 4 + 3) + 1 + 1}
 
 
 @pytest.mark.parametrize("profile", WEIGHED)
@@ -559,26 +559,26 @@ def test_a_page_moved_out_before_its_block_comes_back_keeps_it_in_the_trash(
     assert not _stands(fake, block_id)
 
 
-def test_the_page_is_looked_at_once_more_before_its_block_comes_back(
+def test_the_page_is_looked_at_twice_more_before_its_block_comes_back(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """After the body, at both levels, and no further: nothing moved."""
+    """After the body, at both levels, and by itself after the block is read: nothing moved."""
     block_id, send = _brings_back(daemon, fake)
 
     answer = send()
 
     assert answer["ok"] is True, answer
     assert _stands(fake, block_id)
-    assert _pages_read(daemon) == [PAGE, *CLIMB, PAGE, *CLIMB, PAGE]
+    assert _pages_read(daemon) == [PAGE, *CLIMB, PAGE, *CLIMB, PAGE, PAGE]
 
 
-def test_a_block_comes_back_by_one_right_with_the_page_read_once(
+def test_a_block_comes_back_by_one_right_with_no_page_above_read(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """No page above is read for the level: nothing is old by the time the request goes."""
+    """Nor is one for the level: the page alone is read again, right before the request."""
     _block_id, _send = _brings_back(daemon, fake)
 
     answer = daemon.revert(daemon.writes()[-1]["id"], profile="pages")
 
     assert answer["ok"] is True, answer
-    assert _pages_read(daemon) == [PAGE]
+    assert _pages_read(daemon) == [PAGE, PAGE]

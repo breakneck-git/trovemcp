@@ -60,11 +60,11 @@ def test_every_answer_of_the_revert_of_a_replace_has_the_same_fields(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _stood, _new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    priced(monkeypatch, 6)  # the reads before (3) and three trashes
     in_place = _to_the_end(daemon, write_id)
     priced(monkeypatch, 100)
     written_back = _replaced(daemon, fake, old=2, new=3)[0]
-    priced(monkeypatch, 5)  # the read (2), an append, the read after (2): no trash
+    priced(monkeypatch, 6)  # the reads (3), an append, the read after (2): no trash
 
     answers = [*in_place, *_to_the_end(daemon, written_back)]
 
@@ -263,7 +263,7 @@ def _reverted_in_two_calls(daemon: Daemon, fake: FakeNotion,
                            monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
     """A replace reverted in two calls: the ids of the rows of the two."""
     write_id, _before, _after = _replaced(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
+    priced(monkeypatch, 9)  # the reads (3), an append, the read after (2), three trashes
     first, last = (a["write_id"] for a in _to_the_end(daemon, write_id))
     return first, last
 
@@ -274,7 +274,7 @@ def test_a_revert_of_a_revert_too_large_names_the_row_of_the_first_of_its_calls(
     """The body before the revert is in the row of the first of its calls: the
     last read a body the first had moved already."""
     first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
-    priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)
+    priced(monkeypatch, 100, patch=97)  # the reads (3), the append, the read after (2)
     daemon.mark = len(fake.requests)
 
     answer = daemon.revert(last)
@@ -297,9 +297,9 @@ def test_a_revert_of_a_revert_too_large_names_no_row_of_a_revert_journaled_witho
                      before_json=json.dumps(after), version_before=left_by_replace,
                      after_json=json.dumps({"written": 2, "of": 2, "trashed": 1, "of_old": 5}),
                      version_after="unknown")
-    priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
+    priced(monkeypatch, 9)  # the reads (3), an append, the read after (2), three trashes
     first, last = (a["write_id"] for a in _to_the_end(daemon, write_id))
-    priced(monkeypatch, 100, patch=97)  # the read (2), the append, the read after (2)
+    priced(monkeypatch, 100, patch=97)  # the reads (3), the append, the read after (2)
 
     answer = daemon.revert(last)
 
@@ -318,7 +318,7 @@ def test_a_revert_of_a_revert_of_an_append_to_too_many_blocks_puts_back_only_its
         block("bulleted_list_item", f"old {n}.{m}") for m in range(100)]) for n in range(11)])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
     assert done["ok"] is True, done
-    priced(monkeypatch, 16)  # the read before (13) and three trashes
+    priced(monkeypatch, 17)  # the reads before (14) and three trashes
     _first, last = (a["write_id"] for a in _to_the_end(daemon, done["write_id"]))
     priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
     daemon.mark = len(fake.requests)
@@ -383,7 +383,7 @@ def test_an_append_whose_blocks_were_kept_is_not_said_to_be_journaled_without_th
     markdown does not carry at the version the append left."""
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n\nc\n\nd\n\ne\n")
-    priced(monkeypatch, 5)  # the read before (2) and three trashes
+    priced(monkeypatch, 6)  # the reads before (3) and three trashes
     part = daemon.revert(done["write_id"])
     assert part["ok"] is True and len(part["left"]) == 2, part
     priced(monkeypatch, 100)
@@ -446,7 +446,7 @@ def test_a_block_left_gone_before_a_revert_again_is_said_of_the_body_as_it_was_l
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     assert daemon.revert(write_id)["left"] == new[3:]
     _moved_away(fake, new[4])
 

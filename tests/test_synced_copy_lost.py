@@ -547,10 +547,11 @@ def _shape(fake: FakeNotion, shape: str) -> dict[str, str]:
 
 
 def _body_requests(daemon: Daemon, fake: FakeNotion) -> int:
-    """Those that read the body of P1: the page, and the children of it and of its blocks."""
+    """Those of a write that reads the body of P1 once: the page before it and again right
+    before the first that writes, and the children of the page and of its blocks."""
     daemon.mark = len(fake.requests)
     _version(daemon)
-    return 1 + sum(path.partition("?")[0].endswith("/children")
+    return 2 + sum(path.partition("?")[0].endswith("/children")
                    for _m, path in daemon.since_mark())
 
 

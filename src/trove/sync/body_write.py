@@ -316,8 +316,12 @@ def _delete_open(
         parent is not None and all(bare(c["id"]) in gone for c in parent.get("children") or [])
         for parent in parents)
     kept = None if otherwise else live
-    within_one_call(live, pruned(live, gone) if otherwise else None, 0, len(writer.old),
-                     "delete_blocks", waited, above=above,
+    reread = pruned(live, gone) if otherwise else None
+    # Before what this call waited is weighed: made again with no wait, a delete whose revert
+    # does not fit is refused too. One that does not fit itself says so, and not this.
+    if back and fits_one_call(live, reread, 0, len(writer.old), waited.again + above.again):
+        _undone_in_one_call(live, writer, waited.again + above.again - above.look)
+    within_one_call(live, reread, 0, len(writer.old), "delete_blocks", waited, above=above,
                      instead=partial(_without_orphans, live, gone) if orphans else None)
     if dry_run:
         return journal.dry_run(trash=len(writer.old), revertible=back)
@@ -339,10 +343,38 @@ def _delete_open(
             and revertible(writer.old[:writer.trashed], writer.siblings)}
 
 
+# The blocks one call of the revert of a delete_blocks is to have the time to bring back, for
+# the revert to be made at all: the others are left for a revert again.
+BACK_AT_LEAST = 1
+
+
+def _undone_in_one_call(live: list[dict[str, Any]], writer: Writer, again: float) -> None:
+    """`body_too_large` where the delete of `writer.old` would fit in one call and its revert
+    would not: a block out of the trash takes longer than into it. The revert is reckoned as it
+    reckons itself (`body_revert.undelete`), at the body with all the blocks there but the last:
+    so it is where the delete stops after one, and so the last call finds it of a revert that
+    goes in parts. `again`: what the revert spends before it reads the body."""
+    at = {bare(c): n for stood in writer.siblings.values() for n, c in enumerate(stood)}
+    last = max(writer.old, key=lambda block_id: at[bare(block_id)])
+    if fits_one_call(pruned(live, {bare(last)}), None, BACK_AT_LEAST, 0, again,
+                     more=BACK_AT_LEAST):
+        return
+    raise Refused("body_too_large", "this delete_blocks fits in one call, and its revert would "
+                  "not: that is to read the body and bring a block back in the "
+                  f"{write_protocol.CALL_SECONDS_MAX:.0f} s one call has. Fewer blocks would not "
+                  "help, for the size of the body decides: delete them in Notion; nothing was "
+                  "written")
+
+
 # What a block that is a page or a database of its own is called, and the tool
 # that trashes one.
 TRASHED_AS = {"child_page": ("a page", "trash_page"),
               "child_database": ("a database", "trash_database")}
+
+
+# The requests a write of a body makes to look at the page once more right before the first that
+# writes, whatever it read since (`Places.held`).
+LAST_LOOK = 1
 
 
 def look_due(client: NotionClient, began: Came) -> float:
@@ -1223,7 +1255,7 @@ def _priced(live: list[dict[str, Any]], after: list[dict[str, Any]] | None, patc
             long: int = 0) -> tuple[int, float]:
     """The reads of the write that makes the body `live` the body `after`, and
     the seconds of all its requests (`within_one_call`)."""
-    gets = body_read.reads(live)[0] + more
+    gets = body_read.reads(live)[0] + LAST_LOOK + more
     if after is not None:
         gets += body_read.reads(after, known)[0]
     return gets, write_protocol.call_seconds(gets, patches, trashed, long=long)
@@ -1999,7 +2031,12 @@ class Writer:
 
     def in_time(self, cost: float) -> bool:
         """Whether a request of price `cost` sent now ends by `until`."""
-        return self.until is None or time.monotonic() + cost <= self.until
+        return self.until is None or time.monotonic() + self._with_look(cost) <= self.until
+
+    def _with_look(self, cost: float) -> float:
+        """The price of requests of `cost`, the first of a call that writes among them, with
+        the look at the page right before it."""
+        return cost + write_protocol.call_seconds(LAST_LOOK * self._client.last_due())
 
     def repeat_in_time(self, cost: float) -> None:
         """OutOfTime where what is still to do for a request sent again, of price
@@ -2008,7 +2045,7 @@ class Writer:
         the rest."""
         if not self.in_time(cost):
             raise OutOfTime() if self.updated is None else EditOutOfTime()
-        if self.pace is not None and self.pace.past_answer(cost):
+        if self.pace is not None and self.pace.past_answer(self._with_look(cost)):
             raise EditOutOfTime()
 
     def trash_old(self) -> None:
@@ -2249,7 +2286,7 @@ class Writer:
         try:
             self._client.look_if_paused()
             own()
-            self._client.look_if_paused()
+            self._client.look_last()
         except NotionUnavailable as exc:
             raise failure(exc) from None
 

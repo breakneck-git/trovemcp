@@ -460,7 +460,8 @@ def test_a_revert_of_a_delete_takes_the_call_to_its_last_second(
     restore = daemon.revert(write_id, dry_run=True)["restore"]
 
     spent = [r[1] for r in fake.requests[mark:]].index(f"/v1/blocks/{gone[0]}")
-    assert restore == (seconds - spent) // 2  # a second to read a block, one to bring it back
+    # A second to read a block, one to bring it back; and one for the page right before the first.
+    assert restore == (seconds - spent - 1) // 2
 
 
 def test_a_block_there_was_no_time_to_read_is_read_by_the_revert_again(

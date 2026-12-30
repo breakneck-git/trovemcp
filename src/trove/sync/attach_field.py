@@ -171,6 +171,7 @@ class InField:
 
     # The page read back once the request is answered.
     gets = 1
+    last_look = 0
     behind = "the write"
 
     def __init__(self, client: NotionClient, journal: Journal, row: Row, field: Field, name: str,

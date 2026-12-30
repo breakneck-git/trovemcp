@@ -89,7 +89,7 @@ def test_a_body_before_of_more_blocks_than_a_call_writes_is_put_back_by_the_way_
 def test_a_body_before_whose_appends_pass_the_seconds_of_a_call_is_left_with_the_way_by_hand(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The replace: two reads, an append, 102 trashes, a read. Its revert: a read,
+    # The replace: three reads, an append, 102 trashes, a read. Its revert: two reads,
     # two appends of 49 s, two reads.
     priced(monkeypatch, 100, patch=49, delete=0.1)
     write_id, _before, _after = _replaced(daemon, fake, old=102, new=1)
@@ -137,14 +137,14 @@ def test_a_body_before_that_append_body_stops_writing_is_left_to_the_page_histor
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The prices of a live workspace, on a clock that stands still. The body
-    # before takes 67 reads: with 20 of its 22 items written back, an append reads
+    # before takes 67 reads: with 19 of its 22 items written back, an append reads
     # the body before it and after it for more than a call has, whatever it adds.
     priced(monkeypatch, 100, get=0.77, patch=2.5, delete=0.85)
     _before, done, answer = _refused_with_items(daemon, fake, 22)
 
     landed, refusal = _appended_by_the_item(daemon, done["write_id"])
 
-    assert landed == 20 and refusal is not None
+    assert landed == 19 and refusal is not None
     assert refusal["code"] == "body_too_large", refusal
     assert "this append takes" in refusal["error"], refusal
     # The refusal of the revert said where the way it names ends so, and what then.
@@ -178,10 +178,10 @@ def test_a_body_before_that_append_body_still_writes_is_put_back_by_the_way_name
 def test_a_revert_whose_wait_took_the_seconds_it_needs_is_busy_and_names_no_way_by_hand(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The revert: two reads, an append, two reads. They fill the call with the read of
+    # The revert: three reads, an append, two reads. They fill the call with the read of
     # where the page is before them, 1 s; that one takes 1.5 s now.
     write_id, _before, _after = _replaced(daemon, fake, old=2, new=1)
-    clock = priced(monkeypatch, 6)
+    clock = priced(monkeypatch, 7)
     daemon.mark = len(fake.requests)
 
     def reads() -> None:
@@ -266,7 +266,7 @@ def test_an_append_whose_body_read_leaves_a_call_no_trash_is_left_to_the_page_hi
     _put(fake, P1, [block("paragraph", "kept")])
     done = _append(daemon, "a\n\nb\n")
     assert done["ok"] is True, done
-    priced(monkeypatch, 2.5)  # the read before (2) fits, a trash besides it does not
+    priced(monkeypatch, 3.5)  # the reads before (3) fit, a trash besides them does not
     daemon.mark = len(fake.requests)
 
     answer = daemon.revert(done["write_id"])
@@ -292,7 +292,7 @@ def test_a_block_left_gone_from_the_body_leaves_the_rest_to_delete_blocks(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     copy = _moved_away(fake, new[4])
@@ -313,7 +313,7 @@ def test_an_edit_between_the_parts_of_a_revert_leaves_the_rest_to_delete_blocks(
 ) -> None:
     write_id, before, _after = _replaced(daemon, fake, old=2, new=5)
     new = fake.block_ids(P1)
-    priced(monkeypatch, 8)  # the read (2), an append, the read after (2), three trashes
+    priced(monkeypatch, 9)  # the reads (3), an append, the read after (2), three trashes
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     assert _append(daemon, "later")["ok"] is True

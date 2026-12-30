@@ -38,9 +38,17 @@ def _write(d: Daemon, op: str, markdown: str) -> dict:
                   expected_body_version=version)
 
 
+def _of_the_body(d: Daemon) -> list[str]:
+    """The methods of the requests of the call from its read of the body on: with them the page,
+    read once more right before the first that writes."""
+    asked = d.since_mark()
+    first = next(n for n, (_m, path) in enumerate(asked) if path.startswith("/v1/blocks/"))
+    return [m for m, _p in asked[first:]]
+
+
 def _priced(d: Daemon) -> tuple[int, float]:
     """The requests of the body the call sent, and what they take at their prices."""
-    methods = [m for m, _p in d.sent(writes_only=False, prefix="/v1/blocks/")]
+    methods = _of_the_body(d)
     return len(methods), write_protocol.call_seconds(
         methods.count("GET"), methods.count("PATCH"), methods.count("DELETE"))
 
@@ -101,12 +109,12 @@ def test_pieces_that_take_the_same_reads_are_each_weighed_by_their_appends(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two items of five blocks, five reads each. The first, four deep, goes in
-    two appends and two reads that find the block to write under (11 requests
-    with the read before); the second, three deep, in one append (8). The second
+    two appends and two reads that find the block to write under (12 requests
+    with the reads before); the second, three deep, in one append (9). The second
     is asked though it reads as the first does."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
-    priced(monkeypatch, 9)
+    priced(monkeypatch, 10)
     deep = DEEP.format("a") + "\n  - a4\n"
     wide = "- b\n\n  - b1\n\n    - b11\n\n  - b2\n\n    - b21\n"
 
@@ -123,8 +131,8 @@ def test_pieces_that_take_the_same_reads_are_each_weighed_by_their_appends(
 def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two items four deep: each alone takes 11 requests, two of them the reads
-    that find the block to write under. A call of 10 holds neither, and the
+    """Two items four deep: each alone takes 12 requests, two of them the reads
+    that find the block to write under. A call of 11 holds neither, and the
     refusal does not say that a smaller piece still fits."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
@@ -147,7 +155,9 @@ def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
 
 
 def _asked(d: Daemon, what: str) -> Callable[[], dict]:
-    """The page made ready for `what`; the call of it."""
+    """The page made ready for `what`; the call of it. The block a delete takes is the first,
+    which no revert brings back to its place: the time of a revert is not in its way. The delete
+    that is reverted takes the last."""
     line, last = block("paragraph", "line"), block("paragraph", "last")
     _put(d.fake, P1, [line, last])
     version = d.read_ok()["body_version"]
@@ -157,7 +167,8 @@ def _asked(d: Daemon, what: str) -> Callable[[], dict]:
         "replace_body": lambda: d.call(op="replace_body", markdown="x", **base),
         "update_block": lambda: d.call(op="update_block", markdown="x", block_id=line["id"],
                                        **base),
-        "delete_blocks": lambda: d.call(op="delete_blocks", block_ids=[last["id"]], **base),
+        "delete_blocks": lambda: d.call(op="delete_blocks", block_ids=[
+            (line if what == "delete_blocks" else last)["id"]], **base),
     }
     if what in calls:
         return calls[what]
@@ -178,7 +189,7 @@ def test_a_call_is_busy_only_where_made_again_it_may_go_through(
     send = _asked(daemon, what)
     daemon.mark = len(fake.requests)
     assert send()["ok"] is True
-    methods = [m for m, _p in daemon.sent(writes_only=False, prefix="/v1/blocks/")]
+    methods = _of_the_body(daemon)
     # The trashes of the revert of a replace are left for a call again, and the read of the body
     # after the block a restore takes out of the trash where the call has no time for it.
     needs = len(methods) - methods.count("DELETE") if what == "revert of replace_body" else \
@@ -281,7 +292,7 @@ def test_the_read_of_where_the_page_is_counts_for_what_it_took_and_the_turn_for_
     send = _asked(daemon, what)
     daemon.mark = len(fake.requests)
     assert send()["ok"] is True
-    needs = len(daemon.sent(writes_only=False, prefix="/v1/blocks/"))
+    needs = len(_of_the_body(daemon))
     ready = _asked(daemon, what)
     clock = priced(monkeypatch, needs + 0.5)
     fake.slow("GET", lambda: setattr(clock, "now", clock.now + (
@@ -305,7 +316,7 @@ def test_the_read_of_where_the_page_is_counts_for_what_it_took_and_the_turn_for_
 def test_a_piece_that_leaves_no_time_to_read_the_pages_above_is_not_said_to_fit(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The piece alone takes five requests; the reads before those of the body, two."""
+    """The piece alone takes six requests; the reads before those of the body, two."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
     place = write_place.Places.allow_held
@@ -315,7 +326,7 @@ def test_a_piece_that_leaves_no_time_to_read_the_pages_above_is_not_said_to_fit(
         return place(self, *args)
 
     monkeypatch.setattr(write_place.Places, "allow_held", twice)
-    clock = priced(monkeypatch, 6.5)
+    clock = priced(monkeypatch, 7.5)
     fake.slow("GET", lambda: setattr(clock, "now", clock.now + fake.requests[-1][1].startswith(
         "/v1/pages/")))
     for markdown in ("x\n", "x\n\n- a\n  - b\n"):
@@ -329,10 +340,10 @@ def test_a_piece_that_leaves_no_time_to_read_the_pages_above_is_not_said_to_fit(
 def test_no_piece_is_said_to_fit_that_leaves_no_time_to_read_where_the_page_is(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One paragraph takes five requests, two of them of the top level."""
+    """One paragraph takes six requests, two of them of the top level."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5.5)
+    clock = priced(monkeypatch, 6.5)
     fake.slow("GET", lambda: setattr(clock, "now", clock.now + fake.requests[-1][1].startswith(
         "/v1/pages/")))
 
@@ -412,7 +423,7 @@ def test_a_revert_that_first_reads_a_body_not_read_after_the_write_is_busy_and_t
 
 
 @pytest.mark.parametrize(("op", "needs"), [
-    ("append_body", 5), ("replace_body", 6), ("update_block", 3)])
+    ("append_body", 6), ("replace_body", 7), ("update_block", 4)])
 def test_the_parse_of_the_markdown_is_of_what_a_call_made_again_spends(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, needs: int
 ) -> None:
@@ -480,7 +491,7 @@ def test_one_block_too_large_by_its_parse_is_not_said_to_have_a_smaller_piece(
     """It is the piece: all of the parse is of it."""
     _put(fake, P1, [block("paragraph", "line")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5 + 0.5)
+    clock = priced(monkeypatch, 6 + 0.5)
     real = body.parsed
 
     def slow(markdown: str) -> body.Parsed:
@@ -502,7 +513,7 @@ def test_one_of_two_blocks_too_large_by_their_parse_is_said_to_fit(
     """How much of the parse is of one of them is not known, and it is not counted."""
     _put(fake, P1, [block("paragraph", "line")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5 + 0.5)
+    clock = priced(monkeypatch, 6 + 0.5)
     real = body.parsed
 
     def slow(markdown: str) -> body.Parsed:
@@ -525,7 +536,7 @@ def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
     again need not spend it."""
     _put(fake, P1, [block("paragraph", "line")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5 + 0.5)
+    clock = priced(monkeypatch, 6 + 0.5)
     real = body.parsed
 
     def stood(markdown: str) -> body.Parsed:

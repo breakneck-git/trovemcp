@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -28,8 +29,9 @@ from test_read_body import _put
 from test_revert_lands_late import _dear
 from test_write_body_lost_then_next import _held
 from test_write_first_request import _pause
+from test_write_killed_body import LANDS, _killed
 from test_write_moved_then_trashed import ANOTHER_PAGE, _follows, _moved
-from test_write_stopped import _row
+from test_write_stopped import _row, started  # noqa: F401 - a fixture
 
 from trove import db, sources, write_protocol
 from trove.notion import LOOKS_MAX
@@ -126,6 +128,147 @@ def test_a_delete_of_many_blocks_is_reverted_by_as_many_calls_as_it_takes(
     assert daemon.read_ok()["markdown"] == before
 
 
+@pytest.mark.parametrize("ends", ["done", "its last answer lost", "stopped after one block"])
+@pytest.mark.parametrize(("many", "stay", "goes"), [
+    (1, 120, True), (1, 121, False), (2, 120, True), (2, 121, False)])
+def test_a_delete_whose_revert_would_have_no_time_for_a_block_is_refused(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, many: int, stay: int,
+    goes: bool, ends: str
+) -> None:
+    """The DELETEs take less than the block to look at and its PATCH: the delete has the time,
+    and the revert would not, however many of the blocks went."""
+    clock = _timed(daemon, fake, monkeypatch)
+    blocks = [*(block("toggle", f"s{n}", children=[block("paragraph", "u")]) for n in range(stay)),
+              *(block("paragraph", f"p{n}") for n in range(many))]
+    _put(fake, PAGE, blocks)
+    before = daemon.read_ok()["markdown"]
+    gone = [b["id"] for b in blocks[stay:]]
+    lost = {"done": None, "its last answer lost": gone[0], "stopped after one block": gone[-1]}[ends]
+    if lost is not None:
+        fake.fail(rf"^/v1/blocks/{lost}$", 502, 2, method="DELETE")
+    clock.now = 0
+
+    answer = _delete(daemon, gone[::-1])
+
+    if not goes:
+        assert answer["code"] == "body_too_large" and not daemon.sent(), answer
+        assert "its revert would not" in answer["error"], answer
+        assert "delete them in Notion; nothing was written" in answer["error"], answer
+        clock.now = 0
+        assert _delete(daemon, gone[::-1], dry_run=True)["code"] == "body_too_large"
+        return
+    if lost is not None:
+        assert answer["code"] == "outcome_unknown", answer
+        fake.clear_failures()
+        fake._trash_block(lost)
+
+    _calls(daemon, clock, answer["write_id"], [b for b in gone if b in fake._trashed_blocks],
+           unread=None)
+
+    assert daemon.read_ok()["markdown"] == before
+
+
+@LANDS
+def test_a_delete_of_the_largest_body_it_takes_killed_part_way_is_reverted(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, landed: bool,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A body one more block of which has the delete refused: the revert of what went has the
+    time to bring it back."""
+    stay = [block("toggle", f"s{n}", children=[block("paragraph", "u")]) for n in range(120)]
+    ends = [block("paragraph", text) for text in ("y", "z")]
+    _put(fake, PAGE, [*stay, *ends])
+    before = started[-1].read_ok()["markdown"]
+    gone = [b["id"] for b in ends]
+    d, write_id = _killed(started, short_dir, fake, "DELETE", r"^/v1/blocks/", 2, landed,
+                          op="delete_blocks", block_ids=gone[::-1])
+    clock = _timed(d, fake, monkeypatch)
+
+    _calls(d, clock, write_id, gone if landed else gone[1:], unread=None, profile="wide")
+
+    assert d.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize(("holds", "waited", "said"), [
+    (4.9, 0.0, "this delete_blocks takes 4 requests"),
+    (4.9, 0.5, "this delete_blocks takes 4 requests"),
+    (5, 0.0, "its revert would not"),
+    (5, 0.5, "its revert would not"),
+])
+def test_a_delete_refused_when_made_again_too_is_told_why_and_not_to_call_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, holds: float,
+    waited: float, said: str
+) -> None:
+    """Each request takes 1 s: 5 with the read of where the page is, and its revert 6. A delete
+    that does not fit itself is not said to; one whose revert does not is not `busy` for what
+    this call waited."""
+    blocks = [block("paragraph", "line"), block("paragraph", "last")]
+    _put(fake, PAGE, blocks)
+    version = daemon.read_ok()["body_version"]
+    clock = priced(monkeypatch, holds)
+
+    def takes() -> None:
+        if fake.requests[-1][1].startswith("/v1/pages/"):
+            clock.now += 1 + waited
+
+    fake.slow("GET", takes)
+
+    answer = _delete(daemon, [blocks[1]["id"]], expected_body_version=version)
+
+    assert answer["code"] == "body_too_large" and said in answer["error"], answer
+    assert "call again" not in answer["error"], answer
+    assert fake.deletes() == []
+
+
+def test_a_delete_that_fits_with_its_revert_is_busy_for_a_wait_alone(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each request takes 1 s: 5 with the read of where the page is, and its revert 6, all one
+    call has. What this call waited is not of the next: that one goes, and its revert too."""
+    blocks = [block("paragraph", "line"), block("paragraph", "last")]
+    _put(fake, PAGE, blocks)
+    read = daemon.read_ok()
+    clock = priced(monkeypatch, 6)
+    waited = 1.5
+
+    def takes() -> None:
+        if fake.requests[-1][1].startswith("/v1/pages/"):
+            clock.now += 1 + waited
+
+    fake.slow("GET", takes)
+    gone = [blocks[1]["id"]]
+
+    held_up = _delete(daemon, gone, expected_body_version=read["body_version"])
+
+    assert held_up.get("code") == "busy" and "call again" in held_up["error"], held_up
+    assert fake.deletes() == []
+    waited = 0.0
+    answer = _delete(daemon, gone, expected_body_version=read["body_version"])
+    assert (answer["ok"], answer["trashed"], answer["revertible"]) == (True, 1, True), answer
+    back = daemon.revert(answer["write_id"])
+    assert back["ok"] is True, back
+    assert daemon.read_ok()["markdown"] == read["markdown"]
+
+
+def test_a_delete_no_revert_brings_back_is_not_refused_for_the_time_of_one(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The block does not stand at the end, where Notion would bring it back to: the delete is
+    the last word on it whatever the size of the body."""
+    _timed(daemon, fake, monkeypatch)
+    blocks = [block("paragraph", "goes"), *(
+        block("toggle", f"s{n}", children=[block("paragraph", "u")]) for n in range(121))]
+    _put(fake, PAGE, blocks)
+    gone = [blocks[0]["id"]]
+
+    dry = _delete(daemon, gone, dry_run=True)
+    answer = _delete(daemon, gone)
+
+    assert (dry["ok"], dry["trash"], dry["revertible"]) == (True, 1, False), dry
+    assert (answer["ok"], answer["trashed"], answer["revertible"]) == (True, 1, False), answer
+    assert fake._trashed_blocks.keys() >= set(gone)
+
+
 def test_a_call_that_brings_blocks_back_leaves_time_to_read_the_body_after_them(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -174,7 +317,7 @@ def test_blocks_with_children_that_make_the_body_large_as_they_come_back_all_do(
     assert answers[-1]["body_version"] is None and daemon.read_ok()["markdown"] == before
 
 
-@pytest.mark.parametrize(("stay", "goes"), [(120, True), (121, False)])
+@pytest.mark.parametrize(("stay", "goes"), [(119, True), (120, False)])
 def test_a_delete_the_last_call_would_not_bring_back_whole_is_refused_by_the_first(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, stay: int, goes: bool
 ) -> None:
@@ -185,8 +328,9 @@ def test_a_delete_the_last_call_would_not_bring_back_whole_is_refused_by_the_fir
     _put(fake, PAGE, blocks)
     before = daemon.read_ok()["markdown"]
     gone = [b["id"] for b in blocks[stay:]]
-    clock.now = 0
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 300)  # the delete alone
     write_id = _delete(daemon, gone)["write_id"]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 100)
     if goes:
         assert len(_calls(daemon, clock, write_id, gone, unread=True)) == 2
         assert daemon.read_ok()["markdown"] == before
@@ -223,8 +367,8 @@ def test_a_delete_one_call_brings_back_whole_is_not_refused_for_a_call_after_it(
 
 
 @pytest.mark.parametrize(("inside", "deep", "stay", "goes"), [
-    (False, 120, 97, True), (False, 120, 98, False), (False, 119, 98, True),
-    (True, 119, 98, True), (True, 119, 99, False), (True, 118, 99, True), (True, 119, 0, True)])
+    (False, 119, 97, True), (False, 119, 98, False), (False, 118, 98, True),
+    (True, 118, 98, True), (True, 118, 99, False), (True, 117, 99, True), (True, 118, 0, True)])
 def test_the_list_of_blocks_that_grows_past_a_page_is_in_the_price_of_the_last_call(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, inside: bool,
     deep: int, stay: int, goes: bool
@@ -256,19 +400,21 @@ def test_the_list_of_blocks_that_grows_past_a_page_is_in_the_price_of_the_last_c
 
 
 @pytest.mark.parametrize(("inside", "deep", "stay", "unread"), [
-    (False, 59, 96, False), (False, 59, 97, True), (True, 58, 97, False), (True, 58, 98, True)])
+    (False, 58, 96, False), (False, 58, 97, True), (True, 57, 97, False), (True, 57, 98, True)])
 def test_the_list_of_blocks_that_grows_past_a_page_is_in_the_price_of_the_read_after(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, inside: bool,
     deep: int, stay: int, unread: bool
 ) -> None:
     """With the three back beside the one that is `deep` and those that `stay`, the body takes
-    one answer more to read than before, or two with the one that holds a child: one call has the
-    time for the first alone. `inside`: they stood in a block beside it."""
+    two answers more to read than before, of what the last of them holds, or three where the list
+    goes past a page: one call has the time for the first alone. `inside`: they stood in a block
+    beside it."""
     clock = _timed(daemon, fake, monkeypatch)
     held = block("toggle", "deep", children=[
         block("toggle", f"t{n}", children=[block("paragraph", "u")]) for n in range(deep)])
     listed = [*(block("paragraph", f"p{n}") for n in range(stay + 2)),
-              block("toggle", "last", children=[block("paragraph", "u")])]
+              block("toggle", "last", children=[
+                  block("toggle", "inner", children=[block("paragraph", "u")])])]
     _put(fake, PAGE, [held, *([block("toggle", "holds", children=listed)] if inside else listed)])
     before = daemon.read_ok()["markdown"]
     monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 300)  # the delete alone
@@ -314,7 +460,7 @@ def test_a_refusal_for_the_page_history_names_no_block_that_stands_in_the_body(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The delete lost the answer to its last DELETE, and that block did not go."""
-    _clock, write_id, _before = _dear(daemon, fake, monkeypatch, 123, 2, 0.77)
+    _clock, write_id, _before = _dear(daemon, fake, monkeypatch, 122, 2, 0.77)
     stands = _after(daemon, write_id)["may_go"]
     assert stands in fake.block_ids(PAGE)
 
@@ -382,7 +528,8 @@ def test_the_copy_of_a_body_not_read_after_a_revert_is_read_anew(
     write_id, _gone, before = _three_gone(daemon, fake, monkeypatch)
     _keep(daemon)
     without = _copy(daemon)
-    priced(monkeypatch, 4)  # the body, a block and its PATCH; the body once more is 6
+    # The body, a block, the page and the PATCH; the body once more is 7.
+    priced(monkeypatch, 5)
     asked = len(fake.requests)
 
     answer = daemon.revert(write_id)
@@ -400,7 +547,7 @@ def test_a_revert_refused_part_way_with_no_time_to_read_the_body_is_gone_on_from
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, gone, before = _three_gone(daemon, fake, monkeypatch)
-    clock = priced(monkeypatch, 4)
+    clock = priced(monkeypatch, 5)
     fake.fail(rf"^/v1/blocks/{gone[1]}$", 400, 1, method="PATCH", code="validation_error")
     asked = len(fake.requests)
 
@@ -446,7 +593,8 @@ def test_the_body_is_not_read_after_a_slow_request_that_leaves_no_time_to_answer
     assert daemon.revert(write_id)["left"] == [] and daemon.read_ok()["markdown"] == before
 
 
-@pytest.mark.parametrize("took", [66, 80], ids=["for its PATCH", "at all"])
+@pytest.mark.parametrize("took", [63, 66, 80], ids=[
+    "for the page before its PATCH", "for its PATCH", "at all"])
 def test_the_body_is_not_read_after_where_that_would_leave_no_time_to_bring_a_block_back(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, took: int
 ) -> None:
@@ -478,7 +626,7 @@ def test_the_body_is_not_read_after_where_that_would_leave_no_time_to_bring_a_bl
 
 
 @pytest.mark.parametrize(("stay", "went", "spare", "sent"), [
-    (57, 1, 6.5, False), (20, 5, 11.5, False), (20, 5, 12.5, False), (20, 5, 13.0, True)])
+    (57, 1, 7.3, False), (20, 5, 12.3, False), (20, 5, 13.3, False), (20, 5, 13.8, True)])
 def test_a_delete_that_lost_an_answer_comes_back_where_slow_reads_leave_no_time_for_its_trash(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, stay: int, went: int,
     spare: float, sent: bool
@@ -509,7 +657,7 @@ def test_blocks_the_one_that_stands_holds_back_are_not_brought_back_after_it(
 ) -> None:
     """It stood last, and slow reads leave no time for its trash: a call with faster ones has."""
     clock, write_id, before = _dear(
-        daemon, fake, monkeypatch, 20, 5, (100 - 12.5) / 22, onwards=True)
+        daemon, fake, monkeypatch, 20, 5, (100 - 13.3) / 22, onwards=True)
     sent = len(daemon.sent())
 
     answer = daemon.revert(write_id)
@@ -562,11 +710,37 @@ def test_the_one_block_a_call_has_the_time_to_look_at_is_the_first_to_come_back(
 ) -> None:
     """The delete took the last block first, and was not told whether it landed: the look that
     tells it is at the block the revert brings back, there is no time for a second."""
-    clock, write_id, before, gone = _lost(daemon, fake, monkeypatch, 2, 0.77, 121)
+    clock, write_id, before, gone = _lost(daemon, fake, monkeypatch, 2, 0.77, 120)
 
     assert len(_calls(daemon, clock, write_id, gone, unread=True)) == 2
 
     assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["done", "its outcome not known"])
+def test_a_call_reads_no_block_it_has_no_time_to_bring_back(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    """Past the 28 read there is the time for one more and its PATCH, and none for the page read
+    right before the first PATCH."""
+    if known:
+        clock = _timed(daemon, fake, monkeypatch)
+        blocks = [*(block("toggle", f"s{n}", children=[block("paragraph", "u")])
+                    for n in range(3)), *(block("paragraph", f"p{n}") for n in range(39))]
+        _put(fake, PAGE, blocks)
+        gone = [b["id"] for b in blocks[3:]]
+        clock.now = 0
+        write_id = _delete(daemon, gone)["write_id"]
+    else:
+        clock, write_id, _before, gone = _lost(daemon, fake, monkeypatch, 39, 0.77, 3)
+    clock.now = 0
+    asked = len(fake.requests)
+
+    answer = daemon.revert(write_id)
+
+    read = [path.rpartition("/")[2] for method, path, *_ in fake.requests[asked:]
+            if method == "GET" and path.rpartition("/")[2] in gone]
+    assert (answer["ok"], answer["restored"], read) == (True, 28, gone[:28]), answer
 
 
 # -- between the calls ----------------------------------------------------------------------
@@ -834,7 +1008,7 @@ def test_the_look_at_the_pages_above_is_in_the_time_of_the_call(
 
 @KNOWN
 @pytest.mark.parametrize(("links", "stay", "goes"), [
-    (4, 113, True), (4, 114, False), (16, 90, True), (16, 91, False)])
+    (4, 112, True), (4, 113, False), (16, 89, True), (16, 90, False)])
 def test_the_look_that_leaves_no_time_to_bring_a_block_back_is_in_the_price(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, known: bool, links: int,
     stay: int, goes: bool
@@ -897,7 +1071,7 @@ def _with_children(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyP
     return clock, write_id, gone, before
 
 
-@pytest.mark.parametrize(("stay", "many", "get"), [(63, 60, 0.3), (104, 22, 0.3), (110, 15, 0.3)])
+@pytest.mark.parametrize(("stay", "many", "get"), [(62, 60, 0.3), (104, 22, 0.3), (110, 15, 0.3)])
 def test_a_revert_that_goes_at_an_even_pace_is_not_refused_for_a_pace_that_may_come(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, stay: int, many: int,
     get: float
@@ -910,7 +1084,7 @@ def test_a_revert_that_goes_at_an_even_pace_is_not_refused_for_a_pace_that_may_c
 
 
 @pytest.mark.parametrize(("stay", "many", "patch", "then"), [
-    (63, 60, 2.5, 0.77), (104, 22, 5.0, 0.77)], ids=["between the calls", "part way"])
+    (62, 60, 2.5, 0.77), (104, 22, 5.0, 0.77)], ids=["between the calls", "part way"])
 def test_a_later_call_notion_leaves_no_time_names_the_blocks_left_and_the_way(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, stay: int, many: int,
     patch: float, then: float

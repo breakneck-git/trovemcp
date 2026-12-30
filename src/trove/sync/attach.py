@@ -73,7 +73,7 @@ from trove.sync.attach_repeat import (
     made_of,
     too_late,
 )
-from trove.sync.body_write import then_queued
+from trove.sync.body_write import LAST_LOOK, then_queued
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
@@ -156,8 +156,10 @@ def _goes_named(asked: Asked) -> bool:
 class InBody:
     """A block that shows the file, the last one of the page."""
 
-    # The reads of its own once the request is answered, and whose turn it waits for.
+    # The reads of its own once the request is answered, those of the page right before the first
+    # request where another was made since it was looked at, and whose turn it waits for.
     gets = 0
+    last_look = LAST_LOOK
     behind = "the write of a body"
 
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, journal: Journal,
@@ -277,7 +279,9 @@ class Attachments:
             self._within_plan(file)
         if dry_run:
             return would(**to.would(None))
-        in_time = partial(_in_time, arrived, gets=to.gets + (waiting is not None))
+        # Of an earlier upload, and of the page after it.
+        anew = 0 if waiting is None else 1 + to.last_look
+        in_time = partial(_in_time, arrived, gets=to.gets + anew)
         if waiting is not None:
             kept = after_of(waiting)
         else:
@@ -294,7 +298,7 @@ class Attachments:
         with ExitStack() as until_done:
             with _not_put(again=waiting is not None):
                 until_done.enter_context(
-                    self._turn(to, arrived, wait_s, gets=1 if waiting is None else 2))
+                    self._turn(to, arrived, wait_s, gets=1 + anew))
                 profile = allowed()
                 _sends_files(profile)
                 live, _admit = until_done.enter_context(
@@ -322,7 +326,7 @@ class Attachments:
         now = self._earlier.settled(waiting, asked, arrived)
         if not isinstance(now, Waiting):
             raise _Settled(now)
-        _in_time(arrived)
+        _in_time(arrived, gets=LAST_LOOK * self._client.last_due())
 
     def _settled(self, journal: Journal, to: InBody | InField,
                  now: There | Lapsed | Unclear) -> dict:

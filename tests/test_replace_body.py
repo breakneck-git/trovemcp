@@ -443,13 +443,13 @@ def test_a_refusal_with_no_code_or_words_says_its_status_alone(
     assert answer["error"].startswith("partial_write: HTTP 400; 1 of 1 blocks"), answer
 
 
-@pytest.mark.parametrize(("budget", "lands"), [(7, False), (8, True)])
+@pytest.mark.parametrize(("budget", "lands"), [(8, False), (9, True)])
 def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     budget: int, lands: bool,
 ) -> None:
-    # The read before: the page, its top level, the item's children (3); one
-    # append; two old blocks to the trash; the read after: the page, its top level (2).
+    # The read before: the page, its top level, the item's children (3); the page once more;
+    # one append; two old blocks to the trash; the read after: the page, its top level (2).
     _old(fake)
     priced(monkeypatch, budget)
 
@@ -458,9 +458,9 @@ def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
     if lands:
         assert answer["ok"] is True, answer
         return
-    assert answer["code"] == "body_too_large" and "8 requests" in answer["error"], answer
+    assert answer["code"] == "body_too_large" and "9 requests" in answer["error"], answer
     # A replace is not told to append less, or that append_body refuses a piece.
-    assert answer["error"].endswith("one call has 7 s; nothing was written"), answer
+    assert answer["error"].endswith("one call has 8 s; nothing was written"), answer
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
@@ -492,13 +492,13 @@ def test_a_replace_by_more_than_a_thousand_blocks_is_told_nothing_of_a_smaller_p
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
-@pytest.mark.parametrize(("seconds", "lands"), [(15, False), (16, True)])
+@pytest.mark.parametrize(("seconds", "lands"), [(16, False), (17, True)])
 def test_a_replace_weighs_each_request_at_its_price(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     seconds: int, lands: bool,
 ) -> None:
-    # The read before (3 GETs), one PATCH, two DELETEs, the read after (2 GETs):
-    # 8 requests, 5 + 3 + 2 * 4 = 16 s at a GET of 1 s, a PATCH of 3, a DELETE of 4.
+    # The read before (3 GETs), the page once more, one PATCH, two DELETEs, the read after
+    # (2 GETs): 9 requests, 6 + 3 + 2 * 4 = 17 s at a GET of 1 s, a PATCH of 3, a DELETE of 4.
     _old(fake)
     priced(monkeypatch, seconds, patch=3.0, delete=4.0)
 
@@ -508,7 +508,7 @@ def test_a_replace_weighs_each_request_at_its_price(
         assert answer["ok"] is True, answer
         return
     assert answer["code"] == "body_too_large", answer
-    assert "8 requests" in answer["error"] and "16 s" in answer["error"], answer
+    assert "9 requests" in answer["error"] and "17 s" in answer["error"], answer
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 

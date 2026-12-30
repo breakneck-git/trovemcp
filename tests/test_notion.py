@@ -15,7 +15,7 @@ import threading
 import urllib.error
 import urllib.request
 import warnings
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from email.message import Message
 from typing import Any, Self
 
@@ -611,6 +611,8 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "telling",
         "look_before_repeat",
         "look_if_paused",
+        "look_last",
+        "last_due",
         "look_due",
         "looked_at",
         "pauses",
@@ -746,6 +748,64 @@ def test_a_write_is_sent_again_only_after_the_look_declared_last(
         patch()
 
     assert looks == ["outer", "inner", "outer"]
+
+
+@pytest.mark.parametrize("ends", ["landed", "its answer lost"])
+def test_the_last_look_is_taken_until_a_write_may_have_landed(
+    fake: FakeNotion, time_: FakeTime, ends: str
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    took: list[str] = []
+    if ends != "landed":
+        fake.fail("/v1/pages/", 502, times=1, method="PATCH")
+
+    with client.before_repeat(lambda: took.append("look"), since=client.pauses(),
+                              last=lambda: took.append("last")):
+        with suppress(WriteUncertain):
+            client.patch_page(page_id(1), {"in_trash": False})
+        first, took[:] = took[:], []
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    assert first == ["last"]
+    assert took == ([] if ends == "landed" else ["look"])
+
+
+def test_what_the_last_look_finds_is_looked_at_whole_before_the_write(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    took: list[str] = []
+
+    def last() -> None:
+        if "last" not in took:
+            client.look_due()
+        took.append("last")
+
+    with client.before_repeat(lambda: took.append("look"), since=client.pauses(), last=last):
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    assert took == ["last", "look", "last"]
+
+
+def test_the_last_look_of_the_outer_context_is_back_after_the_inner(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """The write inside takes none: the inner look has none of its own."""
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    took: list[str] = []
+
+    with client.before_repeat(lambda: None, since=client.pauses(),
+                              last=lambda: took.append("last")):
+        with client.before_repeat(lambda: None, since=client.pauses()):
+            client.patch_page(page_id(1), {"in_trash": False})
+        assert took == []
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    assert took == ["last"]
+    assert not client.last_due()
 
 
 def test_a_look_declared_also_is_taken_after_the_outer_one(

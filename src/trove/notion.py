@@ -1027,7 +1027,8 @@ class NotionClient:
 
     @contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
-                      since: int | None = None) -> Iterator[None]:
+                      since: int | None = None,
+                      last: Callable[[], object] | None = None) -> Iterator[None]:
         """`look` is called before each time a write this thread sends inside is sent
         again after a 429, the pause waited out: what it raises stops the write. Outside
         any such context a write is not sent again: RateLimited at its first 429. An
@@ -1039,11 +1040,18 @@ class NotionClient:
         it the look holds for the moment after it only where no pause came inside: else
         it is taken anew, whole, `LOOKS_MAX` times in all, then NotionUnavailable; and
         a write sent inside the first time waits for it too, where one is due
-        (`look_if_paused`)."""
+        (`look_if_paused`).
+
+        `last`: taken after every look, and with none due, before the first write inside, and
+        before that one is sent again: the last thing read before anything is written
+        (`look_last`). Once a write inside landed, or may have, it is taken no more. An inner
+        context that takes the place of the outer's look has its own, or none."""
         before = getattr(self._mine, "look", None)
         looked_at = getattr(self._mine, "looked_at", None)
+        before_last = getattr(self._mine, "last", None)
         if not also:
             self._mine.looked_at = since
+            self._mine.last = last
         if also:
             if before is None:
                 raise RuntimeError("a look is declared to follow another, with none declared")
@@ -1062,6 +1070,7 @@ class NotionClient:
             self._mine.look = before
             if not also:
                 self._mine.looked_at = looked_at
+                self._mine.last = before_last
 
     @contextmanager
     def telling(self, going: Callable[[], object], nothing_done: Callable[[], object]
@@ -1112,6 +1121,7 @@ class NotionClient:
         for _look in range(LOOKS_MAX):
             pauses = self.pauses()
             look()
+            self._take_last()
             if self.pauses() == pauses:
                 self._mine.looked_at = pauses
                 return
@@ -1127,6 +1137,24 @@ class NotionClient:
             raise RuntimeError("no look is declared with the pauses before it")
         if self.pauses() != self.looked_at():
             self.look_before_repeat()
+
+    def look_last(self) -> None:
+        """`look_if_paused`, and the `last` look declared after it, where nothing inside was
+        written yet: right before the first write, which takes it itself (`_call`), or by a
+        caller that must know whether a request went. A pause inside it, or what it found
+        (`look_due`), makes the whole look due."""
+        self.look_if_paused()
+        self._take_last()
+        self.look_if_paused()
+
+    def last_due(self) -> bool:
+        """Whether a write sent now has the `last` look declared before it (`look_last`)."""
+        return getattr(self._mine, "last", None) is not None
+
+    def _take_last(self) -> None:
+        last = getattr(self._mine, "last", None)
+        if last is not None:
+            last()
 
     def looked_at(self) -> int | None:
         """The count of `pauses` the look this thread declared holds from: `since`, or
@@ -1285,19 +1313,24 @@ class NotionClient:
         """The answer to a request, sent again as the module says: a write only after
         a 429, and only with a look declared (`before_repeat`), taken before each
         repeat, so no write goes again without a look at what it writes to. One declared
-        with `since` is taken before the first request too, where it is due."""
-        self._mine.asked = self.asked() + 1
+        with `since` is taken before the first request too, where it is due, and its `last`
+        right before the first that writes."""
         attempts = self._attempts
         if write and getattr(self._mine, "look", None) is None:
             attempts = min(attempts, 1)
         if write and self.looked_at() is not None:
-            self.look_if_paused()
+            self.look_last()
+        self._mine.asked = self.asked() + 1
         for attempt in range(attempts):
             self._mine.sent = None
             try:
                 with self._told_of() if write else nullcontext():
-                    return self._send(method, path, body, attempt, write)
+                    answer = self._send(method, path, body, attempt, write)
+                if write:
+                    self._mine.last = None
+                return answer
             except WriteUncertain:
+                self._mine.last = None
                 self._mine.pauses = self.pauses() + 1
                 raise
             except _Retry as retry:

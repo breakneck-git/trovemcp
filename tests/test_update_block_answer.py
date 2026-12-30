@@ -275,9 +275,10 @@ def test_an_answer_of_another_block_leaves_no_version(
 
 # -- what one call holds -----------------------------------------------------------
 
-# The most requests of the read before that fit in a call beside the PATCH.
+# The most requests of the read before that fit in a call beside the PATCH and the page read
+# right before it.
 READS_MAX = int((write_protocol.CALL_SECONDS_MAX - write_protocol.PATCH_COST_S)
-                / write_protocol.GET_COST_S)
+                / write_protocol.GET_COST_S) - 1
 
 
 @pytest.mark.parametrize("reads", [63, 64, 100, READS_MAX])

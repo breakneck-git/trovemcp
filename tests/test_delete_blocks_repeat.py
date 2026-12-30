@@ -388,9 +388,9 @@ def test_a_request_is_not_sent_again_past_the_seconds_of_one_call(
 
     for sent in ("GET", method):
         fake.slow(sent, takes(sent))
-    # The page and the body read by 3 s, of a restore each block by 6 too; then the first
-    # block, and a second after it the 429.
-    first = 7 if method == "PATCH" else 4
+    # The page and the body read by 3 s, of a restore each block by 6 too, and the page once
+    # more; then the first block, and a second after it the 429.
+    first = 8 if method == "PATCH" else 5
     daemon.client._sleep = lambda s: setattr(clock, "now", clock.now + (s if s >= 1 else 0))
     fake.fail(f"^/v1/blocks/{named[1]}$", 429, 1, method=method, code="rate_limited",
               retry_after=str(until - first - 1 + late))

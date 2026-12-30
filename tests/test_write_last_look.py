@@ -1,0 +1,215 @@
+"""The page is the last thing a write that reads its body reads before the first request that writes: its
+place, which the rights go by, is read before the body, and the body may take long to read. A
+person who takes the page out of the area meanwhile stops the write. Between the requests of one
+write it is not read again.
+
+The pages are those of `test_write_read_last`: `PAGE` is four links below the page whose area
+the profile holds. Every id and text is invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from daemon import Daemon
+from fake_notion import FakeNotion
+from test_body import block
+from test_delete_blocks_own_content import _own
+from test_read_body import _put
+from test_write_live_place import _body_version
+from test_write_outside import _id, outside_daemon  # noqa: F401
+from test_write_place_repeat import _wait_out
+from test_write_read_last import (  # noqa: F401 - `_profiles` is a fixture
+    OUT,
+    PAGE,
+    Send,
+    _as_asked,
+    _call,
+    _profiles,
+)
+
+from trove.notion import LOOKS_MAX
+
+THERE = {"type": "page_id", "page_id": _id(102)}
+
+
+def _body(fake: FakeNotion, *more: dict) -> list[dict]:
+    blocks = [block("paragraph", "p0"), block("paragraph", "p1"), *more]
+    _put(fake, PAGE, blocks)
+    return blocks
+
+
+def _by_body(op: str, **asked: Any) -> Callable[[Daemon, FakeNotion, str], Send]:
+    def made(d: Daemon, fake: FakeNotion, profile: str) -> Send:
+        blocks = _body(fake)
+        ids = {"block_ids": [blocks[1]["id"]]} if op == "delete_blocks" else (
+            {"block_id": blocks[1]["id"]} if op == "update_block" else {})
+        version = _body_version(d, PAGE)
+        return lambda: _call(d, op, profile=profile, expected_body_version=version,
+                             **ids, **asked)
+    return made
+
+
+def _own_deleted(d: Daemon, fake: FakeNotion, profile: str) -> Send:
+    """A block that holds a page, whose trash takes a level of its own."""
+    holder = block("toggle", "holder", children=[_own("child_page")])
+    _body(fake, holder)
+    version = _body_version(d, PAGE)
+    return lambda: _call(d, "delete_blocks", profile=profile, block_ids=[holder["id"]],
+                         expected_body_version=version)
+
+
+def _back(of: Callable[[Daemon, FakeNotion, str], Send]
+          ) -> Callable[[Daemon, FakeNotion, str], Send]:
+    def made(d: Daemon, fake: FakeNotion, profile: str) -> Send:
+        first = of(d, fake, profile)()
+        assert first["ok"] is True, first
+        return lambda: d.revert(first["write_id"], profile=profile)
+    return made
+
+
+def _many_deleted(d: Daemon, fake: FakeNotion, profile: str) -> Send:
+    """Each is read by its id before the first comes back."""
+    blocks = _body(fake, *(block("paragraph", f"d{n}") for n in range(8)))
+    version = _body_version(d, PAGE)
+    return lambda: _call(d, "delete_blocks", profile=profile, expected_body_version=version,
+                         block_ids=[b["id"] for b in blocks[2:]])
+
+
+def _trash_lost(d: Daemon, fake: FakeNotion, profile: str) -> Send:
+    """The delete lost the answer to its last trash: the revert sends that one again first."""
+    blocks = _body(fake, *(block("paragraph", f"d{n}") for n in range(3)))
+    version = _body_version(d, PAGE)
+    fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 9, method="DELETE")
+    first = _call(d, "delete_blocks", profile=profile, expected_body_version=version,
+                  block_ids=[b["id"] for b in blocks[2:]])
+    assert first.get("code") == "outcome_unknown", first
+    fake.clear_failures()
+    return lambda: d.revert(first["write_id"], profile=profile)
+
+
+def _comment(d: Daemon, fake: FakeNotion, profile: str) -> Send:
+    _body(fake)
+    return lambda: _call(d, "add_comment", profile=profile, text="note", anchor="p1")
+
+
+APPEND = _by_body("append_body", markdown="a\n\nb")
+REPLACE = _by_body("replace_body", markdown="a\n\nb")
+UPDATE = _by_body("update_block", markdown="new")
+WRITES: dict[str, Callable[[Daemon, FakeNotion, str], Send]] = {
+    "append_body": APPEND,
+    "replace_body": REPLACE,
+    "update_block": UPDATE,
+    "delete_blocks": _by_body("delete_blocks"),
+    "delete_blocks of a page in a block": _own_deleted,
+    "revert of an append_body": _back(APPEND),
+    "revert of a replace_body": _back(REPLACE),
+    "revert of an update_block": _back(UPDATE),
+    "revert of a delete_blocks": _back(_many_deleted),
+    "revert of a delete_blocks of a page in a block": _back(_own_deleted),
+    "revert of a delete_blocks that lost an answer": _trash_lost,
+    "add_comment on a block": _comment,
+}
+# The method of the first request that writes, where it is not a PATCH.
+FIRST = {"delete_blocks": "DELETE", "delete_blocks of a page in a block": "DELETE",
+         "revert of an append_body": "DELETE",
+         "revert of a delete_blocks that lost an answer": "DELETE",
+         "add_comment on a block": "POST"}
+WRITE = pytest.mark.parametrize("what", WRITES)
+PROFILE = pytest.mark.parametrize("profile", ["both", "area"])
+
+
+def _ready(d: Daemon, fake: FakeNotion, what: str, profile: str) -> Send:
+    send = WRITES[what](d, fake, profile)
+    d.mark = len(fake.requests)
+    return send
+
+
+def _wait_at_first(fake: FakeNotion, what: str, then: Callable[[], object] | None = None) -> None:
+    _wait_out(fake, FIRST.get(what, "PATCH"), then)
+
+
+def _before_writes(d: Daemon) -> list[str]:
+    """The request right before each that writes."""
+    asked = [(m, p.partition("?")[0]) for m, p in d.since_mark()]
+    return [asked[n - 1][1] for n, (method, _p) in enumerate(asked) if method != "GET"]
+
+
+@PROFILE
+@WRITE
+@pytest.mark.parametrize("waits", [False, True], ids=["at once", "after a wait"])
+def test_the_page_is_the_last_read_before_the_first_request_that_writes(
+    daemon: Daemon, fake: FakeNotion, what: str, profile: str, waits: bool
+) -> None:
+    send = _ready(daemon, fake, what, profile)
+    if waits:
+        _wait_at_first(fake, what)
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    before = _before_writes(daemon)
+    assert before[:1 + waits] == [f"/v1/pages/{PAGE}"] * (1 + waits), before
+    # And no more: a write begun goes on.
+    assert f"/v1/pages/{PAGE}" not in before[1 + waits:], before
+
+
+@PROFILE
+@WRITE
+@pytest.mark.parametrize("waits", [False, True], ids=["at once", "after a wait"])
+def test_a_page_moved_out_while_its_body_is_read_is_not_written(
+    daemon: Daemon, fake: FakeNotion, what: str, profile: str, waits: bool
+) -> None:
+    """After a wait the body is read again, where the write erases some of it. With no request
+    sent, the answer does not count what of it landed, as after one Notion refused."""
+    send = _ready(daemon, fake, what, profile)
+    if waits:
+        _wait_at_first(fake, what, lambda: _as_page_read_last(
+            fake, lambda: fake.set_parent(PAGE, OUT)))
+    else:
+        _as_asked(fake, f"/v1/blocks/{PAGE}/children", lambda: fake.set_parent(PAGE, OUT))
+
+    answer = send()
+
+    assert answer.get("code") == "forbidden", answer
+    assert len(daemon.sent()) == int(waits), daemon.sent()
+    assert waits or "; 0 of " not in answer["error"], answer
+
+
+def _as_page_read_last(fake: FakeNotion, then: Callable[[], object]) -> None:
+    """`then` as anything is read after the page, or, with nothing read after it, as the page
+    itself is."""
+    _as_asked(fake, f"/v1/pages/{PAGE}", then)
+
+
+@WRITE
+def test_a_page_moved_within_the_area_while_its_body_is_read_is_looked_at_whole(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    send = _ready(daemon, fake, what, "both")
+    _as_asked(fake, f"/v1/blocks/{PAGE}/children", lambda: fake.set_parent(PAGE, THERE))
+
+    answer = send()
+
+    assert answer["ok"] is True, answer
+    assert _before_writes(daemon)[0] == f"/v1/pages/{PAGE}"
+
+
+def test_a_page_moved_during_every_look_is_not_written(daemon: Daemon, fake: FakeNotion) -> None:
+    send = _ready(daemon, fake, "delete_blocks", "both")
+    places = [_id(103), _id(102)]
+
+    def hook() -> None:
+        if fake.requests[-1][1].partition("?")[0] == f"/v1/blocks/{PAGE}/children":
+            places.reverse()
+            fake.set_parent(PAGE, {"type": "page_id", "page_id": places[0]})
+
+    fake.slow("GET", hook)
+
+    answer = send()
+
+    assert answer.get("code") == "notion_error", answer
+    assert daemon.sent() == []
+    assert places and len(daemon.since_mark()) < 20 * (LOOKS_MAX + 1)

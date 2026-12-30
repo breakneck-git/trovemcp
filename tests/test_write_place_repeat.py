@@ -108,7 +108,8 @@ def _comment_block(c: Case) -> dict:
 
 Send = Callable[[Case], dict]
 # Each write: what is done to the page first, what is sent, the method of its first
-# request that writes, the reads of the page itself when nothing waits.
+# request that writes, the reads of the page itself when nothing waits: one more, right before
+# that request, where the call read anything else since the first.
 WRITES: dict[str, tuple[Send | None, Send, str, int]] = {
     "trash_page": (None, _trash, "PATCH", 1),
     "restore_page": (_trash, _restore, "PATCH", 1),
@@ -116,18 +117,23 @@ WRITES: dict[str, tuple[Send | None, Send, str, int]] = {
     "revert of a restore_page": (_restore, Case.revert, "PATCH", 2),
     "revert of a create_page": (_create, Case.revert, "PATCH", 2),
     "apply_template": (None, _template, "PATCH", 1),
-    "apply_template_destructive": (None, _erase, "PATCH", 1),
-    "append_body": (None, _append, "PATCH", 1),
-    "replace_body": (None, _replace, "PATCH", 1),
-    "revert of a replace_body": (_replace, Case.revert, "PATCH", 1),
-    "revert of an append_body": (_append, Case.revert, "DELETE", 1),
-    "update_block": (None, _update, "PATCH", 1),
-    "revert of an update_block": (_update, Case.revert, "PATCH", 1),
-    "delete_blocks": (None, _delete, "DELETE", 1),
-    "revert of a delete_blocks": (_delete, Case.revert, "PATCH", 1),
+    "apply_template_destructive": (None, _erase, "PATCH", 2),
+    "append_body": (None, _append, "PATCH", 2),
+    "replace_body": (None, _replace, "PATCH", 2),
+    "revert of a replace_body": (_replace, Case.revert, "PATCH", 2),
+    "revert of an append_body": (_append, Case.revert, "DELETE", 2),
+    "update_block": (None, _update, "PATCH", 2),
+    "revert of an update_block": (_update, Case.revert, "PATCH", 2),
+    "delete_blocks": (None, _delete, "DELETE", 2),
+    "revert of a delete_blocks": (_delete, Case.revert, "PATCH", 2),
     "add_comment": (None, _comment, "POST", 1),
-    "add_comment on a block": (None, _comment_block, "POST", 1),
+    "add_comment on a block": (None, _comment_block, "POST", 2),
 }
+# Those whose look before a request sent again reads the blocks they write to, after the page.
+LOOKS_AT_BLOCKS = {
+    "apply_template_destructive", "replace_body", "revert of a replace_body",
+    "revert of an append_body", "update_block", "revert of an update_block", "delete_blocks",
+    "add_comment on a block"}
 
 
 def _ready(daemon: Daemon, fake: FakeNotion, what: str, profile: str = "old_only") -> Case:
@@ -180,6 +186,42 @@ def _going_on(d: Daemon, fake: FakeNotion) -> None:
     if d.client._stop is not None:
         d.client._stop.clear()
     fake.clear_failures()
+
+
+@pytest.mark.parametrize("what", WRITES)
+def test_the_page_is_the_last_read_before_the_first_request_that_writes(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    case = _ready(daemon, fake, what)
+
+    answer = WRITES[what][1](case)
+
+    assert answer["ok"] is True, answer
+    asked = daemon.since_mark()
+    first = next(n for n, (method, _path) in enumerate(asked) if method != "GET")
+    assert asked[first - 1] == ("GET", f"/v1/pages/{case.page_id}")
+
+
+@pytest.mark.parametrize("what", ["apply_template_destructive", "add_comment on a block"])
+def test_a_page_moved_out_while_its_blocks_are_read_is_not_written(
+    daemon: Daemon, fake: FakeNotion, what: str
+) -> None:
+    case = _ready(daemon, fake, what)
+    # The first read of the blocks of an erase is that of `read_body`, before the call.
+    left = [1 + (what == "apply_template_destructive")]
+
+    def hook() -> None:
+        if "/children" in fake.requests[-1][1]:
+            left[0] -= 1
+            if left[0] == 0:
+                fake.set_parent(P2, AWAY)
+
+    fake.slow("GET", hook)
+
+    answer = WRITES[what][1](case)
+
+    assert answer.get("code") == "forbidden", answer
+    assert daemon.sent() == [] and left[0] <= 0
 
 
 @pytest.mark.parametrize("what", WRITES)
@@ -288,9 +330,10 @@ def test_the_key_of_a_comment_not_sent_again_is_free(
 
 @pytest.mark.parametrize("waits", [True, False], ids=["429", "no 429"])
 @pytest.mark.parametrize("what", WRITES)
-def test_a_page_not_moved_is_written_after_one_more_read_of_it(
+def test_a_page_not_moved_is_written_after_it_is_read_again(
     daemon: Daemon, fake: FakeNotion, what: str, waits: bool
 ) -> None:
+    """Once more after a wait, and right before the request where the look read blocks too."""
     case = _ready(daemon, fake, what)
     _first, send, method, reads = WRITES[what]
     if waits:
@@ -300,7 +343,12 @@ def test_a_page_not_moved_is_written_after_one_more_read_of_it(
 
     assert answer["ok"] is True, answer
     assert daemon.writes()[-1]["state"] == "done"
-    assert _reads(daemon, fake, case.page_id) == reads + waits
+    again = 1 + (what in LOOKS_AT_BLOCKS)
+    assert _reads(daemon, fake, case.page_id) == reads + waits * again
+    if waits:
+        asked = daemon.since_mark()
+        _refused, sent = [n for n, (m, _path) in enumerate(asked) if m != "GET"][:2]
+        assert asked[sent - 1] == ("GET", f"/v1/pages/{case.page_id}")
 
 
 def test_each_wait_of_one_request_takes_a_look_of_its_own(
