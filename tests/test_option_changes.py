@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Callable
 
 import pytest
 from daemon import DS_MAIN, Daemon
@@ -146,6 +147,81 @@ def test_a_row_of_an_earlier_version_is_reverted(
         held = stage(fake)
         assert held["options"][0]["color"] == colour
         assert group_of(held, "st-a") == ("Later" if colour == "red" else "To-do")
+
+
+def _regrouped(daemon: Daemon, fake: FakeNotion, spoil: Callable[[dict], object]) -> dict:
+    """An update_options that took 'Open' from 'To-do' to 'Later', its row spoiled by hand:
+    `spoil` is given the configuration the row holds from before it."""
+    done = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage", "options": [
+        {"id": "st-a", "color": "red", "group": "Later"}]})
+    assert done["ok"] is True, done
+    held = json.loads(daemon.writes()[-1]["before_json"])
+    spoil(held["properties"]["estg"]["status"])
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (json.dumps(held), done["write_id"]))
+    return done
+
+
+@pytest.mark.parametrize("ids", [5, 0, True, False, "", "st-a", {}, {"st-a": 1}, [5], [None],
+                                 ["st-a", []]], ids=repr)
+def test_options_of_a_group_that_cannot_be_read_are_not_put_back(
+    daemon: Daemon, fake: FakeNotion, ids: object
+) -> None:
+    done = _regrouped(daemon, fake, lambda config: config["groups"][0].update(option_ids=ids))
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert "the journal holds no property estg to put back" in answer["error"], answer
+    assert len(patches(fake)) == 1
+
+
+@pytest.mark.parametrize("unsaid", [
+    lambda config: config["groups"][0].update(option_ids=None),
+    lambda config: config["groups"][0].pop("option_ids"),
+    lambda config: config["groups"][0].update(option_ids=[]),
+    lambda config: config.update(groups=None),
+    lambda config: config.pop("groups"),
+], ids=["ids of null", "no ids", "no id of it", "groups of null", "no groups"])
+@pytest.mark.parametrize("named", [True, False], ids=["the row names it", "an older row"])
+def test_an_option_whose_group_before_the_row_does_not_say_is_not_put_back(
+    daemon: Daemon, fake: FakeNotion, unsaid: Callable[[dict], object], named: bool
+) -> None:
+    """It would be left in the group it is in now, and the write told as reverted."""
+    done = _regrouped(daemon, fake, unsaid)
+    if not named:
+        after = json.loads(daemon.writes()[-1]["after_json"])
+        del after["changes"][0]["options"]
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                                (json.dumps(after), done["write_id"]))
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert "the journal holds no group of option st-a to put back" in answer["error"], answer
+    assert "update_options" in answer["error"], answer
+    assert len(patches(fake)) == 1
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["answered", "the answer lost"])
+def test_an_option_in_no_group_before_nor_now_has_its_colour_put_back(
+    daemon: Daemon, fake: FakeNotion, lost: bool
+) -> None:
+    done = _regrouped(daemon, fake, lambda config: config.update(groups=[]))
+    stage(fake)["groups"] = None
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_after = ? WHERE id = ?",
+                            (_hash(fake), done["write_id"]))
+    if lost:
+        lose_the_answer(fake, applied=True)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert patches(fake)[-1] == {"properties": {"estg": {"status": {"options": [
+        {"id": "st-a", "color": "gray", "description": None}]}}}}
 
 
 @pytest.mark.parametrize("key", ["color", "description"])

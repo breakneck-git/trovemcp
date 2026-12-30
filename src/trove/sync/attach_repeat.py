@@ -380,7 +380,8 @@ class Earlier:
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
         """The blocks of the top level of the page, which a file was put on, a page of the
-        listing at a time; `CutByTrash` where Notion lists them not, or none, for the trash."""
+        listing at a time. `CutByTrash` where the page, or one it is under, is in the trash:
+        Notion then answers 404, or an empty list."""
         reader = body_read.Reader(self._client,
                                   before=lambda: time_for(arrived, _READ_S, _TO_READ))
         cursor: str | None = None

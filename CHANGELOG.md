@@ -157,9 +157,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block Notion says has children and lists none of, and none for any other.
 - The body of a page that is in the trash itself is refused `body_not_kept`, naming what to restore,
   by `read_body`, `list_comments`, a write of the body and the `revert` of one, and `read_body`
-  answers the copy of the sync, where it keeps one, with a `warning`. Before, the code was `notion_error`, with HTTP 404,
-  and the copy was not given. It is `notion_error` still for a page deleted for good or not shared
-  with the integration. The page is looked at only after such a 404.
+  answers the copy of the sync, where it keeps one, with a `warning`. Before, the code was
+  `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error` still for a page
+  deleted for good or not shared with the integration. The page is looked at only after such a 404.
 - `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under
   one that is, says so and names what to restore. Before, of a page under one in the trash it said
   that the block may have been moved or deleted, and to send the file under another name: a second
@@ -244,10 +244,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a person. So it is where the row of an `update_schema` does not say what it changed: before,
   nothing was put back and the answer was `ok`, or, where what it says cannot be read, it was
   `internal_error`. So it is where what the row holds of a property from before the write cannot
-  be read; before, `internal_error`. The refusal for an `update_schema_destructive` whose row does
-  not say what it changed says so; before, it said that the write deleted a property or changed
-  its type, whatever it did. The refusals name what the row holds as `list_writes` does, `before`
-  and `after`.
+  be read; before, `internal_error`. And so where the row does not say in which group of a status
+  an option was that is in one now: before, the answer was `ok` with the option left in that
+  group. The refusal for an `update_schema_destructive` whose row does not say what it changed
+  says so; before, it said that the write deleted a property or changed its type, whatever it
+  did. The refusals name what the row holds as `list_writes` does, `before` and `after`.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

@@ -428,13 +428,13 @@ def _group_of(config: Mapping[str, Any], option_id: str) -> str | None:
 
 
 def _shown_option(config: Mapping[str, Any], option_id: str) -> dict | None:
-    """The option as read, by id, with `group` the name of its group (a status)."""
+    """The option as read, by id, with `group` the name of its group where one holds it (a
+    status)."""
     for option in config.get("options") or []:
         if option.get("id") == option_id:
             shown = {k: option.get(k) for k in ("color", "description")}
-            if "groups" in config:
-                shown["group"] = _group_of(config, option_id)
-            return shown
+            group = _group_of(config, option_id)
+            return shown if group is None else {**shown, "group": group}
     return None
 
 
@@ -616,8 +616,9 @@ def _is_change(change: Any) -> bool:
 def held_properties(held: Mapping[str, Any]) -> dict[str, dict]:
     """The properties a row of a schema change holds by id, from before it or from after,
     that can be read: each an object with a name and a type, the options and the groups of one
-    that has them, where they are said, a list of them, each with an id and a name. A spoiled
-    one is not held."""
+    that has them, where they are said, a list of them, each with an id and a name, the options
+    of a group, where they are said, a list of ids, and the mode of a relation, where it is
+    said, a text. A spoiled one is not held."""
     props = held.get("properties")
     return {pid: prop for pid, prop in props.items() if _is_property(prop)} \
         if isinstance(props, dict) else {}
@@ -627,12 +628,19 @@ def _is_property(prop: Any) -> bool:
     if not _named_by(prop, "name", "type"):
         return False
     config = prop.get(prop["type"])
+    if prop["type"] == "relation" and isinstance(config, dict):
+        return isinstance(config.get("type"), str | None)
     if prop["type"] not in OPTION_KINDS or config is None:
         return True
     return isinstance(config, dict) and all(
-        listed is None
-        or isinstance(listed, list) and all(_named_by(one, "id", "name") for one in listed)
-        for listed in (config.get(key) for key in ("options", "groups")))
+        _none_or_each(config.get(key), lambda one: _named_by(one, "id", "name"))
+        for key in ("options", "groups")
+    ) and all(_none_or_each(group.get("option_ids"), lambda one: isinstance(one, str))
+              for group in config.get("groups") or [])
+
+
+def _none_or_each(listed: Any, whole: Callable[[Any], bool]) -> bool:
+    return listed is None or (isinstance(listed, list) and all(map(whole, listed)))
 
 
 def _named_by(held: Any, *keys: str) -> bool:
@@ -713,6 +721,9 @@ def _plan_options_back(plan: Plan, pid: str, old: dict, now: dict,
         shown = _shown_option(was, option_id)
         if shown is None or not any(o.get("id") == option_id for o in held):
             raise Refused("invalid_value", f"option {option_id} is not held now: nothing to put back")
+        if "group" not in shown and "group" in (_shown_option(now[kind], option_id) or {}):
+            raise Refused("invalid_value", f"the journal holds no group of option {option_id} to "
+                          "put back: write what it should be by update_options")
         back[option_id] = shown
     plan.changes[-1]["options"] = list(back)
     _write_options(plan, pid, kind, held, back)

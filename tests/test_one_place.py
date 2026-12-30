@@ -204,7 +204,7 @@ def _statements(pattern: str) -> list[tuple[str, str]]:
 
 # The journal, or a table whose name is given, as a statement names it after a keyword or a comma:
 # in quotes or not, by its database or not.
-JOURNAL = r"""(\s+|(?=["`\[]))(["`\[]?\w+["`\]]?\s*\.\s*)?["`\[]?(writes\b|\{table\})"""
+JOURNAL = r"""(\s+|(?=["`\[])|(?<=,))(["`\[]?\w+["`\]]?\s*\.\s*)?["`\[]?(writes\b|\{table\})"""
 # What a statement that reads the journal may ask for with no `db.rows_read`: nothing of it is a
 # text that can be spoiled. The states of a row are the table's own (its CHECK).
 NO_TEXT = (r"SELECT\s+(1|id|state|MAX\((row)?id\)|rowid)\s+FROM"
@@ -221,8 +221,10 @@ def _reads_past_rows_read(tree: ast.Module) -> list[str]:
     `rows_read(conn, sql)` or by a name of the module that no `execute` is given.
 
     Not seen: a statement whose `SELECT` and table are in strings apart (`"SELECT op FROM " +
-    table`), a table given under another name than `table`, and a view or a query with a name
-    (`WITH`) over the journal."""
+    table`), a table given under another name than `table`, a view or a query with a name
+    (`WITH`) over the journal, the journal in single quotes (`'writes'`), in
+    parentheses (`(writes)`) or after a comment (`FROM/**/writes`), and an `UPDATE OR IGNORE writes`, or
+    with another word after `OR`, that has a `RETURNING`."""
     given = [arg for call in ast.walk(tree) if isinstance(call, ast.Call)
              and getattr(call.func, "attr", getattr(call.func, "id", "")) == "rows_read"
              for arg in (*call.args[1:2], *(k.value for k in call.keywords if k.arg == "sql"))]
@@ -258,6 +260,9 @@ def test_the_texts_of_the_journal_are_read_in_one_place() -> None:
     'c.execute("SELECT op FROM  writes")',
     'c.execute("select op from writes")',
     'c.execute("SELECT op FROM pages, writes")',
+    'c.execute("SELECT op FROM pages,writes")',
+    'c.execute("SELECT op FROM pages,main.writes")',
+    'c.execute(f"SELECT op FROM pages,{table}")',
     """c.execute('SELECT op FROM "writes"')""",
     """c.execute('SELECT op FROM"writes"')""",
     'c.execute("SELECT op FROM [writes]")',

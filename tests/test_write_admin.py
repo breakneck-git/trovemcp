@@ -1886,8 +1886,17 @@ def test_a_row_that_does_not_say_what_its_schema_change_did_is_not_reverted(
     lambda held: held["properties"]["enot"].pop("type"),
     lambda held: held["properties"]["enot"].update(
         type="status", status={"options": [], "groups": ["text"]}),
+    lambda held: held["properties"]["enot"].update(
+        type="status", status={"options": [], "groups": 0}),
+    lambda held: held["properties"]["enot"].update(
+        type="status", status={"options": [], "groups": False}),
+    lambda held: held["properties"]["enot"].update(
+        type="status", status={"options": [], "groups": ""}),
+    lambda held: held["properties"]["enot"].update(
+        type="status", status={"options": [], "groups": {}}),
 ], ids=["a list", "a text", "none", "an empty property", "a property that is a text",
-        "no name", "a name that is a number", "no type", "a group that is a text"])
+        "no name", "a name that is a number", "no type", "a group that is a text",
+        "groups of 0", "groups of false", "groups of an empty text", "groups of an empty object"])
 def test_a_property_the_row_does_not_hold_whole_from_before_is_not_put_back(
     daemon: Daemon, fake: FakeNotion, lost: Callable[[dict], object], dry_run: bool
 ) -> None:
@@ -1924,6 +1933,49 @@ def test_a_configuration_the_row_does_not_hold_from_before_is_not_put_back(
     assert answer.get("code") == "invalid_value", answer
     assert "the journal holds no configuration of 'Total' to put back" in answer["error"], answer
     assert source_patches(fake) == sent
+
+
+@pytest.mark.parametrize("mode", [5, [], ["dual_property"], {}],
+                         ids=["a number", "an empty list", "a list", "an object"])
+def test_a_relation_whose_mode_before_the_row_does_not_say_is_not_put_back(
+    daemon: Daemon, fake: FakeNotion, mode: object
+) -> None:
+    owner = fake.source(DS_MAIN)["properties"]["Owner"]
+    done = schema_call(daemon, [{"op": "set_config", "property": "Owner",
+                                 "config": owner["relation"]}], profile="owner_and_people")
+    held = _held(daemon, done, "before_json")
+    held["properties"][owner["id"]]["relation"]["type"] = mode
+    _before_is(daemon, done, json.dumps(held))
+    sent = source_patches(fake)
+
+    answer = daemon.call(op="revert", profile="owner_and_people", write_id=done["write_id"])
+
+    assert answer.get("code") == "invalid_value", answer
+    assert f"the journal holds no property {owner['id']} to put back" in answer["error"], answer
+    assert source_patches(fake) == sent
+
+
+@pytest.mark.parametrize("spoil, refused", [
+    (lambda prop: prop["relation"].pop("type"), None),
+    (lambda prop: prop["relation"].update(type=None), None),
+    (lambda prop: prop.update(relation="text"), "holds no target of relation 'Owner' to put back"),
+    (lambda prop: prop.update(relation=None), "holds no target of relation 'Owner' to put back"),
+], ids=["no mode", "a mode of null", "a configuration that is a text", "one of null"])
+def test_a_relation_is_put_back_by_its_target_whether_its_mode_is_said_or_not(
+    daemon: Daemon, fake: FakeNotion, spoil: Callable[[dict], object], refused: str | None
+) -> None:
+    owner = fake.source(DS_MAIN)["properties"]["Owner"]
+    done = schema_call(daemon, [{"op": "set_config", "property": "Owner",
+                                 "config": owner["relation"]}], profile="owner_and_people")
+    held = _held(daemon, done, "before_json")
+    spoil(held["properties"][owner["id"]])
+    _before_is(daemon, done, json.dumps(held))
+
+    answer = daemon.call(op="revert", profile="owner_and_people", write_id=done["write_id"])
+
+    assert answer["ok"] is (refused is None), answer
+    assert (refused or "") in answer.get("error", ""), answer
+    assert len(source_patches(fake)) == (2 if refused is None else 1)
 
 
 @pytest.mark.parametrize("left", ["null", "{}"])
