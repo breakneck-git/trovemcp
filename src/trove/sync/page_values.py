@@ -194,11 +194,15 @@ def named(pids: Iterable[str], names: Mapping[str, str], page: dict) -> list[str
 def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
     """Whether a page property holds what Notion gives one nobody filled in; `known`: the
     property in the schema. A status is given an option then: the one its schema names as the
-    default, else the first of its group "To-do"."""
+    default, else the first of its group "To-do". A verification is given the state
+    "unverified", with no date and nobody who verified."""
     kind = prop.get("type")
     value = prop.get(kind) if isinstance(kind, str) else None
     if value is None or value is False or value in ("", []):
         return True
+    if kind == "verification":
+        return (value.get("state") == "unverified" and not value.get("date")
+                and not value.get("verified_by"))
     if kind != "status":
         return False
     default = default_option(known)

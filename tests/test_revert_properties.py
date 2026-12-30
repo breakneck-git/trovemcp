@@ -294,6 +294,7 @@ def test_an_edit_in_the_trash_beside_a_property_that_left_stops_the_way_back(
     ("number", None), ("select", None), ("url", None), ("rich_text", []), ("relation", []),
     ("multi_select", []), ("files", []), ("people", []), ("checkbox", False), ("status", None),
     ("status", {"id": "st-a", "name": "Waiting", "color": "gray"}),
+    ("verification", {"state": "unverified", "verified_by": None, "date": None}),
 ])
 def test_a_page_goes_to_the_trash_past_a_property_that_came_empty(
     daemon: Daemon, fake: FakeNotion, kind: str, value: Any
@@ -344,6 +345,11 @@ def test_a_status_that_came_with_the_default_its_schema_names_is_empty(
     ("relation", [{"id": TARGET}]), ("place", {"lat": 1}),
     ("status", {"id": "st-c", "name": "Idea", "color": "gray"}),
     ("status", {"id": "st-b", "name": "Doing", "color": "blue"}),
+    ("verification", {"state": "verified", "verified_by": None, "date": None}),
+    ("verification", {"state": "unverified", "verified_by": None,
+                      "date": {"start": "2026-10-01", "end": None}}),
+    ("verification", {"state": "unverified", "verified_by": {"object": "user", "id": TARGET},
+                      "date": None}),
 ])
 def test_a_page_does_not_go_to_the_trash_with_a_value_that_came_since(
     daemon: Daemon, fake: FakeNotion, kind: str, value: Any
