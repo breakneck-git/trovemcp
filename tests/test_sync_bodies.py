@@ -15,7 +15,7 @@ import socket
 import sqlite3
 import threading
 import urllib.error
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -95,6 +95,12 @@ def run_once(runner: Runner, clock: FakeClock) -> None:
     """One tick and the pause after it: the loop ends at its first sleep."""
     clock.stop = threading.Event()
     runner.run(clock.stop)
+
+
+def rounds(most: int = 100) -> Iterator[int]:
+    """For a loop that ends once something came: a test it never comes to fails, not hangs."""
+    yield from range(most)
+    pytest.fail(f"not come to in {most} rounds")
 
 
 def stored(conn: sqlite3.Connection, n: int) -> Any:
@@ -414,10 +420,14 @@ def test_a_body_that_failed_while_the_clock_was_ahead_does_not_wait_for_that_tim
     """The clock is so many hours ahead while the reads fail, then set right."""
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", "text")])
-    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=tries)
+    # Twice a read: a page out of the trash has its body asked for once more.
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=2 * tries)
     clock = FakeClock(T0 + timedelta(hours=ahead), stop_after=1)
     runner = runner_for(conn, fake, clock, settings_for())
-    while (failed := queued(conn).get(page_id(1), {})).get("attempts") != tries:
+    for _ in rounds():
+        failed = queued(conn).get(page_id(1), {})
+        if failed.get("attempts") == tries:
+            break
         if failed.get("not_before"):
             clock.now = max(clock.now, datetime.fromisoformat(failed["not_before"]))
         run_once(runner, clock)
@@ -432,14 +442,18 @@ def test_a_body_that_failed_while_the_clock_was_ahead_does_not_wait_for_that_tim
 def test_a_failed_body_waits_its_time_out(conn, fake) -> None:
     fake.put_page(DS_A, loan(1))
     put_body(fake, page_id(1), [block("paragraph", "text")])
-    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=2)
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=4)  # two reads, twice each
     clock = FakeClock(T0, stop_after=1)
     runner = runner_for(conn, fake, clock, settings_for())
-    while queued(conn).get(page_id(1), {}).get("attempts") != 2:
+    for _ in rounds():
+        if queued(conn).get(page_id(1), {}).get("attempts") == 2:
+            break
         run_once(runner, clock)
     due = datetime.fromisoformat(queued(conn)[page_id(1)]["not_before"])
 
-    while clock.now < due:
+    for _ in rounds():
+        if clock.now >= due:
+            break
         assert stored(conn, 1) is None
         run_once(runner, clock)
     run_once(runner, clock)
@@ -457,7 +471,9 @@ def test_a_body_that_failed_many_times_is_not_read_before_its_time(conn, fake) -
     runner = runner_for(conn, fake, clock, settings_for())
 
     waits: list[int] = []
-    while len(waits) < 12:
+    for _ in rounds():
+        if len(waits) == 12:
+            break
         run_once(runner, clock)
         row = queued(conn).get(page_id(1), {})
         if row.get("attempts") != len(waits) + 1:
@@ -3065,12 +3081,13 @@ def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
     clock = FakeClock(T0, stop_after=1)
     synced(conn, fake, clock, 1)
     put_body(fake, page_id(1), [block("paragraph", "old")])
-    worker = worker_for(conn, fake, clock, settings_for(rpm=4), empty=True)  # one a round
+    worker = worker_for(conn, fake, clock, settings_for(rpm=12), empty=True)  # 3 a round
     after(worker, clock, 15)
     assert stored(conn, 1)["error"] is None
     with db.transaction(conn):
         body_queue.edited(conn, page_id(1), db.stamp(clock.now))
-    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=1)
+    fake.fail(rf"/v1/blocks/{page_id(1)}/children", 404, times=2)
+    mark = len(fake.requests)
     real = Reader.page
     later = db.stamp(clock.now + timedelta(seconds=1))
 
@@ -3083,6 +3100,7 @@ def test_a_read_that_fails_after_its_page_was_queued_anew_writes_nothing_of_it(
     monkeypatch.setattr(Reader, "page", page)
     after(worker, clock, 15)
 
+    assert len(body_gets(fake, mark)) == 2  # not found, and once more: the read failed
     assert stored(conn, 1)["error"] is None
     entry = queued(conn)[page_id(1)]
     assert (entry["queued_at"], entry["attempts"], entry["last_error"],

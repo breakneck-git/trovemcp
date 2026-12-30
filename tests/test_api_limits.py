@@ -7,7 +7,7 @@ and a place property. Every id, name and value is invented.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import deepcopy
 from pathlib import Path
 
@@ -126,6 +126,35 @@ def test_an_id_in_add_options_is_a_key_it_does_not_take(
     assert answer["code"] == "invalid_value", answer
     assert "must be a list of {color, description" in answer["error"], answer
     assert fake.patches() == []
+
+
+@pytest.mark.parametrize("group", [None, "", "  ", 5, False, ["To-do"], {"name": "To-do"}],
+                         ids=repr)
+@pytest.mark.parametrize("tool, change", [
+    (SAFE, lambda group: {"op": "update_options", "property": "Stage",
+                          "options": [{"id": "st-a", "color": "red", "group": group}]}),
+    (SAFE, lambda group: {"op": "add_options", "property": "Stage",
+                          "options": [{"name": "Shut", "group": group}]}),
+    (SAFE, lambda group: _new_status(options=[{"name": "A", "group": group}])),
+    (DESTRUCTIVE, lambda group: {"op": "change_type", "property": "Notes", "type": "status",
+                                 "config": {"options": [{"name": "A", "group": group}]}}),
+    ("create_database", lambda group: {"Name": {"title": {}}, "Phase": {
+        "status": {"options": [{"name": "A", "group": group}]}}}),
+], ids=["update_options", "add_options", "add_property", "change_type", "create_database"])
+def test_a_group_that_is_no_name_is_refused_without_asking_notion(
+    daemon: Daemon, fake: FakeNotion, tool: str, change: Callable[[object], dict], group: object
+) -> None:
+    """Notion takes no group but one the status holds; left out, the option stays where it is."""
+    asked = {"parent": {"page_id": ROOT}, "title": "Fresh", "properties": change(group)} \
+        if tool == "create_database" else {
+            "collection": "example_db", "changes": [change(group)],
+            "expected_schema_hash": _hash(fake)}
+
+    answer = daemon.call(op=tool, profile="owner", **asked)
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert f"group {group!r}" in answer["error"] and "leave it out" in answer["error"], answer
+    assert [path for method, path in daemon.since_mark() if method != "GET"] == []
 
 
 @pytest.mark.parametrize("change", [

@@ -291,3 +291,22 @@ def test_a_relation_that_names_no_data_source_is_a_validation_error(
     assert made.message == \
         f"body failed validation: body.initial_data_source.properties.{said}"
     assert "eown.relation.data_source_id should be defined" in str(held.message)
+
+
+@pytest.mark.parametrize("group", [None, "", "Nope"], ids=repr)
+def test_a_group_that_a_status_does_not_hold_is_a_validation_error(
+    client: NotionClient, fake: FakeNotion, group: str | None
+) -> None:
+    """Of an option held and of a new one alike, and the schema stays as it was (seen live)."""
+    def patch(*options: dict) -> dict:
+        return client.patch_data_source(DS_MAIN, {"properties": {"Phase": {"status": {
+            "options": list(options)}}}})
+
+    made = patch({"name": "A", "group": "Complete"})["properties"]["Phase"]["status"]
+    first = {"id": made["options"][0]["id"]}
+
+    errors = [refused(lambda: patch({**first, "group": group})),
+              refused(lambda: patch(first, {"name": "B", "group": group}))]
+
+    assert [(e.status, e.code) for e in errors] == [(400, "validation_error")] * 2
+    assert fake.source(DS_MAIN)["properties"]["Phase"]["status"] == made

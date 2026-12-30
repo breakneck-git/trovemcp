@@ -1117,7 +1117,7 @@ def test_a_revert_stopped_with_none_left_then_an_edit_is_not_said_to_have_blocks
     after reads none, and says that none was left, not that any number of the
     first of no blocks may be in the trash."""
     write_id, _stopped, _after = _all_trashed_by_a_stopped_revert(daemon, fake, monkeypatch)
-    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 2, method="GET", after=1)
     assert daemon.call(op="revert", profile="editor", write_id=write_id)["code"] == "notion_error"
     stopped = stopped_revert(daemon, write_id)
     someone_adds_a_paragraph(fake)

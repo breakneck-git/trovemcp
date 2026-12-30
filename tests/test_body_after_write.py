@@ -137,7 +137,7 @@ def test_a_body_after_that_cannot_be_read_has_no_warning(
 ) -> None:
     """Not read is not read otherwise: nobody is said to have edited it."""
     version = daemon.read_ok()["body_version"]
-    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 2, method="GET", after=1)
 
     answer = daemon.call(op="append_body", page_id=P1, profile="editor", markdown="new",
                          expected_body_version=version)

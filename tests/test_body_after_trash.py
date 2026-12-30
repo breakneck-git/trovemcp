@@ -199,7 +199,7 @@ def test_the_revert_of_a_delete_whose_body_after_is_not_read_has_no_warning(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _blocks, done = _deleted(daemon, fake)
-    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 2, method="GET", after=1)
 
     answer = daemon.revert(done["write_id"])
 

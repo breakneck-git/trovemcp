@@ -425,7 +425,7 @@ def test_a_revert_that_fails_once_it_closed_the_one_stopped_is_done_by_the_call_
     nothing for it, and comes to the same."""
     write_id, stopped, kept, before, _after_it = _stopped_after_its_last_trash(
         daemon, fake, monkeypatch, how)
-    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 2, method="GET", after=1)
 
     failed = daemon.revert(write_id)
 
@@ -447,7 +447,7 @@ def test_an_edit_after_a_revert_stopped_after_its_last_trash_was_closed_names_no
     a list of no blocks."""
     write_id, stopped, _kept, _before, _after_it = _stopped_after_its_last_trash(
         daemon, fake, monkeypatch, "closed")
-    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 1, method="GET", after=1)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, 2, method="GET", after=1)
     assert daemon.revert(write_id)["code"] == "notion_error"
     assert _row(daemon, stopped)["state"] == "failed"
     _edited(fake, fake.block_ids(P1)[0])

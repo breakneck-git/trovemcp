@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Container, Generator, Iterator, Mapping
-from contextlib import suppress
 from functools import partial
 from typing import Any, TypeVar
 
@@ -235,25 +234,25 @@ class Reader:
         it holds then is what it holds. The first page of the page's own listing is not
         looked into, unless something was put on the page (`holds`): most empty bodies are
         empty (`read_body_asked`, `Worker._emptied`).
-        That listing not found (`GONE`) is of the page in the trash itself, `CutByTrash` too,
-        or of one deleted for good or not shared: its failure stands then, and where the look
-        at the trash fails."""
+        The page's own listing not found (`GONE`) is looked into the same way: it is of the
+        page in the trash itself, or of one deleted for good or not shared: its failure stands
+        then, and where the look at the trash fails."""
         ask = partial(self.page, block_id, cursor)
         try:
             found = yield from self.step(ask)
         except Failed as exc:
-            if block_id == page_id and exc.status in GONE:
-                trashed = None
-                with suppress(Failed, OutOfGets):
-                    trashed = yield from trash_steps(self._client, self, page_id,
-                                                     gone_is_trash=False)
-                if trashed is not None:
-                    raise CutByTrash(trashed) from None
-            raise
-        if found != ([], None) or page_id is None \
-                or (block_id == page_id and cursor is None and not holds):
-            return found
-        trashed = yield from trash_steps(self._client, self, page_id)
+            if page_id is None or block_id != page_id or exc.status not in GONE:
+                raise
+            try:
+                trashed = yield from trash_steps(self._client, self, page_id,
+                                                 gone_is_trash=False)
+            except (Failed, OutOfGets):
+                raise exc from None
+        else:
+            if found != ([], None) or page_id is None \
+                    or (block_id == page_id and cursor is None and not holds):
+                return found
+            trashed = yield from trash_steps(self._client, self, page_id)
         if trashed is not None:
             raise CutByTrash(trashed)
         return (yield from self.step(ask))
@@ -386,7 +385,7 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
 def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
                 gone_is_trash: bool = True) -> Generator[Failed | None, None, str | None]:
     """`in_trash`, one request at a time, as `Reader.steps`. Without `gone_is_trash` the page
-    itself gone is not taken for the trash: None."""
+    itself gone is not taken for the trash: that is `Failed`, and None is a page out of it."""
     current: str | None = page_id
     found: str | None = None
     seen: set[str] = set()
@@ -395,9 +394,9 @@ def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
         try:
             page = yield from reader.step(partial(reader.get, client.get_page, current))
         except Failed as exc:
-            if exc.status in GONE:
-                return page_id if current == page_id and gone_is_trash else found
-            raise
+            if exc.status not in GONE or (current == page_id and not gone_is_trash):
+                raise
+            return page_id if current == page_id else found
         if not pages.flagged_gone(page):
             return found  # the trash, if any, begins below this page
         found = current

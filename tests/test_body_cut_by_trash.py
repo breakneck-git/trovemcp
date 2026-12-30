@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from daemon import DS_MAIN, P1, Daemon
+from db_fixtures import upsert_one
 from fake_notion import FakeNotion, database_of
 from support import FakeClock, aged
 from test_body import block
@@ -30,6 +31,7 @@ from test_read_body import (
 from test_server_write import Session, _config, _payload, _refusal, _session
 from test_sync_bodies import (
     DS_A,
+    LOANS,
     T0,
     loan,
     loose_page,
@@ -241,6 +243,51 @@ def test_a_page_back_before_the_look_at_the_trash_is_read_whole(
     _at_look(fake, P1, lambda: fake.restore(P1))
 
     assert daemon.read_ok() == whole
+
+
+@pytest.mark.parametrize("op", ["read_body", "list_comments"])
+@LISTED
+def test_a_page_back_between_the_404_for_its_body_and_the_look_is_read_whole(
+    daemon: Daemon, fake: FakeNotion, listed: int | None, op: str  # noqa: F811
+) -> None:
+    many = [block("paragraph", f"p{n}") for n in range(130)]
+    _put(fake, P1, many)
+    _commented(fake, many[0], many[-1])
+
+    def read() -> dict:
+        answer = daemon.call(op=op, page_id=P1)
+        # A call with fewer requests left for the comments ends at an earlier block.
+        return {**answer, "next": bool(answer.get("next"))}
+
+    whole = read()
+    assert whole["ok"] is True, whole
+    if listed is None:
+        fake.trash(P1)
+    else:
+        _at_listing(fake, P1, lambda: fake.trash(P1), after=listed)
+    _at_look(fake, P1, lambda: fake.restore(P1))
+
+    assert read() == whole
+
+
+@pytest.mark.parametrize("status", [404, 500])
+def test_a_body_not_given_of_a_page_out_of_the_trash_is_asked_for_once_more(
+    daemon: Daemon, fake: FakeNotion, status: int  # noqa: F811
+) -> None:
+    """What Notion says the second time is the answer."""
+    _tree(fake)
+    listing = rf"^/v1/blocks/{P1}/children"
+    fake.fail(listing, 404, times=1, method="GET", code="object_not_found")
+    fake.fail(listing, status, times=99, method="GET")
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and f"HTTP {status}" in answer["error"], answer
+    asked = [path.split("?")[0] for path in _gets(daemon)]
+    assert asked[:4] == [f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children", f"/v1/pages/{P1}",
+                         f"/v1/blocks/{P1}/children"]
+    assert asked.count(f"/v1/pages/{P1}") == 1 and (status == 500 or len(asked) == 4), asked
 
 
 @pytest.mark.parametrize("status", [403, 500])
@@ -718,7 +765,13 @@ def test_the_sync_holds_the_body_of_a_page_in_the_trash_itself(
     assert waits == [1, 2, 4, 8, 16, 32, 64, 128, 256, 360, 360]
     assert (stored(conn, n)["markdown"], stored(conn, n)["body_version"]) == (
         WHOLE, before["body_version"])
+    worker.drain(60, threading.Event())
     sync_fake.restore(page_id(n))
+    clock.advance(60)
+    assert datetime.fromisoformat(queued(conn)[page_id(n)]["not_before"]) > clock.now
+    live = {**sync_fake.page(page_id(n)),
+            "last_edited_time": db.stamp(clock.now - timedelta(minutes=5))}
+    upsert_one(conn, LOANS, live, {}, "v2", None, db.stamp(clock.now))
     worker.drain(60, threading.Event())
     assert stored(conn, n)["error"] is None and page_id(n) not in queued(conn)
 

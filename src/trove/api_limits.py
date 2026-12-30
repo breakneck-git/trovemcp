@@ -142,12 +142,19 @@ def check_new_status(subject: str, config: Any) -> None:
 
 
 def _check_groups(subject: str, options: Any, groups: Sequence[Any]) -> None:
-    """Each option's group one of `groups`: the API's own for a new status, those
-    the status holds for one that is."""
+    """Each option's group, where it is given, one of `groups`: the API's own for a new
+    status, those the status holds for one that is. Notion takes none that is null or
+    empty either (seen live): an option is in a group always."""
     known = {option_key(g) for g in groups if isinstance(g, str)}
     for option in _objects(options):
-        group = option.get("group")
-        if isinstance(group, str) and option_key(group) not in known:
+        if "group" not in option:
+            continue
+        group = option["group"]
+        if not isinstance(group, str) or not group.strip():
+            raise Refused("invalid_value", f"{subject}, group {group!r}: it must be the name of "
+                          "a group; leave it out and an option held stays in its own, a new one "
+                          "goes where Notion puts it")
+        if option_key(group) not in known:
             raise refused("status_groups", f"{subject}, group {group!r}")
 
 

@@ -324,6 +324,19 @@ def test_a_lost_answer_of_update_options_is_ok_only_where_the_change_landed(
 
 
 @pytest.mark.parametrize("applied", [True, False])
+def test_a_group_of_null_is_refused_before_an_answer_can_be_lost(
+    daemon: Daemon, fake: FakeNotion, applied: bool
+) -> None:
+    lose_the_answer(fake, applied=applied)
+
+    answer = call(daemon, fake, SAFE, {"op": "update_options", "property": "Stage",
+                                       "options": [{"id": "st-a", "color": "red", "group": None}]})
+
+    assert (answer["ok"], answer["code"]) == (False, "invalid_value"), answer
+    assert patches(fake) == [] and daemon.writes()[-1]["state"] == "refused"
+
+
+@pytest.mark.parametrize("applied", [True, False])
 def test_a_lost_answer_of_a_revert_of_update_options_is_ok_only_where_it_landed(
     daemon: Daemon, fake: FakeNotion, applied: bool
 ) -> None:
