@@ -71,14 +71,36 @@ jobs:
             echo "::error::the page is of code that release $tag does not have: src/ differs from that of the tag. Make a branch from the tag $tag, change only the page of the tag there (do not take site/ from main), run uv run pytest tests/test_site.py on it, and run this workflow on main with that branch as ref"
             exit 1
           fi
-          tools="$({ grep -oE '<li><span>[a-z_]+</span></li>' site/index.html || true; } | sed -E 's/<[^>]*>//g')"
+          # The list is the items of the tools section. Each has to be read as a name,
+          # or a tool written another way would be shown and never compared.
+          list="$(sed -n '/<section class="tools"/,/<\/section>/p' site/index.html)"
+          items="$({ grep -oiE '<li([[:space:]>]|$)' <<< "$list" || true; } | wc -l)"
+          tools="$({ grep -oE '<li><span>[a-z_]+</span></li>' <<< "$list" || true; } | sed -E 's/<[^>]*>//g')"
           if [ -z "$tools" ]; then
             echo "::error::site/index.html lists no tool in the way this step reads the list"
             exit 1
           fi
+          read="$(wc -l <<< "$tools")"
+          if [ "$items" -ne "$read" ]; then
+            echo "::error::site/index.html has $((items)) list items among its tools, and this step reads $((read)) of them as names: write each as <li><span>name</span></li>"
+            exit 1
+          fi
+          # A tool is registered by `@tool(` with `name=` on the next line, which gives
+          # the name itself or a constant of src/ that holds it. Nothing else counts:
+          # src/ has many other names and constants.
+          registered="$(find src -name '*.py' -exec cat {} + | awk '
+            /^[A-Z_]+ = "[a-z_]+"$/ { split($0, part, "\""); constant[$1] = part[2] }
+            after && /^ *name=/ { sub(/^ *name=/, ""); sub(/,$/, ""); given[++count] = $0 }
+            { after = /^ *@tool\($/ }
+            END {
+              for (at = 1; at <= count; at++) {
+                value = given[at]
+                if (value ~ /^"[a-z_]+"$/) { gsub(/"/, "", value); print value }
+                else if (value in constant) print constant[value]
+              }
+            }')"
           for tool in $tools; do
-            # The name is registered as it is, or through a constant of the module.
-            if ! grep -rqE "(name=|^[A-Z_]+ = )\"$tool\"" src/; then
+            if ! grep -qxF "$tool" <<< "$registered"; then
               echo "::error::site/index.html names the tool $tool, which release $tag does not have: change only the page of the tag, do not take site/ from main"
               exit 1
             fi

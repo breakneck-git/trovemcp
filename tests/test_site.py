@@ -251,7 +251,13 @@ def _write(repo: Path, files: dict[str, str]) -> None:
 
 def _page(command: str, *tools: str) -> str:
     listed = "".join(f"<li><span>{tool}</span></li>\n" for tool in tools or ("status",))
-    return f"<code>{command}</code>\n<ul>\n{listed}</ul>\n"
+    return (f"<code>{command}</code>\n"
+            f'<section class="tools">\n<ul>\n{listed}</ul>\n</section>\n')
+
+
+def _registration(name: str) -> str:
+    """A tool as src/ registers it."""
+    return f"@tool(\n    name={name},\n)\ndef run() -> None: ...\n"
 
 
 @pytest.fixture
@@ -260,7 +266,7 @@ def released(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init")
-    _write(repo, {"src/app.py": 'tool(name="status")\n', "server.json": "{}\n",
+    _write(repo, {"src/app.py": _registration('"status"'), "server.json": "{}\n",
                   "site/index.html": _page("pip install app==0.1.0")})
     _git(repo, "tag", "-a", "v0.1.0", "-m", "0.1.0")
     return repo
@@ -339,6 +345,57 @@ def test_a_page_with_a_tool_that_the_code_lacks_is_refused(released: Path) -> No
     assert done.returncode == 1, done.stdout + done.stderr
     assert "names the tool inspect" in done.stdout
     assert "change only the page of the tag" in done.stdout
+
+
+@pytest.mark.parametrize("source", [
+    'INSPECT = "inspect"\n',
+    'Column(\n    name="inspect",\n)\n',
+    'name="inspect"\n',
+    'log(name="inspect")\n',
+])
+def test_a_name_that_the_code_does_not_register_a_tool_by_is_not_a_tool(
+        released: Path, source: str) -> None:
+    """src/ is full of names and constants that no tool has."""
+    _write(released, {"src/app.py": _registration('"status"') + source,
+                      "site/index.html": _page("pip install app==0.1.0", "status", "inspect")})
+    _git(released, "tag", "-f", "-a", "v0.1.0", "-m", "0.1.0")
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "names the tool inspect" in done.stdout
+
+
+def test_a_tool_registered_by_a_constant_of_another_module_is_found(released: Path) -> None:
+    _write(released, {"src/names.py": 'INSPECT = "inspect"\n',
+                      "src/app.py": _registration('"status"') + _registration("INSPECT"),
+                      "site/index.html": _page("pip install app==0.1.0", "status", "inspect")})
+    _git(released, "tag", "-f", "-a", "v0.1.0", "-m", "0.1.0")
+    done = _deploy(released)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("item", [
+    '<li><span class="new">inspect</span></li>',
+    '<li><span>inspect</span> new</li>',
+    '<li class="new"><span>inspect</span></li>',
+    '<li>\n<span>inspect</span></li>',
+    '<LI><code>inspect</code></LI>',
+    '<li><span>status</span></li><li><em>inspect</em></li>',
+])
+def test_an_item_of_the_list_that_is_not_read_as_a_tool_is_refused(
+        released: Path, item: str) -> None:
+    """It would be shown and not compared with the code."""
+    page = _page("pip install app==0.1.0").replace("</ul>", f"{item}\n</ul>")
+    _write(released, {"site/index.html": page})
+    done = _deploy(released)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "list items" in done.stdout
+
+
+def test_a_list_elsewhere_on_the_page_is_not_of_tools(released: Path) -> None:
+    page = _page("pip install app==0.1.0") + "<ul>\n<li><a>GitHub</a></li>\n</ul>\n"
+    _write(released, {"site/index.html": page})
+    done = _deploy(released)
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_page_with_no_list_of_tools_is_refused(released: Path) -> None:
