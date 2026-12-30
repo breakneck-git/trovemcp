@@ -463,17 +463,23 @@ class AdminWrites:
     def revert(self, journal: Journal, profile: Profile, row: sqlite3.Row, done: str,
                *, dry_run: bool, arrived: float) -> dict:
         """The reverse of a done admin write, by its row. `arrived`: when the call came."""
+        # What the write found is an object, whatever it changed: anything else is no state.
+        before = before_of(row)
+        if not isinstance(before, dict):
+            before = None
         if done == "update_schema_destructive":
-            removed = _removed_options(row)
-            if removed:
+            removed = _removed_options(row, before or {})
+            if removed is not None:
                 raise Refused(
                     "invalid_value",
-                    f"write {row['id']} removed options: {removed}. An option comes back "
+                    f"write {row['id']} removed options"
+                    + (f": {removed}" if removed else
+                       f"; {lost_before(row['id'], 'the schema')}")
+                    + ". An option comes back "
                     "by add_options under its name and colour; the values the pages held "
                     "do not come back by the API",
                 )
-            hosted = _lost_named((before_of(row) or {})
-                                 .get("lost_files") or {})
+            hosted = _lost_named((before or {}).get("lost_files") or {})
             raise Refused(
                 "invalid_value",
                 f"write {row['id']} deleted a property or changed its type: its values are "
@@ -488,7 +494,7 @@ class AdminWrites:
                 "invalid_value",
                 f"write {row['id']} deleted a view: it is not brought back — make it again "
                 + (f"with create_view from {ROW_BEFORE}"
-                   if before_of(row) else
+                   if before else
                    f"by hand with create_view: {lost_before(row['id'], 'the view')}"),
             )
         if reverse is None:
@@ -500,9 +506,8 @@ class AdminWrites:
             made = _view_made(row)
             look = self._view(journal, profile, reverse, row["target_id"])
             return self._delete_view(journal, look, made, dry_run=dry)
-        before = before_of(row)
         after = after_of(row) if row["after_json"] else None
-        if not isinstance(before, dict) or not isinstance(after, dict):
+        if before is None or after is None:
             raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
         if reverse in ("trash_database", "restore_database"):
             journal.reverts = row["id"]
@@ -1395,17 +1400,21 @@ def _plain(title: Any) -> str:
     )
 
 
-def _removed_options(row: sqlite3.Row) -> str:
-    """The options a destructive schema change took away, as the row holds them
-    from before: `Property: 'Name' (colour), ...`; empty when it took none."""
+def _removed_options(row: sqlite3.Row, held_before: Mapping[str, Any]) -> str | None:
+    """The options a destructive schema change took away, as its row holds them from before
+    (`held_before`): `Property: 'Name' (colour), ...`; empty where it does not hold a
+    property they were of, None when it took none."""
     after = after_of(row)
-    before = (before_of(row) or {}).get("properties") or {}
+    before = held_before.get("properties") or {}
     now = after.get("properties") or {}
-    parts = []
+    parts: list[str] | None = None
     for change in after.get("changes") or []:
         if change["op"] != "remove_options":
             continue
-        old = before.get(change["property"]) or {}
+        old = before.get(change["property"])
+        if not old:
+            return ""
+        parts = parts or []
         kind = old.get("type")
         held = (old.get(kind) or {}).get("options") or []
         if "options" in change:
@@ -1416,7 +1425,7 @@ def _removed_options(row: sqlite3.Row) -> str:
             gone = [o for o in held if o["id"] not in kept]
         parts.append(f"{old.get('name')}: " + ", ".join(
             f"{o['name']!r} ({o.get('color')})" for o in gone))
-    return "; ".join(parts)
+    return None if parts is None else "; ".join(parts)
 
 
 def _lost_shown(plan: schema_plan.Plan) -> dict[str, Any]:

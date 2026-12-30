@@ -289,7 +289,7 @@ class Earlier:
 
     def _settled(self, row: sqlite3.Row, asked: Asked,
                  arrived: float) -> There | Waiting | Lapsed | Unclear:
-        if not (kept := after_of(row)):
+        if not (kept := _told(row)):
             return Unclear(row, f"the row of write {row['id']} says nothing of its file, for what "
                                 "it held could not be read, and whether the file is on the page "
                                 f"cannot be told; {_ANYWAY}")
@@ -372,7 +372,7 @@ class Earlier:
         opened = datetime.fromisoformat(row["created_at"])
         return [other for other in others
                 if _may_have_landed(other)
-                and (not (kept := after_of(other)) or (kept.get("property") == place and alike(kept)))
+                and (not (kept := _told(other)) or (kept.get("property") == place and alike(kept)))
                 and (place is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
@@ -402,19 +402,26 @@ _LOOK = ("; nothing was written: look at the {}, and where the file is not there
          "another name")
 
 
+def _told(row: sqlite3.Row) -> dict[str, Any]:
+    """What the row of an attach_file keeps of its file, {} where it says nothing of it. Each
+    opens with the name of its file, and the keep of the journal leaves that: one without it
+    could not be read, whatever is in its place since (`trim_past_keep`)."""
+    kept: dict[str, Any] = after_of(row)
+    return kept if isinstance(kept.get("name"), str) else {}
+
+
 def _may_have_landed(row: sqlite3.Row) -> bool:
     """Whether the request to the page of a row left without an outcome went: its upload is
-    kept with that. So may that of one that says nothing have (`kept_by`): each row of an
-    attach_file opens with what tells its file."""
-    kept = after_of(row)
+    kept with that. So may that of one that says nothing of its file have (`_told`)."""
+    kept = _told(row)
     return kept.get("upload_id") is not None or (not kept and row["after_json"] is not None)
 
 
 def kept_by(row: sqlite3.Row, then: str) -> dict[str, Any]:
     """What the row of an attach_file keeps of its file; `invalid_value`, ending in `then`, the
-    way on by hand, where it says nothing: it cannot be read, or a start found that it could
-    not be and left it so (`rewrite.spoiled_write`)."""
-    if kept := after_of(row):
+    way on by hand, where it says nothing (`_told`): it cannot be read, or a start found that
+    it could not be and left it so (`rewrite.spoiled_write`)."""
+    if kept := _told(row):
         return kept
     raise Refused("invalid_value", f"the row of write {row['id']} says nothing of its file, for "
                   f"what it held could not be read; nothing was written: {then}")

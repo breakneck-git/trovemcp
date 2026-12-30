@@ -251,11 +251,16 @@ class _Post(NamedTuple):
 
 
 def _done(earlier: sqlite3.Row) -> dict:
-    """The answer to the key of a comment made, from the journal."""
+    """The answer to the key of a comment made, from the journal; where its row does not name
+    the comment, it says so."""
     after = after_of(earlier)
     kept = ("comment_id", "discussion_id", "block_id", "not_as_asked")
     return {"ok": True, "write_id": earlier["id"],
-            **{k: after[k] for k in kept if k in after}, "created": False}
+            **{k: after[k] for k in kept if k in after}, "created": False,
+            **({} if "comment_id" in after else {"warning": (
+                f"write {earlier['id']} made the comment, but its journal row does not say which "
+                "one it is, for what it held could not be read: look for it with "
+                f"{LIST_COMMENTS}")})}
 
 
 def _kept_request(earlier: sqlite3.Row, page_id: str) -> dict:

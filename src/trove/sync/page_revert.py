@@ -408,8 +408,14 @@ class PageReverts:
                 part_by = (last[0]["id"], last[1]["written"] == last[1].get("of")) \
                     if last is not None and last[1].get("copied") is False \
                     and last[1].get("written") else None
-                then = f"nothing was written: {BRING_BACK}" if part_by is None \
-                    else body_revert.left_at_the_end(write_id, *part_by)
+                if part_by is None or last is None:
+                    then = f"nothing was written: {BRING_BACK}"
+                else:
+                    # The way by a whole copy is by what stood before it, in the row of that
+                    # revert: where that is lost too, there is none.
+                    by, whole = part_by
+                    then = body_revert.left_at_the_end(
+                        write_id, by, whole and isinstance(before_of(last[0]), str))
                 if lost_start is not None:
                     # The body is still to write, and no row holds it.
                     raise Refused(

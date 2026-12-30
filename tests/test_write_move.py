@@ -640,7 +640,7 @@ def test_a_page_moved_on_by_someone_after_a_lost_answer_is_unknown(
 # -- revert ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("spoiled", ["null", "[]", '{"parent": '])
+@pytest.mark.parametrize("spoiled", ["null", "[]", "{}", '{"parent": '])
 def test_a_page_whose_place_before_is_lost_is_moved_back_by_hand(
     daemon: Daemon, fake: FakeNotion, spoiled: str
 ) -> None:

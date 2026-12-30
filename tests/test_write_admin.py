@@ -1117,6 +1117,69 @@ def test_the_options_a_change_removed_are_named_though_its_answer_gave_none(
     assert "'Beta'" in answer["error"] and "'Alpha'" not in answer["error"], answer
 
 
+# What a row holds from before its write where that is lost: nothing, or no object.
+LOST_BEFORE = pytest.mark.parametrize("lost", ["null", "5", '"text"', "[1]", '{"properties": '])
+
+
+@LOST_BEFORE
+def test_a_change_that_removed_options_no_row_names_says_they_are_lost(
+    daemon: Daemon, fake: FakeNotion, lost: str
+) -> None:
+    done = schema_call(daemon, [{"op": "remove_options", "property": "Status",
+                                 "options": ["Beta"]}], op="update_schema_destructive")
+    _before_is(daemon, done, lost)
+
+    said = _not_reverted(daemon, done)
+
+    assert f"write {done['write_id']} removed options" in said, said
+    assert f"before write {done['write_id']} is lost" in said and "add_options" in said, said
+    assert "None" not in said and "`before`" not in said, said
+
+
+@LOST_BEFORE
+def test_a_change_that_deleted_a_property_is_not_reverted_whatever_its_row_holds_from_before(
+    daemon: Daemon, fake: FakeNotion, lost: str
+) -> None:
+    done = schema_call(daemon, [{"op": "delete_property", "property": "Notes"}],
+                       op="update_schema_destructive")
+    _before_is(daemon, done, lost)
+
+    said = _not_reverted(daemon, done)
+
+    assert f"write {done['write_id']} deleted a property" in said, said
+
+
+@LOST_BEFORE
+def test_a_view_deleted_whose_row_holds_none_of_it_is_made_again_by_hand(
+    daemon: Daemon, fake: FakeNotion, lost: str
+) -> None:
+    made = daemon.call(op="create_view", profile="owner", collection="example_db",
+                       name="Open", type="table")
+    done = daemon.call(op="delete_view", profile="owner", view_id=made["view"]["id"])
+    _before_is(daemon, done, lost)
+
+    said = _not_reverted(daemon, done)
+
+    assert "the view before write" in said and "is lost" in said, said
+    assert "create_view" in said and "`before`" not in said, said
+
+
+def _before_is(daemon: Daemon, done: dict, held: str) -> None:
+    assert done["ok"] is True, done
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (held, done["write_id"]))
+
+
+def _not_reverted(daemon: Daemon, done: dict) -> str:
+    """The words of the refusal, with nothing asked of Notion."""
+    asked = len(daemon.fake.requests)
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert answer.get("code") == "invalid_value", answer
+    assert len(daemon.fake.requests) == asked
+    return answer["error"]
+
+
 def test_a_change_of_a_schema_whose_database_goes_to_the_trash_meanwhile_is_answered(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -2222,11 +2285,6 @@ def test_delete_view_and_its_row(daemon: Daemon, fake: FakeNotion) -> None:
     answer = daemon.call(op="revert", profile="owner", write_id=row["id"])
     assert answer["code"] == "invalid_value", answer
     assert "create_view from the row's `before`" in answer["error"]
-
-    daemon.spoiled(row["id"], "before_json")
-    said = daemon.call(op="revert", profile="owner", write_id=row["id"])["error"]
-    assert "the view before write" in said and "is lost" in said, said
-    assert "create_view" in said and "`before`" not in said, said
 
 
 def test_a_lost_answer_to_a_delete_that_landed_is_done_and_not_sent_again(

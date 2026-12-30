@@ -472,13 +472,17 @@ def test_a_revert_that_wrote_the_body_back_goes_on_trashing_past_the_keep(
     assert len(fake.block_ids(P1)) == 150
 
 
-@pytest.mark.parametrize("how", ["pending", "closed"])
+@pytest.mark.parametrize(("how", "spoiled"), [
+    ("pending", False), ("closed", False), ("pending", True)])
 def test_a_revert_stopped_after_its_last_trash_is_closed_past_the_keep(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str, spoiled: bool
 ) -> None:
     """The daemon stopped once all was trashed: the body is the one the replace left,
-    told by the version its row keeps past the keep."""
+    told by the version its row keeps past the keep. So it is where the body the last part
+    found is lost too (`spoiled`): none is to write."""
     done, last, back, _parts = _written_back_past_the_keep(daemon, fake, monkeypatch, 40)
+    if spoiled:
+        daemon.spoiled(last["write_id"], "before_json")
     _left_open(daemon, back["write_id"], how)
     for block_id in back["left"]:
         fake._trash_block(block_id)

@@ -352,6 +352,24 @@ def test_rows_of_other_comments_that_cannot_be_read_do_not_stop_the_retry(
     assert again["ok"] is True and again["comment_id"] == fake.comments()[-1]["id"], again
 
 
+@pytest.mark.parametrize("spoiled", ["null", '{"comment_id": ', "{}"])
+def test_a_comment_made_whose_row_cannot_be_read_is_answered_with_why_it_has_no_id(
+    daemon: Daemon, fake: FakeNotion, spoiled: str
+) -> None:
+    made = _comment(daemon, idempotency_key="note-8c")
+    assert "warning" not in _comment(daemon, idempotency_key="note-8c")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (spoiled, made["write_id"]))
+
+    again = _comment(daemon, idempotency_key="note-8c")
+
+    assert (again["ok"], again["created"], again["write_id"]) == (True, False, made["write_id"])
+    assert "comment_id" not in again and len(fake.comments()) == 1
+    assert f"write {made['write_id']} made the comment" in again["warning"], again
+    assert "could not be read" in again["warning"] and "list_comments" in again["warning"]
+
+
 def test_a_write_sent_again_and_open_still_holds_the_retry(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

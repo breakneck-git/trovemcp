@@ -901,16 +901,18 @@ def test_a_revert_that_only_trashed_and_read_a_body_at_another_version_is_not_pa
     assert daemon.read_ok()["markdown"] == before
 
 
-@HOW
+@pytest.mark.parametrize(("how", "spoiled"), [
+    ("pending", False), ("closed", False), ("pending", True)])
 def test_a_revert_of_a_replace_that_left_no_block_stopped_once_the_body_before_stood_is_passed(
-    daemon: Daemon, fake: FakeNotion, how: str
+    daemon: Daemon, fake: FakeNotion, how: str, spoiled: bool
 ) -> None:
     """The replace left an empty body: its revert had the body before to write
     back and no block to trash, and was killed once that body stood, before its
     row kept that it did. The row keeps nothing of what it did, and the body
     tells, being the one before the replace. The revert after it closes that row
     and is done itself, nothing written and nothing trashed; reverted, it trashes
-    the blocks the one stopped wrote, and the body is empty again."""
+    the blocks the one stopped wrote, and the body is empty again. So it is where the row of
+    the replace lost the body before (`spoiled`): its version tells, and none is to write."""
     write_id, before, after = _replaced(daemon, fake, old=2, new=0)
     assert after == "" and fake.block_ids(P1) == []
     first = daemon.revert(write_id)
@@ -919,6 +921,8 @@ def test_a_revert_of_a_replace_that_left_no_block_stopped_once_the_body_before_s
     _left_open(daemon, stopped, how, journaled=False)
     with daemon.conn:  # as the rows stand while that call is under way
         daemon.conn.execute("UPDATE writes SET reverted_by = NULL WHERE id = ?", (write_id,))
+    if spoiled:
+        daemon.spoiled(write_id, "before_json")
     stood = fake.block_ids(P1)
     sent = fake.deletes()
     daemon.mark = len(fake.requests)

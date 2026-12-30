@@ -25,6 +25,8 @@ from test_revert_append_put_back import _undone
 from test_revert_attach_file import _off, _refused, _undo
 from test_revert_replace_in_parts import _replaced
 
+from trove.sync.write_journal import trim_past_keep
+
 
 class Place(NamedTuple):
     """Where an attach_file puts its file: the call, one that lost its answer, and what is
@@ -107,7 +109,8 @@ def test_the_file_of_a_write_that_may_have_landed_and_says_nothing_is_taken_off_
 
 
 @PLACE
-@pytest.mark.parametrize("spoiled", ["null", '{"name": "o'])
+@pytest.mark.parametrize("spoiled", [
+    "null", '{"name": "o', '{"past_writes_keep_days": "2100-01-01T00:00:00.000Z"}'])
 def test_a_file_may_be_that_of_another_write_that_says_nothing(
     daemon: Daemon, fake: FakeNotion, sender: Any, place: Place, spoiled: str  # noqa: F811
 ) -> None:
@@ -212,10 +215,11 @@ def _old_append(daemon: Daemon, fake: FakeNotion, *before: str, **asked: Any) ->
     return write_id
 
 
-def _reverted_unread(daemon: Daemon, fake: FakeNotion) -> int:
-    """A replace whose revert wrote the body before and could not read it back."""
+def _reverted_unread(daemon: Daemon, fake: FakeNotion, times: int = 99) -> int:
+    """A replace whose revert wrote the body before and could not read it back, for as many
+    `times` of asking; at 3 it is read for the version it left."""
     write_id = _replaced(daemon, fake, old=3, new=2)[0]
-    fake.fail(TO_BODY, 503, 99, method="GET", after=1)
+    fake.fail(TO_BODY, 503, times, method="GET", after=1)
     assert daemon.revert(write_id)["code"] == "partial_write"
     fake.clear_failures()
     return write_id
@@ -260,11 +264,26 @@ def _of_fields(daemon: Daemon, _fake: FakeNotion) -> int:
 
 def _partly(daemon: Daemon, fake: FakeNotion) -> int:
     """A replace that failed part way, the body it left not read."""
-    write_id = _replaced(daemon, fake, old=3, new=2)[0]
+    return _failed_part_way(daemon, _replaced(daemon, fake, old=3, new=2)[0])
+
+
+def _failed_part_way(daemon: Daemon, write_id: int) -> int:
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET state = 'failed', reason = 'notion_error', "
                             "version_after = NULL WHERE id = ?", (write_id,))
     return write_id
+
+
+def test_an_append_in_part_is_taken_out_by_its_blocks_though_the_body_before_is_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its row names what it made: no body before is needed, by hand either."""
+    write_id = _failed_part_way(daemon, _written(daemon, fake, "append_body", "one"))
+    daemon.spoiled(write_id, "before_json")
+
+    said = daemon.revert(write_id)["error"]
+
+    assert "delete_blocks" in said and "is lost" not in said, said
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -291,6 +310,17 @@ def test_a_refusal_does_not_send_to_a_before_that_is_lost(
         "in 'before'", "before_json", "`before`", "list_writes", "markdown must be")), said
 
 
+def test_the_text_of_a_block_that_is_lost_is_named_as_that(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id = _of_a_block(daemon, fake)
+    daemon.spoiled(write_id, "before_json")
+
+    said = daemon.revert(write_id)["error"]
+
+    assert f"the text of the block before write {write_id} is lost" in said, said
+
+
 def test_a_body_before_that_is_lost_is_said_whoever_edited_the_page_since(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -314,6 +344,40 @@ def test_the_part_of_a_body_left_by_a_revert_is_told_where_the_body_before_is_lo
     said = daemon.revert(write_id)["error"]
 
     assert f"write {write_id + 1}, a revert of write {write_id} broken off, left a part" in said
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_the_blocks_before_a_copy_are_not_told_by_a_row_whose_before_is_lost(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
+) -> None:
+    """The revert broken off wrote all of the body before; which blocks stood before that copy
+    its own row said."""
+    write_id = _reverted_unread(daemon, fake, times=3)
+    daemon.spoiled(write_id, "before_json")
+    assert f"in 'before' of write {write_id + 1}" in daemon.revert(write_id, dry_run=True)["error"]
+    daemon.spoiled(write_id + 1, "before_json")
+    daemon.mark = len(fake.requests)
+
+    said = _refused(daemon, daemon.revert(write_id, dry_run=dry_run), "invalid_value")
+
+    assert "page history in Notion" in said and "'before' of write" not in said, said
+
+
+@pytest.mark.parametrize(("wrote", "spoiled"), [
+    (_reverted_in_part, False), (lambda d, f: _old_append(d, f, "one"), True),
+], ids=["kept", "lost and not needed"])
+def test_an_edit_since_is_told_with_no_word_of_a_body_before_that_is_lost(
+    daemon: Daemon, fake: FakeNotion, wrote: Callable[..., int], spoiled: bool
+) -> None:
+    write_id = wrote(daemon, fake)
+    if spoiled:
+        daemon.spoiled(write_id, "before_json")
+    fake._children[P1].append(block("paragraph", "a person's"))
+    daemon.mark = len(fake.requests)
+
+    said = _refused(daemon, daemon.revert(write_id), "version_conflict")
+
+    assert "is lost" not in said, said
 
 
 def test_an_edit_beside_a_part_of_a_body_before_that_is_lost_sends_to_the_page_history(
@@ -373,6 +437,100 @@ def test_a_file_whose_row_cannot_be_read_is_as_of_a_row_that_says_nothing(
     assert place.held(fake) == held
     # Another file goes there all the same.
     assert place.put(daemon, sender, name="third.pdf")[0]["created"] is True
+
+
+@PLACE
+@pytest.mark.parametrize("spoiled", ["null", '{"name": "q'])
+def test_a_file_whose_row_could_not_be_read_is_not_put_there_past_the_keep_of_the_journal(
+    daemon: Daemon, fake: FakeNotion, sender: Any, place: Place, spoiled: str  # noqa: F811
+) -> None:
+    """The trim leaves in it only when it came: that names no file either."""
+    write_id = place.put(daemon, sender)[0]["write_id"]
+    _trimmed(daemon, write_id, spoiled)
+    held = place.held(fake)
+
+    again, asked = place.put(daemon, sender)
+
+    said = _refused(daemon, again, "invalid_value")
+    assert f"write {write_id} says nothing" in said and "under another name" in said
+    assert not asked and len(held) == 1 and place.held(fake) == held
+
+
+@pytest.mark.parametrize("spoiled", ["null", '{"name": "q'])
+def test_a_file_that_may_be_there_is_not_put_there_past_the_keep_of_the_journal(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    spoiled: str
+) -> None:
+    """It came to the page, the journal could not be told, and its row could not be read."""
+    write_id = in_body._put_and_not_kept(daemon, sender, monkeypatch)["id"]
+    _trimmed(daemon, write_id, spoiled)
+
+    again, asked = in_body._again(daemon, sender)
+
+    said = _refused(daemon, again, "outcome_unknown")
+    assert f"write {write_id} says nothing" in said and "under another name" in said
+    assert not asked and len(fake.block_ids(P1)) == 1
+
+
+def _trimmed(daemon: Daemon, write_id: int, spoiled: str) -> None:
+    """The row of the write, `spoiled`, as the keep of the journal leaves it."""
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (spoiled, write_id))
+    assert trim_past_keep(daemon.conn, "2100-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z") == 1
+
+
+def _without_upload(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in json.loads(row["after_json"]).items() if k != "upload_id"}
+
+
+@PLACE
+@pytest.mark.parametrize("held", [
+    lambda row: None, lambda row: json.dumps({**_without_upload(row), "upload_id": None}),
+], ids=["nothing", "no upload"])
+def test_a_file_whose_row_holds_no_upload_never_went_and_is_put_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, place: Place,  # noqa: F811
+    held: Callable[[dict[str, Any]], str | None]
+) -> None:
+    """A row that holds nothing yet was not spoiled: no request was made of it."""
+    row = place.lost(daemon, fake, sender, landed=False)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (held(row), row["id"]))
+
+    answer, asked = place.put(daemon, sender)
+
+    assert (answer.get("created"), asked) == (True, True), answer
+    assert answer["write_id"] != row["id"] and len(place.held(fake)) == 1
+
+
+@PLACE
+def test_a_file_whose_write_is_done_is_there_though_its_row_names_no_upload(
+    daemon: Daemon, fake: FakeNotion, sender: Any, place: Place  # noqa: F811
+) -> None:
+    made, _ = place.put(daemon, sender)
+    row = daemon.writes()[-1]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(_without_upload(row)), row["id"]))
+
+    answer, asked = place.put(daemon, sender)
+
+    assert (answer.get("created"), answer.get("write_id")) == (False, made["write_id"]), answer
+    assert not asked and len(place.held(fake)) == 1
+
+
+def test_a_file_is_not_that_of_another_write_whose_outcome_is_known(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The block of a write that is done is known: the one looked for is not of it."""
+    other, _ = in_body._again(daemon, sender, name="other.pdf")
+    ours = in_body._lost(daemon, fake, sender, landed=True)
+
+    answer, asked = in_body._again(daemon, sender)
+
+    assert answer["ok"] is True and answer["write_id"] == ours["id"], answer
+    assert not asked and answer["block_id"] != other["block_id"]
+    assert len(fake.block_ids(P1)) == 2
 
 
 def test_a_file_whose_row_says_what_it_made_goes(
