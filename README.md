@@ -1355,7 +1355,7 @@ tools; the rest appear only when you allow them.
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
 | `inspect_sync` | how far behind the database is and what the last sync passes did | always |
 | `list_writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`), a file `attach_file` may not or cannot send (outside the folders, hidden, a link, not there, empty, over 20 MiB, of an extension Notion does not list). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | with `[write]` |
-| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); a body read live while the page, or a page or a database above it, is in the trash, where Notion gives it empty or in part, is refused `body_not_kept`, naming what to restore, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
+| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); a body read live while the page, or a page or a database above it, is in the trash, where Notion gives it empty, in part or not at all, is refused `body_not_kept`, naming what to restore, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
 | `list_comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts, which the first keeps ([Files in a property](#files-in-a-property)) | profile: `write` |
@@ -1841,8 +1841,9 @@ Trove does not know. Look there, and if the file is not there send it under anot
 changed it meanwhile.
 
 **After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
-Where it cannot tell, the answer is `outcome_unknown` again and says why. Look at the page after
-that, whatever the second answer was, for the first request may still land:
+Where it cannot tell, the answer is `outcome_unknown` again and says why; with the page or one
+above it in the trash it names what to restore first. Look at the page after that, whatever the
+second answer was, for the first request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for
@@ -1901,7 +1902,7 @@ the files put in another order, with the files Notion hosts left there.
 |---|---|
 | `ambiguous_retry` | a repeat with an `idempotency_key` found a page or comment that may be someone else's; nothing was made |
 | `api_unsupported` | the Notion API cannot do this at any level |
-| `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for; of a write, a `revert` or a call for comments, the page or one above it went to the trash while its body was read: restore it and call again |
+| `body_not_kept` | Trove has no body of this page to answer with, or none with the ids asked for; of a write, a `revert` or a call for comments, the page or one above it is in the trash, or went there while its body was read: restore it and call again |
 | `body_too_large` | the body takes more blocks, requests or time than one call has, the reads of where the page is and of the pages above it and the parse of the markdown among them, or one block of it more bytes than one request: made again, the call is refused again |
 | `busy` | the call's time went on what goes before its read of the body (its turn, the parse of the markdown, the reads of where the page is and of what a `revert` before it left), on reads that took longer than reckoned, or on the upload of a file, or an `update_block` had to wait too long to be sent; nothing was written: call again. Or `trove-sync` had 64 calls under way, or the system gave it no thread for the call: nothing was read or written |
 | `config_invalid` | the profile file cannot be used |

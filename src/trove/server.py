@@ -282,7 +282,7 @@ class Tools:
             live = self.access.send("read_body", {"page_id": page_id})
         except Refused as exc:
             # The daemon's `body_not_kept` is said of one thing alone: the body
-            # read empty or in part while the page or one above it is in the trash
+            # read empty, in part or not at all while the page or one above it is in the trash
             # (`write_journal.CutByTrash`). The copy answers as once the sync
             # holds it, an empty one too.
             if (exc.code not in ("sync_down", "busy", "body_too_large", "body_not_kept")

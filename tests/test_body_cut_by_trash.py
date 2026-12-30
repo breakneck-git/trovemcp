@@ -7,15 +7,17 @@ Notion is the fake on 127.0.0.1; every id and text is invented.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from daemon import DS_MAIN, P1, Daemon
 from fake_notion import FakeNotion, database_of
-from support import FakeClock
+from support import FakeClock, aged
 from test_body import block
 from test_read_body import (
     CHILD,
@@ -25,6 +27,7 @@ from test_read_body import (
     _put,
     daemon,  # noqa: F401 - a fixture, with a page outside databases
 )
+from test_server_write import Session, _config, _payload, _refusal, _session
 from test_sync_bodies import (
     DS_A,
     T0,
@@ -41,8 +44,9 @@ from test_sync_bodies import (
 )
 from test_sync_bodies import fake as sync_fake  # noqa: F401
 
-from trove import body_held
-from trove.sync import bodies, body_read
+from trove import body_held, db
+from trove.settings import BodySettings, SyncSettings
+from trove.sync import bodies, body_queue, body_read
 
 DATABASE = database_of(DS_MAIN)
 WHOLE = "first\n\n- item\n\n  inside\n\nlast\n"
@@ -75,6 +79,13 @@ def _at_listing(fake: FakeNotion, of: str, then: Callable[[], object], *, after:
 
 def _gets(daemon: Daemon) -> list[str]:  # noqa: F811
     return [path for method, path in daemon.since_mark() if method == "GET"]
+
+
+def _not_given(fake: FakeNotion, status: int = 404) -> None:
+    """Notion gives the body of the page no more, and answers `status` for the page: 404 for
+    one deleted for good, or shared with the integration no more."""
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, times=99, method="GET", code="object_not_found")
+    fake.fail(rf"^/v1/pages/{P1}$", status, times=99, method="GET", code="object_not_found")
 
 
 def _cut(answer: dict, by: str) -> None:
@@ -127,6 +138,98 @@ def test_a_body_cut_past_the_first_page_of_a_listing_is_not_answered(
     _at_listing(fake, listed, lambda: fake.trash(TOP), after=1)
 
     _cut(daemon.call(op="read_body", page_id=CHILD), TOP)
+
+
+# The listings of the page's own body answered before the page goes to the trash; None: it is
+# there before the first request.
+LISTED = pytest.mark.parametrize("listed", [None, 0, 1])
+
+
+@pytest.mark.parametrize("with_ids", [False, True])
+@LISTED
+def test_the_body_of_a_page_in_the_trash_itself_is_told_as_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, listed: int | None, with_ids: bool  # noqa: F811
+) -> None:
+    """Notion lists the body of that page 404, the first hundred of it and the next alike."""
+    _put(fake, P1, [block("paragraph", f"p{n}") for n in range(130)])
+    if listed is None:
+        fake.trash(P1)
+    else:
+        _at_listing(fake, P1, lambda: fake.trash(P1), after=listed)
+
+    _cut(daemon.call(op="read_body", page_id=P1, with_ids=with_ids), P1)
+
+
+def test_the_body_of_a_page_in_the_trash_names_the_topmost_to_restore(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _family(fake)
+    _tree(fake, CHILD)
+    fake.trash(CHILD)
+    fake.trash(TOP)
+    fake.fail(rf"^/v1/blocks/{CHILD}/children", 404, 1, method="GET", code="object_not_found")
+
+    _cut(daemon.call(op="read_body", page_id=CHILD), TOP)
+
+
+def test_a_body_notion_does_not_give_costs_one_look_at_the_page(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The page deleted for good, or shared no more: Notion's own refusal stands."""
+    _tree(fake)
+    _not_given(fake)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and "HTTP 404" in answer["error"], answer
+    assert "restore" not in answer["error"], answer
+    assert [path.split("?")[0] for path in _gets(daemon)] == [
+        f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children", f"/v1/pages/{P1}"]
+
+
+@pytest.mark.parametrize("status", [403, 429, 500, 200])
+def test_a_body_notion_does_not_give_is_its_refusal_where_the_trash_is_not_told(
+    daemon: Daemon, fake: FakeNotion, status: int  # noqa: F811
+) -> None:
+    """The look at the page fails, or (200) finds it out of the trash."""
+    _tree(fake)
+    if status == 200:
+        fake.fail(rf"^/v1/blocks/{P1}/children", 404, times=99, method="GET",
+                  code="object_not_found")
+    else:
+        _not_given(fake, status)
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and "HTTP 404" in answer["error"], answer
+
+
+@pytest.mark.parametrize(("of", "status"), [("the page", 403), ("a block", 404)])
+def test_another_refusal_of_a_listing_asks_nothing_of_the_trash(
+    daemon: Daemon, fake: FakeNotion, of: str, status: int  # noqa: F811
+) -> None:
+    item, _inside, _last = _tree(fake)
+    listed = P1 if of == "the page" else item["id"]
+    fake.fail(rf"^/v1/blocks/{listed}/children", status, times=99, method="GET")
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and f"HTTP {status}" in answer["error"], answer
+    assert not any("/v1/pages/" in path for path in _gets(daemon)), _gets(daemon)
+
+
+def test_a_body_notion_does_not_give_is_its_refusal_with_no_request_left_for_the_look(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _tree(fake)
+    fake.trash(P1)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 2)
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and "HTTP 404" in answer["error"], answer
 
 
 def test_a_page_back_before_the_look_at_the_trash_is_read_whole(
@@ -215,6 +318,37 @@ def test_what_a_copy_of_a_synced_block_lists_asks_nothing_of_the_trash(
     assert len(asked) == _requests(tree) == (4 if inside else 3)
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_the_server_answers_its_copy_of_the_body_of_a_page_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, kept: bool  # noqa: F811
+) -> None:
+    """The page went there since the sync read its body, and is queued to be read anew."""
+    _tree(fake)
+    if kept:
+        worker = aged(bodies.Worker(daemon.conn, daemon.client, dataclasses.replace(
+            daemon.settings, bodies=BodySettings(enabled=True, rpm=600)), lambda: datetime.now(UTC)))
+        worker.start()
+        worker.drain(60, threading.Event())
+        body_queue.edited(daemon.conn, P1, db.utc_now())
+        daemon.conn.commit()
+    fake.trash(P1)
+    config = _config(daemon)
+    config.write_text(config.read_text() + "\n[bodies]\nenabled = true\n")
+
+    async def read(session: Session) -> Any:
+        return await session.call("read_body", page_id=P1)
+
+    result = _session(config, read)
+
+    if not kept:
+        text = _refusal(result)
+        assert text.startswith("body_not_kept: ") and f"restore {P1} from the trash" in text, text
+        return
+    answer = _payload(result)
+    assert (answer["source"], answer["markdown"], answer["body_stale"]) == ("db", WHOLE, True)
+    assert f"restore {P1} from the trash" in answer["warning"], answer
+
+
 # -- the writes ----------------------------------------------------------------------
 
 
@@ -250,6 +384,48 @@ def test_a_write_whose_read_of_the_body_is_cut_sends_nothing(
     fake.restore(P1)
     again = _write(daemon, op, version, **_asked(op, item, last))
     assert again["ok"] is True, again
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("op", OPS)
+def test_a_write_to_the_body_of_a_page_in_the_trash_itself_sends_nothing(
+    daemon: Daemon, fake: FakeNotion, op: str, before: bool  # noqa: F811
+) -> None:
+    """There `before` the call, or from the listing of the body on."""
+    item, _inside, last = _tree(fake)
+    version = daemon.read_ok()["body_version"]
+    daemon.mark = len(fake.requests)
+    if before:
+        fake.trash(P1)
+    else:
+        _at_listing(fake, P1, lambda: fake.trash(P1))
+
+    _cut(_write(daemon, op, version, **_asked(op, item, last)), P1)
+
+    assert daemon.sent() == []
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"], row["before_json"]) == ("failed", "body_not_kept", None)
+
+
+@pytest.mark.parametrize("revert", [False, True])
+@pytest.mark.parametrize("op", OPS)
+def test_a_write_or_a_revert_of_a_page_notion_gives_no_more_is_notions_refusal(
+    daemon: Daemon, fake: FakeNotion, op: str, revert: bool  # noqa: F811
+) -> None:
+    """Deleted for good, or shared no more: there is nothing to restore."""
+    item, _inside, last = _tree(fake)
+    version = daemon.read_ok()["body_version"]
+    if revert:
+        done = _write(daemon, op, version, **_asked(op, item, last))
+        assert done["ok"] is True, done
+    daemon.mark = len(fake.requests)
+    _at_listing(fake, P1, lambda: _not_given(fake))
+
+    answer = daemon.revert(done["write_id"], profile="wide") if revert \
+        else _write(daemon, op, version, **_asked(op, item, last))
+
+    assert answer["code"] == "notion_error" and "HTTP 404" in answer["error"], answer
+    assert daemon.sent() == []
 
 
 @pytest.mark.parametrize("op", ["append_body", "replace_body", "delete_blocks"])
@@ -319,6 +495,28 @@ def test_a_revert_whose_read_of_the_body_is_cut_sends_nothing(
     assert daemon.read_ok()["markdown"] == WHOLE
 
 
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("op", OPS)
+def test_a_revert_in_the_body_of_a_page_in_the_trash_itself_sends_nothing(
+    daemon: Daemon, fake: FakeNotion, op: str, before: bool  # noqa: F811
+) -> None:
+    item, _inside, last = _tree(fake)
+    done = _write(daemon, op, daemon.read_ok()["body_version"], **_asked(op, item, last))
+    assert done["ok"] is True, done
+    daemon.mark = len(fake.requests)
+    if before:
+        fake.trash(P1)
+    else:
+        _at_listing(fake, P1, lambda: fake.trash(P1))
+
+    _cut(daemon.revert(done["write_id"], profile="wide"), P1)
+
+    assert daemon.sent() == []
+    fake.restore(P1)
+    assert daemon.revert(done["write_id"], profile="wide")["ok"] is True
+    assert daemon.read_ok()["markdown"] == WHOLE
+
+
 def test_a_page_made_whose_body_is_cut_by_the_trash_has_no_version_known(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
@@ -356,6 +554,16 @@ def test_the_comments_of_a_body_cut_by_the_trash_are_not_answered_as_all(
 
     _cut(answer, P1)
     assert "comments" not in answer
+
+
+def test_the_comments_of_the_blocks_of_a_page_in_the_trash_are_told_as_in_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _item, _inside, last = _tree(fake)
+    _commented(fake, last)
+    _at_listing(fake, P1, lambda: fake.trash(P1))
+
+    _cut(daemon.call(op="list_comments", page_id=P1), P1)
 
 
 def test_the_comments_round_a_block_with_no_children_that_says_it_has_some_are_all_read(
@@ -473,6 +681,116 @@ def test_the_sync_does_not_keep_a_body_cut_by_the_trash(
     worker.drain(60, threading.Event())
     assert stored(conn, n)["error"] is None and page_id(n) not in queued(conn)
     assert stored(conn, n)["markdown"] == WHOLE
+
+
+def _asked_of(fake: FakeNotion, mark: int) -> list[str]:
+    return [path.split("?")[0] for _method, path, *_ in fake.requests[mark:]]
+
+
+def test_the_sync_holds_the_body_of_a_page_in_the_trash_itself(
+    conn, sync_fake  # noqa: F811
+) -> None:
+    """Tried again as any body that failed: twice as long after each time, six hours at most,
+    with a look at the page and its database in each; whole at once when it is back."""
+    clock = FakeClock(T0, stop_after=1)
+    n, _item, by = _kept(conn, sync_fake, clock, "the page")
+    worker = worker_for(conn, sync_fake, clock)
+    before = stored(conn, n)
+    sync_fake.trash(page_id(n))
+
+    waits = []
+    for _ in range(11):
+        mark = len(sync_fake.requests)
+        worker.drain(60, threading.Event())
+        assert _asked_of(sync_fake, mark) == [
+            f"/v1/blocks/{page_id(n)}/children", f"/v1/pages/{page_id(n)}",
+            f"/v1/databases/{database_of(DS_A)}"]
+        entry = queued(conn)[page_id(n)]
+        assert entry["last_error"] == body_held.held(by)
+        waits.append(round((datetime.fromisoformat(entry["not_before"]) - clock.now)
+                           .total_seconds() / 60))
+        mark = len(sync_fake.requests)
+        clock.advance(waits[-1] * 60 - 30)
+        worker.drain(30, threading.Event())
+        assert _asked_of(sync_fake, mark) == []
+        clock.advance(60)
+
+    assert waits == [1, 2, 4, 8, 16, 32, 64, 128, 256, 360, 360]
+    assert (stored(conn, n)["markdown"], stored(conn, n)["body_version"]) == (
+        WHOLE, before["body_version"])
+    sync_fake.restore(page_id(n))
+    worker.drain(60, threading.Event())
+    assert stored(conn, n)["error"] is None and page_id(n) not in queued(conn)
+
+
+def test_the_sync_keeps_no_part_of_a_long_body_of_a_page_gone_to_the_trash(
+    conn, sync_fake, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    sync_fake.put_page(DS_A, loan(1))
+    put_body(sync_fake, page_id(1), [block("paragraph", f"p{i}") for i in range(130)])
+    real = body_read.Reader.page
+
+    def page(self: body_read.Reader, block_id: str, cursor: str | None):
+        if cursor is not None:
+            sync_fake.trash(page_id(1))
+        return real(self, block_id, cursor)
+
+    monkeypatch.setattr(body_read.Reader, "page", page)
+
+    run_once(runner_for(conn, sync_fake, clock, settings_for()), clock)
+
+    assert stored(conn, 1) is None
+    assert queued(conn)[page_id(1)]["last_error"] == body_held.held(page_id(1))
+
+
+@pytest.mark.parametrize("gone", ["in the trash", "deleted for good"])
+def test_a_full_pass_takes_a_page_whose_body_notion_does_not_give_off_the_queue(
+    conn, sync_fake, gone: str  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    n, _item, by = _kept(conn, sync_fake, clock, "the page")
+    runner = runner_for(conn, sync_fake, clock, settings_for())
+    if gone == "in the trash":
+        sync_fake.trash(by)
+    else:
+        for path in (f"/v1/blocks/{by}/children", f"/v1/pages/{by}"):
+            sync_fake.fail(f"^{path}", 404, times=99, method="GET", code="object_not_found")
+    worker = worker_for(conn, sync_fake, clock)
+    worker.drain(60, threading.Event())
+    said = queued(conn)[by]["last_error"]
+    assert (said == body_held.held(by)) is (gone == "in the trash"), said
+    assert ("404" in said) is (gone == "deleted for good"), said
+    if gone == "deleted for good":
+        sync_fake.trash(by)  # the query of the rows gives it no more
+
+    clock.advance(SyncSettings().full_interval_s + 60)
+    for _ in range(2):  # the pages may come before the collection in a tick
+        run_once(runner, clock)
+
+    assert by not in queued(conn) and stored(conn, n) is None
+    state = conn.execute("SELECT full_success_at, full_error FROM sync_state "
+                         "WHERE collection = 'loans'").fetchone()
+    assert state["full_error"] is None, dict(state)
+    assert datetime.fromisoformat(state["full_success_at"]) >= clock.now - timedelta(minutes=5)
+
+
+def test_a_look_at_a_page_with_no_body_that_got_no_answer_is_sent_again(
+    conn, sync_fake  # noqa: F811
+) -> None:
+    """A 429 asks the whole sync to wait: nothing is held against the page meanwhile."""
+    clock = FakeClock(T0, stop_after=1)
+    n, _item, by = _kept(conn, sync_fake, clock, "the page")
+    worker = worker_for(conn, sync_fake, clock)
+    sync_fake.trash(by)
+    sync_fake.fail(f"^/v1/pages/{by}$", 429, times=1, method="GET", retry_after="1")
+
+    worker.drain(60, threading.Event())
+    assert queued(conn)[by]["attempts"] == 0 and stored(conn, n)["error"] is None
+    clock.advance(60)
+    worker.drain(60, threading.Event())
+
+    assert queued(conn)[by]["last_error"] == body_held.held(by)
 
 
 def test_the_sync_keeps_no_body_for_a_page_first_read_cut_by_the_trash(

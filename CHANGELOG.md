@@ -149,10 +149,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no word of it, from the comments of `list_comments`, and from the copy of the sync, for up
   to a week after the page was back; a write or a `revert` could go by such a body, and give or
   keep its `body_version`. Now `read_body` answers the copy of the sync with a `warning`, or
-  `body_not_kept` where there is none, naming what to restore; a write, a `revert` and a call for
-  comments are refused `body_not_kept`, nothing sent; the sync keeps the copy before. A page back
-  by then is read whole. Two requests more to read a body for each block Notion says has children
-  and lists none of, and none for any other.
+  `body_not_kept` where there is none, naming what to restore; a call for comments, and a write or
+  a `revert` that reads such a body before it sends anything, are refused `body_not_kept`, nothing
+  sent; the sync keeps the copy before. Once a write was sent, the body read after it has no
+  version: the answer is `ok` with `body_version` null, or `outcome_unknown` where the answer of
+  Notion was lost. A page back by then is read whole. Two requests more to read a body for each
+  block Notion says has children and lists none of, and none for any other.
+- The body of a page that is in the trash itself is refused `body_not_kept`, naming what to restore,
+  by `read_body`, `list_comments`, a write of the body and the `revert` of one, and `read_body`
+  answers the copy of the sync, where it keeps one, with a `warning`. Before, the code was `notion_error`, with HTTP 404,
+  and the copy was not given. It is `notion_error` still for a page deleted for good or not shared
+  with the integration. The page is looked at only after such a 404.
+- `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under
+  one that is, says so and names what to restore. Before, of a page under one in the trash it said
+  that the block may have been moved or deleted, and to send the file under another name: a second
+  copy of it.
 - The sync reads a body that Notion fills from a template of `apply_template` or `create_page`
   once it had the minute for it, also where the body is written again before that, or a write of
   it is refused for it changed, the page or a page under it is written, the page goes to the

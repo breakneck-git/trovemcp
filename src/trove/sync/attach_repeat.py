@@ -379,12 +379,13 @@ class Earlier:
                 and (place is None or opened is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
-        """The blocks of the top level of the page, a page of the listing at a time."""
-        reader = body_read.Reader(self._client)
+        """The blocks of the top level of the page, which a file was put on, a page of the
+        listing at a time; `CutByTrash` where Notion lists them not, or none, for the trash."""
+        reader = body_read.Reader(self._client,
+                                  before=lambda: time_for(arrived, _READ_S, _TO_READ))
         cursor: str | None = None
         while True:
-            time_for(arrived, _READ_S, _TO_READ)
-            blocks, cursor = reader.page(page_id, cursor)
+            blocks, cursor = reader.page_of(page_id, page_id, cursor, holds=True)
             yield from blocks
             if cursor is None:
                 return

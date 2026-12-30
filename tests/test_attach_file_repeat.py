@@ -21,8 +21,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
-from daemon import DS_OTHER, P1, P2, PROFILES, Daemon, text, writes_waiting
-from fake_notion import BOT_ID, FILES_HOST, PERSON_ID, FakeNotion
+from daemon import DS_MAIN, DS_OTHER, P1, P2, PROFILES, Daemon, text, writes_waiting
+from fake_notion import BOT_ID, FILES_HOST, PERSON_ID, FakeNotion, database_of
 from support import link_hash
 from test_attach_file import (  # noqa: F401 - fixtures
     ALL_SENT,
@@ -1736,6 +1736,92 @@ def test_a_file_put_there_before_the_page_went_to_the_trash_is_told_as_before(
 
     assert (answer.get("ok"), answer.get("created"), asked) == (True, False, False), answer
     assert answer["write_id"] == first["write_id"]
+
+
+def _in_trash_or_back(fake: FakeNotion, what: str, back: bool = False) -> str:
+    """The page, or the database above it, to the trash or out of it; how a refusal names it."""
+    if what == "the page":
+        (fake.restore if back else fake.trash)(P1)
+        return P1
+    database = database_of(DS_MAIN)
+    fake.database(database).update(in_trash=not back)
+    return f"database {database}"
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("what", ["the page", "its database"])
+def test_a_lost_file_of_a_page_in_the_trash_is_told_with_what_to_restore(
+    daemon: Daemon, fake: FakeNotion, sender: Any, what: str, dry_run: bool  # noqa: F811
+) -> None:
+    """Notion lists no block of the page then, and answers so under a database in the trash as
+    of a page that holds none: the file may well be there, and a second one is not advised."""
+    fake.set_parent(P1, {"type": "data_source_id", "data_source_id": DS_MAIN,
+                         "database_id": database_of(DS_MAIN)})
+    row = _lost(daemon, fake, sender)
+    named = _in_trash_or_back(fake, what)
+
+    answer, asked = _again(daemon, sender, **({"dry_run": True} if dry_run else {}))
+
+    assert (answer["code"], asked) == ("outcome_unknown", False), answer
+    assert f"restore {named} from the trash" in answer["error"], answer
+    assert "another name" not in answer["error"] and "moved" not in answer["error"], answer
+    assert daemon.sent() == []
+    _in_trash_or_back(fake, what, back=True)
+    answer, asked = _again(daemon, sender)
+    assert (answer.get("ok"), answer.get("created"), asked) == (True, False, False), answer
+    assert answer["write_id"] == row["id"]
+
+
+def test_a_page_back_before_the_look_at_the_trash_shows_the_lost_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    row = _lost(daemon, fake, sender)
+    _in_trash_or_back(fake, "its database")
+    # The page is read as the call begins, and by the look after its blocks are listed.
+    fake.fail(f"^/v1/pages/{P1}$", 429, 1, method="GET", after=1, retry_after="1",
+              then=lambda: _in_trash_or_back(fake, "its database", back=True))
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer.get("ok"), answer.get("created"), asked) == (True, False, False), answer
+    assert answer["write_id"] == row["id"]
+
+
+def test_a_lost_file_deleted_from_a_page_with_nothing_else_is_told_as_moved_or_deleted(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _lost(daemon, fake, sender)
+    [block_id] = fake.block_ids(P1)
+    fake._trash_block(block_id)
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], asked) == ("outcome_unknown", False), answer
+    assert "moved or deleted" in answer["error"] and "another name" in answer["error"], answer
+    assert _gets(daemon) == ["page", "upload", "me", "children", "page", "children"]
+
+
+@pytest.mark.parametrize("what", ["the page", "its database"])
+def test_a_look_at_the_trash_with_no_time_left_says_nothing_of_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    what: str
+) -> None:
+    """The caller waits no longer than its answer takes: no look is begun past that."""
+    _lost(daemon, fake, sender)
+    _in_trash_or_back(fake, what)
+    listed = daemon.client.block_children
+
+    def slow(*args: Any, **more: Any) -> dict[str, Any]:
+        monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S)
+        return listed(*args, **more)
+
+    monkeypatch.setattr(daemon.client, "block_children", slow)
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], asked) == ("outcome_unknown", False), answer
+    assert "could not be read" in answer["error"] and "another name" not in answer["error"]
+    assert ("HTTP 404" if what == "the page" else "no time left") in answer["error"], answer
+    assert _gets(daemon) == ["page", "upload", "me", "children"]
 
 
 # -- a dry run --------------------------------------------------------------------------------

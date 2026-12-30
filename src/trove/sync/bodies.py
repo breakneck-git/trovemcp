@@ -65,8 +65,9 @@ the read is not kept, the copy before (if any) stays, and the page waits as a
 failed read does, its error `body_held.held` naming the topmost of them, a database
 whose rows went with it too, until that page, or a row of that database, is written
 back live (`body_queue.release`). A page that goes to the trash while its body is read gives
-nothing under a block that has children: `body_read.Reader.listed` looks at the trash itself
-then, and the read ends the same way.
+nothing under a block that has children, and one there itself no body at all (404):
+`body_read.Reader.listed` looks at the trash itself then, and the read ends the same way, but
+that its page and those above are read within the stretch.
 
 The requests a round sends for the bodies of a collection, and how many of its
 bodies it finished, are added to the collection's `sync_runs` row of kind
@@ -227,8 +228,7 @@ class _Cut(NamedTuple):
 
 
 def _answered(reading: _Reading) -> int:
-    """The requests of this body answered so far. One of the look for the trash counts
-    with no answer too, as it does each time the body is read to there again."""
+    """The requests of this body answered so far, those of the look for the trash with them."""
     return reading.reader.gets - reading.reader.unanswered
 
 

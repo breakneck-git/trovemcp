@@ -11,8 +11,9 @@ children of a block go under its key `children`, and `trove.body` renders the
 tree.
 
 While the page or one above it is in the trash Notion lists nothing under it or under a
-block of it, with no word of that: a listing empty where it should not be is taken for
-none before the trash is looked at (`Reader.listed`).
+block of it, with no word of that, and answers 404 for the body of the page in the trash
+itself: a listing empty where it should not be, or that 404, is taken for what it says only
+once the trash is looked at (`Reader.listed`).
 
 A read of a tree takes at most `TREE_BLOCKS_MAX` blocks in at most the
 requests its reader is given, the first one of the page included: the sync's
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Container, Generator, Iterator, Mapping
+from contextlib import suppress
 from functools import partial
 from typing import Any, TypeVar
 
@@ -136,14 +138,16 @@ class Reader:
     children is given them, with no request, and a change under it since is not
     seen. `resumable`: a request of `steps` that gets no answer at all (network,
     429, a stop) is yielded, not raised, and the next step sends it again, so a
-    read cut that way goes on from where it was (`sync/bodies.py`)."""
+    read cut that way goes on from where it was (`sync/bodies.py`). `before` runs
+    before each request, and what it raises stands in place of that request."""
 
     def __init__(self, client: NotionClient, gets_max: int | None = None, *,
                  known: Mapping[str, list[dict]] | None = None,
-                 resumable: bool = False) -> None:
+                 resumable: bool = False, before: Callable[[], object] = lambda: None) -> None:
         self._client = client
         self._known = known or {}
         self._resumable = resumable
+        self._before = before
         self.gets_max = CALL_GETS_MAX if gets_max is None else gets_max
         self.gets = 0
         # Of `gets`, those that got no answer and were sent again (`resumable`):
@@ -157,6 +161,7 @@ class Reader:
         """One GET, counted; its failure is `write_journal.read`'s `Failed`."""
         if self.gets - self.unanswered >= self.gets_max:
             raise OutOfGets(*_too_large(self.gets_max))
+        self._before()
         self.gets += 1
         result: dict = read(call, oid)
         if self.first_answer is None:
@@ -176,11 +181,11 @@ class Reader:
         """The tree of the page's body."""
         return _run(self.steps(page_id))
 
-    def page_of(self, page_id: str, block_id: str, cursor: str | None
-                ) -> tuple[list[dict], str | None]:
+    def page_of(self, page_id: str, block_id: str, cursor: str | None, *,
+                holds: bool = False) -> tuple[list[dict], str | None]:
         """`page` of a block of the page `page_id`, or of the page itself, not cut by the
         trash (`listed`)."""
-        return _run(self.listed(page_id, block_id, cursor))
+        return _run(self.listed(page_id, block_id, cursor, holds=holds))
 
     def steps(self, page_id: str) -> Generator[Failed | None, None, list[dict]]:
         """`children`, one request at a time: it yields before each request
@@ -221,17 +226,32 @@ class Reader:
                                            copy=names_original(child)))
         return out
 
-    def listed(self, page_id: str | None, block_id: str, cursor: str | None
-               ) -> Generator[Failed | None, None, tuple[list[dict], str | None]]:
+    def listed(self, page_id: str | None, block_id: str, cursor: str | None, *,
+               holds: bool = False) -> Generator[Failed | None, None, tuple[list[dict], str | None]]:
         """`page`, in the steps of `steps`. A listing that ends with nothing, of a block that
         was said to have children or past the first page of one, may be that of a page in the
         trash: where the page `page_id` is, or one above it, `CutByTrash`; where none is,
         it is asked again, for the page may have been back before it was looked at, and what
         it holds then is what it holds. The first page of the page's own listing is not
-        looked into: most empty bodies are empty (`read_body_asked`, `Worker._emptied`)."""
+        looked into, unless something was put on the page (`holds`): most empty bodies are
+        empty (`read_body_asked`, `Worker._emptied`).
+        That listing not found (`GONE`) is of the page in the trash itself, `CutByTrash` too,
+        or of one deleted for good or not shared: its failure stands then, and where the look
+        at the trash fails."""
         ask = partial(self.page, block_id, cursor)
-        found = yield from self.step(ask)
-        if found != ([], None) or page_id is None or (block_id == page_id and cursor is None):
+        try:
+            found = yield from self.step(ask)
+        except Failed as exc:
+            if block_id == page_id and exc.status in GONE:
+                trashed = None
+                with suppress(Failed, OutOfGets):
+                    trashed = yield from trash_steps(self._client, self, page_id,
+                                                     gone_is_trash=False)
+                if trashed is not None:
+                    raise CutByTrash(trashed) from None
+            raise
+        if found != ([], None) or page_id is None \
+                or (block_id == page_id and cursor is None and not holds):
             return found
         trashed = yield from trash_steps(self._client, self, page_id)
         if trashed is not None:
@@ -363,9 +383,10 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
     return _run(trash_steps(client, reader, page_id))
 
 
-def trash_steps(client: NotionClient, reader: Reader, page_id: str
-                ) -> Generator[Failed | None, None, str | None]:
-    """`in_trash`, one request at a time, as `Reader.steps`."""
+def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
+                gone_is_trash: bool = True) -> Generator[Failed | None, None, str | None]:
+    """`in_trash`, one request at a time, as `Reader.steps`. Without `gone_is_trash` the page
+    itself gone is not taken for the trash: None."""
     current: str | None = page_id
     found: str | None = None
     seen: set[str] = set()
@@ -375,7 +396,7 @@ def trash_steps(client: NotionClient, reader: Reader, page_id: str
             page = yield from reader.step(partial(reader.get, client.get_page, current))
         except Failed as exc:
             if exc.status in GONE:
-                return page_id if current == page_id else found
+                return page_id if current == page_id and gone_is_trash else found
             raise
         if not pages.flagged_gone(page):
             return found  # the trash, if any, begins below this page

@@ -939,8 +939,8 @@ def _emptied_under_trash(
     conn, fake, pages: int, trashed: int
 ) -> tuple[list[str], list[str]]:
     """A chain of `pages` pages, the lowest `trashed` of them in the trash, the
-    body of the lowest read empty; the chain from the lowest up and the pages
-    then read by id."""
+    body of the lowest, alone due to be read, read empty; the chain from the lowest up
+    and the pages then read by id."""
     chain = [page_id(n) for n in range(700, 700 + pages)]  # the topmost first
     fake.put_loose_page(loose_page(700))
     for above, n in zip(chain, range(701, 700 + pages), strict=False):
@@ -954,6 +954,9 @@ def _emptied_under_trash(
     mark = len(fake.requests)
 
     clock.advance(bodies.SWEEP_S + 60)
+    with db.transaction(conn):  # the body of one in the trash itself is looked into as well
+        conn.execute("UPDATE bodies SET synced_at = ? WHERE page_id != ?",
+                     (db.stamp(clock.now), chain[-1]))
     worker_for(conn, fake, clock).drain(60, threading.Event())
 
     return chain[::-1], [path.rsplit("/", 1)[1] for path in page_gets(fake, mark)]
@@ -2101,7 +2104,7 @@ def _asked_fail_from(monkeypatch: pytest.MonkeyPatch, nth: int) -> Callable[[], 
             asked.append(block_id)
             if len(asked) >= nth:
                 self.gets += 1
-                raise Failed("object_not_found", "HTTP 404", 404)
+                raise Failed("validation_error", "HTTP 400", 400)
         return real(self, block_id, cursor)
 
     monkeypatch.setattr(Reader, "page", page)
@@ -2860,11 +2863,11 @@ def test_requests_up_the_pages_above_an_emptied_body_count_against_rpm(conn, fak
     worker = worker_for(conn, fake, clock, settings_for(rpm=60), empty=True)
     mark = len(fake.requests)
 
-    for _ in range(12):  # twelve rounds of a second: twelve requests at 60 a minute
+    for _ in range(20):  # twenty rounds of a second: twenty requests at 60 a minute
         after(worker, clock, 1)
 
     assert len(page_gets(fake, mark)) >= 6  # the emptied body was read, its pages above too
-    assert len(body_gets(fake, mark)) + len(page_gets(fake, mark)) <= 12 + 1
+    assert len(body_gets(fake, mark)) + len(page_gets(fake, mark)) <= 20 + 1
 
 
 def test_a_round_that_fails_part_way_carries_nothing(
