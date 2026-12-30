@@ -304,8 +304,9 @@ def test_options_are_added_up_to_as_many_as_notion_takes(
         assert now == 100
 
 
-@pytest.mark.parametrize("spelled", [DS_PEOPLE.replace("-", ""), DS_PEOPLE.upper()],
-                         ids=["no dashes", "capitals"])
+@pytest.mark.parametrize("spelled", [DS_PEOPLE.replace("-", ""), DS_PEOPLE.upper(),
+                                     f"{{{DS_PEOPLE}}}"],
+                         ids=["no dashes", "capitals", "braces"])
 def test_a_relation_pointed_where_it_points_is_the_safe_change_in_any_spelling(
     daemon: Daemon, fake: FakeNotion, spelled: str
 ) -> None:
@@ -1316,7 +1317,9 @@ def test_a_write_that_found_the_database_so_already_is_not_reverted(
         undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"],
                              dry_run=dry_run)
         assert undone.get("code") == "invalid_value", undone
-        assert undone["error"].endswith(f"nothing to revert; {THEN[trashed]}"), undone
+        there = "in" if trashed else "out of"
+        assert undone["error"].endswith(
+            f"was {there} the trash before it; nothing to revert; {THEN[trashed]}"), undone
     assert fake.database(DB_MAIN)["in_trash"] is trashed
     assert db_patches(fake) == [{"in_trash": trashed}]
 
@@ -1347,7 +1350,8 @@ def test_a_revert_that_found_the_database_so_already_is_not_reverted(
     assert db_patches(fake) == patched
 
 
-@pytest.mark.parametrize("before", ["{}", '{"in_trash": null}'])
+@pytest.mark.parametrize("before", ["{}", '{"in_trash": null}', '{"in_trash": 0}',
+                                    '{"in_trash": 1}'])
 @pytest.mark.parametrize("op", ["trash_database", "restore_database"])
 def test_a_row_that_does_not_say_where_the_database_was_is_reverted(
     daemon: Daemon, fake: FakeNotion, op: str, before: str
@@ -1529,7 +1533,22 @@ def test_a_row_that_does_not_say_what_its_write_left_is_not_reverted(
     lambda held: held.pop("changes"),
     lambda held: held.update(changes=[]),
     lambda held: held.update(changes=None),
-], ids=["no changes", "an empty list", "null"])
+    lambda held: held.update(changes="text"),
+    lambda held: held.update(changes=held["changes"][0]),
+    lambda held: held.update(changes=5),
+    lambda held: held["changes"].append("text"),
+    lambda held: held["changes"].append({}),
+    lambda held: held["changes"][0].pop("op"),
+    lambda held: held["changes"][0].update(op=["rename_property"]),
+    lambda held: held["changes"][0].update(op="example_op"),
+    lambda held: held["changes"][0].pop("property"),
+    lambda held: held["changes"][0].update(property=["enot"]),
+    lambda held: held["changes"][0].update(op="update_options", options=5),
+    lambda held: held["changes"][0].update(op="update_options", options=[["opt-b"]]),
+], ids=["no changes", "an empty list", "null", "a text", "an object", "a number",
+        "a text beside", "an empty one beside", "no op", "an op that is a list", "an unknown op",
+        "no property", "a property that is a list", "options that are a number",
+        "an option that is a list"])
 @pytest.mark.parametrize("back", [False, True], ids=["the write", "its revert"])
 def test_a_row_that_does_not_say_what_its_schema_change_did_is_not_reverted(
     daemon: Daemon, fake: FakeNotion, back: bool, lost: Callable[[dict], object], dry_run: bool
@@ -1552,7 +1571,8 @@ def test_a_row_that_does_not_say_what_its_schema_change_did_is_not_reverted(
                          dry_run=dry_run)
 
     assert answer.get("code") == "invalid_value", answer
-    assert "holds no state" in answer["error"]
+    assert f"write {done['write_id']} holds no state" in answer["error"]
+    assert "the row's `before`" in answer["error"]  # as list_writes names it
     assert len(fake.requests) == asked
 
 
@@ -2201,12 +2221,12 @@ def test_delete_view_and_its_row(daemon: Daemon, fake: FakeNotion) -> None:
 
     answer = daemon.call(op="revert", profile="owner", write_id=row["id"])
     assert answer["code"] == "invalid_value", answer
-    assert "before" in answer["error"]
+    assert "create_view from the row's `before`" in answer["error"]
 
     daemon.spoiled(row["id"], "before_json")
     said = daemon.call(op="revert", profile="owner", write_id=row["id"])["error"]
     assert "the view before write" in said and "is lost" in said, said
-    assert "create_view" in said and "(`before`)" not in said, said
+    assert "create_view" in said and "`before`" not in said, said
 
 
 def test_a_lost_answer_to_a_delete_that_landed_is_done_and_not_sent_again(

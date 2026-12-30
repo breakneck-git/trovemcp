@@ -12,8 +12,7 @@ a week ago is queued `sweep`, one made by an older render `render`, as is one ke
 under other bounds of a read (`bounds`);
 `sync/bodies.py` takes them off once read. A page gone, out of the window or in a
 collection that keeps no bodies, moved there too, takes its body and its queuing with it
-(`gone`, `forget`, `forget_unkept`), but for the wait for a template of a page gone, which may
-come back before that is over. How the queue of each collection stands goes to
+(`forget`, `forget_unkept`). How the queue of each collection stands goes to
 `sync_state` at each start and round of the worker (`count`), so `inspect_sync`
 says it between two rounds as the last one left it.
 """
@@ -54,22 +53,26 @@ def ensure(conn: sqlite3.Connection) -> None:
 # read before Notion has filled it would be kept as it was then.
 _FILLING = ("body_queue.reason = 'refresh' AND body_queue.attempts = 0 "
             "AND body_queue.not_before IS NOT NULL")
+_WAITS_ON = (f"not_before = CASE WHEN {_FILLING} "
+             "THEN max(ifnull(excluded.not_before, ''), body_queue.not_before) "
+             "ELSE excluded.not_before END")
 
 
-def edited(conn: sqlite3.Connection, page_id: str, now: str) -> None:
-    """Queue the page as edited, inside the caller's transaction. One already
+def edited(conn: sqlite3.Connection, page_id: str, now: str,
+           filling: str | None = None) -> None:
+    """Queue the page as edited, inside the caller's transaction; as one that waits for a
+    template (`_FILLING`) where Notion fills its body till `filling`
+    (`write_journal.filling_until`). One already
     queued is queued anew: a failed read waiting for its next try is tried
     again at once, its count back at 0, and its `queued_at` changes, so a read
     of it under way when this lands is not kept and does not take it off the
-    queue (`bodies.Worker._store`). One that waits for a template (`_FILLING`) keeps its
-    reason and its wait."""
+    queue (`bodies.Worker._store`). One that waits for a template waits on."""
     conn.execute(
-        "INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, 'edited', ?) "
+        "INSERT INTO body_queue(page_id, reason, queued_at, not_before) VALUES (?, ?, ?, ?) "
         "ON CONFLICT(page_id) DO UPDATE SET "
         f"reason = CASE WHEN {_FILLING} THEN body_queue.reason ELSE excluded.reason END, "
-        f"not_before = CASE WHEN {_FILLING} THEN body_queue.not_before END, "
-        "queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
-        (page_id, now),
+        f"{_WAITS_ON}, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+        (page_id, "edited" if filling is None else "refresh", now, filling),
     )
 
 
@@ -88,9 +91,7 @@ def refresh(conn: sqlite3.Connection, page_id: str, now: str,
         "SELECT ?, 'refresh', ?, ? WHERE EXISTS (SELECT 1 FROM bodies WHERE page_id = ?) "
         "OR EXISTS (SELECT 1 FROM body_queue WHERE page_id = ?) "
         "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
-        f"queued_at = excluded.queued_at, not_before = CASE WHEN {_FILLING} "
-        "THEN max(ifnull(excluded.not_before, ''), body_queue.not_before) "
-        "ELSE excluded.not_before END, attempts = 0, last_error = NULL",
+        f"queued_at = excluded.queued_at, {_WAITS_ON}, attempts = 0, last_error = NULL",
         (page_id, now, not_before, page_id, page_id),
     )
 
@@ -158,30 +159,15 @@ def first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str,
     return cursor.rowcount
 
 
-def gone(conn: sqlite3.Connection, page_ids: Iterable[str], now: str) -> None:
-    """Drop the pages' bodies and queuings, inside the caller's transaction that marks them
-    gone; a page back is queued `edited` anew. One that waits for a template (`_FILLING`) at
-    `now` waits on, back before that is over: Notion fills it all the same. Its `queued_at`
-    changes, so a read of it under way is not kept."""
-    page_ids = list(page_ids)
-    waiting = {page_id for page_id in page_ids if conn.execute(
-        f"UPDATE body_queue SET queued_at = ? WHERE page_id = ? AND {_FILLING} "
-        "AND not_before > ?", (now, page_id, now)).rowcount}
-    _drop(conn, page_ids, [page_id for page_id in page_ids if page_id not in waiting])
-
-
 def forget(conn: sqlite3.Connection, page_ids: Iterable[str]) -> None:
-    """Drop the pages' bodies and queuings, inside the caller's transaction that
-    deletes them, or moves them where no bodies are kept, before their rows leave
-    `pages`."""
+    """Drop the pages' bodies and queuings, inside the caller's transaction that marks them
+    gone, deletes them, or moves them where no bodies are kept, before their rows leave
+    `pages`; a page back is queued `edited` anew."""
     page_ids = list(page_ids)
-    _drop(conn, page_ids, page_ids)
-
-
-def _drop(conn: sqlite3.Connection, bodies: list[str], queued: list[str]) -> None:
-    body_search.drop(conn, bodies)
-    conn.executemany("DELETE FROM bodies WHERE page_id = ?", [(p,) for p in bodies])
-    conn.executemany("DELETE FROM body_queue WHERE page_id = ?", [(p,) for p in queued])
+    body_search.drop(conn, page_ids)
+    for page_id in page_ids:
+        conn.execute("DELETE FROM bodies WHERE page_id = ?", (page_id,))
+        conn.execute("DELETE FROM body_queue WHERE page_id = ?", (page_id,))
 
 
 def forget_unkept(conn: sqlite3.Connection, data_source_ids: Iterable[str]) -> None:

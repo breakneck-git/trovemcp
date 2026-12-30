@@ -1,6 +1,7 @@
 """The kept body of a page Notion still fills from a template, where the wait for it is not
-begun by `apply_template`: a page `create_page` made from one, and a page that goes to the
-trash and comes back meanwhile.
+begun by `apply_template`: a page `create_page` made from one, a page that goes to the
+trash and comes back meanwhile, and a page met by a pass whose wait was never queued: the
+journal of writes tells of the template then.
 
 Notion fills the body after it answers. Read before, the copy is kept as it was then, and the
 page need not be marked edited since: nothing but the weekly sweep would read it again.
@@ -11,6 +12,7 @@ forward; Notion is the fake on 127.0.0.1. Every id and text is invented.
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -19,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, MAIN, P1, PROFILES, Daemon
+from daemon import DS_MAIN, MAIN, P1, P2, PROFILES, Daemon
 from fake_notion import FakeNotion
 from support import aged
 from test_body import block
@@ -27,7 +29,7 @@ from test_conflict_body_copy import _keep, _queue
 
 from trove import db
 from trove.settings import BodySettings
-from trove.sync import bodies, passes
+from trove.sync import bodies, body_write, passes, write, write_journal
 from trove.sync.write_journal import TEMPLATE_FILL_S
 
 WHOLE = PROFILES + '\n[profiles.whole]\nadmin = ["*"]\n'
@@ -141,7 +143,7 @@ def _met_by_a_pass(d: Daemon, fake: FakeNotion) -> str:
     assert _create(d, idempotency_key=KEY)["code"] == "outcome_unknown"
     (made,) = fake.children
     fake.page(made)["last_edited_time"] = db.stamp(db.now_utc() - timedelta(minutes=2))
-    passes.full_pass(d.conn, d.client, d.settings, MAIN, db.utc_now())
+    _pass(d)
     _Sync(d).read(0)
     assert _copy(d, made) == "" and made not in _queue(d)
     return _done(_create(d, idempotency_key=KEY))
@@ -156,6 +158,198 @@ def test_the_body_of_a_page_made_from_a_template_is_read_once_notion_had_time_to
 
     assert len(fake.posts()) == 1 + (made is _after_a_429)
     _filled_and_read(daemon, fake, page_id)
+
+
+def _lost_a_minute_ago(d: Daemon, fake: FakeNotion, **more: object) -> None:
+    """A create whose answer was lost, so long ago that a page it made would be listed."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    assert _create(d, idempotency_key=KEY, **more)["code"] == "outcome_unknown"
+    lost = db.stamp(db.now_utc() - timedelta(seconds=TEMPLATE_FILL_S + 10))
+    with d.conn:
+        d.conn.execute("UPDATE writes SET created_at = ?, finished_at = ?", (lost, lost))
+
+
+def test_a_page_found_for_another_request_waits_where_it_was_asked_from_a_template(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _lost_a_minute_ago(daemon, fake)
+
+    answer = _create(daemon, idempotency_key=KEY, template=None, body="other")
+
+    assert answer["input_differed"] is True, answer
+    _filled_and_read(daemon, fake, _done(answer))
+
+
+def test_a_page_found_for_another_request_is_read_at_once_where_it_was_asked_from_none(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _lost_a_minute_ago(daemon, fake, template=None, body="said")
+
+    answer = _create(daemon, idempotency_key=KEY)
+
+    assert answer["input_differed"] is True, answer
+    _Sync(daemon).read(0)
+    assert "said" in (_copy(daemon, _done(answer)) or "")
+
+
+def _busy(monkeypatch: pytest.MonkeyPatch, where: object, name: str) -> None:
+    def locked(*_args: object, **_more: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(where, name, locked)
+
+
+def _pass(d: Daemon) -> None:
+    passes.full_pass(d.conn, d.client, d.settings, MAIN, db.utc_now())
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+def test_the_wait_is_queued_with_the_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    """Another process holds the database once the page is in it."""
+    with monkeypatch.context() as patched:
+        _busy(patched, body_write, "queue_refresh")
+        page_id = _done(_create(daemon, idempotency_key=key))
+
+    _filled_and_read(daemon, fake, page_id)
+
+
+@pytest.mark.parametrize("key", [None, KEY])
+def test_a_page_a_busy_database_did_not_take_waits_once_a_pass_finds_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    with monkeypatch.context() as patched:
+        _busy(patched, write, "upsert_pages")
+        assert _create(daemon, idempotency_key=key)["code"] == "outcome_unknown"
+    (made,) = fake.children
+    assert made not in _queue(daemon)
+
+    _pass(daemon)
+
+    _filled_and_read(daemon, fake, made)
+
+
+def test_a_template_applied_while_the_database_was_busy_is_waited_for_once_a_pass_finds_the_edit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patched:
+        _busy(patched, body_write, "queue_refresh")
+        _applied(daemon)
+    assert _queue(daemon) == {}
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    _filled_and_read(daemon, fake, P1)
+
+
+def test_a_wait_begun_by_a_pass_is_not_ended_by_a_write_of_the_body(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patched:
+        _busy(patched, body_write, "queue_refresh")
+        _applied(daemon)
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+    _pass(daemon)
+
+    answer = daemon.call(op="append_body", profile="whole", page_id=P1, markdown="more",
+                         expected_body_version=daemon.read_ok(P1)["body_version"])
+
+    assert answer["ok"] is True, answer
+    _filled_and_read(daemon, fake, P1)
+
+
+def test_the_later_of_two_waits_for_a_template_is_waited_out(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """One queued before, and one the journal tells of when a pass finds the page edited."""
+    _applied(daemon)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE body_queue SET not_before = ?",
+                            (db.stamp(db.now_utc() + timedelta(seconds=5)),))
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    _filled_and_read(daemon, fake, P1)
+
+
+def _trimmed(d: Daemon) -> None:
+    """The journal keeps no body of a row that old, `[sync] writes_keep_days`: of one a retry
+    ended just now too."""
+    now = db.now_utc()
+    with d.conn:
+        d.conn.execute("UPDATE writes SET created_at = ?", (db.stamp(now - timedelta(days=9)),))
+    assert write_journal.trim_past_keep(
+        d.conn, db.stamp(now - timedelta(days=7)), db.stamp(now)) == 1
+
+
+def _spoiled(held: str | bytes | None) -> Callable[[Daemon], None]:
+    def spoil(d: Daemon) -> None:
+        with d.conn:
+            d.conn.execute("UPDATE writes SET after_json = ?", (held,))
+    return spoil
+
+
+@pytest.mark.parametrize("lost", [
+    _trimmed, *map(_spoiled, ("{", "[]", "null", None, '{"n": "\\ud800"}', b"{}"))],
+    ids=["trimmed", "no JSON", "a list", "null", "nothing", "half a character", "a BLOB"])
+def test_a_page_made_from_a_template_waits_where_its_row_does_not_say_so_any_more(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    lost: Callable[[Daemon], None]
+) -> None:
+    """Which template, or none, only the row says: where it does not, the wait is the safe
+    side."""
+    with monkeypatch.context() as patched:
+        _busy(patched, body_write, "queue_refresh")
+        page_id = _done(_create(daemon))
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+    lost(daemon)
+    fake.page(page_id)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    _filled_and_read(daemon, fake, page_id)
+
+
+@pytest.mark.parametrize("ago_s, waits", [(TEMPLATE_FILL_S - 20, True), (TEMPLATE_FILL_S + 20, False),
+                                          (-3600, True)])
+def test_a_page_edited_waits_for_no_longer_than_notion_has_to_fill_it(
+    daemon: Daemon, fake: FakeNotion, ago_s: int, waits: bool
+) -> None:
+    """From the end of the write; from now for one that ended later than now, by a clock set
+    back since."""
+    _applied(daemon)
+    now = db.now_utc()
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+        daemon.conn.execute("UPDATE writes SET finished_at = ?",
+                            (db.stamp(now - timedelta(seconds=ago_s)),))
+    fake.page(P1)["last_edited_time"] = db.stamp(now + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    until = _queue(daemon)[P1]["not_before"]
+    assert (until is not None) is waits
+    assert until is None or until <= db.stamp(db.now_utc() + timedelta(seconds=TEMPLATE_FILL_S))
+
+
+@pytest.mark.parametrize("ended", ["refused", "failed", "dry_run"])
+def test_a_page_edited_does_not_wait_for_a_template_that_was_not_applied(
+    daemon: Daemon, fake: FakeNotion, ended: str
+) -> None:
+    _applied(daemon)
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+        daemon.conn.execute("UPDATE writes SET state = ?", (ended,))
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    assert _queue(daemon)[P1]["not_before"] is None
 
 
 def test_the_body_of_a_page_made_from_no_template_is_read_at_once(
@@ -194,23 +388,48 @@ def test_a_page_made_where_no_bodies_are_kept_is_not_queued(
         d.close()
 
 
-def test_the_body_of_a_page_a_killed_create_made_waits_for_the_template_too(
-    daemons: list[Daemon], short_dir: Path, fake: FakeNotion
-) -> None:
-    """Killed once the page was in the database, before its row was ended."""
-    d = daemons[0]
-    answer = _create(d)
+def _killed(d: Daemon, answer: dict, *, stored: bool) -> str:
+    """The daemon stopped before the row of the create was ended, once the page was in the
+    database (`stored`) or before."""
     page_id = _done(answer)
     with d.conn:
         d.conn.execute("UPDATE writes SET state = 'pending', finished_at = NULL, "
                        "version_after = NULL WHERE id = ?", (answer["write_id"],))
-        d.conn.execute("UPDATE body_queue SET reason = 'edited', not_before = NULL")
-
+        if stored:
+            d.conn.execute("UPDATE body_queue SET reason = 'edited', not_before = NULL")
+        else:
+            d.conn.execute("DELETE FROM body_queue")
+            d.conn.execute("DELETE FROM pages WHERE id = ?", (page_id,))
     d.close()
+    return page_id
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_body_of_a_page_a_killed_create_made_waits_for_the_template_too(
+    daemons: list[Daemon], short_dir: Path, fake: FakeNotion, stored: bool
+) -> None:
+    page_id = _killed(daemons[0], _create(daemons[0]), stored=stored)
+
     daemons.append(_daemon(short_dir, fake))
 
     assert daemons[-1].writes()[0]["reason"] == "daemon_stopped"
+    if not stored:
+        _pass(daemons[-1])
     _filled_and_read(daemons[-1], fake, page_id)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_body_of_a_page_a_killed_create_made_from_no_template_is_read_at_once(
+    daemons: list[Daemon], short_dir: Path, fake: FakeNotion, stored: bool
+) -> None:
+    page_id = _killed(daemons[0], _create(daemons[0], template=None, body="said"), stored=stored)
+
+    daemons.append(_daemon(short_dir, fake))
+
+    if not stored:
+        _pass(daemons[-1])
+    _Sync(daemons[-1]).read(0)
+    assert "said" in (_copy(daemons[-1], page_id) or "")
 
 
 # -- a page that goes to the trash and comes back ------------------------------------
@@ -227,7 +446,7 @@ def _by_the_tools(d: Daemon, fake: FakeNotion, *, trashed: bool) -> None:
 
 def _by_a_pass(d: Daemon, fake: FakeNotion, *, trashed: bool) -> None:
     fake.page(P1)["in_trash"] = trashed
-    passes.full_pass(d.conn, d.client, d.settings, MAIN, db.utc_now())
+    _pass(d)
     gone = d.row(P1)["gone_at"]
     assert (gone is not None) is trashed
 
@@ -246,23 +465,38 @@ def test_a_page_back_from_the_trash_waits_for_its_template_on(
     assert _copy(daemon, P1) is None  # a page in the trash is not read
     moved(daemon, fake, trashed=False)
 
-    assert _queue(daemon)[P1]["not_before"] == until
+    assert _queue(daemon)[P1]["not_before"] <= until  # not begun anew
     _filled_and_read(daemon, fake, P1)
 
 
-@pytest.mark.parametrize("reason, attempts, wait_s", [
-    ("refresh", 0, -1), ("refresh", 2, 30), ("edited", 2, 30), ("same_minute", 0, 30)])
-def test_a_page_in_the_trash_keeps_no_queuing_but_a_wait_for_a_template_that_is_not_over(
-    daemon: Daemon, fake: FakeNotion, reason: str, attempts: int, wait_s: float
+def test_a_page_back_from_the_trash_waits_on_where_the_daemon_was_started_again_meanwhile(
+    daemons: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
+    _applied(daemons[0])
+    _by_the_tools(daemons[0], fake, trashed=True)
+    daemons[0].close()
+    daemons.append(_daemon(short_dir, fake))
+    _Sync(daemons[-1])
+
+    _by_the_tools(daemons[-1], fake, trashed=False)
+
+    _filled_and_read(daemons[-1], fake, P1)
+
+
+def test_pages_in_the_trash_keep_no_body_and_no_queuing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """One that waits for a template neither: none is left of a page that does not come back."""
     _applied(daemon)
-    with daemon.conn:
-        daemon.conn.execute(
-            "UPDATE body_queue SET reason = ?, attempts = ?, not_before = ?",
-            (reason, attempts, db.stamp(db.now_utc() + timedelta(seconds=wait_s))))
+    assert daemon.call(op="append_body", profile="whole", page_id=P2, markdown="more",
+                       expected_body_version=daemon.read_ok(P2)["body_version"])["ok"] is True
+    for page_id in (P1, P2):
+        assert _copy(daemon, page_id) is not None and page_id in _queue(daemon)
+        fake.page(page_id)["in_trash"] = True
 
-    _by_the_tools(daemon, fake, trashed=True)
+    _pass(daemon)
 
+    assert [_copy(daemon, page_id) for page_id in (P1, P2)] == [None, None]
     assert _queue(daemon) == {}
 
 

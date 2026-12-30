@@ -899,7 +899,7 @@ def _way_out(text: str, page_id: str, *, trash: bool = True) -> None:
     """A revert refused at a version conflict names the call that does it all
     the same, with the page's id; it does not ask to read the page again."""
     way = (f"to trash it all the same, trash_page page_id={page_id} with expected_version "
-           "from query") if trash else "to bring it back all the same, restore_page it"
+           "from query") if trash else f"to bring it back all the same, restore_page page_id={page_id}"
     assert text.endswith(f"; {way}"), text
     assert "read it again" not in text, text
 

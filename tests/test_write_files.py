@@ -1093,8 +1093,10 @@ def test_a_scrub_reads_only_the_rows_written_since_the_last(
     assert HOSTED["file"]["url"] in journal(daemon, first["write_id"])
 
 
-@pytest.mark.parametrize("mark", ["soon", "", "1.5", "9" * 20, "9" * 5000],
-                         ids=["a word", "nothing", "a fraction", "no row id", "too long"])
+@pytest.mark.parametrize("mark", ["soon", "", "1.5", "9" * 20, "9" * 5000, "-1", "-" + "9" * 20,
+                                  str(write_journal.ROW_ID_MAX), "2"],
+                         ids=["a word", "nothing", "a fraction", "no row id", "too long",
+                              "below 0", "far below 0", "the largest id", "past the last row"])
 def test_a_scrub_whose_mark_is_no_id_of_a_row_goes_from_the_first(
     daemon: Daemon, fake: FakeNotion, mark: str
 ) -> None:
@@ -1115,6 +1117,14 @@ def test_a_scrub_whose_mark_is_no_id_of_a_row_goes_from_the_first(
     assert daemon.conn.execute(
         "SELECT value FROM sync_meta WHERE key = ?",
         (write_journal.SCRUBBED_THROUGH,)).fetchone()[0] == str(done["write_id"])
+
+
+@pytest.mark.parametrize("mark", ["-1", "0", "7"])
+def test_a_scrub_of_a_journal_with_no_row_ends(daemon: Daemon, mark: str) -> None:
+    with daemon.conn:
+        db.set_meta(daemon.conn, write_journal.SCRUBBED_THROUGH, mark, db.utc_now())
+
+    assert write_journal.scrub_signed_links(daemon.conn) == 0
 
 
 def test_after_a_scrub_a_revert_of_links_and_of_an_emoji_goes_as_before(

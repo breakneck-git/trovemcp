@@ -126,12 +126,12 @@ def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
 
 # The strings that name the time a queued body waits for, by the file: the table, and the reads
 # and the writes of the queue.
-NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 9}
+NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 8}
 
 
 def test_the_wait_for_a_template_is_told_from_the_others_in_one_place() -> None:
     """`refresh` with a time to wait for and no failure is that wait, and only
-    `body_queue.refresh` makes one: a read that is put off otherwise fails (`attempts`), or
+    `body_queue.refresh` and `edited` make one: a read that is put off otherwise fails (`attempts`), or
     is queued for another reason."""
     assert _said(r"'refresh' AND body_queue\.attempts = 0") == ["sync/body_queue.py"]
     assert {(file, sql.removesuffix(" WHERE page_id = ? AND queued_at = ?"))
@@ -142,7 +142,9 @@ def test_the_wait_for_a_template_is_told_from_the_others_in_one_place() -> None:
             "reason = 'same_minute', not_before = ?, attempts = 0, last_error = NULL",
             "attempts = attempts + 1, last_error = ?, not_before = ?")}
     # Those two find a wait by one spelling of it. In whatever other SQL gives one, the column is
-    # named, by a string of its own too: as many strings name it as did.
+    # named, by a string of its own too: as many strings name it as did. A string there is now,
+    # changed in its place, is not told (`SET not_before = NULL` made `= '9'`), and a new one
+    # that only reads the column fails here too: it is counted.
     assert Counter(_said(r"(?i)\bnot_before\b")) == NAME_THE_WAIT
     # But for an INSERT that names no column.
     assert _said(r"(?i)\binto\s+body_queue\b(?!\s*\([^)]*\bpage_id\b)") == []
@@ -178,6 +180,11 @@ def _statements(pattern: str) -> list[tuple[str, str]]:
                   if isinstance(node, ast.Constant) and isinstance(node.value, str)
                   and id(node) not in docs and re.search(pattern, node.value)]
     return found
+
+
+def test_what_a_row_of_the_journal_holds_is_named_for_the_reader_in_one_place() -> None:
+    """As `list_writes` gives it, `before` and `after`: the columns are named otherwise."""
+    assert _said(r"\brow's \W?(before|after)|`(before|after)`") == ["sync/write_journal.py"] * 2
 
 
 def test_the_name_of_a_tool_that_refusals_and_descriptions_name_is_one_constant() -> None:

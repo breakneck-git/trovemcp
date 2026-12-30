@@ -299,7 +299,7 @@ def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_
     answer = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
 
     assert answer["code"] == "invalid_value", answer
-    assert "partly written: read_body, then replace_body with this row's before_json" \
+    assert "partly written: read_body, then replace_body with the row's `before`" \
         in answer["error"]
 
 

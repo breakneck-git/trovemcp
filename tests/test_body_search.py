@@ -466,6 +466,16 @@ def test_a_page_whose_body_is_empty_is_found_by_its_new_title(kept: Bodies, sync
     assert _found(sync_db, "bench") == set()
 
 
+def test_a_page_whose_title_was_taken_off_is_found_by_it_no_more(kept: Bodies, sync_db) -> None:
+    kept.put(SAW, "blade")
+    kept.read()
+
+    sync_db.put("loans", 12, Name="")
+
+    assert _found(sync_db, "bench") == set()
+    assert _found(sync_db, "blade") == {SAW}
+
+
 def test_a_title_formatted_anew_with_the_same_text_leaves_the_index_alone(
     kept: Bodies, sync_db
 ) -> None:

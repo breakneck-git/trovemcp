@@ -67,7 +67,7 @@ def _assert_half_replaced(daemon: Daemon, fake: FakeNotion, answer: dict, *, wri
     back = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
 
     assert back["code"] == "invalid_value", back
-    assert "this row's before_json, any edit of the body carried over" in back["error"], back
+    assert "the row's `before`, any edit of the body carried over" in back["error"], back
     assert _changes(daemon) == []
     assert [_said(b) for b in fake._children[P1]] == before
 

@@ -80,6 +80,7 @@ from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
 from trove.sync.body_write import warned
 from trove.sync.write_journal import (
+    ROW_BEFORE,
     VERSION_UNKNOWN,
     Failed,
     Journal,
@@ -486,7 +487,7 @@ class AdminWrites:
             raise Refused(
                 "invalid_value",
                 f"write {row['id']} deleted a view: it is not brought back — make it again "
-                + ("with create_view from what the row holds from before it (`before`)"
+                + (f"with create_view from {ROW_BEFORE}"
                    if before_of(row) else
                    f"by hand with create_view: {lost_before(row['id'], 'the view')}"),
             )
@@ -518,7 +519,7 @@ class AdminWrites:
                 "invalid_value",
                 f"write {row['id']} holds no state it left to compare with: whether someone "
                 "changed it since is not known, and a revert could erase that. Write back by "
-                "hand what should be as it was (the row's before_json)")
+                f"hand what should be as it was ({ROW_BEFORE})")
         if reverse == "update_view":
             journal.reverts = row["id"]
             look = self._view(journal, profile, reverse, row["target_id"])
@@ -533,11 +534,11 @@ class AdminWrites:
                                         arrived=arrived)
         # The changes name what is put back: with none, the PATCH would be empty, and the row
         # told as reverted.
-        if not after.get("changes"):
+        if not schema_plan.says_changes(after):
             raise Refused(
                 "invalid_value",
                 f"write {row['id']} holds no state to put back: its row does not say what it "
-                "changed. Write back by hand what should be as it was (the row's before_json)")
+                f"changed. Write back by hand what should be as it was ({ROW_BEFORE})")
         _no_hosted(row["id"], before)
         source = self._written(journal, profile, reverse, row)
         for change in after["changes"]:
@@ -560,7 +561,7 @@ class AdminWrites:
                 f"the row of write {row['id']} holds no version of the schema it left: its "
                 "answer was lost, or the schema read after it was not the one it left, and "
                 "a revert could erase an edit someone made then. Read describe, and write "
-                "back by update_schema what should be as it was (the row's before_json)",
+                f"back by update_schema what should be as it was ({ROW_BEFORE})",
             )
         journal.reverts = row["id"]
 

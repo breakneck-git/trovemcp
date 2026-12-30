@@ -229,10 +229,10 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
 
 def names_target(config: Any) -> bool:
     """Whether the config of a relation, of a request or of a row of the journal, names what
-    it points at: `two_way_targets` goes by that name, and Notion takes no relation without.
-    A blank text names nothing."""
+    it points at by an id: `two_way_targets` goes by it, and Notion takes no relation without.
+    A text with anything beside the id, a blank or a character with no sign, names nothing."""
     target = config.get("data_source_id") if isinstance(config, dict) else None
-    return isinstance(target, str) and bool(target.strip())
+    return isinstance(target, str) and canonical_id(target) is not None
 
 
 def check_relation(name: str, config: Any) -> None:
@@ -255,7 +255,7 @@ def check_relation(name: str, config: Any) -> None:
         raise Refused(
             "invalid_value",
             f"config of relation {name} names no target: a relation is pointed by "
-            "data_source_id, one that keeps its target too",
+            "data_source_id, the id of a data source, one that keeps its target too",
         )
 
 
@@ -593,11 +593,29 @@ def _plan_page_level(plan: Plan, op: str, change: dict, live: dict) -> None:
     plan.changes.append({"op": op})
 
 
+def says_changes(after: Mapping[str, Any]) -> bool:
+    """Whether what the row of a schema change holds from after it says what it changed: one
+    change or more, each as `Plan.changes` holds it. A revert goes by nothing else of it
+    (`plan_back`)."""
+    changes = after.get("changes")
+    return isinstance(changes, list) and bool(changes) and all(map(_is_change, changes))
+
+
+def _is_change(change: Any) -> bool:
+    op = change.get("op") if isinstance(change, dict) else None
+    takes = {**_SAFE, **_DESTRUCTIVE}.get(op) if isinstance(op, str) else None
+    if takes is None or ("property" in takes and not isinstance(change.get("property"), str)):
+        return False
+    options = change.get("options")
+    return options is None or (
+        isinstance(options, list) and all(isinstance(o, str) for o in options))
+
+
 def plan_back(after: dict, before: dict, live: dict) -> Plan:
     """The PATCH that puts back what a schema change's row holds from before it:
     each name, configuration, the title and the icon it changed. The title and the
     icon are in no hash: the caller compares them with what the change left
-    (`after`) first, and refuses a row that names no change."""
+    (`after`) first, and refuses a row that does not say what it changed (`says_changes`)."""
     plan = Plan()
     held_before = before.get("properties") or {}
     for change in after["changes"]:

@@ -104,11 +104,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `invalid_value`, as `create_database` does. Notion takes one and calls the database
   `New database`: with its answer lost, a write that had landed was `outcome_unknown`. A title of
   nothing but characters Notion leaves out is refused by all three.
-- `add_property`, `set_config`, `change_type` and `create_database` refuse a relation whose config
-  names no `data_source_id`, `invalid_value`, and say to point it by that; so a `dry_run` does. A
-  `set_config` of a relation that keeps its target names it too. Before, the request was sent, and
-  Notion refused it. A `revert` of a `set_config` whose row in the journal holds no target of the
-  relation is refused in the same way.
+- `add_property`, `set_config`, `change_type` and `create_database` refuse a relation whose
+  config names no `data_source_id`, or one that is not just an id, `invalid_value`, and say to
+  point it by that; so a `dry_run` does. A `set_config` of a relation that keeps its target
+  names it too. Before, the request was sent, and Notion refused it. A `revert` of a
+  `set_config` whose row in the journal holds no target of the relation is refused in the same
+  way.
 - `read_body`, `search` and `query` say how long a block that another program deleted through the
   API may stay in what the sync keeps, and one it brought back be missing from it: Notion does
   not mark the page edited (seen of a block of the top level and of one in a toggle), so until
@@ -141,13 +142,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one call no longer takes away an option a person added in Notion while the rows were read for
   the files they hold: the schema is read once more after the rows, and the call is refused
   `version_conflict`. One request more a look.
-- The sync reads a body that Notion fills from a template of `apply_template` once it had the
-  minute for it, also where the body is written again before that, the page or a page under it
-  is, the page goes to the trash and comes back, or a pass finds the page edited, as the request
-  that applies the template marks it. So it reads the body of a page `create_page` made from a
-  template. Before, the body was read at once then: the text of the template could be missing from
-  `read_body` and `search` until the weekly sweep, and a write at that `body_version` was refused
-  `version_conflict`.
+- The sync reads a body that Notion fills from a template of `apply_template` or `create_page`
+  once it had the minute for it, also where the body is written again before that, the page or a
+  page under it is, the page goes to the trash and comes back, `trove-sync` is started again, or
+  a pass finds the page edited, as the request that applies the template marks it. A page of
+  `create_page` whose id did not reach `trove-sync`, for the answer of Notion was lost or it
+  stopped before that came, may still be read too early where a pass finds it: a retry with the
+  same `idempotency_key` that finds the page has its body read again. Before, the body was read
+  at once then: the text of the template could be missing from `read_body` and `search` until
+  the weekly sweep, and a write at that `body_version` was refused `version_conflict`.
 - The `revert` of a `trash_page`, `restore_page`, `trash_database` or `restore_database` that found
   the page or the database in the trash already, or out of it, is refused `invalid_value`: there
   is nothing to revert. Before, it undid what a person had done: the `revert` of a `restore_page`
@@ -156,14 +159,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in `list_writes` keeps the page as last read before the request. The refusal names the tool that
   does it all the same, and so does that of a write reverted by such a revert.
 - `trove-sync` starts on a journal of writes with a row that cannot be read: it is no JSON, is
-  nested too deep, or holds half of a character or a file whose type is no name. Before, it ended
-  with a traceback, at every start. What such a row held is dropped, for it may be of a person or
-  a signed link, where the start looks for these, and the log names the row: for the links in the
-  rows written since it last looked, for what is of a person in all of them, on the first start
-  after an older version. So it starts where its mark of how far it looked for the links is no
-  number: it looks from the first row. Bytes that are no UTF-8 in a row it looks into still end
-  the start, as before.
-  `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
+  nested too deep, or holds half of a character or a file whose type is no name. Before, it
+  ended with a traceback, at every start. What such a row held is dropped, for it may be of a
+  person or a signed link, where the start looks for these, and the log names the row: for the
+  links in the rows written since it last looked, for what is of a person in all of them, on the
+  first start after an older version. So it starts where its mark of how far it looked for the
+  links is no number, or one below 0 or past the last row: it looks from the first row. Bytes
+  that are no UTF-8 in a row it looks into still end the start, as before. `list_writes` answers
+  without a `before` or an `after` it cannot read; before, it failed whole.
 - `attach_file` and `revert` go by such a row no more, whether a start dropped what it held or
   not. The `revert` of an `attach_file` is
   refused `invalid_value` with the way on by hand, and so is the same file sent again; before,
@@ -174,18 +177,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `revert` of an `update_block` and an `update_page`. No refusal of a `revert` sends to a
   `before` that is lost.
 - A row of a page or a collection that is no JSON, nested too deep or with half of a character
-  stops nothing of `trove-sync`: neither its start, nor a pass, the reading of page bodies or the
-  building of their index. A full pass reads anew what Notion still has; for a page outside
+  stops nothing of `trove-sync`: neither its start, nor a pass, the reading of page bodies or
+  the building of their index. A full pass reads anew what Notion still has; for a page outside
   databases, it is the one of once a day. Before, each pass over the collection failed until the
-  row was mended by hand. The first start after an older version empties such a row where nothing
-  reads it anew, a page marked gone or a collection in `[sync] exclude`: it may hold what is not
-  kept of a person. A value kept as a BLOB stops nothing either. Bytes that are no UTF-8 in a text
-  still fail the pass, as before.
-- The `revert` of an `update_database`, `update_view` or `update_schema`, or of a revert of one, is
-  refused `invalid_value` where the journal does not hold what the write left: whether someone
-  changed it since is not known. Before, with a row emptied since, the revert wrote over the edit
-  of a person. So it is where the row of an `update_schema` does not say what it changed: before,
-  nothing was put back, and the answer was `ok`.
+  row was mended by hand. The first start after an older version empties such a row where
+  nothing reads it anew, a page marked gone or a collection in `[sync] exclude`: it may hold
+  what is not kept of a person. A value kept as a BLOB stops nothing either. Bytes that are no
+  UTF-8 in the row of a page still fail a full pass and the building of the index, as before,
+  but not where the page is marked gone; and in a row that names a person they end the first
+  start after an older version, of a page marked gone too.
+- The `revert` of an `update_database`, `update_view` or `update_schema`, or of a revert of one,
+  is refused `invalid_value` where the journal does not hold what the write left: whether
+  someone changed it since is not known. Before, with a row emptied since, the revert wrote over
+  the edit of a person. So it is where the row of an `update_schema` does not say what it
+  changed: before, nothing was put back and the answer was `ok`, or, where what it says cannot
+  be read, it was `internal_error`. The refusals name what the row holds as `list_writes` does,
+  `before` and `after`.
 - `revert` puts back a title or a text of more than 2,000 characters that Notion holds in one
   piece, with its formatting and links. Notion makes one piece of a title Trove wrote in
   several, and takes no more than 2,000 characters in a piece: before, such a revert failed

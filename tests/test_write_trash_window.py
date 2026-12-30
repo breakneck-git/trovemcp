@@ -317,21 +317,25 @@ def test_trash_page_with_no_version_asked_looks_at_the_place_alone(
 
 # The way on from a write that found the page where it was to put it, by whether that is the
 # trash.
-THEN = {True: "to bring it back all the same, restore_page it",
-        False: "to trash it all the same, trash_page it"}
+def then(page_id: str, trashed: bool) -> str:
+    if trashed:
+        return f"to bring it back all the same, restore_page page_id={page_id}"
+    return (f"to trash it all the same, trash_page page_id={page_id} with expected_version "
+            "from query")
 
 
 def assert_nothing_to_revert(d: Daemon, fake: FakeNotion, page_id: str, write_id: int) -> None:
     """Its revert is refused, asked for dry too, and the page is left where it is; the tool
     that does it all the same is named."""
     where = fake.page(page_id).get("in_trash", False)
-    then = THEN[where]
+    there = "in" if where else "out of"
     mark = len(fake.requests)
     for dry_run in (True, False):
         answer = d.call(op="revert", profile="keeper", write_id=write_id, dry_run=dry_run)
         assert answer.get("code") == "invalid_value", answer
-        assert f"write {write_id} changed nothing" in answer["error"], answer
-        assert f"nothing to revert; {then}" in answer["error"], answer
+        assert answer["error"].endswith(
+            f"write {write_id} changed nothing: page {page_id} was {there} the trash before it; "
+            f"nothing to revert; {then(page_id, where)}"), answer
     assert fake.page(page_id).get("in_trash", False) is where
     assert "PATCH" not in sent(fake, page_id, mark)
 
@@ -387,7 +391,7 @@ def test_a_write_whose_revert_changed_nothing_names_the_tool_and_not_that_revert
     assert again.get("code") == "invalid_value", again
     assert again["error"].endswith(
         f"write {done['write_id']} is already reverted by write {undone['write_id']}, which "
-        f"changed nothing; {THEN[trashed]}"), again
+        f"changed nothing; {then(page['id'], trashed)}"), again
     tool = "restore_page" if trashed else "trash_page"
     assert daemon.call(op=tool, profile="keeper", page_id=page["id"])["ok"] is True
     assert fake.page(page["id"])["in_trash"] is not trashed
@@ -408,7 +412,10 @@ def test_a_write_whose_revert_moved_the_page_names_that_revert(
     assert fake.page(page["id"])["in_trash"] is True
 
 
-@pytest.mark.parametrize("before", ["{}", None, '{"in_trash": null}'])
+@pytest.mark.parametrize("before", [
+    "{}", None, '{"in_trash": null}', '{"in_trash": 0}', '{"in_trash": 1}', '{"in_trash": "false"}',
+    '{"in_trash": tr', "[]", '{"in_trash": true, "x": "\\ud800"}', "[" * 200_000],
+    ids=lambda text: (text or "none")[:30])
 @pytest.mark.parametrize("op", ["trash_page", "restore_page"])
 def test_a_row_that_does_not_say_where_the_page_was_is_reverted(
         daemon: Daemon, fake: FakeNotion, op: str, before: str | None) -> None:  # noqa: F811

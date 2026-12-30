@@ -54,9 +54,8 @@ STOPPED = "daemon_stopped"
 # body is read again no sooner than this, or it may keep the body still empty.
 TEMPLATE_FILL_S = 60
 # The operations that may have changed the body of the page their row names, each with the
-# seconds the sync waits before it reads that body anew. Of a `revert` its row alone does
-# not say what it reverts, nor of a `create_page` whether a template fills its page: a body
-# read once too often, or a minute late, is safe.
+# seconds the sync waits before it reads that body anew (`_read_after_s`). Of a `revert` its
+# row alone does not say what it reverts: a body read once too often is safe.
 _BODY_READ_AFTER_S = {
     "append_body": 0, "replace_body": 0, "update_block": 0, "delete_blocks": 0,
     "attach_file": 0, "revert": 0,
@@ -459,6 +458,10 @@ def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
         return None
 
 
+# What a row holds from before its write and from after it, as `list_writes` names it for the
+# reader of a refusal.
+ROW_BEFORE = "the row's `before`"
+ROW_AFTER = "the row's `after`"
 # The way on where what a write changed is lost (`lost_before`).
 BRING_BACK = "bring it back from the page history in Notion"
 
@@ -475,17 +478,26 @@ _BY_TRASH = {"trash_page": "trash it", "trash_database": "trash it",
              "restore_page": "bring it back", "restore_database": "bring it back"}
 
 
+def all_the_same(reverse: str, target_id: str) -> str:
+    """The way on from a refused revert that `reverse` was to carry out on the page or the
+    database `target_id`: the tool that does it all the same."""
+    asked = {"trash_page": f"page_id={target_id} with expected_version from query",
+             "restore_page": f"page_id={target_id}"}.get(reverse, "it")
+    return f"to {_BY_TRASH[reverse]} all the same, {reverse} {asked}"
+
+
 def changed_nothing(row: sqlite3.Row, reverse: str) -> str | None:
     """Of a write that `reverse` undoes, by its row: where it was to put a page or a database in
     the trash, or to take it out, and found it there, or out, already, the way to do by the tool
-    what its revert would. Whoever put it there, it was not the write, and it has no revert.
-    None of any other, and where the row does not say where the page or the database was."""
+    what its revert would (`all_the_same`). Whoever put it there, it was not the write, and it
+    has no revert. None of any other, and where the row does not say where the page or the
+    database was."""
     if reverse not in _BY_TRASH:
         return None
     left_out = _BY_TRASH[reverse] == "trash it"  # the write was to leave it out of the trash
     if _said(row["before_json"]).get("in_trash") is not (not left_out):
         return None
-    return f"to {_BY_TRASH[reverse]} all the same, {reverse} it"
+    return all_the_same(reverse, row["target_id"])
 
 
 def moved_in_or_out(row: sqlite3.Row, reverse: str, what: str) -> None:
@@ -538,13 +550,17 @@ def scrub_signed_links(conn: sqlite3.Connection,
     it went through (`SCRUBBED_THROUGH`), so a row an older daemon writes after
     a downgrade is scrubbed at the next start. The mark moves with each batch, in
     its transaction: run again, or after a `stop` half way, it ends the same, and a
-    row already scrubbed is not read again. A mark that is no id of a row says nothing: the
-    scrub goes from the first. The daemon runs it before it writes anything else."""
+    row already scrubbed is not read again. A mark that is no number, or one no row it went
+    through could have (below 0, past the last), says nothing: the scrub goes from the first
+    row. The daemon runs it before it writes anything else."""
     mark = conn.execute("SELECT value FROM sync_meta WHERE key = ?",
                         (SCRUBBED_THROUGH,)).fetchone()
     try:
         through = int(mark[0]) if mark else 0
     except ValueError:
+        through = 0
+    last = conn.execute("SELECT MAX(id) FROM writes").fetchone()[0] or 0
+    if not 0 <= through <= last:
         through = 0
 
     def marked(_changed: list[int], through: int) -> None:
@@ -553,8 +569,7 @@ def scrub_signed_links(conn: sqlite3.Connection,
     columns = ("before_json", "after_json")
     linked = " OR ".join(f"{c} LIKE '%expiry_time%' OR {c} LIKE '%\"url\"%'" for c in columns)
     return rewrite(conn, "writes", columns, linked, strip_record, marked,
-                   after=through if through <= ROW_ID_MAX else 0, stop=stop,
-                   spoiled=spoiled_write)
+                   after=through, stop=stop, spoiled=spoiled_write)
 
 
 @contextmanager
@@ -577,6 +592,31 @@ def sweep_after(conn: sqlite3.Connection) -> Iterator[None]:
         note()
         raise
     note()
+
+
+def _read_after_s(row: sqlite3.Row) -> float | None:
+    """The seconds the sync waits before it reads anew the body the write of `row` may have
+    changed, by its `op`; None where it changes none. The row of a `create_page` says what
+    template it makes the page from, None with none (`template`): then it waits for nothing.
+    One that does not say, of an older daemon, trimmed (`trim_past_keep`) or spoiled, waits: a
+    body read a minute late is safe."""
+    if row["op"] == "create_page" and after_of(row).get("template", "unsaid") is None:
+        return 0
+    return _BODY_READ_AFTER_S.get(row["op"])
+
+
+def filling_until(conn: sqlite3.Connection, page_id: str) -> str | None:
+    """Until when Notion may still fill the body of the page from a template, by the writes
+    that applied one to it, or may have; None where that is over, or none did. The queue
+    alone does not tell: the wait is not in it where the daemon stopped, or found the
+    database busy, before it was queued, nor once the page was in the trash."""
+    now = db.now_utc()
+    # One that ended after now did by a clock set back since.
+    ended = [min(ended_at(row) or now, now) for row in conn.execute(
+        "SELECT op, state, finished_at, after_json FROM writes WHERE target_id = ? "
+        f"AND (state = 'done' OR {WITHOUT_OUTCOME}) AND (state = 'pending' OR finished_at > ?)",
+        (page_id, db.stamp(now - timedelta(seconds=TEMPLATE_FILL_S)))) if _read_after_s(row)]
+    return db.stamp(max(ended) + timedelta(seconds=TEMPLATE_FILL_S)) if ended else None
 
 
 def sweep_after_start(conn: sqlite3.Connection, swept_at: str) -> None:
@@ -619,10 +659,10 @@ def close_stopped(conn: sqlite3.Connection) -> int:
             f"UPDATE writes SET state = '{UNKNOWN}', reason = ?, finished_at = ? "
             "WHERE state = 'pending'", (STOPPED, db.utc_now()))
         for row in stopped:
-            op, page_id = row["op"], row["target_id"]
+            page_id = row["target_id"]
             for above in _above(row):
                 body_queue.refresh(conn, above, db.stamp(now))
-            after_s = _BODY_READ_AFTER_S.get(op)
+            after_s = _read_after_s(row)
             if after_s is not None and page_id is not None:
                 body_queue.refresh(
                     conn, page_id, db.stamp(now),

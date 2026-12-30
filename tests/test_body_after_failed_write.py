@@ -299,9 +299,9 @@ def test_the_refused_revert_of_a_replace_says_to_carry_the_edit_over(
     assert CARRIED_OVER in back["error"], back
 
 
-CARRIED_OVER = ("read_body, then replace_body with this row's before_json, any edit of the body "
+CARRIED_OVER = ("read_body, then replace_body with the row's `before`, any edit of the body "
                 "carried over into it")
-MADE = ('read_body with_ids, then delete_blocks the blocks "made" in this row\'s after_json '
+MADE = ('read_body with_ids, then delete_blocks the blocks "made" in the row\'s `after` '
         "names that nobody has edited since")
 
 

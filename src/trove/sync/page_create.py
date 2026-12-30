@@ -230,12 +230,13 @@ class PageCreates:
         another's. Its template is looked for in the collection first: a retry that
         answers a page made before looks at none."""
         self._places.of_collection(create.source, create.template)
-        fields: dict[str, Any] = {"idempotency_key": key}
+        # The template from the start, None too: a page met before the row is done waits for
+        # it (`write_journal.filling_until`).
+        kept: dict[str, Any] = {"template": create.template}
         if key is not None:
-            fields["after_json"] = canonical_json({
-                "asked": create.asked, "body_plain": _body_plain(create),
-                **({"people": create.people} if create.people else {})})
-        journal.open("pending", **fields)
+            kept |= {"asked": create.asked, "body_plain": _body_plain(create),
+                     **({"people": create.people} if create.people else {})}
+        journal.open("pending", idempotency_key=key, after_json=canonical_json(kept))
 
     def _form(
         self, journal: Journal | None, profile: Profile, request: Mapping[str, Any], *,
@@ -665,13 +666,12 @@ class PageCreates:
                                                self._page_writes.version_written(page, written))
             live = props_as_read(page)
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
-                                                    for p in create.planned}}
+                                                    for p in create.planned},
+                                     "template": create.template}
             if create.icon is not None:
                 after["icon"] = strip_file(page.get("icon"))
             if create.body:
                 after["body"] = len(create.body)
-            if create.template is not None:
-                after["template"] = create.template
             # Notion fills a template's body after it answers: no version to keep.
             after["body_version"] = VERSION_UNKNOWN if create.template is not None \
                 or found.not_as_asked or not found.body_told \

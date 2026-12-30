@@ -34,6 +34,8 @@ from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, flagged_gone, names_by_id
 from trove.sync.write_journal import (
     BRING_BACK,
+    ROW_AFTER,
+    ROW_BEFORE,
     ROW_ID_MAX,
     STOPPED,
     UNKNOWN,
@@ -43,6 +45,7 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     after_of,
+    all_the_same,
     before_of,
     broke_once_sent,
     changed_nothing,
@@ -188,11 +191,11 @@ class PageReverts:
             if "made" not in progress and not isinstance(before_of(row), str):
                 then = f"{lost_before(write_id)}; read_body, and {BRING_BACK}"
             elif "made" not in progress:
-                then = ("read_body, then replace_body with this row's before_json, any edit "
+                then = (f"read_body, then replace_body with {ROW_BEFORE}, any edit "
                         "of the body carried over into it")
             elif progress.get("made_whole"):
-                then = ('read_body with_ids, then delete_blocks the blocks "made" in this '
-                        "row's after_json names that nobody has edited since")
+                then = (f'read_body with_ids, then delete_blocks the blocks "made" in {ROW_AFTER} '
+                        "names that nobody has edited since")
             else:  # `made` is not all it made, or (an older row) not only that
                 then = "read_body and remove what it wrote by hand"
             changed = row["reason"] == "version_conflict"
@@ -251,7 +254,7 @@ class PageReverts:
                 "invalid_value",
                 f"write {write_id} erased the body of the page: Notion cannot bring it back "
                 "through its API — "
-                + ("the row holds the body before as markdown (`before`), to write again with "
+                + (f"{ROW_BEFORE} holds the body before as markdown, to write again with "
                    "append_body or by hand from page history"
                    if isinstance(before_of(row), str) else
                    f"{lost_before(write_id)}; {BRING_BACK}"),
@@ -474,9 +477,7 @@ class PageReverts:
                     expected=row["version_after"], dry_run=dry_run, arrived=since.at,
                     body_since=(write_id, progress.get("body_version")) if trash else None,
                     reverts=(write_id, progress.get("properties") or {}),
-                    then=(f"to trash it all the same, trash_page page_id={page_id} with "
-                          "expected_version from query") if trash
-                    else "to bring it back all the same, restore_page it")
+                    then=all_the_same(reverse, page_id))
             if stored["gone_at"] is not None:
                 raise in_trash(page_id)
             record = page_values.read_record(row)

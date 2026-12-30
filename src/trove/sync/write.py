@@ -395,7 +395,10 @@ def _upsert_row(
     )
     if keep_body and (old is None or old["gone_at"] is not None
                           or old["last_edited_time"] != page["last_edited_time"]):
-        body_queue.edited(conn, page["id"], now)
+        # write_journal reads this module: imported here, not at the top.
+        from trove.sync.write_journal import filling_until
+
+        body_queue.edited(conn, page["id"], now, filling_until(conn, page["id"]))
     elif old is not None and old["data_source_id"] != source.data_source_id:
         if keep_body:
             body_queue.first(conn, [source.data_source_id], now, page_id=page["id"])
@@ -613,7 +616,7 @@ def mark_gone(
                 "UPDATE pages SET gone_at = ?, fetched_at = COALESCE(?, fetched_at) "
                 "WHERE id = ?", (at, fetched_at, page_id))
             gone.append(page_id)
-        body_queue.gone(conn, gone, db.utc_now())
+        body_queue.forget(conn, gone)
         count = len(gone)
         if count:
             _touch_state(conn, source.data_source_id)
