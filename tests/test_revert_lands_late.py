@@ -961,7 +961,8 @@ def test_a_part_of_the_copy_at_the_start_is_known_after_a_revert_that_wrote_noth
     write_id, going, before = _first_lost(daemon, fake, monkeypatch, True, FIRST["nested"]())
     fake.fail(r"^/v1/blocks/[^/]+/children$", 400, 1, method="PATCH", after=1,
               code="validation_error")
-    assert daemon.revert(write_id)["code"] == "partial_write"
+    part = daemon.revert(write_id)
+    assert part["code"] == "partial_write", part
     stood = fake.block_ids(P1)
     for _ in range(lost):
         fake.fail(rf"^/v1/blocks/{P1}/children$", 502, 2, method="PATCH")
@@ -976,7 +977,8 @@ def test_a_part_of_the_copy_at_the_start_is_known_after_a_revert_that_wrote_noth
 
     if edited:
         assert again["code"] == "version_conflict", again
-        assert "a part of the body before at the start of the page" in again["error"], again
+        assert (f"write {part['write_id']}, a revert of write {write_id} broken off, left a part "
+                "of the body before at the start of the page") in again["error"], again
         return
     assert again["ok"] is True and again["left"] == [], again
     assert daemon.read_ok()["markdown"] == before

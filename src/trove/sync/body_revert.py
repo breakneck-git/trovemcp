@@ -1667,6 +1667,21 @@ class Reverts:
         such revert."""
         return next(self._moved_by_reverts(write_id, unkept, below), None)
 
+    def part_left(self, write_id: int) -> Part | None:
+        """What the reverts of write `write_id`, broken off, left of the body before on the
+        page, where the last of them left it; None with nothing. That one may have written
+        nothing, the part at the start being there before it: the part is of the last that
+        wrote some of it."""
+        reverts = list(self._moved_by_reverts(write_id, False))
+        if not reverts:
+            return None
+        last, progress = reverts[0]
+        if progress.get("copied") is not False \
+                or not (progress.get("written") or progress.get("at_start")):
+            return None
+        by = next((row["id"] for row, its in reverts if its.get("written")), last["id"])
+        return Part.of(by, progress)
+
     def _moved_by_reverts(self, write_id: int, unkept: bool, below: int | None = None,
                           ) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:
         """The reverts of write `write_id` (below row `below`) that may have moved

@@ -454,12 +454,7 @@ class PageReverts:
                                        version, admit=u.admit, dry_run=u.dry_run,
                                        since=u.since, gone=gone, whose=whose,
                                        written=0)
-        # The last revert of it, broken off with a part of the body before
-        # written: where that part stands, at the version it left.
-        last = self._reverts.last_revert(write_id, False)
-        part_by = body_revert.Part.of(last[0]["id"], last[1]) \
-            if last is not None and last[1].get("copied") is False \
-            and (last[1].get("written") or last[1].get("at_start")) else None
+        part_by = self._reverts.part_left(write_id)
         if lost_start is not None:
             # The body is still to write, and no row holds it.
             raise Refused(

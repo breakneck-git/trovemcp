@@ -255,6 +255,32 @@ def test_the_list_of_blocks_that_grows_past_a_page_is_in_the_price_of_the_last_c
     assert answer.get("code") == "body_too_large" and len(daemon.sent()) == sent, answer
 
 
+@pytest.mark.parametrize(("inside", "deep", "stay", "unread"), [
+    (False, 59, 96, False), (False, 59, 97, True), (True, 58, 97, False), (True, 58, 98, True)])
+def test_the_list_of_blocks_that_grows_past_a_page_is_in_the_price_of_the_read_after(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, inside: bool,
+    deep: int, stay: int, unread: bool
+) -> None:
+    """With the three back beside the one that is `deep` and those that `stay`, the body takes
+    one answer more to read than before, or two with the one that holds a child: one call has the
+    time for the first alone. `inside`: they stood in a block beside it."""
+    clock = _timed(daemon, fake, monkeypatch)
+    held = block("toggle", "deep", children=[
+        block("toggle", f"t{n}", children=[block("paragraph", "u")]) for n in range(deep)])
+    listed = [*(block("paragraph", f"p{n}") for n in range(stay + 2)),
+              block("toggle", "last", children=[block("paragraph", "u")])]
+    _put(fake, PAGE, [held, *([block("toggle", "holds", children=listed)] if inside else listed)])
+    before = daemon.read_ok()["markdown"]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 300)  # the delete alone
+    gone = [b["id"] for b in listed[-3:]]
+    write_id = _delete(daemon, gone)["write_id"]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 100)
+
+    assert len(_calls(daemon, clock, write_id, gone, unread=unread)) == 1
+
+    assert daemon.read_ok()["markdown"] == before
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["done", "its outcome not known"])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_delete_one_call_brings_no_block_of_back_says_what_does(
