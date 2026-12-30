@@ -1438,48 +1438,51 @@ def _is_lost_page(page: Any) -> bool:
 def _removed_options(row: sqlite3.Row, held_before: Mapping[str, Any]) -> str:
     """The options a destructive schema change took away, as its row, which says what it
     changed (`schema_plan.says_changes`), holds them from before (`held_before`):
-    `: Property: 'Name' (colour), ...`; then the properties of which it does not hold them all."""
+    `: Property: 'Name' (colour), ...`; then the properties of which it does not hold them all,
+    and those of which it does and does not say which went."""
     after = after_of(row)
     before = schema_plan.held_properties(held_before)
     now = schema_plan.held_properties(after)
-    parts, lost = [], []
+    parts, lost, unsaid = [], [], []
     for change in after["changes"]:
         if change["op"] != "remove_options":
             continue
         old, left = before.get(change["property"]), now.get(change["property"])
-        gone, whole = _options_gone(change.get("options"), old, left)
+        known = old or left
+        name = repr(known["name"]) if known else "a property"
+        ids, held = change.get("options"), _options_of(old) or []
+        gone = _options_gone(ids, held, old, left)
         if gone:
             parts.append(f"{(old or {}).get('name')}: " + ", ".join(
                 f"{o['name']!r} ({o.get('color')})" for o in gone))
-        if not whole:
-            known = old or left
-            lost.append(repr(known["name"]) if known else "a property")
-    held = f"what {' and '.join(lost)} held"
+        if not held or (ids is not None and len(gone) < len(set(ids))):
+            lost.append(name)
+        elif not gone:
+            unsaid.append(name)
+    what = f"what {' and '.join(lost)} held"
     return (f": {'; '.join(parts)}" if parts else "") + (
-        f"; {lost_before(row['id'], held)}" if lost else "")
+        f"; {lost_before(row['id'], what)}" if lost else "") + (
+        f"; which of those of {' and '.join(unsaid)} it took, its journal row does not say: "
+        f"{ROW_BEFORE} holds all there were" if unsaid else "")
 
 
-def _options_gone(ids: list[str] | None, old: dict | None, left: dict | None
-                  ) -> tuple[list[dict], bool]:
-    """The options a change took from a property held as `old` before it and as `left` after,
-    and whether that is all of them. `ids`: those it names; a row of an earlier version names
-    none, and took those the property does not hold after."""
-    held = _options_of(old)
+def _options_gone(ids: list[str] | None, held: list[dict], old: dict | None, left: dict | None
+                  ) -> list[dict]:
+    """The options a change took of those `held` by a property that was `old` before it and
+    `left` after: those it names (`ids`). A row of an earlier version names none, and took
+    those the property does not hold after; none here where that is not known."""
     if ids is not None:
-        gone = [o for o in held if o["id"] in ids]
-        return gone, len(gone) == len(set(ids))
-    if left is None:
-        return [], False
-    kept = {o["id"] for o in _options_of(left)}
-    gone = [o for o in held if o["id"] not in kept]
-    return gone, bool(gone)
+        return [o for o in held if o["id"] in ids]
+    kept = _options_of(left) if old and left and old["type"] == left["type"] else None
+    return [] if kept is None else [o for o in held if o["id"] not in {k["id"] for k in kept}]
 
 
-def _options_of(prop: dict | None) -> list[dict]:
-    """The options of a property a row holds (`schema_plan.held_properties`)."""
+def _options_of(prop: dict | None) -> list[dict] | None:
+    """The options of a property a row holds (`schema_plan.held_properties`); None where the
+    row does not say them."""
     if prop is None or prop["type"] not in OPTION_KINDS:
-        return []
-    return (prop.get(prop["type"]) or {}).get("options") or []
+        return None
+    return (prop.get(prop["type"]) or {}).get("options")
 
 
 def _lost_shown(plan: schema_plan.Plan) -> dict[str, Any]:

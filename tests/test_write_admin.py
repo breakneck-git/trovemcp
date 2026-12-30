@@ -1186,25 +1186,87 @@ def test_the_options_of_a_property_held_as_one_that_has_none_are_lost(
     assert f"what 'Status' held before write {done['write_id']} is lost" in said, said
 
 
-def test_options_a_row_of_an_older_version_removed_are_not_told_where_it_holds_none_after(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
-    """It names them by nothing but what the property held before and after."""
+# What a row of an earlier version, which names no option it removed, may hold of the property
+# after its write: whatever does not say which options were left.
+UNSAID_AFTER: dict[str, Callable[[dict], object]] = {
+    "no property": lambda left: None,
+    "a text": lambda left: "text",
+    "another type": lambda left: {**left, "type": "rich_text", "rich_text": {}},
+    "another type that has options": lambda left: {
+        **left, "type": "multi_select", "multi_select": {"options": []}},
+    "no configuration": lambda left: {k: v for k, v in left.items() if k != left["type"]},
+    "a configuration of null": lambda left: {**left, left["type"]: None},
+    "an empty configuration": lambda left: {**left, left["type"]: {}},
+    "options of null": lambda left: {**left, left["type"]: {"options": None}},
+}
+
+
+def _of_an_older_version(daemon: Daemon) -> tuple[dict, dict, str]:
+    """A change that removed 'Beta' and left 'Alpha', whose row names no option: its answer,
+    what the row holds from after it, and the id of the property."""
     done = schema_call(daemon, [OF_STATUS], op="update_schema_destructive")
     held = _held(daemon, done, "after_json")
     del held["changes"][0]["options"]
     _after_is(daemon, done, held)
-    assert "removed options: Status: 'Beta'" in _not_reverted(daemon, done)
-    status = held["changes"][0]["property"]
-    for spoiled in ({}, {**held["properties"], status: "text"}):
-        _after_is(daemon, done, {**held, "properties": spoiled})
+    return done, held, held["changes"][0]["property"]
 
-        said = _not_reverted(daemon, done)
 
-        assert "is lost" in said and "'Alpha'" not in said, said
-    _after_is(daemon, done, held)
+def test_the_options_a_row_of_an_older_version_removed_are_those_not_left(daemon: Daemon) -> None:
+    done, held, status = _of_an_older_version(daemon)
+    assert "removed options: Status: 'Beta' (blue). " in _not_reverted(daemon, done)
+    left = held["properties"][status]
+    none_left = {**left, left["type"]: {"options": []}}
+    _after_is(daemon, done, {**held, "properties": {status: none_left}})
+    assert "removed options: Status: 'Alpha' (red), 'Beta' (blue). " in _not_reverted(daemon, done)
+
+
+@pytest.mark.parametrize("after", UNSAID_AFTER.values(), ids=UNSAID_AFTER)
+def test_which_options_a_row_of_an_older_version_removed_is_not_guessed(
+    daemon: Daemon, after: Callable[[dict], object]
+) -> None:
+    """The row holds all the property had, so nothing of it is said to be lost."""
+    done, held, status = _of_an_older_version(daemon)
+    left = held["properties"][status]
+    _after_is(daemon, done, {**held, "properties": {status: after(left)}})
+
+    said = _not_reverted(daemon, done)
+
+    assert f"write {done['write_id']} removed options" in said, said
+    assert "which of those of 'Status'" in said and "the row's `before`" in said, said
+    assert "'Alpha'" not in said and "'Beta'" not in said and "is lost" not in said, said
+
+
+def test_a_row_of_an_older_version_that_leaves_every_option_does_not_say_which_went(
+    daemon: Daemon
+) -> None:
+    done, held, _ = _of_an_older_version(daemon)
+    _after_is(daemon, done, {**held, "properties": _held(daemon, done, "before_json")["properties"]})
+
+    said = _not_reverted(daemon, done)
+
+    assert "which of those of 'Status'" in said and "is lost" not in said, said
+
+
+def test_the_options_a_row_of_an_older_version_removed_are_lost_with_its_before(
+    daemon: Daemon
+) -> None:
+    done, _, _ = _of_an_older_version(daemon)
     _before_is(daemon, done, "null")
-    assert "is lost" in _not_reverted(daemon, done)
+
+    said = _not_reverted(daemon, done)
+
+    assert f"what 'Status' held before write {done['write_id']} is lost" in said, said
+    assert "which of those" not in said and "`before`" not in said, said
+
+
+def test_a_change_of_type_alone_is_told_as_one(daemon: Daemon) -> None:
+    done = schema_call(daemon, [{"op": "change_type", "property": "Amount", "type": "rich_text"}],
+                       op="update_schema_destructive")
+
+    said = _not_reverted(daemon, done)
+
+    assert f"write {done['write_id']} deleted a property or changed its type" in said, said
+    assert "cannot be read" not in said, said
 
 
 def test_a_relation_pointed_elsewhere_is_not_told_as_a_property_deleted(

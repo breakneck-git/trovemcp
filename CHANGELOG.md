@@ -192,7 +192,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whether it made the page or the comment cannot be looked for.
 - The refusal of the `revert` of an `update_schema_destructive` says all that the write did.
   Before, one that pointed a relation elsewhere was said to have deleted a property or changed
-  its type, and of one that removed options and did more, the options alone were told.
+  its type, and of one that removed options and did more, the options alone were told. Where the
+  row, of an older version, does not say which options went, it says so and that `before` holds
+  all there were; before, it named every option as removed, those still there too, or said that
+  what the property held was lost.
 - A row of a page or a collection that is no JSON, nested too deep or with half of a character
   stops nothing of `trove-sync`: neither its start, nor a pass, the reading of page bodies or
   the building of their index. A full pass reads anew what Notion still has; for a page outside

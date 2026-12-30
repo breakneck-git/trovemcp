@@ -632,6 +632,34 @@ def test_a_first_body_waits_where_notion_still_fills_it(
         daemons[-1].close()
 
 
+def test_a_first_body_asks_nothing_of_a_template_filled_long_ago(daemon: Daemon) -> None:
+    """The whole journal is behind such a queuing, under the lock of the writer: the pages of
+    writes whose minute is over cost no statement each, those of one on its way do."""
+    def asked(ended_s: float | None) -> int:
+        ended = None if ended_s is None else db.stamp(db.now_utc() - timedelta(seconds=ended_s))
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET finished_at = ?, state = ?",
+                                (ended, "pending" if ended is None else "done"))
+            daemon.conn.execute("DELETE FROM body_queue")
+            daemon.conn.execute("DELETE FROM bodies")
+        said: list[str] = []
+        daemon.conn.set_trace_callback(said.append)
+        try:
+            with db.transaction(daemon.conn):
+                write_journal.queue_first(daemon.conn, [DS_MAIN], db.utc_now())
+        finally:
+            daemon.conn.set_trace_callback(None)
+        return sum("FROM writes" in sql for sql in said)
+
+    pages = [_done(_create(daemon)) for _ in range(3)]
+
+    assert asked(TEMPLATE_FILL_S + 20) == 1
+    assert not any(_queue(daemon)[page]["not_before"] for page in pages)
+    for ended_s in (TEMPLATE_FILL_S - 20, None):
+        assert asked(ended_s) > 1
+        assert all(_queue(daemon)[page]["not_before"] for page in pages)
+
+
 def test_the_body_of_a_page_made_from_no_template_is_read_at_once(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

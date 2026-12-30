@@ -645,6 +645,17 @@ def _from_template(row: sqlite3.Row) -> bool:
         row["op"] == "create_page" and after_of(row).get("template", "unsaid") is None)
 
 
+# The rows of `writes` whose write may have Notion still filling a template, as SQL, by the time
+# of `_filled_by`.
+_MAY_FILL = (f"(state = 'done' OR {WITHOUT_OUTCOME}) "
+             "AND (state = 'pending' OR finished_at > ?)")
+
+
+def _filled_by(now: datetime) -> str:
+    """What a write applied that ended by then, Notion has filled into its page by `now`."""
+    return db.stamp(now - timedelta(seconds=TEMPLATE_FILL_S))
+
+
 def filling_until(conn: sqlite3.Connection, page_id: str) -> str | None:
     """Until when Notion may still fill the body of the page from a template, by the writes
     that applied one to it, or may have; None where that is over, or none did. This alone
@@ -655,8 +666,7 @@ def filling_until(conn: sqlite3.Connection, page_id: str) -> str | None:
     now = db.now_utc()
     ends = [now if row["state"] == "pending" else ended_at(row) for row in db.rows_read(
         conn, "SELECT op, state, finished_at, after_json FROM writes WHERE target_id = ? "
-        f"AND (state = 'done' OR {WITHOUT_OUTCOME}) AND (state = 'pending' OR finished_at > ?)",
-        (page_id, db.stamp(now - timedelta(seconds=TEMPLATE_FILL_S)))) if _from_template(row)]
+        f"AND {_MAY_FILL}", (page_id, _filled_by(now))) if _from_template(row)]
     # One that ended after now did by a clock set back since.
     ended = [min(end, now) for end in ends if end is not None]
     return db.stamp(max(ended) + timedelta(seconds=TEMPLATE_FILL_S)) if ended else None
@@ -686,8 +696,9 @@ def queue_first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: s
     ops = ", ".join("?" * len(_TEMPLATE_OPS))
     for (page_id,) in db.rows_read(
             conn, f"SELECT DISTINCT target_id FROM writes WHERE op IN ({ops}) "
+            f"AND {_MAY_FILL} "
             "AND target_id IN (SELECT page_id FROM body_queue WHERE reason = 'first')",
-            tuple(_TEMPLATE_OPS)):
+            (*_TEMPLATE_OPS, _filled_by(db.now_utc()))):
         if filling_until(conn, page_id) is not None:
             read_anew(conn, page_id)
     return queued
