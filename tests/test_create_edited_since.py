@@ -1,0 +1,355 @@
+"""A page a create_page made that a person edited before its row was done: between the POST and
+the read of the body after it, while a lost answer was looked for, or before a retry with the
+key took the page by the id its row learnt. The row does not take that edit for what the
+write left, so its revert does not send the edit to the trash with the page: it is refused
+`version_conflict`, naming `trash_page`. A page nobody edited goes to the trash, though Notion
+fills some fields of a new page by itself, and keeps a body in a form of its own.
+
+Notion is the fake on 127.0.0.1; every id and text is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from daemon import DS_MAIN, Daemon, page_id, text
+from fake_notion import FakeNotion
+from test_body import block
+from test_revert_properties import STAGES
+from test_write_create import (  # noqa: F401 - `daemon` is a fixture
+    OTHERS,
+    age,
+    create,
+    daemon,
+    put_others,
+)
+
+BODY = "One **bold**, `code` and a [link](https://example.com).\n\n- two\n  - three\n\n1. four\n"
+NOT_KNOWN = "cannot tell whether the body changed since write"
+
+
+def _made(fake: FakeNotion) -> dict:
+    """The page the last POST made."""
+    return fake.page(list(fake.children)[-1])
+
+
+def _writes_in(fake: FakeNotion) -> None:
+    pid = _made(fake)["id"]
+    fake.put_children(pid, [*fake._children[pid], block("paragraph", "mine")])
+
+
+def _sets(name: str, **value: Any) -> Callable[[FakeNotion], None]:
+    def edit(fake: FakeNotion) -> None:
+        _made(fake)["properties"][name].update(value)
+    return edit
+
+
+def _state(fake: FakeNotion, state: str) -> None:
+    """What the page of a wiki database says of its verification."""
+    _made(fake)["properties"]["Verified"] = {"id": "ever", "type": "verification", "verification": {
+        "state": state, "verified_by": None, "date": None}}
+
+
+FILLED: dict[str, Callable[[FakeNotion], None]] = {
+    "Amount": _sets("Amount", number=0),
+    "Done": _sets("Done", checkbox=True),
+    "Notes": _sets("Notes", rich_text=text("mine")),
+    "Labels": _sets("Labels", multi_select=[{"id": "l1", "name": "one", "color": "red"}]),
+    "Owner": _sets("Owner", relation=[{"id": page_id(31)}]),
+    "Who": _sets("Who", people=[{"object": "user", "id": page_id(32)}]),
+    "Verified": lambda fake: _state(fake, "verified"),
+}
+
+
+def _once(fake: FakeNotion, path_end: str, then: Callable[[], object], *, nth: int = 1) -> None:
+    """`then` right before the `nth` GET of a path that ends so, once a page was made."""
+    seen = [0]
+
+    def hook() -> None:
+        if fake.children and fake.requests[-1][1].partition("?")[0].endswith(path_end):
+            seen[0] += 1
+            if seen[0] == nth:
+                then()
+
+    fake.slow("GET", hook)
+
+
+def _lost(fake: FakeNotion, then: Callable[[], object] = lambda: None) -> None:
+    """The POST lands and its answer is lost; `then` before anything is read after it."""
+    fake.fail("^/v1/pages$", 502, times=1, method="POST", applied=True)
+    _once(fake, "", then)
+
+
+def _known(d: Daemon, fake: FakeNotion, *, otherwise: tuple[str, ...] = (),
+           **request: Any) -> int:
+    """A create whose daemon stopped once its row learnt the page, held then to be not as
+    asked in `otherwise`."""
+    made = create(d, "keeper", idempotency_key="k1", **request)
+    assert made["ok"] is True, made
+    with d.conn:
+        d.conn.execute(
+            "UPDATE writes SET state = 'pending', finished_at = NULL, after_json = ? WHERE id = ?",
+            (json.dumps({"asked": {"parent": {"collection": "example_db"}, "icon": None,
+                                   "properties": request["properties"]},
+                         "body_plain": "", "held": {"not_as_asked": list(otherwise), "body_told": True}}),
+             made["write_id"]))
+    return int(made["write_id"])
+
+
+def _after(d: Daemon, write_id: int) -> dict:
+    (row,) = [w for w in d.writes() if w["id"] == write_id]
+    after: dict = json.loads(row["after_json"])
+    return after
+
+
+def _stays(d: Daemon, fake: FakeNotion, answer: dict) -> str:
+    """The revert is refused with nothing sent, and says how to go on; what it says."""
+    assert answer["ok"] is True, answer
+    d.mark = len(fake.requests)
+    refused = d.revert(answer["write_id"], profile="keeper")
+    assert refused.get("code") == "version_conflict", refused
+    assert f"trash_page page_id={answer['id']} with expected_version" in refused["error"]
+    assert "could not be read" not in refused["error"]
+    assert d.sent() == [] and not fake.page(answer["id"])["in_trash"]
+    assert "left_as" not in _after(d, answer["write_id"])
+    error: str = refused["error"]
+    return error
+
+
+def _goes(d: Daemon, fake: FakeNotion, answer: dict) -> None:
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    back = d.revert(answer["write_id"], profile="keeper")
+    assert back["ok"] is True, back
+    assert fake.page(answer["id"])["in_trash"]
+
+
+# -- the body --
+
+
+@pytest.mark.parametrize("body", [BODY, None], ids=["a body", "no body"])
+@pytest.mark.parametrize("lost", [False, True], ids=["answered", "lost"])
+def test_a_body_edited_before_it_is_read_after_the_create_is_not_taken_for_the_one_made(
+    daemon: Daemon, fake: FakeNotion, lost: bool, body: str | None  # noqa: F811
+) -> None:
+    if lost:
+        _lost(fake)
+
+    def edited() -> None:
+        _writes_in(fake)
+
+    # The look after a lost answer reads the body first: the edit comes after that.
+    made_first = f"{1:012d}/children"
+    _once(fake, made_first, edited, nth=2 if lost else 1)
+
+    answer = create(daemon, "keeper", properties={"Name": "Made"}, body=body)
+
+    assert "not_as_asked" not in answer, answer
+    assert NOT_KNOWN in _stays(daemon, fake, answer)
+
+
+# -- a field the create did not set --
+
+
+@pytest.mark.parametrize("name", FILLED)
+def test_a_field_filled_in_as_the_answer_was_lost_is_not_taken_for_one_made(
+    daemon: Daemon, fake: FakeNotion, name: str  # noqa: F811
+) -> None:
+    _lost(fake, lambda: FILLED[name](fake))
+
+    answer = create(daemon, "keeper", properties={"Name": "Made"}, body=BODY)
+
+    assert answer["not_as_asked"] == [name], answer
+    _stays(daemon, fake, answer)
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held", "not in Trove yet"])
+@pytest.mark.parametrize("option", ["Waiting", "Doing"])
+def test_a_status_is_held_to_the_option_notion_gives_a_new_page(
+    daemon: Daemon, fake: FakeNotion, option: str, held: bool  # noqa: F811
+) -> None:
+    """Of the group "To-do" the first, where the schema names no default. A status Trove does
+    not hold yet: its schema is read again."""
+    spec = {"id": "estg", "name": "Stage", "type": "status", "status": STAGES}
+    fake.source(DS_MAIN)["properties"]["Stage"] = spec
+    if held:
+        (raw,) = daemon.conn.execute("SELECT schema_json FROM data_sources WHERE id = ?",
+                                     (DS_MAIN,)).fetchone()
+        schema = json.loads(raw)
+        schema["properties"]["Stage"] = spec
+        with daemon.conn:
+            daemon.conn.execute("UPDATE data_sources SET schema_json = ? WHERE id = ?",
+                                (json.dumps(schema), DS_MAIN))
+    (value,) = [o for o in STAGES["options"] if o["name"] == option]
+    _lost(fake, lambda: _made(fake)["properties"]["Stage"].update(status=value))
+
+    answer = create(daemon, "keeper", properties={"Name": "Made"})
+
+    if option == "Waiting":
+        _goes(daemon, fake, answer)
+    else:
+        assert answer["not_as_asked"] == ["Stage"], answer
+        _stays(daemon, fake, answer)
+
+
+def test_a_field_filled_in_does_not_tell_a_page_of_another_write(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A page made long after the answer was lost, as asked in all the create set: it is taken
+    as before, with the field named."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST")
+    first = create(daemon, "keeper", properties={"Name": "Mine"}, idempotency_key="k1")
+    assert first["code"] == "outcome_unknown", first
+    age(daemon, first["write_id"], 600)
+    put_others(fake, "Mine", at=datetime.now(UTC) - timedelta(seconds=60))
+    fake.page(OTHERS)["properties"]["Amount"] = {"id": "eamt", "type": "number", "number": 3}
+
+    answer = create(daemon, "keeper", properties={"Name": "Mine"}, idempotency_key="k1")
+
+    assert answer["ok"] is True and answer["id"] == OTHERS, answer
+    assert answer["not_as_asked"] == ["Amount"]
+    assert len(fake.posts()) == 1
+    _stays(daemon, fake, answer)
+
+
+# -- the page a row learnt --
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["the same request", "another"])
+@pytest.mark.parametrize(("edit", "named"), [
+    (_sets("Name", title=text("Theirs")), ["Name"]),
+    (_sets("Amount", number=7), ["Amount"]),
+    (_writes_in, None),
+], ids=["a field asked", "a field not set", "the body"])
+def test_an_edit_before_a_retry_takes_the_page_its_row_learnt_is_not_the_creates(
+    daemon: Daemon, fake: FakeNotion, edit: Callable[[FakeNotion], None],  # noqa: F811
+    named: list[str] | None, same: bool
+) -> None:
+    write_id = _known(daemon, fake, properties={"Name": "Made"}, body=BODY)
+    if not same:
+        age(daemon, write_id, 120)
+    edit(fake)
+
+    again = create(daemon, "keeper", properties={"Name": "Made" if same else "Other"}, body=BODY,
+                   idempotency_key="k1")
+
+    assert again["ok"] is True and again["write_id"] == write_id, again
+    assert again.get("not_as_asked") == named, again
+    assert ("input_differed" in again) is not same
+    assert len(fake.posts()) == 1
+    _stays(daemon, fake, again)
+
+
+def test_a_retry_names_what_the_page_its_row_learnt_was_found_with(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The body is not held to what was asked anew: what the look found of it is kept."""
+    _known(daemon, fake, otherwise=("body",), properties={"Name": "Made"}, body=BODY)
+
+    again = create(daemon, "keeper", properties={"Name": "Made"}, body=BODY,
+                   idempotency_key="k1")
+
+    assert again["not_as_asked"] == ["body"], again
+    _stays(daemon, fake, again)
+
+
+def test_a_retry_takes_the_page_its_row_learnt_with_a_long_list_whole(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """A page read by id holds the first 25 of a relation: the rest is read before the page
+    is held to what was asked."""
+    fake.cut_long_lists()
+    owners = [page_id(n) for n in range(100, 130)]
+    _known(daemon, fake, properties={"Name": "Made", "Owner": owners}, body=BODY)
+
+    again = create(daemon, "keeper", properties={"Name": "Made", "Owner": owners}, body=BODY,
+                   idempotency_key="k1")
+
+    _goes(daemon, fake, again)
+
+
+# -- nobody edited it --
+
+
+@pytest.mark.parametrize("body", [BODY, "", None], ids=["marks and lists", "empty", "none"])
+@pytest.mark.parametrize("how", ["answered", "lost", "learnt"])
+def test_a_page_nobody_edited_goes_to_the_trash(
+    daemon: Daemon, fake: FakeNotion, how: str, body: str | None  # noqa: F811
+) -> None:
+    """Fields Notion fills in by itself are no edit: a formula, a rollup, and the state of a
+    page of a wiki database nobody verified."""
+    def by_notion() -> None:
+        props = _made(fake)["properties"]
+        props["Total"]["formula"]["number"] = 2
+        props["Sum"]["rollup"]["number"] = 0
+        _state(fake, "unverified")
+
+    asked: dict[str, Any] = {"properties": {"Name": "Made", "Amount": 2}, "body": body}
+    if how == "lost":
+        _lost(fake, by_notion)
+    if how == "learnt":
+        _known(daemon, fake, **asked)
+        by_notion()
+
+    _goes(daemon, fake, create(daemon, "keeper", idempotency_key="k1", **asked))
+
+
+def test_a_field_notions_answer_came_with_is_no_edit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The answer to the POST is the page as made, whatever it holds: nobody was there yet."""
+    real = fake._create_page
+
+    def filled(body: Any) -> dict:
+        page = real(body)
+        page["properties"]["Amount"].update(number=5)
+        fake.page(page["id"])["properties"]["Amount"].update(number=5)
+        return page
+
+    monkeypatch.setattr(fake, "_create_page", filled)
+
+    _goes(daemon, fake, create(daemon, "keeper", properties={"Name": "Made"}, body=BODY))
+
+
+# -- another request with the key --
+
+
+@pytest.mark.parametrize("emptied", [False, True], ids=["as made", "emptied"])
+@pytest.mark.parametrize("read", [True, False], ids=["read", "not read after"])
+def test_a_page_another_request_asked_for_is_not_held_to_a_body_the_row_lacks(
+    daemon: Daemon, fake: FakeNotion, read: bool, emptied: bool  # noqa: F811
+) -> None:
+    """The row keeps the body of its request as plain text alone: a page a person emptied is
+    not the one it left."""
+    fake.fail("^/v1/pages$", 502, times=1, method="POST", applied=True)
+    fake.fail("/query", 401, times=1, method="POST")
+    first = create(daemon, "keeper", properties={"Name": "Made"}, body="One.",
+                   idempotency_key="k1")
+    assert first["code"] == "outcome_unknown", first
+    age(daemon, first["write_id"], 61)
+    fake.clear_failures()
+    if not read:
+        fake.fail("/children", 401, times=99, method="GET", after=1)
+
+    answer = create(daemon, "keeper", properties={"Name": "Other"}, body="Else.",
+                    idempotency_key="k1")
+
+    fake.clear_failures()
+    assert answer["input_differed"] is True and "not_as_asked" not in answer, answer
+    if emptied:
+        fake.put_children(answer["id"], [])
+    assert NOT_KNOWN in _stays(daemon, fake, answer)
+
+
+def test_a_field_a_template_fills_is_not_named(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _lost(fake, lambda: FILLED["Notes"](fake))
+
+    answer = create(daemon, "keeper", properties={"Name": "Made"}, template="default")
+
+    assert "not_as_asked" not in answer, answer
+    assert NOT_KNOWN in _stays(daemon, fake, answer)

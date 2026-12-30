@@ -199,6 +199,8 @@ def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
     value = prop.get(kind) if isinstance(kind, str) else None
     if value is None or value is False or value in ("", []):
         return True
+    if kind == "verification":  # of each page of a wiki database
+        return bool(value.get("state") == "unverified")
     if kind != "status":
         return False
     default = default_option(known)
@@ -207,6 +209,14 @@ def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
     first = [group["option_ids"][0] for group in (known.get("status") or {}).get("groups") or []
              if group.get("name") == "To-do" and group.get("option_ids")]
     return value.get("id") in first
+
+
+def filled(props: Mapping[str, Mapping[str, Any]], schema: Mapping[str, Any]) -> list[str]:
+    """The ids of those of `props`, by id, that a person filled in, of a page made without
+    them: not one Notion fills by itself (`_empty`), nor one no write sets."""
+    known = _by_id(schema)
+    return [pid for pid, prop in props.items() if prop.get("type") not in READ_ONLY_TYPES
+            and not _empty(prop, known.get(pid) or {})]
 
 
 def default_option(known: Mapping[str, Any]) -> str | None:

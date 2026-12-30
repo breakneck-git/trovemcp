@@ -33,6 +33,7 @@ from trove.sync import (
     body_read,
     body_write,
     page_values,
+    passes,
     people_ids,
     relations,
     write,
@@ -118,14 +119,17 @@ class _Create(_Form):
 
 
 class _Found(NamedTuple):
-    """A page a create made, as read, and what it holds not as asked where it was
-    found by a look after a lost answer (`_look`)."""
+    """A page a create made, as Notion answered the POST with it, or as read since, where
+    `read_since`: after a lost answer (`_look`), or by the id its row learnt (`_known`). A
+    person may have edited one read since: `not_as_asked`, what it holds otherwise than
+    asked."""
 
     page: dict
     fetched_at: str | None
     not_as_asked: tuple[str, ...] = ()
     # False: its body could not be read to be held to what was asked.
     body_told: bool = True
+    read_since: bool = False
 
 
 def _body_plain(create: _Create) -> str | None:
@@ -369,7 +373,7 @@ class PageCreates:
             return self._post(journal, profile, create)
 
         def known() -> dict:
-            return self._take_made(journal, create, self._known(earlier), created=False)
+            return self._take_made(journal, create, self._known(earlier, create), created=False)
 
         def look() -> dict | None:
             found = self._look(journal, create,
@@ -406,7 +410,7 @@ class PageCreates:
         journal.take(earlier)
         lost = f"write {earlier['id']} was left without an outcome"
         if earlier["target_id"]:
-            found: _Found | None = self._known(earlier)
+            found: _Found | None = self._known(earlier, before)
         else:
             # The earlier request's body, where its row keeps it, not that of this one;
             # a row kept before rows kept it holds the page to no body, nor tells it.
@@ -418,11 +422,11 @@ class PageCreates:
         self._open_create(journal, create, earlier["idempotency_key"])
         return self._post(journal, profile, create)
 
-    def _known(self, earlier: sqlite3.Row) -> _Found:
-        """The page `earlier` learnt it made, read now, as it was held to what was asked
-        when its id was learnt (`_take_made`): the same answer as then. A row that
-        keeps no such hold (kept before rows did) tells no body: its version stays
-        unknown."""
+    def _known(self, earlier: sqlite3.Row, create: _Create) -> _Found:
+        """The page `earlier`, a row of `create`, learnt it made, read now: what it held not
+        as asked when its id was learnt (`_take_made`), and what of its fields and its icon
+        does since. A row that keeps nothing of the first (kept before rows did) tells no
+        body: its version stays unknown."""
         try:
             page, fetched_at = self._places.get_at(earlier["target_id"])
         except Failed as exc:
@@ -430,11 +434,13 @@ class PageCreates:
                 f"write {earlier['id']} made page {earlier['target_id']}, which could "
                 f"not be read now ({exc.message})"
             ) from None
+        page = self._whole(page, create, f"write {earlier['id']} was left without an outcome")
         held = after_of(earlier).get("held")
-        if not isinstance(held, dict):
-            return _Found(page, fetched_at, (), body_told=False)
+        told = held if isinstance(held, dict) else {}
         return _Found(page, fetched_at,
-                      tuple(held.get("not_as_asked") or ()), held.get("body_told") is True)
+                      tuple(dict.fromkeys((*(told.get("not_as_asked") or ()),
+                                           *self._otherwise(create, page)))),
+                      told.get("body_told") is True, read_since=True)
 
     def _made_before(self, earlier: sqlite3.Row, form: _Form) -> dict:
         """The answer to a key whose write is done: the page as Trove holds it, no
@@ -551,7 +557,8 @@ class PageCreates:
         page = self._whole(found, create, lost)
         body_told, differs = self._not_as_asked(create, page, body_plain, body_kept)
         return _Found(page, listed_at[found["id"]],
-                      tuple(held_to_asked(page, differs, journal.lost_at, "page")), body_told)
+                      tuple(held_to_asked(page, differs, journal.lost_at, "page")), body_told,
+                      read_since=True)
 
     def _not_as_asked(self, create: _Create, page: dict, body_plain: str | None,
                       body_kept: bool = True) -> tuple[bool, list[str]]:
@@ -559,12 +566,7 @@ class PageCreates:
         icon, its body as `body_plain` (None: not held to one) — and whether its body
         was read: one that could not be is not named, nor one whose body asked is not
         kept (`body_kept` False)."""
-        props = by_id(page.get("properties") or {})
-        differs = [p.name for p in create.planned if not page_values.found_as(p, props.get(p.pid))]
-        # A template may set its own icon over the one asked, as it fills the body.
-        if create.icon is not None and create.template is None \
-                and not page_values.icon_as(page, create.icon):
-            differs.append("icon")
+        differs = self._otherwise(create, page)
         if not body_kept:
             return False, differs
         if body_plain is None:
@@ -577,6 +579,33 @@ class PageCreates:
         if body_blocks.plain_text_of(read) != body_plain:
             differs.append("body")
         return True, differs
+
+    def _otherwise(self, create: _Create, page: dict) -> list[str]:
+        """What of the fields asked, by name, and of the icon `page` holds not as `create`
+        asked."""
+        props = by_id(page.get("properties") or {})
+        differs = [p.name for p in create.planned if not page_values.found_as(p, props.get(p.pid))]
+        # A template may set its own icon over the one asked, as it fills the body.
+        if create.icon is not None and create.template is None \
+                and not page_values.icon_as(page, create.icon):
+            differs.append("icon")
+        return differs
+
+    def _filled_since(self, create: _Create, page: dict) -> list[str]:
+        """The names of the fields `create` did not set that `page`, read since, has filled in:
+        by a person, for the page was made with them empty. None of a page a template fills.
+        The schema is read again where the one held lacks a status of the page: it alone tells
+        the option Notion gives by itself."""
+        if create.template is not None:
+            return []
+        props, schema = by_id(page.get("properties") or {}), create.schema
+        if page_values.status_unknown(props, schema) \
+                and passes.schema_read_again(self._conn, self._client, create.source):
+            schema = write.stored_schema(self._conn, create.source)
+        asked = {p.pid for p in create.planned}
+        return page_values.named(
+            (pid for pid in page_values.filled(props, schema) if pid not in asked),
+            names_by_id(schema), page)
 
     def _open_before(self, journal: Journal, create: _Create, page: dict) -> int | None:
         """Another create of the collection without an outcome that may have made
@@ -637,7 +666,9 @@ class PageCreates:
         """The made page into the row at once, then into the database from the
         answer it came in, then the row done. One found holding something not as
         asked, or whose body could not be read, keeps no body version: its revert
-        does not trash what may be another's."""
+        does not trash what may be another's. Nor does one whose body, read after the row is
+        written, is not the one asked: a person edited it since. `differed`: made by
+        another request, whose row does not keep its markdown to hold the body to."""
         page, fetched_at = found.page, found.fetched_at
         page_id = page["id"]
         # The id and how the page was held, in one UPDATE: a retry that takes the page
@@ -645,6 +676,11 @@ class PageCreates:
         journal.update(target_id=page_id, after_json=self._kept_with(journal, held={
             "not_as_asked": list(found.not_as_asked), "body_told": found.body_told}))
         with journal.failed_once_sent():
+            if found.read_since:
+                # Told of the page only once it is taken: a field filled in does not say that
+                # the page is another's (`held_to_asked`).
+                found = found._replace(not_as_asked=tuple(dict.fromkeys(
+                    (*found.not_as_asked, *self._filled_since(create, page)))))
             schema = self._page_writes.learn(create.source, create.schema, create.planned, page)
             written = self._page_writes.write_through(create.source, schema, page, fetched_at, None)
             fresh = written is not None
@@ -663,10 +699,11 @@ class PageCreates:
                 after["template"] = create.template
             # Notion fills a template's body after it answers: no version to keep.
             after["body_version"] = VERSION_UNKNOWN
-            if create.template is None and not found.not_as_asked and found.body_told:
-                after["body_version"] = body_write.version_after(self._conn, self._client,
-                                                                 page_id)
-                if after["body_version"] == VERSION_UNKNOWN:
+            if create.template is None and not found.not_as_asked and found.body_told \
+                    and not differed:
+                after["body_version"], ours = body_write.read_after(
+                    self._conn, self._client, page_id, create.tree)
+                if after["body_version"] == VERSION_UNKNOWN and ours:  # not read
                     after[body_write.LEFT_AS] = body_blocks.kept_as(create.tree)
             if found.not_as_asked:
                 after["not_as_asked"] = list(found.not_as_asked)

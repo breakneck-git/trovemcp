@@ -1524,7 +1524,7 @@ def test_a_page_found_not_as_asked_and_broken_after_is_held_so_on_the_retry(
     """The row learnt the page's id, then a bug ended the call before the row was done:
     the retry takes that page as the look found it, not as one made as asked, and a
     revert does not trash what may be another's. A row kept before rows kept how the
-    page was held tells no body."""
+    page was held tells no body; its fields are held to what was asked anew."""
     put_others(fake, "Someone else's")
     fake.fail("^/v1/pages$", 503, times=1, method="POST")
     real = daemon.service._page_writes.learn
@@ -1550,7 +1550,7 @@ def test_a_page_found_not_as_asked_and_broken_after_is_held_so_on_the_retry(
     again = create(daemon, "keeper", properties={"Name": "Mine"}, idempotency_key="k-held")
 
     assert again["ok"] is True and again["id"] == OTHERS, again
-    assert again.get("not_as_asked") == (["Name"] if held else None), again
+    assert again["not_as_asked"] == ["Name"], again
     (row,) = daemon.writes()
     assert json.loads(row["after_json"])["body_version"] == "unknown"
     reverted = daemon.call(op="revert", profile="keeper", write_id=again["write_id"])

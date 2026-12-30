@@ -2054,7 +2054,11 @@ naming what differs (`not_as_asked`, say `["Name", "body"]`, or `["text"]`); a
 page's revert does not trash it (`version_conflict`, with `trash_page` as the way).
 One that does not and was made more than two minutes after the answer was lost is
 another's: the call is refused `ambiguous_retry`, nothing is made, and a new key
-makes it. Two installs that share one token and make the same page or comment
+makes it. `not_as_asked` also names a field of the page that the call did not set and that
+is filled in by then, whenever the page was made: that alone does not make it another's.
+A value that an automation of the Notion database, not a person, gave the new page cannot
+be told from an edit: after a lost answer the revert of that page is refused too, with the
+same way. Two installs that share one token and make the same page or comment
 (same values, same text) in one place within those minutes cannot be told apart:
 the second may answer with the first's, and a revert of its page trash it. Only an
 integration of its own for each install rules that out.
@@ -2064,8 +2068,9 @@ text — is taken the same way by both. Its write done or failed: refused
 `idempotency_mismatch`. One that Notion refused, or whose connection was never made,
 leaves its key free for another request. Left without an outcome: once Notion lists one
 that fresh, what the earlier request asked is looked for; found, the answer is that page or
-comment with `input_differed: true`; none, it did not land, and the key goes to the
-new request. A row that keeps no request, and a comment on another page than the
+comment with `input_differed: true`, and a page's revert is refused `version_conflict`, for
+the journal does not keep the body it was asked with; none, it did not land, and the key
+goes to the new request. A row that keeps no request, and a comment on another page than the
 earlier one, are refused `idempotency_mismatch`.
 
 **How long the journal keeps what was written.** A row of `writes` holds what
