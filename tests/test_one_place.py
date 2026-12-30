@@ -126,22 +126,23 @@ def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
 
 # The strings that name the time a queued body waits for, by the file: the table, and the reads
 # and the writes of the queue.
-NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 8}
+NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 7}
 
 
-def test_the_wait_for_a_template_is_told_from_the_others_in_one_place() -> None:
-    """`refresh` with a time to wait for and no failure is that wait, and only
-    `body_queue.refresh` and `edited` make one: a read that is put off otherwise fails (`attempts`), or
-    is queued for another reason."""
-    assert _said(r"'refresh' AND body_queue\.attempts = 0") == ["sync/body_queue.py"]
+def test_the_wait_for_a_template_is_told_by_the_journal_alone() -> None:
+    """`filling_until` tells it, and gives it to the queue at the two places a body is queued
+    as written: by a pass and by the daemon."""
+    assert _spelled(r"\bfilling_until\(") == ["sync/write.py", *["sync/write_journal.py"] * 2]
+    assert _spelled(r"\bbody_queue\.edited\(") == ["sync/write.py"]
+    assert _spelled(r"\bbody_queue\.refresh\(") == ["sync/write_journal.py"]
     assert {(file, sql.removesuffix(" WHERE page_id = ? AND queued_at = ?"))
             for file, sql in _statements(r"\bnot_before = \?")} == {
         ("sync/bodies.py", f"UPDATE body_queue SET {how}") for how in (
-            "reason = CASE reason WHEN 'refresh' THEN 'same_minute' ELSE reason END, "
-            + "not_before = ?",
+            "not_before = ?",
             "reason = 'same_minute', not_before = ?, attempts = 0, last_error = NULL",
-            "attempts = attempts + 1, last_error = ?, not_before = ?")}
-    # Those two find a wait by one spelling of it. In whatever other SQL gives one, the column is
+            "attempts = attempts + 1, last_error = ?, not_before = ?")} | {
+        ("sync/body_queue.py", "UPDATE body_queue SET not_before = ? WHERE ")}
+    # In whatever other SQL gives one, the column is
     # named, by a string of its own too: as many strings name it as did. A string there is now,
     # changed in its place, is not told (`SET not_before = NULL` made `= '9'`), and a new one
     # that only reads the column fails here too: it is counted.

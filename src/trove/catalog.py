@@ -773,9 +773,12 @@ class Answer:
                         held = None if raw is None else strip_record(read_json(raw))
                     except (ValueError, RecursionError):
                         continue  # what it said is lost, and the other rows are not
-                    if key == "after" and isinstance(held, dict) and ABOVE in held:
-                        # None where the row says nothing else, as before the request went.
-                        held = {k: v for k, v in held.items() if k != ABOVE} or None
+                    if key == "after" and isinstance(held, dict) and held:
+                        # Without what is for the daemon alone, that a page was made from no
+                        # template too (`page_create`); None where the row says nothing else,
+                        # as before the request went.
+                        held = {k: v for k, v in held.items()
+                                if k != ABOVE and (k, v) != ("template", None)} or None
                     item[key] = held
             out.append(item)
         return out

@@ -468,6 +468,17 @@ class AdminWrites:
         if not isinstance(before, dict):
             before = None
         if done == "update_schema_destructive":
+            hosted = _lost_named((before or {}).get("lost_files") or {})
+            by_hand = (f"; the files Notion hosted are attached again by hand: {hosted}"
+                       if hosted else "")
+            if not schema_plan.says_changes(after_of(row)):
+                raise Refused(
+                    "invalid_value",
+                    f"what write {row['id']} did to the schema cannot be read in its journal "
+                    "row: it deleted a property, changed its type, removed options of it or "
+                    "pointed a relation elsewhere. The values the pages held do not come back "
+                    "by the API — restore them by hand in Notion (page history), then write the "
+                    "schema as it was" + (f" ({ROW_BEFORE})" if before else "") + by_hand)
             removed = _removed_options(row, before or {})
             if removed is not None:
                 raise Refused(
@@ -479,14 +490,12 @@ class AdminWrites:
                     "by add_options under its name and colour; the values the pages held "
                     "do not come back by the API",
                 )
-            hosted = _lost_named((before or {}).get("lost_files") or {})
             raise Refused(
                 "invalid_value",
                 f"write {row['id']} deleted a property or changed its type: its values are "
                 "gone from Notion, and only Notion can bring them back — restore the "
                 "property by hand there (page history), then write the schema as it was"
-                + (f"; the files Notion hosted are attached again by hand: {hosted}"
-                   if hosted else ""),
+                + by_hand,
             )
         reverse = REVERSE.get(done)
         if done == "delete_view":
@@ -612,8 +621,10 @@ class AdminWrites:
             )
         for name, config in properties.items():
             check_new_status(name, config.get("status"))
-            if "relation" in config or config.get("type") == "relation":
-                schema_plan.check_relation(name, config.get("relation"))
+        properties = {
+            name: {**config, "relation": schema_plan.relation_config(name, config.get("relation"))}
+            if "relation" in config or config.get("type") == "relation" else config
+            for name, config in properties.items()}
         self._other_sides(profile, "create_database", properties, None, None)
         journal.note(target_kind="database", target_id=None)
         since = self._client.pauses()
@@ -1401,21 +1412,22 @@ def _plain(title: Any) -> str:
 
 
 def _removed_options(row: sqlite3.Row, held_before: Mapping[str, Any]) -> str | None:
-    """The options a destructive schema change took away, as its row holds them from before
-    (`held_before`): `Property: 'Name' (colour), ...`; empty where it does not hold a
+    """The options a destructive schema change took away, as its row, which says what it
+    changed (`schema_plan.says_changes`), holds them from before (`held_before`):
+    `Property: 'Name' (colour), ...`; empty where it does not hold a
     property they were of, None when it took none."""
     after = after_of(row)
-    before = held_before.get("properties") or {}
-    now = after.get("properties") or {}
+    before = schema_plan.held_properties(held_before)
+    now = schema_plan.held_properties(after)
     parts: list[str] | None = None
-    for change in after.get("changes") or []:
+    for change in after["changes"]:
         if change["op"] != "remove_options":
             continue
         old = before.get(change["property"])
         if not old:
             return ""
         parts = parts or []
-        kind = old.get("type")
+        kind = old["type"]
         held = (old.get(kind) or {}).get("options") or []
         if "options" in change:
             gone = [o for o in held if o["id"] in change["options"]]

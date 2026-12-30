@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, MAIN, P1, P2, PROFILES, Daemon
+from daemon import DS_MAIN, DS_OTHER, MAIN, P1, P2, PROFILES, Daemon
 from fake_notion import FakeNotion
 from support import aged
 from test_body import block
@@ -293,9 +293,17 @@ def _spoiled(held: str | bytes | None) -> Callable[[Daemon], None]:
     return spoil
 
 
+def _no_utf8(d: Daemon) -> None:
+    """The bytes of the text are no UTF-8, whatever else can be read of it."""
+    with d.conn:
+        d.conn.execute("UPDATE writes SET after_json = CAST(? AS TEXT)",
+                       (b'{"template": null, "n": "\xff"}',))
+
+
 @pytest.mark.parametrize("lost", [
-    _trimmed, *map(_spoiled, ("{", "[]", "null", None, '{"n": "\\ud800"}', b"{}"))],
-    ids=["trimmed", "no JSON", "a list", "null", "nothing", "half a character", "a BLOB"])
+    _trimmed, *map(_spoiled, ("{", "[]", "null", None, '{"n": "\\ud800"}', b"{}")), _no_utf8],
+    ids=["trimmed", "no JSON", "a list", "null", "nothing", "half a character", "a BLOB",
+         "no UTF-8"])
 def test_a_page_made_from_a_template_waits_where_its_row_does_not_say_so_any_more(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     lost: Callable[[Daemon], None]
@@ -337,6 +345,43 @@ def test_a_page_edited_waits_for_no_longer_than_notion_has_to_fill_it(
     assert until is None or until <= db.stamp(db.now_utc() + timedelta(seconds=TEMPLATE_FILL_S))
 
 
+@pytest.mark.parametrize("ended", ["soon", "2999-01-01T00:00:00", b"\xff"],
+                         ids=["a word", "no zone", "no UTF-8"])
+@pytest.mark.parametrize("another", [False, True])
+def test_a_write_whose_end_cannot_be_read_puts_off_no_body_and_stops_no_pass(
+    daemon: Daemon, fake: FakeNotion, ended: str | bytes, another: bool
+) -> None:
+    """Of the writes of the same page the others count as they do."""
+    _applied(daemon)
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+        daemon.conn.execute("UPDATE writes SET finished_at = CAST(? AS TEXT)", (ended,))
+    if another:
+        _applied(daemon)
+        with daemon.conn:
+            daemon.conn.execute("DELETE FROM body_queue")
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    assert (_queue(daemon)[P1]["not_before"] is not None) is another
+
+
+def test_a_database_that_fails_as_the_journal_is_read_fails_the_pass(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Only what a row holds is passed by."""
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+    with daemon.conn:
+        daemon.conn.execute("ALTER TABLE writes RENAME TO away")
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            _pass(daemon)
+    finally:
+        with daemon.conn:
+            daemon.conn.execute("ALTER TABLE away RENAME TO writes")
+
+
 @pytest.mark.parametrize("ended", ["refused", "failed", "dry_run"])
 def test_a_page_edited_does_not_wait_for_a_template_that_was_not_applied(
     daemon: Daemon, fake: FakeNotion, ended: str
@@ -350,6 +395,131 @@ def test_a_page_edited_does_not_wait_for_a_template_that_was_not_applied(
     _pass(daemon)
 
     assert _queue(daemon)[P1]["not_before"] is None
+
+
+def test_a_write_sent_again_and_under_way_yet_counts_from_now(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its row says when it was sent again, long ago, not that it ended."""
+    _applied(daemon)
+    long_ago = db.stamp(db.now_utc() - timedelta(seconds=TEMPLATE_FILL_S * 3))
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+        daemon.conn.execute("UPDATE writes SET state = 'pending', finished_at = ?", (long_ago,))
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    assert _queue(daemon)[P1]["not_before"] > db.utc_now()
+
+
+@pytest.mark.parametrize("older_first", [True, False])
+def test_of_two_templates_the_later_is_waited_for(
+    daemon: Daemon, fake: FakeNotion, older_first: bool
+) -> None:
+    for _ in range(2):
+        _applied(daemon)
+    now = db.now_utc()
+    ends = [db.stamp(now - timedelta(seconds=ago)) for ago in (TEMPLATE_FILL_S - 15, 5)]
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+        for write_id, end in zip((1, 2), ends if older_first else ends[::-1], strict=True):
+            assert daemon.conn.execute("UPDATE writes SET finished_at = ? WHERE id = ?",
+                                       (end, write_id)).rowcount == 1
+    fake.page(P1)["last_edited_time"] = db.stamp(now + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    assert _queue(daemon)[P1]["not_before"] == db.stamp(
+        now + timedelta(seconds=TEMPLATE_FILL_S - 5))
+
+
+def test_a_template_put_in_place_of_the_body_is_waited_for_once_a_pass_finds_the_edit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patched:
+        _busy(patched, body_write, "queue_refresh")
+        _applied(daemon, "apply_template_destructive",
+                 expected_body_version=daemon.read_ok(P1)["body_version"])
+    assert _queue(daemon) == {}
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+
+    _pass(daemon)
+
+    _filled_and_read(daemon, fake, P1)
+
+
+# -- the clock of the host set back --------------------------------------------------
+
+
+def _clock_set_back(d: Daemon, by_s: float) -> None:
+    """The host's clock goes back once the template was applied: what was written before is
+    that much later by it."""
+    with d.conn:
+        for table, column in (("writes", "finished_at"), ("body_queue", "not_before")):
+            for rowid, at in d.conn.execute(f"SELECT rowid, {column} FROM {table}").fetchall():
+                later = db.stamp(datetime.fromisoformat(at) + timedelta(seconds=by_s))
+                d.conn.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (later, rowid))
+
+
+def _nothing(d: Daemon, fake: FakeNotion) -> None:
+    pass
+
+
+def _edited(d: Daemon, fake: FakeNotion) -> None:
+    fake.page(P1)["last_edited_time"] = db.stamp(db.now_utc() + timedelta(minutes=1))
+    _pass(d)
+
+
+def _appended(d: Daemon, fake: FakeNotion) -> None:
+    answer = d.call(op="append_body", profile="whole", page_id=P1, markdown="more",
+                    expected_body_version=d.read_ok(P1)["body_version"])
+    assert answer["ok"] is True, answer
+
+
+@pytest.mark.parametrize("since", [_nothing, _edited, _appended])
+@pytest.mark.parametrize("by_s", [30, 600, 10**8])
+def test_a_wait_begun_before_the_clock_was_set_back_is_a_minute_from_now(
+    daemon: Daemon, fake: FakeNotion, by_s: float, since: Callable[[Daemon, FakeNotion], None]
+) -> None:
+    """Not over at once, before Notion filled the body, nor as long as the clock went back."""
+    _applied(daemon)
+    _clock_set_back(daemon, by_s)
+
+    since(daemon, fake)
+
+    _minute_over(daemon, fake, P1)
+    sync = _Sync(daemon)
+    sync.read(0)
+    sync.read(TEMPLATE_FILL_S - 5)
+    fake._children.setdefault(P1, []).append(block("paragraph", "FILLED"))
+    sync.read(TEMPLATE_FILL_S * 2 + 1)
+    assert "FILLED" in (_copy(daemon, P1) or ""), _queue(daemon)
+    assert P1 not in _queue(daemon)
+
+
+# ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ago_s, waits", [(TEMPLATE_FILL_S - 20, True), (TEMPLATE_FILL_S + 20, False)])
+def test_a_page_moved_to_where_bodies_are_kept_waits_for_its_template(
+    daemon: Daemon, fake: FakeNotion, ago_s: int, waits: bool
+) -> None:
+    """From a collection that keeps none, so with no body and no queuing; its edit time as it
+    was, as a move leaves it."""
+    _applied(daemon)
+    end = db.stamp(db.now_utc() - timedelta(seconds=ago_s))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET finished_at = ?", (end,))
+        daemon.conn.execute("DELETE FROM body_queue")
+        daemon.conn.execute("DELETE FROM bodies WHERE page_id = ?", (P1,))
+        daemon.conn.execute(
+            "UPDATE pages SET data_source_id = ?, last_edited_time = ? WHERE id = ?",
+            (DS_OTHER, fake.page(P1)["last_edited_time"], P1))
+
+    _pass(daemon)
+
+    assert (_queue(daemon)[P1]["not_before"] is not None) is waits
 
 
 def test_the_body_of_a_page_made_from_no_template_is_read_at_once(
@@ -418,6 +588,18 @@ def test_the_body_of_a_page_a_killed_create_made_waits_for_the_template_too(
     _filled_and_read(daemons[-1], fake, page_id)
 
 
+def test_a_killed_create_whose_row_is_no_utf8_stops_no_start_and_waits(
+    daemons: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    page_id = _done(_create(daemons[0]))
+    _no_utf8(daemons[0])
+    _killed(daemons[0], {"ok": True, "page": {"id": page_id}, "write_id": 1}, stored=True)
+
+    daemons.append(_daemon(short_dir, fake))
+
+    _filled_and_read(daemons[-1], fake, page_id)
+
+
 @pytest.mark.parametrize("stored", [True, False])
 def test_the_body_of_a_page_a_killed_create_made_from_no_template_is_read_at_once(
     daemons: list[Daemon], short_dir: Path, fake: FakeNotion, stored: bool
@@ -435,8 +617,8 @@ def test_the_body_of_a_page_a_killed_create_made_from_no_template_is_read_at_onc
 # -- a page that goes to the trash and comes back ------------------------------------
 
 
-def _applied(d: Daemon) -> None:
-    answer = d.call(op="apply_template", profile="whole", page_id=P1, template="default")
+def _applied(d: Daemon, op: str = "apply_template", **more: object) -> None:
+    answer = d.call(op=op, profile="whole", page_id=P1, template="default", **more)
     assert answer["ok"] is True, answer
 
 

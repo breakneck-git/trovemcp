@@ -393,17 +393,20 @@ def _upsert_row(
             fetched_at,
         ),
     )
-    if keep_body and (old is None or old["gone_at"] is not None
-                          or old["last_edited_time"] != page["last_edited_time"]):
+    edited = (old is None or old["gone_at"] is not None
+              or old["last_edited_time"] != page["last_edited_time"])
+    moved = old is not None and old["data_source_id"] != source.data_source_id
+    if keep_body and (edited or moved):
         # write_journal reads this module: imported here, not at the top.
         from trove.sync.write_journal import filling_until
 
-        body_queue.edited(conn, page["id"], now, filling_until(conn, page["id"]))
-    elif old is not None and old["data_source_id"] != source.data_source_id:
-        if keep_body:
-            body_queue.first(conn, [source.data_source_id], now, page_id=page["id"])
+        filling = filling_until(conn, page["id"])
+        if edited or filling is not None:
+            body_queue.edited(conn, page["id"], now, filling)
         else:
-            body_queue.forget(conn, [page["id"]])
+            body_queue.first(conn, [source.data_source_id], now, page_id=page["id"])
+    elif moved:
+        body_queue.forget(conn, [page["id"]])
     if old is not None and old["props_json"] != props_json:
         # The title is in the index with the body: kept in step with it.
         body_search.retitle(conn, page["id"], old["props_json"], props_json)

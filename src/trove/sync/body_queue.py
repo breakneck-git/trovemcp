@@ -23,7 +23,7 @@ import re
 import sqlite3
 from collections.abc import Iterable
 
-from trove import body, body_held, body_search
+from trove import body, body_held, body_search, db
 from trove.write_base import LINK_MAX, TEXT_OBJECTS_MAX
 
 # The indexes of `ensure`: the name, the column, and which rows of the queue it holds.
@@ -47,53 +47,54 @@ def ensure(conn: sqlite3.Connection) -> None:
             f"CREATE INDEX IF NOT EXISTS {name} ON body_queue({column}) WHERE {held}")
 
 
-# A queuing that waits for Notion to fill the body from a template: `refresh` alone is given
-# a time to wait for with no failure (`refresh`, `bodies.Worker._store`). A page edited, or
-# written again, waits on: the request that applied the template is an edit too, and a body
-# read before Notion has filled it would be kept as it was then.
-_FILLING = ("body_queue.reason = 'refresh' AND body_queue.attempts = 0 "
-            "AND body_queue.not_before IS NOT NULL")
-_WAITS_ON = (f"not_before = CASE WHEN {_FILLING} "
-             "THEN max(ifnull(excluded.not_before, ''), body_queue.not_before) "
-             "ELSE excluded.not_before END")
+# A page queued already is queued as one that was not.
+_ANEW = ("reason = excluded.reason, queued_at = excluded.queued_at, "
+         "not_before = excluded.not_before, attempts = 0, last_error = NULL")
 
 
 def edited(conn: sqlite3.Connection, page_id: str, now: str,
            filling: str | None = None) -> None:
-    """Queue the page as edited, inside the caller's transaction; as one that waits for a
-    template (`_FILLING`) where Notion fills its body till `filling`
-    (`write_journal.filling_until`). One already
+    """Queue the page as edited, inside the caller's transaction; as one written through the
+    daemon (`refresh`), and not before `filling`, where Notion fills a template into its body
+    till then (`write_journal.filling_until`): the request that applied the template is an edit
+    too, and a body read before would be kept as it was then. One already
     queued is queued anew: a failed read waiting for its next try is tried
     again at once, its count back at 0, and its `queued_at` changes, so a read
     of it under way when this lands is not kept and does not take it off the
-    queue (`bodies.Worker._store`). One that waits for a template waits on."""
+    queue (`bodies.Worker._store`)."""
     conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, not_before) VALUES (?, ?, ?, ?) "
-        "ON CONFLICT(page_id) DO UPDATE SET "
-        f"reason = CASE WHEN {_FILLING} THEN body_queue.reason ELSE excluded.reason END, "
-        f"{_WAITS_ON}, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+        f"ON CONFLICT(page_id) DO UPDATE SET {_ANEW}",
         (page_id, "edited" if filling is None else "refresh", now, filling),
     )
 
 
 def refresh(conn: sqlite3.Connection, page_id: str, now: str,
-            not_before: str | None = None) -> None:
+            filling: str | None = None) -> None:
     """Queue the page to be read first, its body written through the daemon, or
-    changed by what the daemon wrote of a page or a database under it, not before
-    `not_before` when one is given: inside the caller's transaction, and only when the
-    sync keeps its body (a row of `bodies` or of the queue), so a collection that keeps
-    none gets no row.
-    Like `edited`, a queuing already there is made anew, but one that waits for a template
-    (`_FILLING`) waits on, to the later of the two times. The wait after a read that failed
-    (`attempts`) goes."""
+    changed by what the daemon wrote of a page or a database under it: inside the caller's
+    transaction, and only when the sync keeps its body (a row of `bodies` or of the queue), so
+    a collection that keeps none gets no row. `filling`, and a queuing already there, as in
+    `edited`: the daemon queues by `write_journal.read_anew`, which tells the one from the
+    journal."""
     conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, not_before) "
         "SELECT ?, 'refresh', ?, ? WHERE EXISTS (SELECT 1 FROM bodies WHERE page_id = ?) "
         "OR EXISTS (SELECT 1 FROM body_queue WHERE page_id = ?) "
-        "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
-        f"queued_at = excluded.queued_at, {_WAITS_ON}, attempts = 0, last_error = NULL",
-        (page_id, now, not_before, page_id, page_id),
+        f"ON CONFLICT(page_id) DO UPDATE SET {_ANEW}",
+        (page_id, now, filling, page_id, page_id),
     )
+
+
+def clock_set_back(conn: sqlite3.Connection, later: str, anew: str) -> None:
+    """The bodies to be read first that wait, not for a read that failed, till after `later`,
+    longer than any is made to wait: the clock was set back since, and how much of the wait is
+    left is not known. Each begins its wait anew, till `anew`: read now, a body Notion still
+    fills would be kept as it is. In a transaction of its own, where there is one."""
+    waits = "reason = 'refresh' AND attempts = 0 AND not_before > ?"
+    if conn.execute(f"SELECT 1 FROM body_queue WHERE {waits} LIMIT 1", (later,)).fetchone():
+        with db.transaction(conn):
+            conn.execute(f"UPDATE body_queue SET not_before = ? WHERE {waits}", (anew, later))
 
 
 # A queuing of these only checks a copy that may well be the body as it is: `read_body`
@@ -119,8 +120,7 @@ def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str) -> No
         "INSERT INTO body_queue(page_id, reason, queued_at) "
         "SELECT page_id, 'refresh', ? FROM bodies "
         "WHERE page_id = ? AND body_version IS NOT ? "
-        "ON CONFLICT(page_id) DO UPDATE SET reason = excluded.reason, "
-        "queued_at = excluded.queued_at, not_before = NULL, attempts = 0, last_error = NULL "
+        f"ON CONFLICT(page_id) DO UPDATE SET {_ANEW} "
         f"WHERE body_queue.reason IN ({', '.join('?' * len(_CHECKED))})",
         (now, page_id, version, *_CHECKED),
     )

@@ -572,10 +572,9 @@ def test_a_template_applied_again_has_the_whole_wait_anew(
                              template="default")
         assert answer["ok"] is True, answer
 
-    entry = _queued(daemon)[P1]
-
-    waits = [datetime.fromisoformat(entry[key]) for key in ("queued_at", "not_before")]
-    assert waits[1] - waits[0] == timedelta(seconds=60)
+    first, second = (datetime.fromisoformat(row["finished_at"]) for row in daemon.writes())
+    waits_till = datetime.fromisoformat(_queued(daemon)[P1]["not_before"])
+    assert first < second and waits_till == second + timedelta(seconds=60)
 
 
 def test_a_body_the_sync_does_not_keep_is_not_queued(
@@ -695,8 +694,7 @@ def test_a_body_read_by_the_sync_half_way_through_a_replace_is_not_kept(
 def test_a_body_whose_read_met_a_write_that_queued_nothing_is_read_after_a_minute(
     daemon: Daemon, fake: FakeNotion, reason: str, attempts: int
 ) -> None:
-    """A write refused before its request, say. What the page is queued for stays, but for
-    `refresh`, whose wait is that for a template."""
+    """A write refused before its request, say. What the page is queued for stays."""
     _old(fake)
     _kept(daemon)
     ahead = [0.0]
@@ -716,8 +714,7 @@ def test_a_body_whose_read_met_a_write_that_queued_nothing_is_read_after_a_minut
     worker.drain(60, threading.Event())
 
     entry = _queued(daemon)[P1]
-    assert (entry["reason"], entry["attempts"]) == (
-        "same_minute" if reason == "refresh" else reason, attempts)
+    assert (entry["reason"], entry["attempts"]) == (reason, attempts)
     assert entry["not_before"] > db.stamp(datetime.now(UTC) + timedelta(seconds=50))
     assert _copy(daemon) == "old"
     with daemon.conn:

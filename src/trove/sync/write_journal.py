@@ -53,15 +53,12 @@ STOPPED = "daemon_stopped"
 # Notion fills a template into the page after it answers: the sync's copy of the
 # body is read again no sooner than this, or it may keep the body still empty.
 TEMPLATE_FILL_S = 60
-# The operations that may have changed the body of the page their row names, each with the
-# seconds the sync waits before it reads that body anew (`_read_after_s`). Of a `revert` its
+# The operations that may have it fill one (`_from_template`).
+_TEMPLATE_OPS = ("apply_template", "apply_template_destructive", "create_page")
+# The operations that may have changed the body of the page their row names. Of a `revert` its
 # row alone does not say what it reverts: a body read once too often is safe.
-_BODY_READ_AFTER_S = {
-    "append_body": 0, "replace_body": 0, "update_block": 0, "delete_blocks": 0,
-    "attach_file": 0, "revert": 0,
-    "apply_template": TEMPLATE_FILL_S, "apply_template_destructive": TEMPLATE_FILL_S,
-    "create_page": TEMPLATE_FILL_S,
-}
+_BODY_OPS = ("append_body", "replace_body", "update_block", "delete_blocks", "attach_file",
+             "revert", *_TEMPLATE_OPS)
 # The operations that may put pages in the trash, or take them out, with pages under them,
 # which only a sweep of the pages outside databases meets (`sweep_after`,
 # `Journal.carries_pages`). What the blocks of a delete_blocks held, and what a `revert`
@@ -188,12 +185,18 @@ def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
 
 
 def ended_at(row: sqlite3.Row) -> datetime | None:
-    """When the row ended, None for one that has not. A `pending` one that was sent again has
+    """When the row ended, None for one that has not, or whose time cannot be read (no time, or
+    one with no zone): it is not known then. A `pending` one that was sent again has
     a `finished_at` too, and has not ended: with an `idempotency_key` it is when it was sent
     again (`retry_keyed`, `Journal.again_unsent`), and for an attach_file, when it ended
     before that (`Journal.send_again`)."""
-    ended = None if row["state"] == "pending" else row["finished_at"]
-    return None if ended is None else datetime.fromisoformat(ended)
+    if row["state"] == "pending" or row["finished_at"] is None:
+        return None
+    try:
+        ended = datetime.fromisoformat(row["finished_at"])
+    except (TypeError, ValueError):  # TypeError: bytes, not a text
+        return None
+    return ended if ended.tzinfo is not None else None
 
 
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
@@ -478,11 +481,11 @@ _BY_TRASH = {"trash_page": "trash it", "trash_database": "trash it",
              "restore_page": "bring it back", "restore_database": "bring it back"}
 
 
-def all_the_same(reverse: str, target_id: str) -> str:
-    """The way on from a refused revert that `reverse` was to carry out on the page or the
-    database `target_id`: the tool that does it all the same."""
-    asked = {"trash_page": f"page_id={target_id} with expected_version from query",
-             "restore_page": f"page_id={target_id}"}.get(reverse, "it")
+def all_the_same(reverse: str, target: str) -> str:
+    """The way on from a refused revert that `reverse` was to carry out on the page `target`,
+    or on the database of the collection `target`: the tool that does it all the same."""
+    asked = {"trash_page": f"page_id={target} with expected_version from query",
+             "restore_page": f"page_id={target}"}.get(reverse, f"collection={target}")
     return f"to {_BY_TRASH[reverse]} all the same, {reverse} {asked}"
 
 
@@ -497,7 +500,8 @@ def changed_nothing(row: sqlite3.Row, reverse: str) -> str | None:
     left_out = _BY_TRASH[reverse] == "trash it"  # the write was to leave it out of the trash
     if _said(row["before_json"]).get("in_trash") is not (not left_out):
         return None
-    return all_the_same(reverse, row["target_id"])
+    return all_the_same(
+        reverse, row["target_id" if reverse.endswith("_page") else "collection"])
 
 
 def moved_in_or_out(row: sqlite3.Row, reverse: str, what: str) -> None:
@@ -594,29 +598,57 @@ def sweep_after(conn: sqlite3.Connection) -> Iterator[None]:
     note()
 
 
-def _read_after_s(row: sqlite3.Row) -> float | None:
-    """The seconds the sync waits before it reads anew the body the write of `row` may have
-    changed, by its `op`; None where it changes none. The row of a `create_page` says what
-    template it makes the page from, None with none (`template`): then it waits for nothing.
-    One that does not say, of an older daemon, trimmed (`trim_past_keep`) or spoiled, waits: a
+def _rows_read(conn: sqlite3.Connection, sql: str, args: tuple[Any, ...] = ()) \
+        -> list[sqlite3.Row]:
+    """The rows of the journal `sql` finds, inside the caller's transaction, a text whose bytes
+    are no UTF-8 as those bytes: every reader of a row takes them for a text that cannot be read
+    (`read_json`, `ended_at`), where SQLite would fail the statement for it. What else fails
+    it is raised."""
+    def text(held: bytes) -> str | bytes:
+        try:
+            return held.decode()
+        except UnicodeDecodeError:
+            return held
+
+    was, conn.text_factory = conn.text_factory, text
+    try:
+        return conn.execute(sql, args).fetchall()
+    finally:
+        conn.text_factory = was
+
+
+def _from_template(row: sqlite3.Row) -> bool:
+    """Whether the write of `row` may have had Notion fill a template into its page. The row of
+    a `create_page` says what template it makes the page from, None with none (`template`). One
+    that does not say, of an older daemon, trimmed (`trim_past_keep`) or spoiled, may have: a
     body read a minute late is safe."""
-    if row["op"] == "create_page" and after_of(row).get("template", "unsaid") is None:
-        return 0
-    return _BODY_READ_AFTER_S.get(row["op"])
+    return row["op"] in _TEMPLATE_OPS and not (
+        row["op"] == "create_page" and after_of(row).get("template", "unsaid") is None)
 
 
 def filling_until(conn: sqlite3.Connection, page_id: str) -> str | None:
     """Until when Notion may still fill the body of the page from a template, by the writes
-    that applied one to it, or may have; None where that is over, or none did. The queue
-    alone does not tell: the wait is not in it where the daemon stopped, or found the
-    database busy, before it was queued, nor once the page was in the trash."""
+    that applied one to it, or may have; None where that is over, or none did. This alone
+    tells of that wait, whatever the queue says: there it is lost where the daemon stopped, or
+    found the database busy, before it was queued, and once the page was in the trash, and is
+    another time where the clock was set back since. A write whose end cannot be read
+    (`ended_at`) puts nothing off, or it might for ever."""
     now = db.now_utc()
-    # One that ended after now did by a clock set back since.
-    ended = [min(ended_at(row) or now, now) for row in conn.execute(
-        "SELECT op, state, finished_at, after_json FROM writes WHERE target_id = ? "
+    ends = [now if row["state"] == "pending" else ended_at(row) for row in _rows_read(
+        conn, "SELECT op, state, finished_at, after_json FROM writes WHERE target_id = ? "
         f"AND (state = 'done' OR {WITHOUT_OUTCOME}) AND (state = 'pending' OR finished_at > ?)",
-        (page_id, db.stamp(now - timedelta(seconds=TEMPLATE_FILL_S)))) if _read_after_s(row)]
+        (page_id, db.stamp(now - timedelta(seconds=TEMPLATE_FILL_S)))) if _from_template(row)]
+    # One that ended after now did by a clock set back since.
+    ended = [min(end, now) for end in ends if end is not None]
     return db.stamp(max(ended) + timedelta(seconds=TEMPLATE_FILL_S)) if ended else None
+
+
+def read_anew(conn: sqlite3.Connection, page_id: str) -> None:
+    """The sync's copy of the page's body is read anew before any other
+    (`body_queue.refresh`), once Notion had time to fill a template into it
+    (`filling_until`). Inside the caller's transaction, the write's own row ended in it or
+    before."""
+    body_queue.refresh(conn, page_id, db.utc_now(), filling_until(conn, page_id))
 
 
 def sweep_after_start(conn: sqlite3.Connection, swept_at: str) -> None:
@@ -650,23 +682,19 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     not mark the page edited by it. So are the bodies of the pages above a page or a database
     that may have been made, moved, sent to the trash, brought back or given another title
     (`Journal.under`), with no request to Notion. The number closed."""
-    now = db.now_utc()
     with write.transaction(conn):
-        stopped = conn.execute(
-            "SELECT op, target_id, after_json FROM writes WHERE state = 'pending' ORDER BY id"
-        ).fetchall()
+        stopped = _rows_read(
+            conn, "SELECT op, target_id, after_json FROM writes WHERE state = 'pending' "
+            "ORDER BY id")
         conn.execute(
             f"UPDATE writes SET state = '{UNKNOWN}', reason = ?, finished_at = ? "
             "WHERE state = 'pending'", (STOPPED, db.utc_now()))
         for row in stopped:
             page_id = row["target_id"]
             for above in _above(row):
-                body_queue.refresh(conn, above, db.stamp(now))
-            after_s = _read_after_s(row)
-            if after_s is not None and page_id is not None:
-                body_queue.refresh(
-                    conn, page_id, db.stamp(now),
-                    db.stamp(now + timedelta(seconds=after_s)) if after_s else None)
+                read_anew(conn, above)
+            if row["op"] in _BODY_OPS and page_id is not None:
+                read_anew(conn, page_id)
     return len(stopped)
 
 
@@ -923,7 +951,7 @@ class Journal:
                     "UPDATE writes SET reverted_by = ? WHERE id = ?", (self.id, self.reverts)
                 )
             for page_id in self._above if may_be else ():
-                body_queue.refresh(self._conn, page_id, db.utc_now())
+                read_anew(self._conn, page_id)
 
     def end(self, state: str, **fields: Any) -> int:
         """Close the open row, or write the call's only row when none is open."""

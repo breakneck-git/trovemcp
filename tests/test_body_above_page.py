@@ -255,6 +255,29 @@ def test_list_writes_does_not_name_the_pages_above(
     _session(_config(daemon), body, TROVE_PROFILE="whole", TROVE_CALLER=CALLER)
 
 
+@pytest.mark.parametrize("held, told", [
+    ({"template": None}, None),
+    ({"template": None, "example_key": 1}, {"example_key": 1}),
+    ({"template": None, "above": [P1]}, None),
+    ({"template": {"type": "default"}}, {"template": {"type": "default"}}),
+], ids=["alone", "beside another", "beside the pages above", "a template"])
+def test_list_writes_does_not_say_that_a_page_was_made_from_no_template(
+    daemon: Daemon, held: dict, told: dict | None
+) -> None:
+    """The row says so for the sync alone, from before the request."""
+    with daemon.conn:
+        daemon.conn.execute(
+            "INSERT INTO writes(created_at, profile, op, target_kind, target_id, state, "
+            "after_json, caller) VALUES (?, 'whole', 'create_page', 'page', ?, 'failed', ?, ?)",
+            (db.utc_now(), UNDER, canonical_json(held), CALLER))
+
+    async def body(s: Session) -> None:
+        (row,) = _payload(await s.call("list_writes"))["writes"]
+        assert row["after"] == told, row
+
+    _session(_config(daemon), body, TROVE_PROFILE="whole", TROVE_CALLER=CALLER)
+
+
 def test_list_writes_takes_the_pages_above_out_of_after_alone(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

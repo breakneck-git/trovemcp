@@ -157,7 +157,6 @@ from trove.sync.page_move import PageMoves
 from trove.sync.page_revert import REVERSE_LEVEL, PageReverts
 from trove.sync.page_write import PageWrites
 from trove.sync.write_journal import (
-    TEMPLATE_FILL_S,
     UNKNOWN,
     as_failures,
     close_stopped,
@@ -859,8 +858,7 @@ class WriteService:
             # Never sent again: a second template is a second copy of its content.
             lost = _Unknown(f"the answer to the template was lost ({exc.reason})")
             return body_write.then_queued(self._conn, journal, page_id,
-                                          lambda: outcome_unknown(journal, lost),
-                                          after_s=TEMPLATE_FILL_S)
+                                          lambda: outcome_unknown(journal, lost))
         done = {**template, "erase_content": erase}
 
         def applied() -> dict:
@@ -868,8 +866,7 @@ class WriteService:
             return {"ok": True, "write_id": journal.id, "page_id": page_id,
                     "template": {**done, "body": "filled by Notion after this answer"}}
 
-        return body_write.then_queued(self._conn, journal, page_id, applied,
-                                      after_s=TEMPLATE_FILL_S)
+        return body_write.then_queued(self._conn, journal, page_id, applied)
 
     # -- move_page -----------------------------------------------------------
 

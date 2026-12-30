@@ -496,6 +496,9 @@ class Worker:
         the next batch, unless it is in this one."""
         if not keeping:
             return None
+        now = self._clock()
+        body_queue.clock_set_back(self._conn, db.stamp(now + timedelta(seconds=_PUT_OFF_S[0])),
+                                  db.stamp(now + timedelta(seconds=RETRY_BASE_S)))
         # Each by its own index: `+` keeps the plan off that of the pages of a data source.
         first = self._due(keeping, "AND q.reason = 'refresh' AND q.attempts = 0 ORDER BY "
                           "p.last_edited_time DESC, q.page_id LIMIT 1")
@@ -577,7 +580,8 @@ class Worker:
         """The queued pages of these data sources that may be read now, those `rest` of
         the query leaves, in its order. One put off for longer than any wait of a page with
         as many failures (`_PUT_OFF_S`), was put off by a clock since set back: it may be
-        read now too. One such a clock put off for less waits its time out: `RETRY_CAP_S`
+        read now too, but for one that may wait for a template (`body_queue.clock_set_back`,
+        in `_next`). One such a clock put off for less waits its time out: `RETRY_CAP_S`
         and a minute at most, one with `UNSERVED_CAP_S` too."""
         now = self._clock()
         return [((row[0], row[1], row[2], row[3]), row[4]) for row in self._conn.execute(
@@ -729,9 +733,7 @@ class Worker:
         write, `edited` after a page write) is dropped and read again, the first
         at once, the second with the next batch (`_next`);
         one with a write of the page still under way is dropped and waits
-        `RETRY_BASE_S`, or the end of the write, which queues it anew: one queued `refresh`
-        waits as `same_minute`, for the wait of a `refresh` is that for a template, which
-        the end of a write does not end (`body_queue.refresh`). A page
+        `RETRY_BASE_S`, or the end of the write, which queues it anew. A page
         taken off the queue meanwhile — gone, out of the window — gets no body.
 
         A body read in the minute of the page's last edit is read again once
@@ -754,8 +756,7 @@ class Worker:
                 return  # gone, or queued anew: read anew if at all
             if self._written(page_id):
                 self._conn.execute(
-                    "UPDATE body_queue SET reason = CASE reason WHEN 'refresh' THEN "
-                    "'same_minute' ELSE reason END, not_before = ? "
+                    "UPDATE body_queue SET not_before = ? "
                     "WHERE page_id = ? AND queued_at = ?",
                     (db.stamp(self._clock() + timedelta(seconds=RETRY_BASE_S)), page_id,
                      queued_at))

@@ -113,7 +113,6 @@ import time
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import timedelta
 from functools import partial
 from typing import Any, NamedTuple, TypeVar
 
@@ -144,6 +143,7 @@ from trove.sync.write_journal import (
     landed_then_failed,
     of_the_next,
     read,
+    read_anew,
     send_write,
 )
 from trove.tool_names import LIST_WRITES
@@ -1428,34 +1428,30 @@ def finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, p
 
 
 def then_queued(conn: sqlite3.Connection, journal: Journal, page_id: str,
-                close: Callable[[], T], *, after_s: float = 0) -> T:
+                close: Callable[[], T]) -> T:
     """The row closed by `close`, then the body queued to be read anew
-    (`queue_refresh`, `after_s`): the one order of every write of a body that
+    (`queue_refresh`): the one order of every write of a body that
     got under way, however it ended, a template's too. With the pages outside
     databases to be swept where pages went along (`Journal.carries_pages`). A database busy
     or locked is logged, not raised: the row already says what was written, and
     so does the answer, `close`'s own. Any other error of it is a bug, raised."""
     answer = close()
     try:
-        queue_refresh(conn, page_id, after_s=after_s, sweep=journal.carries_pages)
+        queue_refresh(conn, page_id, sweep=journal.carries_pages)
     except sqlite3.OperationalError:
         log.exception("body write %s: the page could not be queued to be read anew",
                       journal.id)
     return answer
 
 
-def queue_refresh(conn: sqlite3.Connection, page_id: str, *, after_s: float = 0,
-                  sweep: bool = False) -> None:
+def queue_refresh(conn: sqlite3.Connection, page_id: str, *, sweep: bool = False) -> None:
     """The body was written, or may have been in part: the sync's copy of it is
-    read anew before any other (`body_queue.refresh`), once `after_s` seconds
-    have passed; with `sweep` the pages outside databases are to be swept
+    read anew (`read_anew`); with `sweep` the pages outside databases are to be swept
     (`write.note_sweep`)."""
-    now = db.now_utc()
-    not_before = db.stamp(now + timedelta(seconds=after_s)) if after_s else None
     with db.transaction(conn):
-        body_queue.refresh(conn, page_id, db.stamp(now), not_before)
+        read_anew(conn, page_id)
         if sweep:
-            write.note_sweep(conn, db.stamp(now))
+            write.note_sweep(conn, db.utc_now())
 
 
 def copy_behind(conn: sqlite3.Connection, page_id: str, version: str) -> None:

@@ -1136,6 +1136,48 @@ def test_a_change_that_removed_options_no_row_names_says_they_are_lost(
     assert "None" not in said and "`before`" not in said, said
 
 
+@pytest.mark.parametrize("lost", [
+    {"properties": [1]}, {"properties": "text"}, {"properties": {"stat": "text"}},
+    {"properties": {"stat": {"type": "select", "select": {"options": []}}}},
+    {"properties": {"stat": {"name": "Status", "type": "select", "select": "text"}}},
+    {"properties": {"stat": {"name": "Status", "type": "select", "select": {"options": "text"}}}},
+    {"properties": {"stat": {"name": "Status", "type": "select",
+                             "select": {"options": [{"id": "opt-b"}]}}}},
+], ids=["a list", "a text", "a property that is a text", "a property with no name",
+        "a configuration that is a text", "options that are a text", "an option with no name"])
+def test_options_removed_from_a_property_the_row_does_not_hold_whole_are_lost(
+    daemon: Daemon, fake: FakeNotion, lost: dict
+) -> None:
+    done = schema_call(daemon, [{"op": "remove_options", "property": "Status",
+                                 "options": ["Beta"]}], op="update_schema_destructive")
+    pid = fake.source(DS_MAIN)["properties"]["Status"]["id"]
+    _before_is(daemon, done, json.dumps(lost).replace('"stat"', json.dumps(pid)))
+
+    said = _not_reverted(daemon, done)
+
+    assert f"before write {done['write_id']} is lost" in said and "add_options" in said, said
+
+
+@pytest.mark.parametrize("left", ["null", "{", "{}", '{"changes": []}', '{"changes": ["text"]}'])
+@pytest.mark.parametrize("change", [
+    {"op": "remove_options", "property": "Status", "options": ["Beta"]},
+    {"op": "delete_property", "property": "Notes"},
+], ids=["options", "a property"])
+def test_a_destructive_change_whose_row_does_not_say_what_it_did_is_not_told_as_another(
+    daemon: Daemon, fake: FakeNotion, change: dict, left: str
+) -> None:
+    done = schema_call(daemon, [change], op="update_schema_destructive")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (left, done["write_id"]))
+
+    said = _not_reverted(daemon, done)
+
+    assert f"what write {done['write_id']} did to the schema cannot be read" in said, said
+    assert f"write {done['write_id']} deleted" not in said, said
+    assert "page history" in said and "the row's `before`" in said, said
+
+
 @LOST_BEFORE
 def test_a_change_that_deleted_a_property_is_not_reverted_whatever_its_row_holds_from_before(
     daemon: Daemon, fake: FakeNotion, lost: str
@@ -1362,8 +1404,8 @@ def test_trash_and_restore_database(daemon: Daemon, fake: FakeNotion) -> None:
 
 # The way on from a write that found the database where it was to put it, by whether that is
 # the trash.
-THEN = {True: "to bring it back all the same, restore_database it",
-        False: "to trash it all the same, trash_database it"}
+THEN = {True: "to bring it back all the same, restore_database collection=example_db",
+        False: "to trash it all the same, trash_database collection=example_db"}
 
 
 @pytest.mark.parametrize("op", ["trash_database", "restore_database"])
@@ -1637,6 +1679,56 @@ def test_a_row_that_does_not_say_what_its_schema_change_did_is_not_reverted(
     assert f"write {done['write_id']} holds no state" in answer["error"]
     assert "the row's `before`" in answer["error"]  # as list_writes names it
     assert len(fake.requests) == asked
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("lost", [
+    lambda held: held.update(properties=[held["properties"]]),
+    lambda held: held.update(properties="text"),
+    lambda held: held.pop("properties"),
+    lambda held: held["properties"].update(enot={}),
+    lambda held: held["properties"].update(enot="text"),
+    lambda held: held["properties"]["enot"].pop("name"),
+    lambda held: held["properties"]["enot"].update(name=5),
+    lambda held: held["properties"]["enot"].pop("type"),
+], ids=["a list", "a text", "none", "an empty property", "a property that is a text",
+        "no name", "a name that is a number", "no type"])
+def test_a_property_the_row_does_not_hold_whole_from_before_is_not_put_back(
+    daemon: Daemon, fake: FakeNotion, lost: Callable[[dict], object], dry_run: bool
+) -> None:
+    done, _edit = _property_renamed(daemon)
+    held = json.loads(daemon.conn.execute(
+        "SELECT before_json FROM writes WHERE id = ?", (done["write_id"],)).fetchone()[0])
+    lost(held)
+    _before_is(daemon, done, json.dumps(held))
+    sent = source_patches(fake)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"],
+                         dry_run=dry_run)
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "the journal holds no property enot to put back" in answer["error"], answer
+    assert source_patches(fake) == sent
+
+
+@pytest.mark.parametrize("config", ["text", None, [1]], ids=["a text", "null", "a list"])
+def test_a_configuration_the_row_does_not_hold_from_before_is_not_put_back(
+    daemon: Daemon, fake: FakeNotion, config: object
+) -> None:
+    done = schema_call(daemon, [{"op": "set_config", "property": "Total",
+                                 "config": {"expression": "2 + 2"}}])
+    held = json.loads(daemon.conn.execute(
+        "SELECT before_json FROM writes WHERE id = ?", (done["write_id"],)).fetchone()[0])
+    (prop,) = held["properties"].values()
+    prop[prop["type"]] = config
+    _before_is(daemon, done, json.dumps(held))
+    sent = source_patches(fake)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer.get("code") == "invalid_value", answer
+    assert "the journal holds no configuration of 'Total' to put back" in answer["error"], answer
+    assert source_patches(fake) == sent
 
 
 @pytest.mark.parametrize("left", ["null", "{}"])

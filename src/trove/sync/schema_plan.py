@@ -227,19 +227,22 @@ def check_new_key(change: Mapping[str, Any], props: Mapping[str, dict]) -> None:
     )
 
 
-def names_target(config: Any) -> bool:
-    """Whether the config of a relation, of a request or of a row of the journal, names what
-    it points at by an id: `two_way_targets` goes by it, and Notion takes no relation without.
-    A text with anything beside the id, a blank or a character with no sign, names nothing."""
+def pointed(config: Any) -> dict[str, Any] | None:
+    """The config of a relation, of a request or of a row of the journal, as it goes to Notion:
+    what it points at named by the id as the API spells it, however it is spelled there
+    (`canonical_id`), so the level on the target (`two_way_targets`) is that of what Notion
+    changes, and the schema read after holds the same. None where it names nothing: no text, or
+    one that is no id, with a blank or a character with no sign beside it too."""
     target = config.get("data_source_id") if isinstance(config, dict) else None
-    return isinstance(target, str) and canonical_id(target) is not None
+    named = canonical_id(target) if isinstance(target, str) else None
+    return None if named is None else {**config, "data_source_id": named}
 
 
-def check_relation(name: str, config: Any) -> None:
-    """Refused `invalid_value` where the config a request gives relation `name` is no
-    object, has a key other than its own, a target or a mode that is no text, or no target:
-    wherever a request gives one, a new database's too. Notion takes no relation without a
-    target, one that has it already neither (seen live)."""
+def relation_config(name: str, config: Any) -> dict[str, Any]:
+    """The config a request gives relation `name`, as it goes to Notion (`pointed`). Refused
+    `invalid_value` where it is no object, has a key other than its own, a target or a mode
+    that is no text, or no target: wherever a request gives one, a new database's too. Notion
+    takes no relation without a target, one that has it already neither (seen live)."""
     if not isinstance(config, dict):
         raise Refused("invalid_value", f"config of relation {name} must be an object")
     if unknown := sorted(set(config) - set(_RELATION_KEYS)):
@@ -251,12 +254,14 @@ def check_relation(name: str, config: Any) -> None:
     for key in ("data_source_id", "type"):
         if not isinstance(config.get(key, ""), str):
             raise Refused("invalid_value", f"{key} in the config of relation {name} must be text")
-    if not names_target(config):
+    taken = pointed(config)
+    if taken is None:
         raise Refused(
             "invalid_value",
             f"config of relation {name} names no target: a relation is pointed by "
             "data_source_id, the id of a data source, one that keeps its target too",
         )
+    return taken
 
 
 # Seen live: such a name is given with a number after it, "Amount 1", in any order of the
@@ -289,7 +294,7 @@ def _plan_add(plan: Plan, change: dict, props: Mapping[str, dict], given: set[st
             f"a {kind} property is not made through the API",
         )
     if kind == "relation":
-        check_relation(name, config or {})
+        config = relation_config(name, config or {})
     if name in props:
         raise Refused(
             "invalid_value",
@@ -328,10 +333,7 @@ def _plan_config(plan: Plan, name: str, prop: dict, config: Any, *,
             "here removes every option it leaves out",
         )
     if kind == "relation":
-        check_relation(name, config)
-        if target := canonical_id(config["data_source_id"]):
-            # As the API spells it: so the schema read holds it, here and after the PATCH.
-            config = {**config, "data_source_id": target}
+        config = relation_config(name, config)
     held = prop.get("relation") or {}
     elsewhere = kind == "relation" and (
         config["data_source_id"] != held.get("data_source_id")
@@ -367,7 +369,7 @@ def two_way_targets(props: Mapping[str, Any], live: Mapping[str, Any] | None) ->
     two-way relations, where Notion keeps the property of their other side: the
     target of each two-way relation it asks for, and the target a two-way relation
     of `live` (the schema read) leaves — pointed elsewhere, made one-way, deleted or
-    made another type. Each relation asked for names its target (`names_target`)."""
+    made another type. Each relation asked for names its target (`pointed`)."""
     targets: set[str] = set()
     for key, value in props.items():
         held = ((by_id(live, key) or {}) if live is not None else {}).get("relation")
@@ -555,7 +557,7 @@ def _plan_type(plan: Plan, name: str, prop: dict, change: dict) -> None:
     if kind == prop["type"]:
         raise Refused("invalid_value", f"{name} is {kind} already: set_config changes it")
     if kind == "relation":
-        check_relation(name, config or {})
+        config = relation_config(name, config or {})
     plan.props()[prop["id"]] = {kind: config or {}}
     plan.checks.append(lambda s: (by_id(s, prop["id"]) or {}).get("type") == kind)
 
@@ -611,13 +613,37 @@ def _is_change(change: Any) -> bool:
         isinstance(options, list) and all(isinstance(o, str) for o in options))
 
 
+def held_properties(held: Mapping[str, Any]) -> dict[str, dict]:
+    """The properties a row of a schema change holds by id, from before it or from after,
+    that can be read: each an object with a name and a type, the options and the groups of one
+    that has them each with an id and a name. A spoiled one is not held."""
+    props = held.get("properties")
+    return {pid: prop for pid, prop in props.items() if _is_property(prop)} \
+        if isinstance(props, dict) else {}
+
+
+def _is_property(prop: Any) -> bool:
+    if not _named_by(prop, "name", "type"):
+        return False
+    config = prop.get(prop["type"])
+    if prop["type"] not in OPTION_KINDS or config is None:
+        return True
+    return isinstance(config, dict) and all(
+        isinstance(listed, list) and all(_named_by(one, "id", "name") for one in listed)
+        for listed in (config.get(key) or [] for key in ("options", "groups")))
+
+
+def _named_by(held: Any, *keys: str) -> bool:
+    return isinstance(held, dict) and all(isinstance(held.get(key), str) for key in keys)
+
+
 def plan_back(after: dict, before: dict, live: dict) -> Plan:
     """The PATCH that puts back what a schema change's row holds from before it:
     each name, configuration, the title and the icon it changed. The title and the
     icon are in no hash: the caller compares them with what the change left
     (`after`) first, and refuses a row that does not say what it changed (`says_changes`)."""
     plan = Plan()
-    held_before = before.get("properties") or {}
+    held_before = held_properties(before)
     for change in after["changes"]:
         op = change["op"]
         if op in ("set_title", "set_icon"):
@@ -635,7 +661,7 @@ def plan_back(after: dict, before: dict, live: dict) -> Plan:
         pid = change["property"]
         old = held_before.get(pid)
         now = by_id(live, pid)
-        if not isinstance(old, dict) or now is None:
+        if old is None or now is None:
             raise Refused("invalid_value", f"the journal holds no property {pid} to put back")
         plan.before["properties"][pid] = now
         plan.changes.append({"op": op, "property": pid})
@@ -655,10 +681,12 @@ def plan_back(after: dict, before: dict, live: dict) -> Plan:
             _plan_options_back(plan, pid, old, now, change.get("options"))
         else:  # set_config
             kind = old["type"]
-            config = old.get(kind) or {}
-            if kind == "relation" and not names_target(config):
-                raise Refused("invalid_value", f"the journal holds no target of relation "
-                              f"{now['name']!r} to put back: point it by set_config")
+            config = pointed(old.get(kind)) if kind == "relation" else old.get(kind)
+            if not isinstance(config, dict):
+                what = "target of relation" if kind == "relation" else "configuration of"
+                then = "point it" if kind == "relation" else "write it"
+                raise Refused("invalid_value", f"the journal holds no {what} "
+                              f"{now['name']!r} to put back: {then} by set_config")
             plan.props()[pid] = {kind: config}
             plan.checks.append(_configured(pid, kind, config))
     return plan

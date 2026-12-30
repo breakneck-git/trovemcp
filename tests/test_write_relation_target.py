@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from daemon import DS_MAIN, DS_OTHER, DS_PEOPLE, Daemon
@@ -397,6 +398,65 @@ def test_a_database_made_with_a_relation_whose_config_is_no_object_is_refused(
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
     assert "config of relation Link must be an object" in answer["error"]
     assert posted(d) == []
+
+
+# -- the id a relation is pointed by, in whatever spelling ----------------------
+
+
+BARE = DS_PEOPLE.replace("-", "")
+SPELLED = pytest.mark.parametrize("target", [
+    f"{{{DS_PEOPLE}}}", f"urn:uuid:{DS_PEOPLE}", f"uuid:{DS_PEOPLE}", f"-{BARE}-", BARE,
+    DS_PEOPLE.upper(),
+], ids=["in braces", "a urn", "a uuid", "dashes elsewhere", "no dashes", "in capitals"])
+
+
+@SPELLED
+@pytest.mark.parametrize(("op", "change"), [
+    ("update_schema", {"op": "add_property", "name": "Link", "type": "relation"}),
+    ("update_schema_destructive",
+     {"op": "change_type", "property": "Notes", "type": "relation"}),
+    ("update_schema", {"op": "set_config", "property": "Owner"}),
+], ids=["add_property", "change_type", "set_config"])
+def test_a_relation_goes_to_notion_pointed_by_the_id_as_the_api_spells_it(
+    admin: Daemon, fake: FakeNotion, op: str, change: dict, target: str
+) -> None:
+    answer = schema_call(admin, [{**change, "config": _two_way(target)}], op=op,
+                         profile="with_people")
+
+    assert answer["ok"] is True, answer
+    patches: list[Any] = source_patches(fake)
+    assert len(patches) == 1
+    (sent,) = patches[0]["properties"].values()
+    assert sent == {"relation": _two_way(DS_PEOPLE)}
+
+
+@SPELLED
+def test_a_database_is_made_with_a_relation_pointed_by_the_id_as_the_api_spells_it(
+    d: Daemon, target: str
+) -> None:
+    config = _two_way(target.replace("e2", "e3").replace("E2", "E3"))
+    properties = {"Title": {"title": {}}, "Link": {"type": "relation", "relation": config}}
+
+    answer = _make(d, "star_admin", properties)
+
+    assert answer["ok"] is True, answer
+    (body,) = posted(d)
+    assert body["initial_data_source"]["properties"] == {
+        "Title": {"title": {}}, "Link": {"type": "relation", "relation": _two_way(DS_OTHER)}}
+
+
+@SPELLED
+def test_a_revert_points_a_relation_by_the_id_as_the_api_spells_it(
+    admin: Daemon, fake: FakeNotion, target: str
+) -> None:
+    write_id = _renamed_other_side(admin)
+    _row_holds(admin, write_id, lambda prop: prop["relation"].update(data_source_id=target))
+
+    answer = admin.revert(write_id, profile="with_people")
+
+    assert answer["ok"] is True, answer
+    patch: Any = source_patches(fake)[-1]
+    assert patch["properties"]["eown"]["relation"]["data_source_id"] == DS_PEOPLE
 
 
 # -- a relation that names no target: Notion takes none -------------------------
