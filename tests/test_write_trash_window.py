@@ -417,3 +417,122 @@ def test_the_row_of_a_trash_whose_answer_was_lost_holds_the_page_before_it(
     assert row["version_before"] == page["version"]
     # What the page left is told of the same look, not of the one after the lost answer.
     assert answer["version"] == row["version_after"] == page["version"]
+
+
+# A page brought back whose answer was lost, by the call that does it.
+BROUGHT_BACK = ["restore_page", "the revert of trash_page"]
+EDITS: dict[str, Callable[[FakeNotion, str], None]] = {"Name": rename, "body": add_paragraph}
+
+
+def bring_back(d: Daemon, page: dict, gone: dict, by: str) -> dict:
+    if by == "restore_page":
+        return d.call(op="restore_page", profile="keeper", page_id=page["id"])
+    return d.call(op="revert", profile="keeper", write_id=gone["write_id"])
+
+
+def assert_left_live(d: Daemon, fake: FakeNotion, page: dict, write_id: int) -> dict:
+    """The revert of the write that brought the page back is refused with nothing sent, and
+    names the call that trashes the page all the same."""
+    mark = len(fake.requests)
+    answer = d.call(op="revert", profile="keeper", write_id=write_id)
+    assert answer.get("code") == "version_conflict", answer
+    assert f"trash_page page_id={page['id']} with expected_version" in answer["error"]
+    assert "PATCH" not in sent(fake, page["id"], mark)
+    assert not fake.page(page["id"]).get("in_trash")
+    return answer
+
+
+@pytest.mark.parametrize("edited", EDITS)
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "sent again"])
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_an_edit_after_a_restore_whose_answer_was_lost_is_not_taken_for_its_own(
+        daemon: Daemon, fake: FakeNotion, by: str, landed: bool, edited: str) -> None:  # noqa: F811
+    """A person edits the page as soon as it is live, before the daemon reads it again."""
+    page = made(daemon)
+    gone = trash(daemon, page)
+    fake.fail(f"^/v1/pages/{page['id']}$", 502, times=1, method="PATCH", applied=landed)
+    mark = len(fake.requests)
+    done: list[bool] = []
+
+    def a_person() -> None:
+        if not done and "PATCH" in sent(fake, page["id"], mark) \
+                and not fake.page(page["id"]).get("in_trash"):
+            done.append(True)
+            EDITS[edited](fake, page["id"])
+
+    fake.slow("GET", a_person)
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    a_person()  # where nothing was read once it was live
+    assert done
+
+    assert_left_live(daemon, fake, page, back["write_id"])
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "sent again"])
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_page_nobody_edited_after_a_lost_restore_is_trashed_by_the_call_named(
+        daemon: Daemon, fake: FakeNotion, by: str, landed: bool) -> None:  # noqa: F811
+    """What was read after the lost answer may be an edit: the row does not say it is not."""
+    page = made(daemon)
+    gone = trash(daemon, page)
+    fake.fail(f"^/v1/pages/{page['id']}$", 502, times=1, method="PATCH", applied=landed)
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    assert back["version"] == page["version"]
+
+    refused = assert_left_live(daemon, fake, page, back["write_id"])
+    assert "cannot tell whether the body changed" in refused["error"]
+
+    again = trash(daemon, page, expected_version=back["version"])
+    assert again["ok"] is True, again
+    assert fake.page(page["id"])["in_trash"]
+
+
+def test_a_field_edited_as_the_answer_to_a_restore_was_lost_is_not_in_its_version(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """A write by the version given is held to the page before the edit."""
+    page = made(daemon)
+    gone = trash(daemon, page)
+    fake.fail(f"^/v1/pages/{page['id']}$", 502, times=1, method="PATCH", applied=True,
+              then=lambda: rename(fake, page["id"]))
+
+    back = bring_back(daemon, page, gone, "restore_page")
+
+    assert back["ok"] is True, back
+    assert back["version"] == gone["version"]
+    answer = trash(daemon, page, expected_version=back["version"])
+    assert answer.get("code") == "version_conflict", answer
+    assert not fake.page(page["id"])["in_trash"]
+
+
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_restore_that_waited_for_a_429_is_reverted(
+        daemon: Daemon, fake: FakeNotion, by: str) -> None:  # noqa: F811
+    """No answer was lost: what was read after it is the page it left."""
+    page = made(daemon)
+    gone = trash(daemon, page)
+    fail_the_patch(fake, page["id"], "429")
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+
+    undone = daemon.call(op="revert", profile="keeper", write_id=back["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.page(page["id"])["in_trash"]
+
+
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "sent again"])
+def test_a_field_edited_as_the_answer_to_a_trash_was_lost_stops_its_revert(
+        daemon: Daemon, fake: FakeNotion, landed: bool) -> None:  # noqa: F811
+    page = made(daemon)
+    fake.fail(f"^/v1/pages/{page['id']}$", 502, times=1, method="PATCH", applied=landed,
+              then=lambda: rename(fake, page["id"]))
+    gone = trash(daemon, page)
+    assert gone["ok"] is True, gone
+
+    answer = daemon.call(op="revert", profile="keeper", write_id=gone["write_id"])
+
+    assert answer.get("code") == "version_conflict", answer
+    assert "Name" in answer["error"]
+    assert fake.page(page["id"])["in_trash"]

@@ -2479,7 +2479,9 @@ if the body is the one the write left, and is refused if anybody edited it since
 a `create_page` whose body could not be read then does the same: it trashes the page if the body
 is the one the page was made with, and is refused if anybody edited it since. The `revert` of a
 `delete_blocks` is refused, for `revertible` is false. The body of a page that `restore_page`
-brought back is not known to Trove: where it could not be read, the `revert` is refused. A page in the body renamed meanwhile, by an `update_page` through Trove
+brought back is not known to Trove: where it could not be read, or Notion's answer to the request
+that brought the page back was lost, the `revert` is refused `version_conflict`, even where nobody
+edited the page: `trash_page` with `expected_version` trashes it. A page in the body renamed meanwhile, by an `update_page` through Trove
 too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body` or a

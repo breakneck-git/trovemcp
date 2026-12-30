@@ -154,6 +154,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a page that was not in the trash sent the page there. So it is for the `revert` of a revert,
   and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
   in `list_writes` keeps the page as last read before the request.
+- The `revert` of a `restore_page`, or of the `revert` of a `trash_page`, no longer sends to the
+  trash an edit a person made as the page came back, where Notion's answer to that request was
+  lost. Before, the page read after it was taken for the page as the write left it, the edit with
+  it, and the `revert` trashed it with no word. After a lost answer that `revert` is now refused
+  `version_conflict` each time, on a page nobody edited too, for Trove cannot tell the two apart:
+  to trash the page all the same, use `trash_page` with `expected_version`, as the refusal says.
+  Where the edit is of a field, the `version` the write answers with is of the page before it, so
+  a write by that version is refused too.
 - `trove-sync` starts on a journal of writes with a row that is no JSON, or nested too deep to be
   read. Before, it ended with a traceback, at every start. What such a row held is dropped, for it
   may be of a person or a signed link, where the start looks for these, and the log names the row.

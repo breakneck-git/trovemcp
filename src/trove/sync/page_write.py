@@ -396,7 +396,7 @@ class PageWrites:
         before each time the PATCH is sent again, at its place alone with no version
         asked: the pause after a 429 is as long as Notion asks. A page brought back
         keeps the version of its body in the row, for a revert that trashes it to
-        check."""
+        check: `unknown` once an answer was lost, and that revert is refused."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = names_by_id(schema)
         read = self.read_whole(page)
@@ -484,8 +484,12 @@ class PageWrites:
                                    **inside)
         above.at(parent_of(page))
 
+        answer_lost = False
+
         def holds(seen: dict) -> tuple[bool, bool]:
-            # Of two values, one not sent is the one before.
+            # Asked only once an answer was lost. Of two values, one not sent is the one before.
+            nonlocal answer_lost
+            answer_lost = True
             return flagged_gone(seen) is trash, flagged_gone(seen) is not trash
 
         def still(seen: dict | None, lost: bool) -> None:
@@ -520,6 +524,11 @@ class PageWrites:
         with journal.failed_once_sent():
             fresh, taken = self._take_flipped(source, schema, patched, stored, trash,
                                               fetched_at, checked)
+            # What is read after a lost answer may hold an edit made since the write: the row,
+            # and the version given, are of the page as last looked at before it. Of a body
+            # there was no such look, for Notion does not give that of a page in the trash.
+            if answer_lost:
+                taken = checked
             shown, version_after = page_values.shown(page_id, patched, names,
                                                      page_values.version_of(taken))
             answer = {
@@ -534,8 +543,8 @@ class PageWrites:
             after: dict[str, Any] = {"in_trash": flagged_gone(patched),
                                      "fields": page_values.fields_of(taken)}
             if not trash:
-                after["body_version"] = body_write.version_after(self._conn, self._client,
-                                                                  page_id)
+                after["body_version"] = VERSION_UNKNOWN if answer_lost else \
+                    body_write.version_after(self._conn, self._client, page_id)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
 
