@@ -185,6 +185,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trash_page` with `expected_version` as the way; `not_as_asked` in the answer names such a
   list, and after a lost answer or such a stop a field a person filled in too. A field that an
   automation of the database fills in a new page is then named the same, and the `revert` refused.
+- The `revert` of an `update_page`, or of the `revert` of one, no longer writes over an edit a
+  person made in a property the write set, between the write and the read of the page after it.
+  Before, the edit was taken for what the write had left, `diff` in the answer gave it as written,
+  and the `revert` erased it with no word. Now `not_as_asked` in the answer names the property,
+  `diff` tells what was asked for, and the `revert` is refused `version_conflict`: use
+  `update_page` with the values you want. So it is with a value an automation of the database
+  gives such a property in those seconds.
+- A `create_page` found after a lost answer is no longer said to be `not_as_asked` for a relation
+  to a page in the trash, nor its `revert` refused. Notion takes such a relation and shows it
+  without that page. Trove asks Notion whether each page the relation lacks is in the trash.
+- The end of a date range whose offset is not that of its start is kept as the moment asked for.
+  Notion keeps one offset for both, that of the start, with the hours of the end as sent: an end
+  of `11:00-05:00` after a start at `+02:00` became `11:00+02:00`, seven hours early, with no
+  word. Now Trove sends the end at the offset of the start: `18:00+02:00`. So does the `revert`
+  of a write of a range that runs over a change of the clocks: before, it put the end back an
+  hour off.
+- A write whose answer was lost is known for one that landed also where Notion keeps the value in
+  another form: a whole number past 2^53, rounded to a double; a time with seconds, kept to the
+  minute; a day in a range with a time, kept as its midnight; a status set to null, which takes
+  its default option; a file given twice by one name and link, kept once. So it is where the
+  option it set was renamed since, and where a `revert` put back a verification past its end, or a
+  relation that held a page twice. Before, it was `outcome_unknown`. The `revert` counts such a
+  page once: a relation of 100 pages with one of them twice was refused.
 - `trove-sync` starts on a journal of writes with a row that is no JSON, or nested too deep to be
   read. Before, it ended with a traceback, at every start. What such a row held is dropped, for it
   may be of a person or a signed link, where the start looks for these, and the log names the row.

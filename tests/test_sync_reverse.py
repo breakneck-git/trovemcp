@@ -17,7 +17,7 @@ import threading
 
 import pytest
 from db_fixtures import host_settings, page_id
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION, client_for
 
 from trove.flatten import strip_volatile
@@ -232,7 +232,8 @@ def test_a_page_of_a_wiki_marked_gone_is_not_brought_back_by_a_relation(fake, co
     assert (counters.rel_reread, counters.rel_deferred) == (0, 1)
 
 
-@pytest.mark.parametrize("how", ["in_trash", "is_archived", "archived", "404", "403"])
+@pytest.mark.parametrize(
+    "how", ["database in the trash", "is_archived", "archived", "404", "403"])
 def test_trashed_b_not_upserted_gone_untouched(fake, conn, how) -> None:
     fake.put_page(DS, a_page(1, []))
     fake.put_page(DS_OTHER, b_page(1, []))
@@ -250,6 +251,11 @@ def test_trashed_b_not_upserted_gone_untouched(fake, conn, how) -> None:
             fake.delete(b_id(n))
         elif how == "403":
             fake.fail(rf"/pages/{b_id(n)}$", 403, times=1, code="restricted_resource")
+        elif how == "database in the trash":
+            # A page in the trash itself is not in the relation at all; one of these is. The
+            # fake tells it of a row of a wiki alone.
+            fake.make_wiki(DS_OTHER)
+            fake.database(database_of(DS_OTHER))["in_trash"] = True
         else:
             fake.flag(b_id(n), how)
     mark = len(fake.requests)

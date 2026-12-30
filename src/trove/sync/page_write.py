@@ -11,6 +11,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
+from functools import partial
 from typing import Any
 
 from trove import body as body_blocks
@@ -268,7 +269,7 @@ class PageWrites:
         with journal.failed_once_sent():
             return self._after_patch(
                 journal, page_id, source, schema, stored, names, planned, diff, patched,
-                "icon" in body,
+                "icon" in body, arrived,
             )
 
     def _after_patch(
@@ -283,11 +284,17 @@ class PageWrites:
         diff: dict,
         patched: dict,
         icon_written: bool,
+        arrived: float,
     ) -> dict:
-        """Take the page in, close the row, answer."""
+        """Take the page in, close the row, answer. What is read after the PATCH may hold an
+        edit made since: a value not as asked is named (`not_as_asked`), and `diff` tells the
+        one asked. `arrived`: when the call came."""
         result, read, fresh = self.taken_in(page_id, source, schema, stored, planned, patched)
+        otherwise = page_values.otherwise(
+            planned, read, partial(self._places.gone, arrived=arrived, rest=0.0))
         after_live = props_as_read(result)
-        diff = {p.name: [diff[p.name][0], page_values.flat(after_live.get(p.pid))] for p in planned}
+        diff = {p.name: [diff[p.name][0], p.flat if p.name in otherwise
+                         else page_values.flat(after_live.get(p.pid))] for p in planned}
         shown, version_after = page_values.shown(page_id, result, names,
                                                  page_values.version_of(read))
         answer = {
@@ -298,6 +305,7 @@ class PageWrites:
             "diff": diff,
             "db_fresh": fresh,
             **page_values.made_key(page_values.to_make(planned)),
+            **({"not_as_asked": otherwise} if otherwise else {}),
         }
         # Last: a row is done only once its answer is made.
         journal.end(
@@ -306,7 +314,8 @@ class PageWrites:
                 {p.pid: after_live.get(p.pid) for p in planned},
                 strip_file(result.get("icon")) if icon_written else page_values.KEEP,
                 page_values.to_make(planned),
-            ), "fields": page_values.fields_of(read)}),
+            ), "fields": page_values.fields_of(read),
+                **({"not_as_asked": otherwise} if otherwise else {})}),
             version_after=version_after,
         )
         return answer

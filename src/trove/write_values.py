@@ -17,7 +17,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 from trove.api_limits import refused
@@ -122,6 +122,8 @@ class Planned:
     flat: Any
     # The names of the options the write makes, as sent.
     created: tuple[str, ...] = ()
+    # The option Notion gives a status written null (`given_option`).
+    given: Mapping[str, Any] | None = None
     # A list of files as asked for, each `Kept` in it: what `with_kept` makes `api` of.
     asked: tuple[Any, ...] | None = None
 
@@ -149,7 +151,7 @@ def plan(prop: Mapping[str, Any], value: Any, *, create: bool = False) -> Planne
         created: list[str] = []
         api, flat = choose(prop, value, (create, created))
         return Planned(pid=prop["id"], name=name, kind=kind, api=api, flat=flat,
-                       created=tuple(created))
+                       created=tuple(created), given=given_option(prop))
     convert = _CONVERT.get(kind)
     if convert is None:
         raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
@@ -157,10 +159,12 @@ def plan(prop: Mapping[str, Any], value: Any, *, create: bool = False) -> Planne
     return Planned(pid=prop["id"], name=name, kind=kind, api=api, flat=flat)
 
 
-def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
+def restore(pid: str, name: str, raw: Mapping[str, Any],
+            known: Mapping[str, Any] | None = None) -> Planned:
     """The write of a raw property object as a page held it: what a revert sends
     to put it back. Text keeps its annotations, links and
-    mentions; an option goes by its id, which survives a rename."""
+    mentions; an option goes by its id, which survives a rename. `known`: the property in
+    the schema."""
     kind = raw["type"]
     value = raw.get(kind)
     if kind in ("title", "rich_text"):
@@ -172,7 +176,7 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
     elif kind == "multi_select":
         api = [_option_ref(v) for v in value or []]
     elif kind == "date":
-        api = None if value is None else _present(value, DATE_KEYS)
+        api = None if value is None else _one_offset(_present(value, DATE_KEYS))
     elif kind == "place":
         api = None if value is None else _present(value, (*PLACE_LIMITS, *PLACE_STRINGS))
     elif kind == "verification":
@@ -182,11 +186,11 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
         else:
             api = {"state": "verified"}
             if value.get("date"):
-                api["date"] = _present(value["date"], DATE_KEYS)
+                api["date"] = _one_offset(_present(value["date"], DATE_KEYS))
     elif kind == "files":
         api = [_link(f) for f in value or []]
     elif kind in ("relation", "people"):
-        api = [{"id": v["id"]} for v in value or []]
+        api = [{"id": i} for i in dict.fromkeys(v["id"] for v in value or [])]
         if kind == "relation" and len(api) > RELATION_MAX:
             raise Refused(
                 "invalid_value",
@@ -194,7 +198,8 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
             )
     else:
         raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
-    return Planned(pid=pid, name=name, kind=kind, api=api, flat=flatten_value(raw))
+    return Planned(pid=pid, name=name, kind=kind, api=api, flat=flatten_value(raw),
+                   given=given_option(known or {}))
 
 
 def _link(element: Mapping[str, Any]) -> dict[str, Any] | Kept:
@@ -287,6 +292,41 @@ def _option_ref(option: Mapping[str, Any]) -> dict[str, Any]:
     return {"id": option["id"]} if option.get("id") else {"name": option["name"]}
 
 
+def default_option(known: Mapping[str, Any]) -> str | None:
+    """The name of the option a status gives a page that has none of its own:
+    its `default_option`; None where the schema read names none."""
+    default = (known.get("status") or {}).get("default_option")
+    return default if isinstance(default, str) else None
+
+
+def given_option(known: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The option Notion gives a status, `known` in the schema, that nobody set or that was
+    written null, as a write names one: its default, else the first of its group "To-do"."""
+    if (default := default_option(known)) is not None:
+        return {"name": default}
+    for group in (known.get("status") or {}).get("groups") or []:
+        if group.get("name") == "To-do" and group.get("option_ids"):
+            return {"id": group["option_ids"][0]}
+    return None
+
+
+def is_option(held: Mapping[str, Any], named: Mapping[str, Any]) -> bool:
+    """Whether the option a page holds is the one `named` as a write names it: by its id, for
+    it may have another name since, or by its name."""
+    return all(held.get(k) == v for k, v in named.items())
+
+
+def _same_options(planned: Planned, held: Any) -> bool:
+    """Whether a select, a status or a multi_select holds the options `planned` writes."""
+    if planned.kind == "multi_select":
+        there, asked = held or [], planned.api
+    else:
+        there, asked = ([] if one is None else [one] for one in (held, planned.api))
+        if there and not asked and planned.given is not None:
+            asked = [planned.given]
+    return len(there) == len(asked) and all(any(is_option(h, a) for h in there) for a in asked)
+
+
 def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
     """Whether a property as read from a page holds what `planned` writes."""
     if not isinstance(prop, Mapping) or prop.get("type") != planned.kind:
@@ -300,8 +340,16 @@ def landed(planned: Planned, prop: Mapping[str, Any] | None) -> bool:
         return _same_verification(now, planned.flat)
     if planned.kind == "place":
         return _place(now) == _place(planned.flat)
+    if planned.kind in ("select", "status", "multi_select"):
+        return _same_options(planned, prop.get(planned.kind))
     if planned.kind in ("relation", "people"):
-        return sorted(bare(i) for i in now) == sorted(bare(i) for i in planned.flat)
+        # As sets: a page written twice is shown once, but twice in a list read whole.
+        return {bare(i) for i in now} == {bare(i) for i in planned.flat}
+    if planned.kind == "number":
+        # Notion keeps a double: a whole number past 2**53 may come back as another.
+        if now is None or planned.flat is None:
+            return now is planned.flat
+        return float(now) == float(planned.flat)
     if planned.kind == "files":
         return _names_kept(now) == _names_kept(planned.flat)
     if planned.kind in LINES:
@@ -450,6 +498,27 @@ def _bound(text: str | None) -> str | None:
     return text if day is None else day.isoformat()
 
 
+def _one_offset(said: dict[str, Any]) -> dict[str, Any]:
+    """A date with the end of a range of times at the offset of its start. Notion keeps that
+    one for both, with the hours of the end as sent, which would be another moment (seen
+    live); yet it reads with two offsets a range written in a zone whose clocks change
+    between them. An end without an offset is at that of the start; a start without one is
+    in UTC."""
+    start, end = said.get("start"), said.get("end")
+    if said.get("time_zone") or start is None or end is None or _day(start) or _day(end):
+        return said
+    try:
+        opens, ends = datetime.fromisoformat(start), datetime.fromisoformat(end)
+        offset = opens.utcoffset()
+        if offset == ends.utcoffset():
+            return said
+        zone = timezone(offset or timedelta())
+        ends = ends.replace(tzinfo=zone) if ends.tzinfo is None else ends.astimezone(zone)
+        return {**said, "end": ends.isoformat()}
+    except (ValueError, OverflowError):  # past what Python holds: sent as it is
+        return said
+
+
 def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     if value is None:
         return None, None
@@ -460,7 +529,8 @@ def _date(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     _expect(value.get("end") is None or _moment(value.get("end")), prop, form)
     zone = value.get("time_zone")
     _expect(zone is None or named_zone(zone) is not None, prop, form)
-    api = {key: said if key == "time_zone" else _bound(said) for key, said in value.items()}
+    api = _one_offset({key: said if key == "time_zone" else _bound(said)
+                       for key, said in value.items()})
     return api, {key: api.get(key) for key in DATE_KEYS}
 
 
@@ -526,7 +596,8 @@ def _ids(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
 
 def _files(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
     """A list of {name, url} as links (external files), in its order; a url of
-    null, as query shows a file Notion hosts, is that file, left there (`Kept`)."""
+    null, as query shows a file Notion hosts, is that file, left there (`Kept`). Notion keeps
+    a link given twice by one name once (seen live), so it is sent once, where it first came."""
     form = ("a list of {name, url}, each url an https link, or null for a file Notion hosts "
             "that the property holds")
     _expect(isinstance(value, list), prop, form)
@@ -550,8 +621,9 @@ def _files(prop: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
         _expect(units(name) <= FIELD_NAME_MAX, prop,
                 f"{form}, and a name of at most {FIELD_NAME_MAX} characters, an emoji "
                 "counted as two, to each link")
-        api.append({"name": name, "type": "external", "external": {"url": url}})
-        flat.append({"name": name, "url": url})
+        if {"name": name, "url": url} not in flat:
+            api.append({"name": name, "type": "external", "external": {"url": url}})
+            flat.append({"name": name, "url": url})
     return api, flat
 
 
@@ -582,8 +654,8 @@ def _same_verification(now: Any, wanted: Any) -> bool:
     date asks for no expiration, so only an end read back differs from it."""
     state = (now or {}).get("state") or "unverified"
     wanted_state = (wanted or {}).get("state") or "unverified"
-    # A write asks only for VERIFICATION_STATES: `expired` is never wanted.
-    if verification_state(state) != wanted_state:
+    # `expired` is wanted by a revert alone, which puts back what a page past its end held.
+    if verification_state(state) != verification_state(wanted_state):
         return False
     date, wanted_date = (now or {}).get("date"), (wanted or {}).get("date")
     if wanted_date is None:
@@ -595,15 +667,20 @@ def _same_date(now: Any, wanted: Any) -> bool:
     """Two dates by meaning, not by their strings: Notion reads back a time
     written with `time_zone` as the local time there with its offset, and no
     time_zone. Each side's own zone places its times without an offset; a
-    read that names another zone than the one written is another date."""
+    read that names another zone than the one written is another date. A day written beside a
+    time reads back as its midnight, at the offset of that time."""
     if now is None or wanted is None:
         return now is None and wanted is None
     read_zone = now.get("time_zone") or None
     written_zone = wanted.get("time_zone") or None
     if read_zone is not None and read_zone != written_zone:
         return False
+    written = [wanted[k] for k in ("start", "end") if wanted.get(k) is not None]
+    beside_time = any(_day(one) is None for one in written)
     return all(
-        _same_bound(now.get(k), read_zone, wanted.get(k), written_zone)
+        now[k][:16] == f"{day}T00:00"
+        if beside_time and wanted.get(k) and now.get(k) and (day := _day(wanted[k])) is not None
+        else _same_bound(now.get(k), read_zone, wanted.get(k), written_zone)
         for k in ("start", "end")
     )
 
@@ -631,10 +708,10 @@ def _day(text: str) -> date | None:
 
 def _instant(text: str, zone: str | None) -> datetime | None:
     """The moment of a date with a time: by its offset; without one, local time in
-    `zone`, or UTC with no zone. Fractions of a second are dropped. None for one that
-    Python has no moment for: Notion may hold a year past 9999."""
+    `zone`, or UTC with no zone. Its seconds are dropped: Notion keeps none. None for one
+    that Python has no moment for: Notion may hold a year past 9999."""
     try:
-        moment = datetime.fromisoformat(text).replace(microsecond=0)
+        moment = datetime.fromisoformat(text).replace(second=0, microsecond=0)
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=named_zone(zone) or UTC)
         return moment.astimezone(UTC)

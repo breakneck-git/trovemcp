@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -1085,6 +1086,16 @@ class FakeNotion:
         options.append(option)
         return dict(option)
 
+    def _given_status(self, ds_id: str, name: str) -> dict | None:
+        """What a status reads once written null. Seen live: not null but its default option,
+        the one its schema names, else the first of its group "To-do"."""
+        config = self._sources[ds_id]["properties"][name]["status"]
+        first = [g["option_ids"][0] for g in config.get("groups") or []
+                 if g["name"] == "To-do" and g["option_ids"]]
+        return next((dict(o) for o in config.get("options") or []
+                     if o["name"] == config.get("default_option")
+                     or "default_option" not in config and o["id"] in first), None)
+
     # -- data sources, databases, views ---------------------------------------
 
     def _patch_data_source(self, ds_id: str, body: Any) -> dict:
@@ -1289,9 +1300,9 @@ class FakeNotion:
     def _files(self, name: str, value: Any, held: list[dict]) -> list[dict]:
         """What a files property that holds `held` holds after a write of `value`: links,
         uploads, and the files Notion hosts there now, given back as they were read, under
-        another name too. Such a file given twice by one name is there once, with no word of
-        it, seen live; by two names it was not seen, and both are kept. Nothing is attached by
-        a write that is refused."""
+        another name too. Such a file, or a link, given twice by one name is there once, with
+        no word of it, seen live; by two names it was not seen, and both are kept. Nothing is
+        attached by a write that is refused."""
         if not isinstance(value, list) or len(value) > 100:
             raise _invalid(f"{name} is expected to be files, at most 100")
         by_path = {urlsplit(item["file"]["url"]).path: item["file"]
@@ -1328,7 +1339,7 @@ class FakeNotion:
             else:
                 now = {"type": "external", "external": {"url": item["external"]["url"]}}
             one = {"name": kept_text(item["name"]), **now}  # as a text (seen live)
-            if item["type"] != "file" or one not in out:
+            if n in uploads or one not in out:
                 out.append(one)
         return out
 
@@ -2003,10 +2014,11 @@ class FakeNotion:
         if self._databases_named and parent.get("type") == "data_source_id":
             of_source = self._sources[parent["data_source_id"]]["parent"]
             page = {**page, "parent": {**parent, "database_id": of_source["database_id"]}}
-        if not self._cut_lists:
-            return page
         props = {}
         for name, prop in page["properties"].items():
+            if not self._cut_lists:
+                props[name] = self._shown(prop)
+                continue
             kind = prop.get("type")
             if kind in ("relation", "people") and len(prop.get(kind) or []) > 25:
                 prop = {**prop, kind: prop[kind][:25]}
@@ -2016,8 +2028,28 @@ class FakeNotion:
                 at = [n for n, x in enumerate(prop.get(kind) or []) if _referring(x)]
                 if len(at) > 25:
                     prop = {**prop, kind: prop[kind][:at[24] + 1]}
-            props[name] = prop
+            props[name] = self._shown(prop)
         return {**page, "properties": props}
+
+    def _shown(self, prop: dict) -> dict:
+        """A property as a page shows it. Seen live: a relation written with a page twice shows
+        it once, and its list read by the property has it twice."""
+        prop = self._without_trashed(prop)
+        if prop.get("type") != "relation":
+            return prop
+        held = prop.get("relation") or []
+        once = list({x.get("id"): x for x in held}.values())
+        return prop if len(once) == len(held) else {**prop, "relation": once}
+
+    def _without_trashed(self, prop: dict) -> dict:
+        """A relation as Notion answers it, without its pages in the trash. Seen live: a write
+        of one is taken, no answer holds it, a list cut to 25 is short by it, and it is there
+        again once the page is back. A page whose database, or a page above it, is in the trash
+        stays in the relation, though a read of it says `in_trash`."""
+        held = prop.get("relation") if prop.get("type") == "relation" else None
+        there = [x for x in held or []
+                 if not self._pages.get(x.get("id"), {}).get("in_trash")]
+        return prop if len(there) == len(held or []) else {**prop, "relation": there}
 
     def _whole_items(self, page_id: str, prop_id: str) -> list[dict] | None:
         prop = next((p for p in self._pages[page_id]["properties"].values()
@@ -2027,7 +2059,7 @@ class FakeNotion:
             return None
         kind = prop["type"]
         return [{"object": "property_item", "type": kind, kind: item}
-                for item in prop.get(kind) or []]
+                for item in self._without_trashed(prop).get(kind) or []]
 
     def _property_item(self, page_id: str, prop_id: str, query: dict) -> dict:
         if page_id not in self._pages:
@@ -2368,9 +2400,11 @@ def _as_database_read(rich: list[dict]) -> list[dict]:
 
 def _bound_kept(bound: str | None) -> str | None:
     """A day in a form other than `YYYY-MM-DD` is kept as its midnight: seen live of
-    `20260115`, of a day by its week not asked."""
+    `20260115`, of a day by its week not asked. A time is kept to the minute, its seconds left
+    out: seen live."""
     if bound is None or re.fullmatch(r"\d{4}-\d\d-\d\d|.*[T ].*", bound):
-        return bound
+        return bound and re.sub(
+            r"(T\d\d:\d\d):(?!00(\.0*)?(\D|$))\d\d(\.\d+)?", r"\1:00.000", bound)
     return f"{datetime.fromisoformat(bound).date()}T00:00:00.000+00:00"
 
 
@@ -2455,7 +2489,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
     if kind == "number":
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
             raise _invalid(f"{name} is expected to be number")
-        return value
+        # Seen live: it is kept as a double, and read in the fewest digits that name it.
+        return value if value is None or isinstance(value, float) else int(
+            Decimal(repr(float(value))))
     if kind == "checkbox":
         if not isinstance(value, bool):
             raise _invalid(f"{name} is expected to be checkbox")
@@ -2471,7 +2507,7 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
         return value and kept_text(value)
     if kind in ("select", "status"):
         if value is None:
-            return None
+            return None if kind == "select" else fake._given_status(ds_id, name)
         return fake._option(ds_id, name, kind, value)
     if kind == "multi_select":
         if not isinstance(value, list):
@@ -2485,6 +2521,18 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
         date: dict[str, Any] = {
             "start": _bound_kept(value["start"]), "end": _bound_kept(value.get("end")),
             "time_zone": value.get("time_zone")}
+        timed = [k for k in ("start", "end") if date[k] and "T" in date[k]]
+        if len(timed) == 1 and date["end"]:
+            # A day beside a time is kept as its midnight at the offset of that time (seen
+            # live).
+            day = "end" if timed == ["start"] else "start"
+            offset = _when(date[timed[0]]).isoformat()[-6:]
+            date[day] = f"{date[day]}T00:00:00.000{offset}"
+        elif len(timed) == 2 and not date["time_zone"]:
+            # Seen live: the hours of the end are kept, and its offset is that of the start.
+            start, end = _when(date["start"]), _when(date["end"])
+            if start.utcoffset() != end.utcoffset():
+                date["end"] = end.replace(tzinfo=start.tzinfo).isoformat(timespec="milliseconds")
         if date["time_zone"] and any(date[k] and "T" in date[k] for k in ("start", "end")):
             # A time written with `time_zone` reads back as the local time there
             # with its offset, and no time_zone (measured live).

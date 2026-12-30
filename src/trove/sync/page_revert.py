@@ -527,6 +527,19 @@ class PageReverts:
                 "characters (null)",
             )
         before, icon = record
+        if edited := u.progress.get("not_as_asked"):
+            now = by_id(u.live["properties"])
+            came = [name for pid, raw in before.items() for name in _files_came(raw, now.get(pid))]
+            raise Refused(
+                "version_conflict",
+                f"{', '.join(edited)} held another value than write {write_id} asked for when "
+                "the page was read right after it: a person may have changed it meanwhile, and "
+                "the revert does not write over that; nothing was written; "
+                + (f"files Notion hosts came since ({', '.join(map(repr, came))}), which a list "
+                   "without them would lose; " if came else "")
+                + f"to undo the write by hand, update_page page_id={u.page_id} with the values "
+                f"you want: those before it are in 'before' of write {write_id} "
+                f"(tool {LIST_WRITES})")
         if hosted(icon):
             raise Refused(
                 "invalid_value",
@@ -691,11 +704,16 @@ def _refuse_by_op(row: sqlite3.Row, done: str) -> None:
         )
 
 
+def _files_came(raw: Any, now: Any) -> list[Any]:
+    """The names of the files Notion hosts that a property holds `now` and did not in `raw`."""
+    return list((Counter(hosted_names(now)) - Counter(hosted_names(raw))).elements())
+
+
 def _planned_before(before: Mapping[str, Any], schema: dict, live: dict) -> list[Planned]:
     """The values a revert writes: the raw objects a row holds from before its write, each
     in its type's write form, the files Notion hosts as the page holds them now (`live`).
     `version_conflict` where the page has no such property now, or one of another type."""
-    names = names_by_id(schema)
+    names, known = names_by_id(schema), by_id(schema.get("properties") or {})
     planned = []
     for pid, raw in before.items():
         if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):
@@ -710,11 +728,11 @@ def _planned_before(before: Mapping[str, Any], schema: dict, live: dict) -> list
                           f"{now['type']} now; nothing was written")
         # The version a write left is of the page read after it: a file put there as the
         # write landed is in it, and does not stop the revert by that.
-        if came := list((Counter(hosted_names(now)) - Counter(hosted_names(raw))).elements()):
+        if came := _files_came(raw, now):
             raise Refused("version_conflict", f"{name} holds files Notion hosts that it did not "
                           f"before the write ({', '.join(map(repr, came))}): the revert would "
                           "lose them; undo the write by hand")
-        planned.append(with_kept(restore(pid, name, raw), now)[0])
+        planned.append(with_kept(restore(pid, name, raw, known.get(pid)), now)[0])
     return planned
 
 

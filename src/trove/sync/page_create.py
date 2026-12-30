@@ -94,6 +94,8 @@ class _Form:
     asked: dict
     # The client's count of pauses before its place was first looked at.
     since: int
+    # When the call came (`time.monotonic`).
+    arrived: float
 
     @property
     def changed(self) -> tuple[str, ...]:
@@ -182,12 +184,13 @@ class PageCreates:
     # -- create_page ------------------------------------------------------
 
     def create(self, journal: Journal, profile: Profile, request: dict,
-               parse: Callable[[str], body_blocks.Parsed]) -> dict:
+               parse: Callable[[str], body_blocks.Parsed], arrived: float) -> dict:
         """A new page in a collection, by one POST with its body (`parse`: its
         markdown's, `body_write.parsed_ahead`); its idempotency key looked up first,
-        before the values of its properties are read (`_create_again`)."""
+        before the values of its properties are read (`_create_again`). `arrived`: when the
+        call came."""
         key = key_checked(request.get("idempotency_key"))
-        form = self._form(journal, profile, request, parse=parse)
+        form = self._form(journal, profile, request, parse=parse, arrived=arrived)
         journal.note(request_hash=form.request_hash())
         earlier = None if key is None else self._conn.execute(
             "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
@@ -242,7 +245,7 @@ class PageCreates:
 
     def _form(
         self, journal: Journal | None, profile: Profile, request: Mapping[str, Any], *,
-        parse: Callable[[str], body_blocks.Parsed],
+        parse: Callable[[str], body_blocks.Parsed], arrived: float,
     ) -> _Form:
         """The page a create request asks for, checked against the profile's level on its
         collection; the values of its properties are not read yet (`_valued`)."""
@@ -289,7 +292,7 @@ class PageCreates:
             asked={"parent": parent, "properties": properties, "icon": icon,
                    **({"template": template.get("template_id", "default")}
                       if template is not None else {})},
-            since=since,
+            since=since, arrived=arrived,
         )
 
     def _valued(self, profile: Profile, form: _Form,
@@ -399,7 +402,8 @@ class PageCreates:
         other_listed(journal, earlier, "page")
         try:
             before = self._valued(profile, self._form(None, profile, asked,
-                                                      parse=body_blocks.parsed),
+                                                      parse=body_blocks.parsed,
+                                                      arrived=create.arrived),
                                   kept.get("people"))
         except Refused as exc:
             raise Refused(
@@ -584,12 +588,18 @@ class PageCreates:
         """What of the fields asked, by name, and of the icon `page` holds not as `create`
         asked."""
         props = by_id(page.get("properties") or {})
-        differs = page_values.otherwise(create.planned, (props, {}))
+        differs = page_values.otherwise(create.planned, (props, {}), self._gone(create))
         # A template may set its own icon over the one asked, as it fills the body.
         if create.icon is not None and create.template is None \
                 and not page_values.icon_as(page, create.icon):
             differs.append("icon")
         return differs
+
+    def _gone(self, create: _Create) -> Callable[[str], bool]:
+        """`Places.gone` in the call of `create`, which may read the body twice after it: to
+        hold a page found to the one asked, and for its version."""
+        return partial(self._places.gone, arrived=create.arrived,
+                       rest=write_protocol.call_seconds(2 * body_read.reads(create.tree)[0]))
 
     def _filled_since(self, create: _Create, page: dict) -> list[str]:
         """The names of the fields `create` did not set that `page`, read since, has filled in:
@@ -690,7 +700,7 @@ class PageCreates:
             rest = page_values.cut(by_id(page["properties"]), create.planned)
             found = found._replace(not_as_asked=tuple(dict.fromkeys((
                 *found.not_as_asked, *page_values.otherwise(
-                    [p for p in create.planned if p.pid in rest], read)))))
+                    [p for p in create.planned if p.pid in rest], read, self._gone(create))))))
             shown, version = page_values.shown(page_id, page, create.names,
                                                page_values.version_of(read))
             live = props_as_read(page)

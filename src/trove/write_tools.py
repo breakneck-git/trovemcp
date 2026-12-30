@@ -102,8 +102,10 @@ def register(tool: Register, tools: Tools) -> None:
             "'dry_run' checks everything and returns the request it "
             "would send, writing nothing. 'allow_flatten' lets a write replace "
             "formatted text with plain text. The answer carries the page as "
-            "query would show it now, its new version and what changed; a "
-            "refusal starts with its code."
+            "query would show it now, its new version and what changed; "
+            "'not_as_asked' names a property that held another value when read right "
+            "after the write: someone may have changed it, and the revert is refused. "
+            "A refusal starts with its code."
         ),
         annotations=WRITES,
     )

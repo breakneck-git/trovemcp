@@ -29,6 +29,7 @@ from trove.sync.write_journal import (
 from trove.sync.write_place import Places
 from trove.version import canonical_json
 from trove.write_base import OPTION_KINDS, Refused
+from trove.write_values import default_option
 
 log = logging.getLogger("trove.sync.write")
 
@@ -223,7 +224,7 @@ def _move_effects(
             missing = _options_missing(prop, there)
             if missing and kind == "status":
                 lost.append({"name": name, "reason": "option_replaced", "options": missing,
-                             "becomes": page_values.default_option(there)})
+                             "becomes": default_option(there)})
             elif missing:
                 lost.append({"name": name, "reason": "option_missing", "options": missing})
         elif not add:

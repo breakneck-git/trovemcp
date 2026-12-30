@@ -41,6 +41,8 @@ from trove.write_base import Refused, kept_text, left_out, line_breaks, option_k
 from trove.write_values import (
     LINES,
     Planned,
+    given_option,
+    is_option,
     landed,
     plain,
     plan,
@@ -193,22 +195,15 @@ def named(pids: Iterable[str], names: Mapping[str, str], page: dict) -> list[str
 
 def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
     """Whether a page property holds what Notion gives one nobody filled in; `known`: the
-    property in the schema. A status is given an option then: the one its schema names as the
-    default, else the first of its group "To-do"."""
+    property in the schema. A status is given an option then (`given_option`)."""
     kind = prop.get("type")
     value = prop.get(kind) if isinstance(kind, str) else None
     if value is None or value is False or value in ("", []):
         return True
     if kind == "verification":  # of each page of a wiki database
         return bool(value.get("state") == "unverified")
-    if kind != "status":
-        return False
-    default = default_option(known)
-    if default is not None:
-        return bool(value.get("name") == default)
-    first = [group["option_ids"][0] for group in (known.get("status") or {}).get("groups") or []
-             if group.get("name") == "To-do" and group.get("option_ids")]
-    return value.get("id") in first
+    given = given_option(known) if kind == "status" else None
+    return given is not None and is_option(value, given)
 
 
 def filled(props: Mapping[str, Mapping[str, Any]], schema: Mapping[str, Any]) -> list[str]:
@@ -217,13 +212,6 @@ def filled(props: Mapping[str, Mapping[str, Any]], schema: Mapping[str, Any]) ->
     known = _by_id(schema)
     return [pid for pid, prop in props.items() if prop.get("type") not in READ_ONLY_TYPES
             and not _empty(prop, known.get(pid) or {})]
-
-
-def default_option(known: Mapping[str, Any]) -> str | None:
-    """The name of the option a status gives a page that has none of its own:
-    its `default_option`; None where the schema read names none."""
-    default = (known.get("status") or {}).get("default_option")
-    return default if isinstance(default, str) else None
 
 
 def over_limit(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
@@ -401,14 +389,29 @@ def found_as(planned: Planned, prop: dict | None) -> bool:
     )
 
 
-def otherwise(planned: Iterable[Planned], read: Read) -> list[str]:
+def otherwise(planned: Iterable[Planned], read: Read, gone: Callable[[str], bool]) -> list[str]:
     """The names of those of `planned` the page as `read` holds not as asked (`found_as`). Of
     a list that could not be read whole nothing is told, but one longer than Trove reads is
-    longer than a write sends."""
+    longer than a write sends. A relation that lacks pages in the trash alone is as asked:
+    Notion takes them and shows them again once they are back. `gone`: whether a page is there,
+    asked of those lacking, up to the first that is not."""
     whole, incomplete = read
     unread = set(incomplete) - (over := over_limit(incomplete))
     return [p.name for p in planned if p.pid not in unread
-            and (p.pid in over or not found_as(p, whole.get(p.pid)))]
+            and (p.pid in over or not (found_as(p, prop := whole.get(p.pid))
+                                       or _lacks_gone_alone(p, prop, gone)))]
+
+
+def _lacks_gone_alone(planned: Planned, prop: Mapping[str, Any] | None,
+                      gone: Callable[[str], bool]) -> bool:
+    """Whether a relation lacks nothing but pages in the trash. A page whose database, or a page
+    above it, is in the trash reads the same and yet is shown in the relation (seen live): one of
+    these that a person took out in between is not told, for that needs one more request."""
+    if planned.kind != "relation" or not prop or prop.get("type") != "relation":
+        return False
+    held, asked = ({bare(i): i for i in ids} for ids in (flatten_value(prop), planned.flat))
+    return held.keys() <= asked.keys() and all(
+        gone(page_id) for key, page_id in asked.items() if key not in held)
 
 
 def _compared_runs(rich: list[dict]) -> list[dict]:

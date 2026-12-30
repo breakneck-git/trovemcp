@@ -653,7 +653,7 @@ class WriteService:
             if op == "revert":
                 return self._page_reverts.revert(journal, profile, request, since)
             if op == "create_page":
-                return self._page_creates.create(journal, profile, request, parse)
+                return self._page_creates.create(journal, profile, request, parse, since.at)
             if op == "create_database":
                 return self._admin.create_database(
                     journal, profile, request,

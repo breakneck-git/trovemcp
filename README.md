@@ -2057,7 +2057,8 @@ another's: the call is refused `ambiguous_retry`, nothing is made, and a new key
 makes it. `not_as_asked` also names a field of the page that the call did not set and that
 is filled in by then, whenever the page was made: that alone does not make it another's.
 Where Notion's answer came, it names a relation or a people list of 25 or more alone: the
-answer holds 25 of it, and a person may have edited it before Trove read the rest.
+answer holds 25 of it, and a person may have edited it before Trove read the rest. A relation
+that lacks only pages in the trash is as asked, and not named.
 A value that an automation of the Notion database, not a person, gave the new page cannot
 be told from an edit: after a lost answer, or where `trove-sync` stopped before the write
 was done, the revert of that page is refused too, with the same way. Two installs that
@@ -2290,6 +2291,18 @@ cannot be read whole at that look stops only a write that sends it (`notion_erro
 a write of other fields goes on, the list held as cut on both sides, if the call
 names the version Trove holds for the page and the rest of the page is at it; the
 version in the answer marks the list cut, as `query` shows it then.
+
+Trove reads the page once more after an `update_page` or the `revert` of one. A property that
+does not hold then what the write set is named in `not_as_asked`: a person may have changed it in
+those seconds, or an automation of the Notion database, which cannot be told from a person.
+`page` in the answer shows what it holds now, and `diff` what the write asked for. The `revert`
+of such a write is refused `version_conflict` whole, with nothing written, so that it does not
+erase the edit: to undo the write by hand, use `update_page` with the values you want. A relation
+to a page in the trash is not named: Notion takes it, shows the relation without that page, and
+shows the page there again once it is restored. (One whose database, or a page above it, is in
+the trash is shown.) For each page a relation lacks Trove asks Notion whether it is in the trash,
+one request a page, while the call has time for it; where Notion does not tell, the relation is
+named.
 
 `update_page`, `add_comment`, `apply_template`, `apply_template_destructive`,
 `move_page`, `trash_page`, `restore_page` and the `revert` of a write of a page look at
@@ -2569,7 +2582,7 @@ others: call it with `dry_run` first.
 
 | The write | Its revert | Level |
 |---|---|---|
-| `update_page` | puts back the values and the icon, formatting included | `write` |
+| `update_page` | puts back the values and the icon, formatting included; refused where the answer has `not_as_asked` | `write` |
 | `create_page`, `restore_page` | sends the page to the trash | `delete` |
 | `trash_page` | brings the page back | `delete` |
 | `append_body` | sends the blocks it made to the trash | `write`, and more for blocks that hold a page or a database |
