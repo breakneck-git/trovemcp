@@ -261,6 +261,51 @@ def test_a_wait_begun_by_a_pass_is_not_ended_by_a_write_of_the_body(
     _filled_and_read(daemon, fake, P1)
 
 
+@pytest.mark.parametrize("queued", [None, "edited", "first"])
+def test_a_body_found_changed_by_a_refused_write_waits_for_the_template_too(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, queued: str | None
+) -> None:
+    """The wait was not queued with the template, and Notion filled a part of the body since:
+    the copy is behind, and what is there now is not all of it yet. A page queued for something
+    else, with no wait, is no exception."""
+    with monkeypatch.context() as patched:
+        _busy(patched, body_write, "queue_refresh")
+        _applied(daemon)
+    if queued is not None:
+        with daemon.conn:
+            daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) "
+                                "VALUES (?, ?, ?)", (P1, queued, db.utc_now()))
+    before = daemon.conn.execute("SELECT body_version FROM bodies WHERE page_id = ?",
+                                 (P1,)).fetchone()[0]
+    fake._children.setdefault(P1, []).append(block("paragraph", "half"))
+
+    answer = daemon.call(op="append_body", profile="whole", page_id=P1, markdown="more",
+                         expected_body_version=before)
+
+    assert answer["code"] == "version_conflict", answer
+    _filled_and_read(daemon, fake, P1)
+
+
+@pytest.mark.parametrize("template", [True, False])
+def test_a_body_found_changed_by_a_refused_write_is_waited_for_no_less_than_before(
+    daemon: Daemon, fake: FakeNotion, template: bool
+) -> None:
+    """A read that failed waits for its next try, longer than Notion has to fill a template."""
+    if template:
+        _applied(daemon)
+    later = db.stamp(db.now_utc() + timedelta(seconds=TEMPLATE_FILL_S * 5))
+    with daemon.conn:
+        daemon.conn.execute("DELETE FROM body_queue")
+        daemon.conn.execute(
+            "INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts) "
+            "VALUES (?, 'edited', ?, ?, 3)", (P1, db.utc_now(), later))
+
+    with db.transaction(daemon.conn):
+        write_journal.read_behind(daemon.conn, P1, "another")
+
+    assert (_queue(daemon)[P1]["not_before"], _queue(daemon)[P1]["attempts"]) == (later, 3)
+
+
 def test_the_later_of_two_waits_for_a_template_is_waited_out(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -498,6 +543,23 @@ def test_a_wait_begun_before_the_clock_was_set_back_is_a_minute_from_now(
     fake._children.setdefault(P1, []).append(block("paragraph", "FILLED"))
     sync.read(TEMPLATE_FILL_S * 2 + 1)
     assert "FILLED" in (_copy(daemon, P1) or ""), _queue(daemon)
+    assert P1 not in _queue(daemon)
+
+
+@pytest.mark.parametrize("reason, attempts", [("refresh", 1), ("same_minute", 0)])
+def test_what_waits_for_no_template_is_read_at_once_after_the_clock_was_set_back(
+    daemon: Daemon, fake: FakeNotion, reason: str, attempts: int
+) -> None:
+    """A read that failed, and a page edited in the minute it was read."""
+    _minute_over(daemon, fake, P1)
+    with daemon.conn:
+        daemon.conn.execute(
+            "INSERT INTO body_queue(page_id, reason, queued_at, not_before, attempts) "
+            "VALUES (?, ?, ?, ?, ?)", (P1, reason, db.utc_now(), db.stamp(
+                db.now_utc() + timedelta(days=1)), attempts))
+
+    _Sync(daemon).read(0)
+
     assert P1 not in _queue(daemon)
 
 

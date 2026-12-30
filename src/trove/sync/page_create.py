@@ -57,6 +57,7 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
+    keyed_before,
     made_from,
     made_since,
     one_made,
@@ -185,8 +186,7 @@ class PageCreates:
         key = key_checked(request.get("idempotency_key"))
         form = self._form(journal, profile, request, parse=parse)
         journal.note(request_hash=form.request_hash())
-        earlier = None if key is None else self._conn.execute(
-            "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
+        earlier = keyed_before(self._conn, key)
         if request["dry_run"]:
             answer, changed = self._dry_run(journal, profile, form, earlier)
         elif earlier is not None:
@@ -219,7 +219,8 @@ class PageCreates:
         answer = shown() if earlier is None else dry_run_keyed(
             journal, earlier, form.request_hash(), op="create_page", made="page",
             done=lambda: self._made_before(earlier, form),
-            other=lambda: _kept_request(earlier), shown=shown)
+            other=lambda: _kept_request(earlier), shown=shown,
+            made_id=earlier["target_id"] or None)
         return answer, changed
 
     def _open_create(self, journal: Journal, create: _Create, key: str | None) -> None:
@@ -582,8 +583,8 @@ class PageCreates:
     def _open_before(self, journal: Journal, create: _Create, page: dict) -> int | None:
         """Another create of the collection without an outcome that may have made
         `page`, or None (`open_before`)."""
-        return open_before(self._conn.execute(
-            "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'create_page' "
+        return open_before(db.rows_read(
+            self._conn, "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'create_page' "
             f"AND id != ? AND collection = ? AND {WITHOUT_OUTCOME} "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),
@@ -627,8 +628,8 @@ class PageCreates:
 
     def _kept_with(self, journal: Journal, **more: Any) -> str:
         """The `after_json` of the open row with `more` beside what it keeps."""
-        row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
-                                 (journal.id,)).fetchone()
+        (row,) = db.rows_read(self._conn, "SELECT after_json FROM writes WHERE id = ?",
+                              (journal.id,))
         return canonical_json({**after_of(row), **more})
 
     def _take_made(

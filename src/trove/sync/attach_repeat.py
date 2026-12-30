@@ -54,6 +54,7 @@ from trove.sync.write_journal import (
     ended_at,
     lost_long_before,
     made_since,
+    moment_of,
     once_sent,
     one_made,
     open_before,
@@ -148,8 +149,8 @@ class Earlier:
         it out of the trash, is none the caller could take off again.
         `Failed` where that block cannot be read now. `live`: the page as just read;
         `arrived`: when the caller's wait began."""
-        row = next((row for row in self._conn.execute(
-            "SELECT * FROM writes WHERE target_id = ? AND op = 'attach_file' "
+        row = next((row for row in db.rows_read(
+            self._conn, "SELECT * FROM writes WHERE target_id = ? AND op = 'attach_file' "
             f"AND request_hash = ? AND (state = 'done' OR {WITHOUT_OUTCOME}) "
             "ORDER BY id DESC", (asked.page_id, asked.request_hash()))
             if row["state"] == "done" or _may_have_landed(row)), None)
@@ -191,8 +192,8 @@ class Earlier:
     def _paths(self, page_id: str) -> set[str]:
         """The `path_hash` of every file an attach_file put in a property of the page, and in
         its body: each upload has a path of its own, so those hide no file of a property."""
-        return {path for (path,) in self._conn.execute(
-            f"SELECT {says('path_hash')} FROM writes "
+        return {path for (path,) in db.rows_read(
+            self._conn, f"SELECT {says('path_hash')} FROM writes "
             "WHERE target_id = ? AND op = 'attach_file'", (page_id,)) if path is not None}
 
     def _there(self, row: sqlite3.Row) -> There:
@@ -200,9 +201,10 @@ class Earlier:
 
     def left_open(self, write_id: int) -> sqlite3.Row | None:
         """The last revert of the write that was left without an outcome."""
-        return self._conn.execute(
+        return next(iter(db.rows_read(
+            self._conn,
             f"SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND {WITHOUT_OUTCOME} "
-            "ORDER BY id DESC LIMIT 1", (write_id,)).fetchone()
+            "ORDER BY id DESC LIMIT 1", (write_id,))), None)
 
     def _in_place(self, row: sqlite3.Row, asked: Asked, arrived: float) -> bool:
         """Whether the block of the write of `row` is in the body of the page, at any depth,
@@ -279,7 +281,7 @@ class Earlier:
         status, expires = upload.get("status"), upload.get("expiry_time", "")
         if status == "expired":
             return Lapsed(row)
-        until, since = _moment(expires), _moment(upload.get("created_time"))
+        until, since = moment_of(expires), moment_of(upload.get("created_time"))
         if status == "uploaded" and until is not None:
             return Waiting(row) if until > db.now_utc() else Lapsed(row)
         if status != "uploaded" or expires is not None or since is None:
@@ -364,16 +366,16 @@ class Earlier:
         property, whose files have no time, not one that lost its answer long before that of
         `row` was opened: the file looked for was not there yet when the list of `row` was made
         (`namesakes`). One whose row says nothing may be of any place and any file."""
-        others = self._conn.execute(
-            "SELECT id, state, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
+        others = db.rows_read(
+            self._conn, "SELECT id, state, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
             f"AND op = 'attach_file' AND id != ? AND {WITHOUT_OUTCOME} ORDER BY id",
             (asked.page_id, row["id"]))
         place = None if asked.field is None else asked.field.pid
-        opened = datetime.fromisoformat(row["created_at"])
+        opened = moment_of(row["created_at"])
         return [other for other in others
                 if _may_have_landed(other)
                 and (not (kept := _told(other)) or (kept.get("property") == place and alike(kept)))
-                and (place is None or not lost_long_before(ended_at(other), opened))]
+                and (place is None or opened is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
         """The blocks of the top level of the page, a page of the listing at a time."""
@@ -440,15 +442,6 @@ def too_late(arrived: float, seconds: float) -> str | None:
     spent = time.monotonic() - arrived
     return (f"the call has taken {spent:.0f} s"
             if write_protocol.past_answer(spent, seconds, 1.0) else None)
-
-
-def _moment(stamp: Any) -> datetime | None:
-    """A time Notion gives, or None where it is none."""
-    try:
-        moment = datetime.fromisoformat(stamp)
-    except (TypeError, ValueError):
-        return None
-    return moment if moment.tzinfo is not None else None
 
 
 def made_of(block: Mapping[str, Any], kind: str) -> dict[str, Any]:

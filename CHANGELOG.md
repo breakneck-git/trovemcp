@@ -144,11 +144,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the files they hold: the schema is read once more after the rows, and the call is refused
   `version_conflict`. One request more a look.
 - The sync reads a body that Notion fills from a template of `apply_template` or `create_page`
-  once it had the minute for it, also where the body is written again before that, the page or a
-  page under it is, the page goes to the trash and comes back, or moves here from a collection
-  that keeps no bodies, `trove-sync` is started again, with `[bodies]` turned on in that minute
-  too, the clock of the host is set back, or a
-  pass finds the page edited, as the request that applies the template marks it. A page of
+  once it had the minute for it, also where the body is written again before that, or a write of
+  it is refused for it changed, the page or a page under it is written, the page goes to the
+  trash and comes back, or moves here from a collection that keeps no bodies, `trove-sync` is
+  started again, with `[bodies]` turned on in that minute too, the clock of the host is set back,
+  or a pass finds the page edited, as the request that applies the template marks it. A page of
   `create_page` whose id did not reach `trove-sync`, for the answer of Notion was lost or it
   stopped before that came, may still be read too early where a pass finds it: a retry with the
   same `idempotency_key` that finds the page has its body read again. Before, the body was read at
@@ -183,6 +183,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row does not name the files Notion hosted that were lost; before, `internal_error`.
   `add_comment` called again with the `idempotency_key` of a comment made, whose row cannot be
   read, answers with a `warning` why there is no `comment_id`.
+- A row of the journal of writes with a text that is no UTF-8, as a damaged file may leave one,
+  stops nothing but what goes by that text. Before, `trove-sync` might not start on such a file,
+  `list_writes` refused every row listed with it, and a `revert` of the row or a call with its
+  `idempotency_key` was an `internal_error`. `list_writes` shows the bytes it cannot read as `�`. A
+  `create_page` or an `add_comment` whose answer was lost, called again with its
+  `idempotency_key`, is refused `invalid_value` where the row does not say when it was sent:
+  whether it made the page or the comment cannot be looked for.
 - The refusal of the `revert` of an `update_schema_destructive` says all that the write did.
   Before, one that pointed a relation elsewhere was said to have deleted a property or changed
   its type, and of one that removed options and did more, the options alone were told.

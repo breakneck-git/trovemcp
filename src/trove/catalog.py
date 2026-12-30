@@ -735,7 +735,8 @@ class Answer:
         version wrote may not be cleaned yet; `after` without the pages it names for the
         daemon (`ABOVE`). `row_id` is that row alone, `before_id` the rows older than that
         one. A `before` or `after` of more than `value_chars` characters is None, with
-        `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out."""
+        `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out. Of any
+        other text the bytes that are no UTF-8 are shown as U+FFFD."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -760,10 +761,11 @@ class Answer:
         sql = (f"SELECT {', '.join(_WRITE_COLUMNS)} FROM writes {where} "
                "ORDER BY id DESC LIMIT ?")
         with self._reading() as conn:
-            rows = conn.execute(sql, (*args, limit)).fetchall()
+            rows = db.rows_read(conn, sql, (*args, limit))
         out = []
         for row in rows:
-            item = dict(row)
+            item = {key: held if key.endswith("_json") or not isinstance(held, bytes)
+                    else held.decode(errors="replace") for key, held in dict(row).items()}
             for key in ("before", "after"):
                 raw = item.pop(f"{key}_json")
                 if raw is not None and value_chars is not None and len(raw) > value_chars:

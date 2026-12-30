@@ -126,7 +126,7 @@ from trove.notion import (
 )
 from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
-from trove.sync import body_queue, body_read, write, write_area
+from trove.sync import body_read, write, write_area
 from trove.sync.write_journal import (
     UNKNOWN,
     VERSION_UNKNOWN,
@@ -144,6 +144,7 @@ from trove.sync.write_journal import (
     of_the_next,
     read,
     read_anew,
+    read_behind,
     send_write,
 )
 from trove.tool_names import LIST_WRITES
@@ -1456,12 +1457,12 @@ def queue_refresh(conn: sqlite3.Connection, page_id: str, *, sweep: bool = False
 
 def copy_behind(conn: sqlite3.Connection, page_id: str, version: str) -> None:
     """The body, read live at `version`, is not the one a write was to meet: a copy the
-    sync keeps at another version is queued to be read anew (`body_queue.behind`), so the
+    sync keeps at another version is queued to be read anew (`read_behind`), so the
     `read_body` the refusal asks for does not answer from it. A database busy or locked is
     logged, not raised: the refusal stands."""
     try:
         with db.transaction(conn):
-            body_queue.behind(conn, page_id, version, db.utc_now())
+            read_behind(conn, page_id, version)
     except sqlite3.OperationalError:
         log.exception("page %s, its body changed: it could not be queued to be read anew",
                       page_id)

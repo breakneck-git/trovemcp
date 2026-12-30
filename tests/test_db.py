@@ -790,8 +790,9 @@ def test_a_writer_overtaken_by_a_newer_one_leaves_its_word_for_readers_alone(
 
     @contextlib.contextmanager
     def locked(conn: sqlite3.Connection) -> Iterator[None]:
-        at = conn.execute("SELECT value FROM sync_meta WHERE key = 'db_schema'").fetchone()[0]
-        if at == str(a_at) and not overtaken:
+        # The model a file is told by (`_is_ahead_of_its_version`) says no version.
+        at = conn.execute("SELECT value FROM sync_meta WHERE key = 'db_schema'").fetchone()
+        if at is not None and at[0] == str(a_at) and not overtaken:
             overtaken.append(True)
             writer_b()
         with real_locked(conn):
@@ -1259,6 +1260,25 @@ def test_a_v11_file_has_the_targets_of_its_journal_spelled_as_the_api_spells_the
     assert [r[0] for r in conn.execute(sql, (VIEW,))] == [1]
     plan = [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, (VIEW,))]
     assert any("INDEX writes_by_target" in step for step in plan), plan
+
+
+def test_a_v11_file_with_a_target_that_is_no_utf8_is_migrated(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon would start on the file no more. The rows beside it are spelled anew."""
+    _v11_with_targets(db_path, monkeypatch)
+    raw = sqlite3.connect(db_path)
+    raw.execute("UPDATE writes SET target_id = CAST(x'41ff' AS TEXT) WHERE id = 1")
+    raw.commit()
+    raw.close()
+
+    conn = db.open_writer(db_path)
+
+    rows = conn.execute("SELECT hex(target_id), typeof(target_id) FROM writes ORDER BY id")
+    held, spelled = rows.fetchall()[:2]
+    assert tuple(held) == ("41FF", "text")
+    assert bytes.fromhex(spelled[0]).decode() == "00000000-0000-4000-a000-000000000002"
+    conn.close()
 
 
 def test_the_targets_of_the_journal_are_spelled_once(

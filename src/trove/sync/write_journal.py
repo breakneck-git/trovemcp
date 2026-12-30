@@ -174,7 +174,11 @@ WITHOUT_OUTCOME = (f"(state IN ('pending', '{UNKNOWN}') OR (state = 'failed' "
 def made_from(created_at: str) -> datetime:
     """The earliest time Notion may give what a request of the row opened at `created_at`
     made: `LOOK_BACK` before it, cut to the minute as Notion cuts its own."""
-    return (datetime.fromisoformat(created_at) - LOOK_BACK).replace(second=0, microsecond=0)
+    return _less_look_back(datetime.fromisoformat(created_at))
+
+
+def _less_look_back(opened: datetime) -> datetime:
+    return (opened - LOOK_BACK).replace(second=0, microsecond=0)
 
 
 def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
@@ -184,19 +188,23 @@ def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
     return lost_at is not None and lost_at + LOOK_BACK < made
 
 
+def moment_of(held: str | bytes | None) -> datetime | None:
+    """A time a row of the journal holds; None where it holds none, or none that can be read: no
+    time, one with no zone, or no text (`db.rows_read`)."""
+    try:
+        moment = datetime.fromisoformat(held)  # type: ignore[arg-type]
+    except (TypeError, ValueError):  # TypeError: None, or bytes
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
 def ended_at(row: sqlite3.Row) -> datetime | None:
-    """When the row ended, None for one that has not, or whose time cannot be read (no time, or
-    one with no zone): it is not known then. A `pending` one that was sent again has
+    """When the row ended, None for one that has not, or whose time cannot be read
+    (`moment_of`): it is not known then. A `pending` one that was sent again has
     a `finished_at` too, and has not ended: with an `idempotency_key` it is when it was sent
     again (`retry_keyed`, `Journal.again_unsent`), and for an attach_file, when it ended
     before that (`Journal.send_again`)."""
-    if row["state"] == "pending" or row["finished_at"] is None:
-        return None
-    try:
-        ended = datetime.fromisoformat(row["finished_at"])
-    except (TypeError, ValueError):  # TypeError: bytes, not a text
-        return None
-    return ended if ended.tzinfo is not None else None
+    return None if row["state"] == "pending" else moment_of(row["finished_at"])
 
 
 def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
@@ -204,10 +212,12 @@ def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     `id`, `state`, `created_at` and `finished_at`) that may have made what Notion made at
     `made`, or None: one opened before it and, unless it is still pending, whose
     POST was lost after it (each less or plus `LOOK_BACK`) — a row lost long
-    before cannot have made it now. Which rows could have made it at all is the
-    caller's: a create of the same collection, a comment on the same page or block."""
+    before cannot have made it now. One whose time cannot be read (`moment_of`) may have.
+    Which rows could have made it at all is the caller's: a create of the same collection, a
+    comment on the same page or block."""
     for row in rows:
-        if made_from(row["created_at"]) > made:
+        opened = moment_of(row["created_at"])
+        if opened is not None and _less_look_back(opened) > made:
             continue
         if lost_long_before(ended_at(row), made):
             continue
@@ -269,6 +279,26 @@ def key_checked(key: Any) -> str | None:
     return key
 
 
+def keyed_before(conn: sqlite3.Connection, key: str | None) -> sqlite3.Row | None:
+    """The row of the write that holds the idempotency key; None with no key, or none."""
+    return None if key is None else next(iter(db.rows_read(
+        conn, "SELECT * FROM writes WHERE idempotency_key = ?", (key,))), None)
+
+
+def refuse_unread_time(earlier: sqlite3.Row, made: str) -> None:
+    """Refused where the time of `earlier`, a write left without an outcome, cannot be read: what
+    its lost POST may have made is looked for from when it was sent, and made anew only once
+    Notion lists one that fresh (`listing_wait`), and neither can be told."""
+    if moment_of(earlier["created_at"]) is None or (
+            earlier["finished_at"] is not None and moment_of(earlier["finished_at"]) is None):
+        raise Refused(
+            "invalid_value",
+            f"write {earlier['id']}, which holds this idempotency_key, was left without an "
+            f"outcome, and when it was sent cannot be read in its journal row, so the {made} it "
+            f"may have made cannot be looked for; nothing was written: see whether the {made} is "
+            "there, and only where it is not, make it with a new idempotency_key")
+
+
 def listing_wait(earlier: sqlite3.Row) -> float:
     """Seconds until Notion lists what the row's lost POST may have made, the last where
     it was sent again: a row that could not be closed after it is `pending` still."""
@@ -292,6 +322,7 @@ def other_listed(journal: Journal, earlier: sqlite3.Row, made: str) -> None:
     """`Unknown`, `earlier` taken (`take`), until Notion lists a `made` as fresh as
     `earlier`'s lost POST may have made, for another request with its key to look for
     it."""
+    refuse_unread_time(earlier, made)
     wait = listing_wait(earlier)
     if wait > 0:
         journal.take(earlier)
@@ -317,7 +348,8 @@ def by_itself(earlier: sqlite3.Row, request_hash: str, *, made: str,
 
 def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, op: str,
                   made: str, done: Callable[[], dict], other: Callable[[], object],
-                  shown: Callable[[], dict], refused: Refused | None = None) -> dict:
+                  shown: Callable[[], dict], refused: Refused | None = None,
+                  made_id: str | None = None) -> dict:
     """A dry run with the key of `earlier`: what `retry_keyed` would do with the call, that
     row and Notion left as they are. The same request, done, is answered `created` False with
     what the key made (`done`) and no request, for none would go. Another request is refused
@@ -326,7 +358,8 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
     `earlier` may have made is looked for first, unless no request of that one went: whether
     it made any is not asked of Notion, for the answer would be old by the call. `refused`:
     why the request is not sent though the call may answer what `earlier` made; the warning
-    says it then, and there is no request to show."""
+    says it then, and there is no request to show. `made_id`, as `retry_keyed` takes it: with
+    none, a row whose time cannot be read is refused here as there (`refuse_unread_time`)."""
     if earlier["op"] != op:
         raise key_mismatch(earlier, made)
     answered = by_itself(earlier, request_hash, made=made, done=done)
@@ -337,6 +370,8 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
         other()
     if _ended_unsent(earlier):
         return shown()
+    if made_id is None or earlier["request_hash"] != request_hash:
+        refuse_unread_time(earlier, made)
     answer = shown() if refused is None else journal.dry_run()
     then = "sends this request only when there is none." if refused is None else \
         f"only when there is none is refused: {refused.code}: {refused.message}"
@@ -356,12 +391,15 @@ def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, ma
     nothing, and is sent at once; one that learnt the id of what it made (`made_id`)
     answers that (`known`, where the write reads it back); otherwise what its lost request
     may have made is looked for (`look`), and sent again only when none is there once
-    Notion lists one that fresh."""
+    Notion lists one that fresh; refused where when it was sent cannot be read
+    (`refuse_unread_time`), the row left as it is."""
     answered = by_itself(earlier, request_hash, made=made, done=done)
     if answered is not None:
         return answered
     if earlier["request_hash"] != request_hash:
         return other()
+    if made_id is None and not _ended_unsent(earlier):
+        refuse_unread_time(earlier, made)
     journal.take(earlier)
     if made_id is None and journal.again_unsent(earlier):
         # No request of it went: none made anything to look for.
@@ -421,15 +459,15 @@ def says(key: str) -> str:
 # is left whole: a call with its key takes it up again (`retry_keyed`).
 _TRIMMABLE = (
     "SELECT id, created_at, after_json, op FROM writes WHERE created_at < ? "
-    f"AND (created_at, id) > (?, ?) AND {_CLOSED} "
+    f"AND (created_at, id) > (CAST(? AS TEXT), ?) AND {_CLOSED} "
     "AND (idempotency_key IS NULL OR state = 'done') "
     f"AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND {says(PAST_KEEP)} IS NULL)) "
     "ORDER BY created_at, id LIMIT ?"
 )
-# The row as it was read, and still closed: a row taken up since (`Journal.take`)
-# may be `pending` again, or its `after_json` changed; then it waits.
+# The row as it was read, by its bytes (`db.rows_read`), and still closed: a row taken up
+# since (`Journal.take`) may be `pending` again, or its `after_json` changed; then it waits.
 _TRIM = ("UPDATE writes SET before_json = NULL, after_json = ? WHERE id = ? "
-         f"AND after_json IS ? AND {_CLOSED}")
+         f"AND CAST(after_json AS BLOB) IS CAST(? AS BLOB) AND {_CLOSED}")
 
 
 def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
@@ -441,7 +479,7 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
     rows, and the next call goes on where it stopped. How many rows changed."""
     total, at = 0, ("", 0)
     while True:
-        found = conn.execute(_TRIMMABLE, (older_than, *at, TRIM_BATCH)).fetchall()
+        found = db.rows_read(conn, _TRIMMABLE, (older_than, *at, TRIM_BATCH))
         if found:
             with write.transaction(conn):
                 for rid, _created, after, op in found:
@@ -598,25 +636,6 @@ def sweep_after(conn: sqlite3.Connection) -> Iterator[None]:
     note()
 
 
-def _rows_read(conn: sqlite3.Connection, sql: str, args: tuple[Any, ...] = ()) \
-        -> list[sqlite3.Row]:
-    """The rows of the journal `sql` finds, inside the caller's transaction, a text whose bytes
-    are no UTF-8 as those bytes: every reader of a row takes them for a text that cannot be read
-    (`read_json`, `ended_at`), where SQLite would fail the statement for it. What else fails
-    it is raised."""
-    def text(held: bytes) -> str | bytes:
-        try:
-            return held.decode()
-        except UnicodeDecodeError:
-            return held
-
-    was, conn.text_factory = conn.text_factory, text
-    try:
-        return conn.execute(sql, args).fetchall()
-    finally:
-        conn.text_factory = was
-
-
 def _from_template(row: sqlite3.Row) -> bool:
     """Whether the write of `row` may have had Notion fill a template into its page. The row of
     a `create_page` says what template it makes the page from, None with none (`template`). One
@@ -634,7 +653,7 @@ def filling_until(conn: sqlite3.Connection, page_id: str) -> str | None:
     another time where the clock was set back since. A write whose end cannot be read
     (`ended_at`) puts nothing off, or it might for ever."""
     now = db.now_utc()
-    ends = [now if row["state"] == "pending" else ended_at(row) for row in _rows_read(
+    ends = [now if row["state"] == "pending" else ended_at(row) for row in db.rows_read(
         conn, "SELECT op, state, finished_at, after_json FROM writes WHERE target_id = ? "
         f"AND (state = 'done' OR {WITHOUT_OUTCOME}) AND (state = 'pending' OR finished_at > ?)",
         (page_id, db.stamp(now - timedelta(seconds=TEMPLATE_FILL_S)))) if _from_template(row)]
@@ -651,6 +670,13 @@ def read_anew(conn: sqlite3.Connection, page_id: str) -> None:
     body_queue.refresh(conn, page_id, db.utc_now(), filling_until(conn, page_id))
 
 
+def read_behind(conn: sqlite3.Connection, page_id: str, version: str) -> None:
+    """The sync's copy of the page's body is read anew where it is not at `version`, the one
+    Notion was just read at (`body_queue.behind`), as `read_anew` does: once Notion had time to
+    fill a template into it. Inside the caller's transaction."""
+    body_queue.behind(conn, page_id, version, db.utc_now(), filling_until(conn, page_id))
+
+
 def queue_first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: str) -> int:
     """`body_queue.first` of the pages of these data sources; how many. One that Notion may
     still fill from a template (`filling_until`) waits for it: `[bodies]` may be turned on, or a
@@ -658,10 +684,10 @@ def queue_first(conn: sqlite3.Connection, data_source_ids: Iterable[str], now: s
     changes none."""
     queued = body_queue.first(conn, data_source_ids, now)
     ops = ", ".join("?" * len(_TEMPLATE_OPS))
-    for (page_id,) in conn.execute(
-            f"SELECT DISTINCT target_id FROM writes WHERE op IN ({ops}) "
+    for (page_id,) in db.rows_read(
+            conn, f"SELECT DISTINCT target_id FROM writes WHERE op IN ({ops}) "
             "AND target_id IN (SELECT page_id FROM body_queue WHERE reason = 'first')",
-            _TEMPLATE_OPS).fetchall():
+            tuple(_TEMPLATE_OPS)):
         if filling_until(conn, page_id) is not None:
             read_anew(conn, page_id)
     return queued
@@ -674,18 +700,20 @@ def sweep_after_start(conn: sqlite3.Connection, swept_at: str) -> None:
     the whole list began, or so little before that search may not have listed what went with
     it yet. Where that sweep is stamped after now, the clock was ahead, and when it began is
     not known: any such write asks. One that ended after now is taken to have ended now, not
-    to put off the sweep for those after it. Called after `close_stopped`, which ends the
+    to put off the sweep for those after it; one whose end cannot be read (`ended_at`) asks for
+    none, and the daily sweep is left. Called after `close_stopped`, which ends the
     rows left `pending`."""
     now = db.now_utc()
     began = datetime.fromisoformat(swept_at)
     since = "" if began > now else db.stamp(began - timedelta(seconds=write.SEARCH_LAG_S))
-    ended_at = conn.execute(
-        f"SELECT max(finished_at) FROM writes WHERE op IN ({', '.join('?' * len(_CARRY_PAGES))}) "
+    ends = [end for row in db.rows_read(
+        conn, "SELECT state, finished_at FROM writes "
+        f"WHERE op IN ({', '.join('?' * len(_CARRY_PAGES))}) "
         "AND state NOT IN ('refused', 'dry_run') AND finished_at > ?",
-        (*_CARRY_PAGES, since)).fetchone()[0]
-    if ended_at is not None:
+        (*_CARRY_PAGES, since)) if (end := ended_at(row)) is not None]
+    if ends:
         with write.transaction(conn):
-            write.note_sweep(conn, min(ended_at, db.stamp(now)))
+            write.note_sweep(conn, db.stamp(min(max(ends), now)))
 
 
 def close_stopped(conn: sqlite3.Connection) -> int:
@@ -699,7 +727,7 @@ def close_stopped(conn: sqlite3.Connection) -> int:
     that may have been made, moved, sent to the trash, brought back or given another title
     (`Journal.under`), with no request to Notion. The number closed."""
     with write.transaction(conn):
-        stopped = _rows_read(
+        stopped = db.rows_read(
             conn, "SELECT op, target_id, after_json FROM writes WHERE state = 'pending' "
             "ORDER BY id")
         conn.execute(
@@ -916,9 +944,8 @@ class Journal:
         whose requests went before this call took it up either; else None."""
         if self.sent_before or not self.keyed():
             return None
-        row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
-                                 (self.id,)).fetchone()
-        kept = after_of(row) if row is not None else {}
+        kept: dict[str, Any] = next(map(after_of, db.rows_read(
+            self._conn, "SELECT after_json FROM writes WHERE id = ?", (self.id,))), {})
         return canonical_json({**kept, UNSENT: True})
 
     def pending(self) -> bool:
@@ -934,9 +961,9 @@ class Journal:
         add_comment's)."""
         if self.id is None:
             return False
-        row = self._conn.execute("SELECT idempotency_key FROM writes WHERE id = ?",
-                                 (self.id,)).fetchone()
-        return row is not None and row[0] is not None
+        return bool(self._conn.execute(
+            "SELECT 1 FROM writes WHERE id = ? AND idempotency_key IS NOT NULL",
+            (self.id,)).fetchone())
 
     def update(self, **fields: Any) -> None:
         """Write fields into the open row, its state left as it is."""

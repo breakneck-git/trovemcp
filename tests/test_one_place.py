@@ -126,16 +126,17 @@ def test_the_answer_of_a_dry_run_is_made_in_one_place() -> None:
 
 # The strings that name the time a queued body waits for, by the file: the table, and the reads
 # and the writes of the queue.
-NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 7}
+NAME_THE_WAIT = {"db.py": 1, "sync/bodies.py": 5, "sync/body_queue.py": 9}
 
 
 def test_the_wait_for_a_template_is_told_by_the_journal_alone() -> None:
     """`filling_until` tells it, and gives it to the queue at the places a body is queued: as
     written, by a pass and by the daemon, and as a first one (`queue_first`)."""
-    assert _spelled(r"\bfilling_until\(") == ["sync/write.py", *["sync/write_journal.py"] * 3]
+    assert _spelled(r"\bfilling_until\(") == ["sync/write.py", *["sync/write_journal.py"] * 4]
     assert _spelled(r"\bbody_queue\.first\(") == ["sync/write.py", "sync/write_journal.py"]
     assert _spelled(r"\bbody_queue\.edited\(") == ["sync/write.py"]
     assert _spelled(r"\bbody_queue\.refresh\(") == ["sync/write_journal.py"]
+    assert _spelled(r"\bbody_queue\.behind\(") == ["sync/write_journal.py"]
     assert {(file, sql.removesuffix(" WHERE page_id = ? AND queued_at = ?"))
             for file, sql in _statements(r"\bnot_before = \?")} == {
         ("sync/bodies.py", f"UPDATE body_queue SET {how}") for how in (
@@ -182,6 +183,44 @@ def _statements(pattern: str) -> list[tuple[str, str]]:
                   if isinstance(node, ast.Constant) and isinstance(node.value, str)
                   and id(node) not in docs and re.search(pattern, node.value)]
     return found
+
+
+# What a statement that reads the journal may ask for with no `db.rows_read`: nothing of it is a
+# text that can be spoiled. The states of a row are the table's own (its CHECK).
+NO_TEXT = r"SELECT (1|id|state|MAX\(id\)) FROM writes\b"
+# Read by the merge of the branch that writes this file: till then its reads stay as they are.
+READS_LATER = {"sync/body_revert.py"}
+
+
+def _reads_of_the_journal() -> list[tuple[str, str, str]]:
+    """The statements that read the table `writes`, each with its file and the name of the
+    function it is given to: of one built of parts, its parts in a row."""
+    found = []
+    for path in sorted(SRC.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text("utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else \
+                getattr(node.func, "id", "")
+            for given in node.args:
+                sql = "".join(part.value for part in ast.walk(given)
+                              if isinstance(part, ast.Constant) and isinstance(part.value, str)) \
+                    if isinstance(given, ast.Constant | ast.JoinedStr) else ""
+                if re.search(r"SELECT\b.*\b(FROM|JOIN) writes\b", sql, re.DOTALL):
+                    found.append((str(path.relative_to(SRC)), name, sql))
+    return found
+
+
+def test_the_texts_of_the_journal_are_read_in_one_place() -> None:
+    """`db.rows_read`: a text that is no UTF-8 fails the statement that asks for it any other
+    way, and with it the start of the daemon, a pass or a call that only passes the row by."""
+    reads = [read for read in _reads_of_the_journal() if read[0] not in READS_LATER]
+    assert len([name for _file, name, _sql in reads if name == "rows_read"]) >= 15
+    assert [read for read in reads if read[1] != "rows_read"
+            and not re.match(NO_TEXT, read[2])] == []
+    # A statement with a name is given by it.
+    assert _spelled(r"execute\(\s*_TRIMMABLE\b|execute\(sql, \(\*args, limit\)") == []
+    assert _spelled(r"text_factory = ") == ["db.py"] * 2
 
 
 def test_what_a_row_of_the_journal_holds_is_named_for_the_reader_in_one_place() -> None:

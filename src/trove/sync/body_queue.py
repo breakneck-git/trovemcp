@@ -102,7 +102,8 @@ def clock_set_back(conn: sqlite3.Connection, later: str, anew: str) -> None:
 _CHECKED = ("first", "sweep", "render")
 
 
-def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str) -> None:
+def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str,
+           filling: str | None) -> None:
     """Queue the page to be read first when the copy kept of its body is not at
     `version`, the one Notion was just read at: `read_body` then answers live until the
     copy is read anew. Inside the caller's transaction. A copy at that version queues
@@ -110,19 +111,23 @@ def behind(conn: sqlite3.Connection, page_id: str, version: str, now: str) -> No
     queued as behind, or for its first read, keeps its queuing and its wait (a template
     Notion still fills, a read that failed), but for `queued_at`: a read of it under way,
     begun before the body was at `version` maybe, is not kept and does not take it off
-    the queue (`bodies.Worker._store`)."""
+    the queue (`bodies.Worker._store`). `filling`, as in `edited`: neither waits less than
+    till then. The daemon queues by `write_journal.read_behind`, which tells it from the
+    journal."""
     conn.execute(
-        "UPDATE body_queue SET queued_at = ? WHERE page_id = ? AND NOT EXISTS "
+        "UPDATE body_queue SET queued_at = ?, "
+        "not_before = nullif(max(ifnull(not_before, ''), ifnull(?, '')), '') "
+        "WHERE page_id = ? AND NOT EXISTS "
         "(SELECT 1 FROM bodies WHERE page_id = body_queue.page_id AND body_version IS ?)",
-        (now, page_id, version),
+        (now, filling, page_id, version),
     )
     conn.execute(
-        "INSERT INTO body_queue(page_id, reason, queued_at) "
-        "SELECT page_id, 'refresh', ? FROM bodies "
+        "INSERT INTO body_queue(page_id, reason, queued_at, not_before) "
+        "SELECT page_id, 'refresh', ?, ? FROM bodies "
         "WHERE page_id = ? AND body_version IS NOT ? "
         f"ON CONFLICT(page_id) DO UPDATE SET {_ANEW} "
         f"WHERE body_queue.reason IN ({', '.join('?' * len(_CHECKED))})",
-        (now, page_id, version, *_CHECKED),
+        (now, filling, page_id, version, *_CHECKED),
     )
 
 

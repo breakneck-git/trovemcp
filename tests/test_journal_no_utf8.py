@@ -1,0 +1,322 @@
+"""A row of the journal of writes with a text whose bytes are no UTF-8, in each of its columns:
+SQLite gives such a text to no reader, and fails the statement that asks for it.
+
+Whatever reads the journal goes on: the row is listed, a call with its key and a revert of it
+are answered or refused in words, a start and a trim pass it by. The calls go by the socket of
+the daemon, Notion is the fake on 127.0.0.1. Every id, name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import test_attach_file_property_repeat as in_property_repeat
+import test_attach_file_repeat as in_body
+from daemon import DS_MAIN, MAIN, P1, PROFILES, Daemon
+from fake_notion import FakeNotion
+from test_attach_file import folder, sender  # noqa: F401 - fixtures
+
+from trove import db
+from trove.catalog import Catalog
+from trove.sync import rewrite, write, write_journal
+
+WHOLE = PROFILES + '\n[profiles.whole]\nadmin = ["*"]\n'
+KEY = "asked-once"
+TIMES = ("created_at", "finished_at")
+COLUMNS = (*TIMES, "profile", "profiles_sha", "caller", "op", "target_kind", "target_id",
+           "collection", "request_hash", "reason", "before_json", "after_json",
+           "version_before", "version_after", "notion_request_id")
+EACH_COLUMN = pytest.mark.parametrize("column", COLUMNS)
+
+
+@pytest.fixture
+def daemons(short_dir: Path, fake: FakeNotion) -> Iterator[list[Daemon]]:
+    """The daemons started on one database, the last one live."""
+    started = [_daemon(short_dir, fake)]
+    yield started
+    started[-1].close()
+
+
+@pytest.fixture
+def daemon(daemons: list[Daemon]) -> Daemon:
+    return daemons[0]
+
+
+def _daemon(root: Path, fake: FakeNotion) -> Daemon:
+    d = Daemon(root, fake)
+    d.profiles_path.write_text(WHOLE)
+    return d
+
+
+def _spoil(d: Daemon, write_id: int, column: str) -> None:
+    """The text of the column ends in a byte that is no UTF-8: JSON in it is JSON yet, by SQLite."""
+    with d.conn:
+        assert d.conn.execute(
+            f"UPDATE writes SET {column} = CAST(CASE WHEN json_valid({column}) AND "
+            f"{column} LIKE '{{%' THEN CAST(substr({column}, 1, length({column}) - 1) AS BLOB) "
+            f"|| CAST(',\"url\":\"' AS BLOB) || x'ff' || CAST('\"}}' AS BLOB) "
+            f"ELSE CAST(ifnull({column}, '') AS BLOB) || x'ff' END AS TEXT) WHERE id = ?",
+            (write_id,)).rowcount == 1
+        with pytest.raises(sqlite3.OperationalError, match="UTF-8"):
+            d.conn.execute(f"SELECT {column} FROM writes WHERE id = ?", (write_id,)).fetchone()
+
+
+def _updated(d: Daemon) -> int:
+    answer = d.call(op="update_page", profile="whole", page_id=P1, properties={"Amount": 7},
+                    expected_version=d.version(P1))
+    assert answer["ok"] is True, answer
+    return int(answer["write_id"])
+
+
+def _create(d: Daemon, name: str = "New", **more: object) -> dict:
+    return d.call(op="create_page", profile="whole", parent={"collection": MAIN.name},
+                  properties={"Name": name}, idempotency_key=KEY, **more)
+
+
+def _comment(d: Daemon, said: str = "seen", **more: object) -> dict:
+    return d.call(op="add_comment", profile="whole", page_id=P1, text=said,
+                  idempotency_key=KEY, **more)
+
+
+def _in_words(answer: dict) -> None:
+    """Answered, or refused by a rule: nothing broke in the daemon."""
+    assert answer["ok"] or answer["code"] not in ("internal_error", "sync_down"), answer
+
+
+@EACH_COLUMN
+def test_the_row_is_listed_with_the_others(daemon: Daemon, column: str) -> None:
+    first, second = _updated(daemon), _updated(daemon)
+    _spoil(daemon, second, column)
+
+    rows = Catalog(daemon.settings, now=lambda: datetime.now(UTC)).answer().writes(
+        None, None, None, 10)
+
+    assert [row["id"] for row in rows] == [second, first]
+    json.dumps(rows)
+    shown = rows[0].get(column.removesuffix("_json"))
+    if column.endswith("_json"):
+        assert shown is None
+    else:
+        assert str(shown).endswith("\ufffd")
+
+
+@EACH_COLUMN
+def test_a_revert_of_the_row_is_answered_or_refused_in_words(
+    daemon: Daemon, fake: FakeNotion, column: str
+) -> None:
+    write_id = _updated(daemon)
+    _spoil(daemon, write_id, column)
+
+    answer = daemon.revert(write_id, "whole")
+
+    _in_words(answer)
+    if not answer["ok"]:
+        assert f"write {write_id}" in answer["error"]
+        assert "\\x" not in answer["error"]
+
+
+@EACH_COLUMN
+@pytest.mark.parametrize("made", [_create, _comment])
+def test_the_key_of_a_row_that_is_done_makes_no_second(
+    daemon: Daemon, fake: FakeNotion, made: Callable[..., dict], column: str
+) -> None:
+    first = made(daemon)
+    assert first["ok"] is True, first
+    _spoil(daemon, first["write_id"], column)
+    posts = len(fake.posts())
+
+    for more in ({"dry_run": True}, {}):
+        _in_words(made(daemon, **more))
+        _in_words(made(daemon, "Another", **more))
+
+    assert len(fake.posts()) == posts
+
+
+def _lost(d: Daemon, fake: FakeNotion, made: Callable[..., dict]) -> int:
+    """The write lost its answer though it landed, and nothing told what became of it."""
+    fake.fail("^/v1/(pages|comments)$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/(data_sources/{DS_MAIN}/query|comments.*)$", 500, times=9)
+    answer = made(d)
+    fake.clear_failures()
+    assert answer["code"] == "outcome_unknown", answer
+    return int(answer["write_id"])
+
+
+@EACH_COLUMN
+@pytest.mark.parametrize("said", [(), ("Another",)], ids=["the same", "another"])
+@pytest.mark.parametrize("made", [_create, _comment])
+def test_the_key_of_a_row_left_without_an_outcome_makes_no_second(
+    daemon: Daemon, fake: FakeNotion, made: Callable[..., dict], said: tuple[str, ...], column: str
+) -> None:
+    write_id = _lost(daemon, fake, made)
+    _spoil(daemon, write_id, column)
+    posts = len(fake.posts())
+
+    dry = made(daemon, *said, dry_run=True)
+    answer = made(daemon, *said)
+
+    _in_words(dry)
+    _in_words(answer)
+    assert len(fake.posts()) == posts
+    if column in TIMES:
+        assert dry["code"] == answer["code"] == "invalid_value", (dry, answer)
+        assert answer["error"].count("cannot be read") == 1 and KEY not in answer["error"]
+        assert "new idempotency_key" in answer["error"]
+        assert daemon.conn.execute("SELECT state FROM writes WHERE id = ?",
+                                   (write_id,)).fetchone()[0] == "unknown"
+
+
+@pytest.mark.parametrize("column", TIMES)
+def test_a_row_whose_time_cannot_be_read_may_have_made_what_another_lost(
+    daemon: Daemon, fake: FakeNotion, column: str
+) -> None:
+    """Two creates of the collection lost their answers, one landed: whose page it is cannot
+    be told."""
+    lost = _lost(daemon, fake, _create)
+    with daemon.conn:
+        daemon.conn.execute(
+            "INSERT INTO writes(created_at, finished_at, op, state, collection, target_kind) "
+            "SELECT created_at, finished_at, op, state, collection, target_kind FROM writes "
+            "WHERE id = ?", (lost,))
+    _spoil(daemon, lost + 1, column)
+
+    assert _create(daemon)["code"] == "ambiguous_retry"
+
+
+@EACH_COLUMN
+@pytest.mark.parametrize("put", [in_body, in_property_repeat], ids=["body", "property"])
+def test_the_file_of_the_row_sent_again_is_answered_or_refused_in_words(
+    daemon: Daemon, fake: FakeNotion, sender: Any, put: Any, column: str  # noqa: F811
+) -> None:
+    """As the row of the file itself, and as another left without an outcome beside it."""
+    row = put._lost(daemon, fake, sender, landed=True)
+    _spoil(daemon, row["id"], column)
+
+    again = put._again if put is in_body else put._put
+    _in_words(again(daemon, sender)[0])
+    _in_words(again(daemon, sender)[0])
+
+
+@EACH_COLUMN
+def test_a_daemon_starts_on_the_row_and_trims_it(
+    daemons: list[Daemon], fake: FakeNotion, column: str
+) -> None:
+    d = daemons[0]
+    first, second = _updated(d), _updated(d)
+    with d.conn:
+        d.conn.execute("UPDATE writes SET state = 'pending' WHERE id = ?", (second,))
+    for write_id in (first, second):
+        _spoil(d, write_id, column)
+    d.close()
+
+    daemons.append(_daemon(d.root, fake))
+    d = daemons[-1]
+    write_journal.scrub_signed_links(d.conn)
+    done = _updated(d)
+
+    now = db.stamp(db.now_utc() + timedelta(days=1))
+    assert d.conn.execute("SELECT state FROM writes ORDER BY id").fetchall()[1][0] == "unknown"
+    assert write_journal.trim_past_keep(d.conn, now, now) == 2
+    assert write_journal.trim_past_keep(d.conn, now, now) == 0
+    assert [r[0] for r in d.conn.execute(
+        "SELECT id FROM writes WHERE before_json IS NULL ORDER BY id")] == [first, done]
+
+
+def test_a_trim_goes_on_past_a_batch_that_ends_on_the_row(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = [_updated(daemon) for _ in range(3)]
+    _spoil(daemon, ids[0], "created_at")
+    with daemon.conn:  # first by its time, as its bytes sort
+        daemon.conn.execute("UPDATE writes SET created_at = CAST(x'30ff' AS TEXT) WHERE id = ?",
+                            (ids[0],))
+    _spoil(daemon, ids[1], "after_json")
+    monkeypatch.setattr(write_journal, "TRIM_BATCH", 1)
+
+    now = db.stamp(db.now_utc() + timedelta(days=1))
+    assert write_journal.trim_past_keep(daemon.conn, now, now) == 3
+
+
+@pytest.mark.parametrize("ends", [(-60, -5), (-60, 3600), ()])
+def test_a_sweep_is_asked_for_by_a_write_whose_end_can_be_read(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, ends: tuple[int, ...]
+) -> None:
+    """One whose end cannot be read puts no other out of sight; the last counts, one after now
+    as ended now."""
+    now = db.now_utc()
+    asked: list[str] = []
+    monkeypatch.setattr(write, "note_sweep", lambda _conn, at: asked.append(at))
+    with daemon.conn:
+        for at in ("zzz", *(db.stamp(now + timedelta(seconds=s)) for s in ends)):
+            daemon.conn.execute(
+                "INSERT INTO writes(created_at, finished_at, op, state, target_kind, target_id) "
+                "VALUES (?, ?, 'trash_page', 'done', 'page', ?)", (db.stamp(now), at, P1))
+    _spoil(daemon, 1, "finished_at")
+
+    write_journal.sweep_after_start(daemon.conn, db.stamp(now - timedelta(days=1)))
+
+    assert len(asked) == bool(ends)
+    if ends:
+        last = db.stamp(now + timedelta(seconds=min(ends[-1], 0)))
+        assert last <= asked[0] <= (last if ends[-1] < 0 else db.utc_now())
+
+
+def test_the_writers_other_thread_is_given_no_bytes(tmp_path: Path) -> None:
+    """The lock of the connection is held from before its texts come as bytes till after."""
+    held: list[bool] = []
+
+    class Watched(db.WriterConnection):
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name == "text_factory":
+                held.append(self.lock._is_owned())  # type: ignore[attr-defined]
+            super().__setattr__(name, value)
+
+    conn = sqlite3.connect(tmp_path / "t.db", factory=Watched)
+
+    (row,) = db.rows_read(conn, "SELECT CAST(x'ff' AS TEXT), 'read'")
+
+    assert row == (b"\xff", "read") and held == [True, True]
+    assert conn.text_factory is str
+    conn.close()
+
+
+def test_a_text_that_cannot_be_read_stays_a_text_where_another_of_its_row_is_rewritten(
+    daemon: Daemon
+) -> None:
+    write_id = _updated(daemon)
+    _spoil(daemon, write_id, "before_json")
+
+    assert rewrite.rewrite(daemon.conn, "writes", ("before_json", "after_json"), "1",
+                           lambda _held: {"kept": 1}, lambda _rows, _through: None) == 1
+
+    held = daemon.conn.execute("SELECT typeof(before_json), hex(before_json), after_json "
+                               "FROM writes").fetchone()
+    assert held[0] == "text" and "FF" in held[1] and held[2] == '{"kept":1}'
+
+
+@pytest.mark.parametrize("column", TIMES)
+def test_a_time_that_cannot_be_read_stops_no_retry_that_goes_without_it(
+    daemon: Daemon, fake: FakeNotion, column: str
+) -> None:
+    """The row knows the page it made, or says that no request of it went."""
+    made = _create(daemon)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'unknown'")
+    _spoil(daemon, made["write_id"], column)
+    assert _create(daemon, dry_run=True)["ok"] is True
+    again = _create(daemon)
+    assert again["ok"] is True and again["page"]["id"] == made["page"]["id"], again
+
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'failed', target_id = NULL, after_json = ? WHERE id = ?",
+            (json.dumps({write_journal.UNSENT: True}), made["write_id"]))
+    _spoil(daemon, made["write_id"], column)
+    sent = _create(daemon)
+    assert sent["ok"] is True and sent["page"]["id"] != made["page"]["id"], sent

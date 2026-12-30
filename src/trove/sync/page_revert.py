@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from functools import partial
 from typing import Any
 
-from trove import body
+from trove import body, db
 from trove.flatten import flatten_value, hosted, strip_file
 from trove.notion import NotionClient
 from trove.profiles import OP_LEVEL, TRASH_LEVEL, Profile, trash_level
@@ -97,6 +97,11 @@ REVERSE_LEVEL: Mapping[str, str] = {
     op: OP_LEVEL["attach_file" if op == TAKE_OFF else op] for op in REVERSE.values()}
 
 
+# The columns of a row its revert goes by, beside what it holds from before and from after.
+_GOES_BY = ("op", "target_kind", "target_id", "collection", "reason", "version_before",
+            "version_after")
+
+
 def _whole_among_others(write_id: int, by: int) -> str:
     """`body_revert.left_at_the_end`, where revert `by` left all of the body before and its row
     does not say which blocks stood before that copy."""
@@ -128,7 +133,8 @@ class PageReverts:
         """The row of the write a caller names; None where there is none."""
         if not 0 < write_id <= ROW_ID_MAX:
             return None
-        return self._conn.execute("SELECT * FROM writes WHERE id = ?", (write_id,)).fetchone()
+        return next(iter(db.rows_read(
+            self._conn, "SELECT * FROM writes WHERE id = ?", (write_id,))), None)
 
     def reverse_asked(self, write_id: Any) -> str | None:
         """The operation a revert of `write_id` carries out; None where none is told, or
@@ -158,6 +164,11 @@ class PageReverts:
         row = self._row(write_id)
         if row is None:
             raise Refused("invalid_value", f"there is no write {write_id}")
+        spoiled = [key for key in _GOES_BY if isinstance(row[key], bytes)]
+        if spoiled:
+            raise Refused("invalid_value", f"write {write_id} cannot be reverted: the "
+                          f"{' and the '.join(spoiled)} of its journal row cannot be read; nothing "
+                          "was written: look at what it wrote and put it back by hand")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
         if row["op"] == "revert" and row["state"] in ("failed", UNKNOWN) \
@@ -628,11 +639,10 @@ class PageReverts:
         if row["op"] != "revert":
             return row["op"]
         if row["reverts"] is not None:
-            undone = self._conn.execute(
-                "SELECT * FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+            undone = self._row(row["reverts"])
         else:
-            undone = self._conn.execute(
-                "SELECT * FROM writes WHERE reverted_by = ?", (row["id"],)).fetchone()
+            undone = next(iter(db.rows_read(
+                self._conn, "SELECT * FROM writes WHERE reverted_by = ?", (row["id"],))), None)
         return "" if undone is None else REVERSE.get(self._done_op(undone), "")
 
 

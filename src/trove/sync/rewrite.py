@@ -13,6 +13,7 @@ import threading
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from trove import db
 from trove.sync import write
 from trove.version import canonical_json, read_json
 
@@ -43,7 +44,7 @@ def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where:
     that could still be read as JSON: that one is left so too. Notion gives nothing as deep,
     nor does Trove write it."""
 
-    def kept_of(row_id: int, text: str) -> str:
+    def kept_of(row_id: int, text: str | bytes) -> str | bytes:
         try:
             return _kept(text, keep)
         except (ValueError, RecursionError):
@@ -61,14 +62,14 @@ def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where:
             if through is None:
                 return changed
             updates = []
-            for row_id, *texts in conn.execute(
-                    f"SELECT rowid, {', '.join(columns)} FROM {table} "
+            for row_id, *texts in db.rows_read(
+                    conn, f"SELECT rowid, {', '.join(columns)} FROM {table} "
                     f"WHERE rowid > ? AND rowid <= ? AND ({where})", (after, through)):
                 kept = [text and kept_of(row_id, text) for text in texts]
                 if kept != texts:
                     updates.append((*kept, row_id))
             conn.executemany(
-                f"UPDATE {table} SET {', '.join(f'{c} = ?' for c in columns)} "
+                f"UPDATE {table} SET {', '.join(f'{c} = CAST(? AS TEXT)' for c in columns)} "
                 "WHERE rowid = ?", updates)
             then([row[-1] for row in updates], through)
         changed += len(updates)
@@ -76,7 +77,7 @@ def rewrite(conn: sqlite3.Connection, table: str, columns: Sequence[str], where:
     return changed
 
 
-def _kept(text: str, keep: Callable[[Any], Any]) -> str:
+def _kept(text: str | bytes, keep: Callable[[Any], Any]) -> str | bytes:
     """The JSON `text` as `keep` leaves it; the same text where that changes nothing."""
     value = read_json(text)
     kept = keep(value)

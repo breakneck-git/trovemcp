@@ -247,12 +247,13 @@ def _canonical_targets(conn: sqlite3.Connection) -> int:
     """V12: the `target_id` of each row of the journal as the API spells an id
     (`settings.canonical_or_same`), however the request spelled it, as rows are written
     since: `list_writes` finds a target by it through `writes_by_target`. Text that is
-    no id stays as it is. How many rows it changed; inside the caller's transaction."""
+    no id, or no text at all (`rows_read`), stays as it is. How many rows it changed; inside the
+    caller's transaction."""
     from trove import settings  # settings reads `PAGES` from here
 
-    rows = conn.execute("SELECT id, target_id FROM writes WHERE target_id IS NOT NULL")
-    changes = [(spelled, row_id) for row_id, target in rows.fetchall()
-               if (spelled := settings.canonical_or_same(target)) != target]
+    rows = rows_read(conn, "SELECT id, target_id FROM writes WHERE target_id IS NOT NULL")
+    changes = [(spelled, row_id) for row_id, target in rows if isinstance(target, str)
+               and (spelled := settings.canonical_or_same(target)) != target]
     for batch in _chunks(changes, _V12_BATCH):
         conn.executemany("UPDATE writes SET target_id = ? WHERE id = ?", batch)
     return len(changes)
@@ -515,6 +516,27 @@ def transaction(conn: sqlite3.Connection) -> Iterator[None]:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
+
+
+def rows_read(conn: sqlite3.Connection, sql: str, args: tuple[Any, ...] = ()) \
+        -> list[sqlite3.Row]:
+    """The rows `sql` finds, a text whose bytes are no UTF-8 as those bytes, where SQLite would
+    fail the statement for it: the one way the journal of writes is read, for one spoiled row is
+    to stop neither a start nor a call that only passes it by. Every reader of a row takes bytes
+    for a text that cannot be read (`version.read_json`, `write_journal.moment_of`). What else
+    fails the statement is raised. The writer's lock is held: no other thread gets bytes."""
+    def text(held: bytes) -> str | bytes:
+        try:
+            return held.decode()
+        except UnicodeDecodeError:
+            return held
+
+    with locked(conn):
+        was, conn.text_factory = conn.text_factory, text
+        try:
+            return conn.execute(sql, args).fetchall()
+        finally:
+            conn.text_factory = was
 
 
 def _close_to_others(path: Path) -> int | None:

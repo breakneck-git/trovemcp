@@ -46,7 +46,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
 
-from trove import body
+from trove import body, db
 from trove.api_limits import check_size
 from trove.naming import spelled
 from trove.notion import (
@@ -75,6 +75,7 @@ from trove.sync.write_journal import (
     held_to_asked,
     key_checked,
     key_mismatch,
+    keyed_before,
     made_from,
     made_since,
     one_made,
@@ -108,8 +109,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         raise Refused("invalid_value", "discussion_id must be the id of a discussion of the "
                       f"page, as {LIST_COMMENTS} gives it")
     key = key_checked(request.get("idempotency_key"))
-    earlier = None if key is None else conn.execute(
-        "SELECT * FROM writes WHERE idempotency_key = ?", (key,)).fetchone()
+    earlier = keyed_before(conn, key)
     if earlier is None and asked.refused is not None:
         raise asked.refused
     anchor = request.get("anchor")
@@ -351,8 +351,8 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
         me, since, op="add_comment", named=says("comment_id"))
 
     def open_other(found: dict) -> int | None:
-        return open_before(conn.execute(
-            "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'add_comment' "
+        return open_before(db.rows_read(
+            conn, "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'add_comment' "
             f"AND id != ? AND {WITHOUT_OUTCOME} "
             f"AND COALESCE({says('block_id')}, target_id) = ? "
             f"AND {says('comment_id')} IS NULL ORDER BY id",

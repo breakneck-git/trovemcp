@@ -337,6 +337,11 @@ def test_update_schema_destructive_names_what_it_lost_and_has_no_revert(
     refused = hosted.call(op="revert", profile="owner", write_id=done["write_id"])
     assert refused["code"] == "invalid_value" and "kept.txt" in refused["error"], refused
     assert "does not say" not in refused["error"], refused
+    # They are named where the row does not say what the change did, too.
+    hosted.spoiled(done["write_id"])
+    unsaid = hosted.call(op="revert", profile="owner", write_id=done["write_id"])
+    assert "cannot be read in its journal row" in unsaid["error"], unsaid
+    assert "attached again by hand: Files: 1 page" in unsaid["error"], unsaid
     assert len(fake.patches()) == 1
 
 

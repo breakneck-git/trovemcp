@@ -1195,11 +1195,13 @@ def test_options_a_row_of_an_older_version_removed_are_not_told_where_it_holds_n
     del held["changes"][0]["options"]
     _after_is(daemon, done, held)
     assert "removed options: Status: 'Beta'" in _not_reverted(daemon, done)
-    _after_is(daemon, done, {**held, "properties": {}})
+    status = held["changes"][0]["property"]
+    for spoiled in ({}, {**held["properties"], status: "text"}):
+        _after_is(daemon, done, {**held, "properties": spoiled})
 
-    said = _not_reverted(daemon, done)
+        said = _not_reverted(daemon, done)
 
-    assert "is lost" in said and "'Alpha'" not in said, said
+        assert "is lost" in said and "'Alpha'" not in said, said
     _after_is(daemon, done, held)
     _before_is(daemon, done, "null")
     assert "is lost" in _not_reverted(daemon, done)
@@ -1283,6 +1285,8 @@ def test_a_destructive_change_whose_row_does_not_say_what_it_did_is_not_told_as_
     assert f"what write {done['write_id']} did to the schema cannot be read" in said, said
     assert f"write {done['write_id']} deleted" not in said, said
     assert "page history" in said and "the row's `before`" in said, said
+    _before_is(daemon, done, "null")
+    assert "`before`" not in _not_reverted(daemon, done)
 
 
 @LOST_BEFORE
@@ -1814,8 +1818,10 @@ def test_a_row_that_does_not_say_what_its_schema_change_did_is_not_reverted(
     lambda held: held["properties"]["enot"].pop("name"),
     lambda held: held["properties"]["enot"].update(name=5),
     lambda held: held["properties"]["enot"].pop("type"),
+    lambda held: held["properties"]["enot"].update(
+        type="status", status={"options": [], "groups": ["text"]}),
 ], ids=["a list", "a text", "none", "an empty property", "a property that is a text",
-        "no name", "a name that is a number", "no type"])
+        "no name", "a name that is a number", "no type", "a group that is a text"])
 def test_a_property_the_row_does_not_hold_whole_from_before_is_not_put_back(
     daemon: Daemon, fake: FakeNotion, lost: Callable[[dict], object], dry_run: bool
 ) -> None:
