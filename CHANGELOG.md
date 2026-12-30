@@ -164,19 +164,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number: it looks from the first row. Bytes that are no UTF-8 in a row it looks into still end
   the start, as before.
   `list_writes` answers without a `before` or an `after` it cannot read; before, it failed whole.
-- `attach_file` and `revert` go by such a dropped row no more. The `revert` of an `attach_file` is
+- `attach_file` and `revert` go by such a row no more, whether a start dropped what it held or
+  not. The `revert` of an `attach_file` is
   refused `invalid_value` with the way on by hand, and so is the same file sent again; before,
   both ended in `internal_error`. Where it is not known whether that `attach_file` landed, the same
   file sent again is refused `outcome_unknown`; before, it was put on the page a second time. The
   `revert` of a write of a body, or of a revert of one, that needs the body before is refused
-  `invalid_value`: it is to be brought back from the page history in Notion.
+  `invalid_value`: it is to be brought back from the page history in Notion. So it is for the
+  `revert` of an `update_block` and an `update_page`. No refusal of a `revert` sends to a
+  `before` that is lost.
 - A row of a page or a collection that is no JSON, nested too deep or with half of a character
   stops nothing of `trove-sync`: neither its start, nor a pass, the reading of page bodies or the
   building of their index. A full pass reads anew what Notion still has; for a page outside
   databases, it is the one of once a day. Before, each pass over the collection failed until the
   row was mended by hand. The first start after an older version empties such a row where nothing
   reads it anew, a page marked gone or a collection in `[sync] exclude`: it may hold what is not
-  kept of a person. Bytes that are no UTF-8 in such a row still fail the pass, as before.
+  kept of a person. A value kept as a BLOB stops nothing either. Bytes that are no UTF-8 in a text
+  still fail the pass, as before.
 - The `revert` of an `update_database`, `update_view` or `update_schema`, or of a revert of one, is
   refused `invalid_value` where the journal does not hold what the write left: whether someone
   changed it since is not known. Before, with a row emptied since, the revert wrote over the edit

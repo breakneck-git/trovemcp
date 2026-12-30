@@ -90,6 +90,7 @@ from trove.sync.write_journal import (
     before_of,
     before_repeat,
     failure,
+    lost_before,
     moved_in_or_out,
     notion_error,
     send_write,
@@ -485,7 +486,9 @@ class AdminWrites:
             raise Refused(
                 "invalid_value",
                 f"write {row['id']} deleted a view: it is not brought back — make it again "
-                "with create_view from what the row holds from before it (`before`)",
+                + ("with create_view from what the row holds from before it (`before`)"
+                   if before_of(row) else
+                   f"by hand with create_view: {lost_before(row['id'], 'the view')}"),
             )
         if reverse is None:
             raise Refused("invalid_value", f"write {row['id']} ({row['op']}) has no revert")

@@ -253,6 +253,22 @@ def test_a_name_given_up_is_kept_where_the_names_before_it_cannot_be_read(
     assert json.loads(held)["properties"].keys() == {"Fee"}
 
 
+@pytest.mark.parametrize("column", PAGE_COLUMNS)
+def test_a_page_kept_as_bytes_is_read_anew_and_stops_nothing(host: Host, column: str) -> None:
+    """A BLOB in a column of text: what is in it is not looked at."""
+    edited(host)
+    with db.transaction(host.conn):
+        host.conn.execute(f"UPDATE pages SET {column} = CAST('{{\"a\": 1}}' AS BLOB)")
+
+    host.tick("incremental")
+    host.start()
+    host.tick("incremental")
+    host.tick("full")
+
+    assert set(host.rows()) == {A, STAYS, INSIDE, CHILD, LOOSE, b_id(1), b_id(2)}
+    assert host.found("renamed") == {A}
+
+
 @SPOILED
 @pytest.mark.parametrize("column", PAGE_COLUMNS)
 def test_a_page_that_cannot_be_read_goes_with_its_window(

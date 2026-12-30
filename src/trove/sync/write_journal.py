@@ -33,7 +33,7 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same, is_id
 from trove.sync import body_queue, write
 from trove.sync.rewrite import rewrite, spoiled_write
-from trove.version import canonical_json, object_of
+from trove.version import canonical_json, object_of, read_json
 from trove.write_base import (
     ABOVE,
     Refused,
@@ -406,17 +406,22 @@ _KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash
 TRIM_BATCH = 500
 # A closed row: what became of its call is known.
 _CLOSED = f"state NOT IN ('pending', '{UNKNOWN}')"
+
+
+def says(key: str) -> str:
+    """What the `after_json` of a row holds under `key`, as SQL; NULL where it is no JSON:
+    `json_extract` alone fails the whole statement for one such row."""
+    return f"CASE WHEN json_valid(after_json) THEN json_extract(after_json, '$.{key}') END"
+
+
 # Closed rows created before the cut that still hold a body, after the row
 # (`created_at`, `id`) the last batch ended on. A row with a key that is not done
 # is left whole: a call with its key takes it up again (`retry_keyed`).
-# `after_json` is read only where it is JSON: a row that is not never stops the
-# trim.
 _TRIMMABLE = (
     "SELECT id, created_at, after_json, op FROM writes WHERE created_at < ? "
     f"AND (created_at, id) > (?, ?) AND {_CLOSED} "
     "AND (idempotency_key IS NULL OR state = 'done') "
-    "AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND CASE "
-    f"WHEN json_valid(after_json) THEN json_extract(after_json, '$.{PAST_KEEP}') END IS NULL)) "
+    f"AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND {says(PAST_KEEP)} IS NULL)) "
     "ORDER BY created_at, id LIMIT ?"
 )
 # The row as it was read, and still closed: a row taken up since (`Journal.take`)
@@ -446,8 +451,23 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
 
 
 def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
-    """`before_json` of a row of the journal parsed, None where it has none."""
-    return json.loads(row["before_json"] or "null")
+    """`before_json` of a row of the journal parsed, None where it has none or it cannot be
+    read (`read_json`): the state before is lost then, and no refusal sends to it."""
+    try:
+        return read_json(row["before_json"] or "null")
+    except ValueError:
+        return None
+
+
+# The way on where what a write changed is lost (`lost_before`).
+BRING_BACK = "bring it back from the page history in Notion"
+
+
+def lost_before(write_id: int, what: str = "the body") -> str:
+    """What the refusal of a revert says where the row of the write does not hold `what` from
+    before it, or it cannot be read (`before_of`): no way by that row follows."""
+    return (f"{what} before write {write_id} is lost: its journal row says nothing of it, for "
+            "what it held could not be read")
 
 
 # The reverses that put a page or a database in the trash, or take it out: what each does.
@@ -479,8 +499,8 @@ def moved_in_or_out(row: sqlite3.Row, reverse: str, what: str) -> None:
 
 
 def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
-    """`after_json` of a row of the journal parsed, {} where it says nothing."""
-    return json.loads(row["after_json"] or "null") or {}
+    """The object `after_json` of a row of the journal holds, {} where it says nothing (`_said`)."""
+    return _said(row["after_json"])
 
 
 def _said(held: str | None) -> dict[str, Any]:

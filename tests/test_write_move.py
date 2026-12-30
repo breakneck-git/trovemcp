@@ -640,6 +640,24 @@ def test_a_page_moved_on_by_someone_after_a_lost_answer_is_unknown(
 # -- revert ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("spoiled", ["null", "[]", '{"parent": '])
+def test_a_page_whose_place_before_is_lost_is_moved_back_by_hand(
+    daemon: Daemon, fake: FakeNotion, spoiled: str
+) -> None:
+    moved = to_other(daemon)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (spoiled, moved["write_id"]))
+    sent = len(fake.requests)
+
+    answer = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
+
+    assert answer["code"] == "invalid_value", answer
+    assert "the place of the page before write" in answer["error"], answer
+    assert "is lost" in answer["error"] and "move it back by hand" in answer["error"], answer
+    assert [m for m, *_ in fake.requests[sent:] if m != "GET"] == []
+
+
 def test_revert_moves_the_page_back(daemon: Daemon, fake: FakeNotion) -> None:
     moved = to_other(daemon)
 

@@ -58,6 +58,7 @@ from trove.sync.write_journal import (
     one_made,
     open_before,
     read,
+    says,
 )
 from trove.upload_files import block_of
 from trove.version import canonical_json
@@ -147,10 +148,11 @@ class Earlier:
         it out of the trash, is none the caller could take off again.
         `Failed` where that block cannot be read now. `live`: the page as just read;
         `arrived`: when the caller's wait began."""
-        row = self._conn.execute(
+        row = next((row for row in self._conn.execute(
             "SELECT * FROM writes WHERE target_id = ? AND op = 'attach_file' "
-            f"AND request_hash = ? AND (state = 'done' OR {_MAY_HAVE_LANDED}) "
-            "ORDER BY id DESC LIMIT 1", (asked.page_id, asked.request_hash())).fetchone()
+            f"AND request_hash = ? AND (state = 'done' OR {WITHOUT_OUTCOME}) "
+            "ORDER BY id DESC", (asked.page_id, asked.request_hash()))
+            if row["state"] == "done" or _may_have_landed(row)), None)
         if row is None:
             return None
         if row["state"] != "done":
@@ -190,7 +192,7 @@ class Earlier:
         """The `path_hash` of every file an attach_file put in a property of the page, and in
         its body: each upload has a path of its own, so those hide no file of a property."""
         return {path for (path,) in self._conn.execute(
-            "SELECT json_extract(after_json, '$.path_hash') FROM writes "
+            f"SELECT {says('path_hash')} FROM writes "
             "WHERE target_id = ? AND op = 'attach_file'", (page_id,)) if path is not None}
 
     def _there(self, row: sqlite3.Row) -> There:
@@ -307,7 +309,7 @@ class Earlier:
                   if shows(b, asked.block, after_of(row), lambda: upload)
                   and not lost_long_before(lost_at, datetime.fromisoformat(b["created_time"])))
         found = made_since(self._conn, row["id"], listed, me, since,
-                           op="attach_file", named="json_extract(after_json, '$.block_id')")
+                           op="attach_file", named=says("block_id"))
         try:
             block = one_made(found, partial(self._open_other, row, asked), "block")
         except Ambiguous as exc:
@@ -364,12 +366,13 @@ class Earlier:
         (`namesakes`). One whose row says nothing may be of any place and any file."""
         others = self._conn.execute(
             "SELECT id, state, created_at, finished_at, after_json FROM writes WHERE target_id = ? "
-            f"AND op = 'attach_file' AND id != ? AND {_MAY_HAVE_LANDED} ORDER BY id",
+            f"AND op = 'attach_file' AND id != ? AND {WITHOUT_OUTCOME} ORDER BY id",
             (asked.page_id, row["id"]))
         place = None if asked.field is None else asked.field.pid
         opened = datetime.fromisoformat(row["created_at"])
         return [other for other in others
-                if (not (kept := after_of(other)) or (kept.get("property") == place and alike(kept)))
+                if _may_have_landed(other)
+                and (not (kept := after_of(other)) or (kept.get("property") == place and alike(kept)))
                 and (place is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
@@ -390,11 +393,6 @@ class Earlier:
         return read(call, oid, unreadable_none=unreadable_none)
 
 
-# A row left without an outcome whose request to the page went: its upload is kept with that.
-# So may that of one that says nothing have (`kept_by`): each row of an attach_file opens with
-# what tells its file.
-_MAY_HAVE_LANDED = (f"({WITHOUT_OUTCOME} AND (json_extract(after_json, '$.upload_id') IS NOT NULL "
-                    "OR json_type(after_json) = 'null'))")
 # What one read takes, and what it is for, as `time_for` says it.
 _READ_S = write_protocol.call_seconds(gets=1)
 _TO_READ = "look for the file"
@@ -404,9 +402,18 @@ _LOOK = ("; nothing was written: look at the {}, and where the file is not there
          "another name")
 
 
+def _may_have_landed(row: sqlite3.Row) -> bool:
+    """Whether the request to the page of a row left without an outcome went: its upload is
+    kept with that. So may that of one that says nothing have (`kept_by`): each row of an
+    attach_file opens with what tells its file."""
+    kept = after_of(row)
+    return kept.get("upload_id") is not None or (not kept and row["after_json"] is not None)
+
+
 def kept_by(row: sqlite3.Row, then: str) -> dict[str, Any]:
     """What the row of an attach_file keeps of its file; `invalid_value`, ending in `then`, the
-    way on by hand, where it says nothing (`rewrite.spoiled_write`)."""
+    way on by hand, where it says nothing: it cannot be read, or a start found that it could
+    not be and left it so (`rewrite.spoiled_write`)."""
     if kept := after_of(row):
         return kept
     raise Refused("invalid_value", f"the row of write {row['id']} says nothing of its file, for "

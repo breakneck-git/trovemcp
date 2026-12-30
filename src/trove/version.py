@@ -105,10 +105,13 @@ def canonical_json(value: Any) -> str:
 _SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
 
 
-def read_json(text: str) -> Any:
+def read_json(text: str | bytes) -> Any:
     """What the database keeps as the JSON `text`; ValueError where it cannot be read: no
-    JSON, nested too deep, or with half of a character (a lone surrogate). Trove writes no
-    such text (`notion._parsed`), and no database could take it back."""
+    JSON, nested too deep, with half of a character (a lone surrogate), or no text at all (a
+    BLOB, as bytes). Trove writes no such text (`notion._parsed`), and no database could take
+    it back."""
+    if not isinstance(text, str):
+        raise ValueError("bytes, not a text")  # noqa: TRY004
     try:
         value = json.loads(text)
         if _SURROGATE.search(text):

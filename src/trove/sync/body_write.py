@@ -676,6 +676,10 @@ def sized(blocks: list[dict[str, Any]], op: str, what: str = "the markdown") -> 
 FROM_HISTORY = "put the body back by hand from the page history in Notion"
 
 
+class NoText(Refused):
+    """The body to write is no text: that of a revert is lost (`write_journal.lost_before`)."""
+
+
 # What `append_body` says where it writes no piece more, and what the way by
 # hand that goes through it (`by_hand`) says of that end: the one wording.
 _REFUSES_ANY = "append_body refuses even the smallest piece"
@@ -1503,8 +1507,8 @@ def asked_of(request: dict, *, replace: bool,
            parse: Callable[[str], body.Parsed]) -> tuple[body.Parsed, Any, str]:
     markdown = request.get("markdown")
     if not isinstance(markdown, str) or not (markdown.strip(body.BLANK) or replace):
-        raise Refused("invalid_value", "markdown must be the text to append, not empty"
-                      if not replace else "markdown must be the new body, a text")
+        raise NoText("invalid_value", "markdown must be the text to append, not empty"
+                     if not replace else "markdown must be the new body, a text")
     expected = expected_version(request)
     position = request.get("position", "end")  # replace_body's keys take none
     if position not in _POSITIONS and not (

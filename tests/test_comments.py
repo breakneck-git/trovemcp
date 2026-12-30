@@ -333,6 +333,25 @@ def test_a_lost_write_on_another_page_or_lost_long_before_does_not_hold_the_retr
     assert again["ok"] is True and again["comment_id"] == fake.comments()[-1]["id"], again
 
 
+@pytest.mark.parametrize("spoiled", ["null", '{"comment_id": ', "[" * 200_000])
+def test_rows_of_other_comments_that_cannot_be_read_do_not_stop_the_retry(
+    daemon: Daemon, fake: FakeNotion, spoiled: str
+) -> None:
+    done = daemon.call(op="add_comment", profile="editor", page_id=P2, text="on another page")
+    fake.fail("/v1/comments$", 502, 1, method="POST")
+    long_before = _comment(daemon, "lost long before")
+    age(daemon, long_before["write_id"], 600)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id IN (?, ?)",
+                            (spoiled, done["write_id"], long_before["write_id"]))
+    fake.fail("/v1/comments$", 502, 1, method="POST", applied=True)
+    _comment(daemon, idempotency_key="note-8b")
+
+    again = _comment(daemon, idempotency_key="note-8b")
+
+    assert again["ok"] is True and again["comment_id"] == fake.comments()[-1]["id"], again
+
+
 def test_a_write_sent_again_and_open_still_holds_the_retry(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

@@ -149,8 +149,13 @@ def test_the_wait_for_a_template_is_told_from_the_others_in_one_place() -> None:
 
 
 def test_a_column_of_json_of_a_row_of_the_journal_is_parsed_in_one_place() -> None:
-    """`before_json` and `after_json` are read by the journal's two readers."""
-    assert _spelled(r"json\.loads\(.*(before|after)_json") == ["sync/write_journal.py"] * 2
+    """`before_json` and `after_json` are read by the readers of the journal, none of which
+    fails on a text that cannot be read; so is a key of `after_json` in SQL (`says`)."""
+    assert _spelled(r"json\.loads\(.*(before|after)_json") == []
+    assert set(_spelled(r"(read_json|object_of)\(.*(before|after)_json")) \
+        == {"sync/write_journal.py"}
+    assert set(_spelled(r"json_(extract|type|each)\((before|after)_json")) \
+        == {"sync/write_journal.py"}
 
 
 def _said(pattern: str) -> list[str]:

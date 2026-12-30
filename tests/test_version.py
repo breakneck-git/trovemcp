@@ -8,7 +8,7 @@ import json
 import pytest
 
 from trove.flatten import READ_ONLY_TYPES, strip_volatile
-from trove.version import page_version, stored_version
+from trove.version import page_version, read_json, stored_version
 
 A = "00000000-0000-4000-8000-0000000000a1"
 B = "00000000-0000-4000-8000-0000000000b1"
@@ -335,3 +335,20 @@ def test_a_text_that_could_not_be_read_whole_hashes_as_a_slice_of_any_members() 
 
     assert page_version(titled(0), unread) == page_version(titled(5), unread)
     assert page_version(titled(0), {}) != page_version(titled(5), {})
+
+
+@pytest.mark.parametrize("half", ["d83d", "D83D", "d9aB", "daff", "dBff", "dc00", "ddFf", "dEad", "dfff"])
+def test_half_of_a_character_is_not_read(half: str) -> None:
+    """Either half, whatever the case of its digits: no database could take it back."""
+    with pytest.raises(ValueError):
+        read_json(f'{{"a": "\\u{half}"}}')
+
+
+def test_a_whole_character_escaped_as_its_two_halves_is_read() -> None:
+    assert read_json('{"a": "\\ud83d\\ude00"}') == {"a": "\N{GRINNING FACE}"}
+
+
+@pytest.mark.parametrize("kept", [b'{"a": 1}', b"\xff"], ids=["JSON", "no text"])
+def test_bytes_are_not_read(kept: bytes) -> None:
+    with pytest.raises(ValueError):
+        read_json(kept)

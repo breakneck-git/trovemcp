@@ -2203,6 +2203,11 @@ def test_delete_view_and_its_row(daemon: Daemon, fake: FakeNotion) -> None:
     assert answer["code"] == "invalid_value", answer
     assert "before" in answer["error"]
 
+    daemon.spoiled(row["id"], "before_json")
+    said = daemon.call(op="revert", profile="owner", write_id=row["id"])["error"]
+    assert "the view before write" in said and "is lost" in said, said
+    assert "create_view" in said and "(`before`)" not in said, said
+
 
 def test_a_lost_answer_to_a_delete_that_landed_is_done_and_not_sent_again(
     daemon: Daemon, fake: FakeNotion

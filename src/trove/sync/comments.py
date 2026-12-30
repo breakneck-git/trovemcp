@@ -82,6 +82,7 @@ from trove.sync.write_journal import (
     other_listed,
     read,
     retry_keyed,
+    says,
 )
 from trove.tool_names import LIST_COMMENTS
 from trove.version import canonical_json
@@ -341,14 +342,14 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     candidates = made_since(
         conn, journal.id,
         (c for c in listed if discussion is None or c.get("discussion_id") == discussion),
-        me, since, op="add_comment", named="json_extract(after_json, '$.comment_id')")
+        me, since, op="add_comment", named=says("comment_id"))
 
     def open_other(found: dict) -> int | None:
         return open_before(conn.execute(
             "SELECT id, state, created_at, finished_at FROM writes WHERE op = 'add_comment' "
             f"AND id != ? AND {WITHOUT_OUTCOME} "
-            "AND COALESCE(json_extract(after_json, '$.block_id'), target_id) = ? "
-            "AND json_extract(after_json, '$.comment_id') IS NULL ORDER BY id",
+            f"AND COALESCE({says('block_id')}, target_id) = ? "
+            f"AND {says('comment_id')} IS NULL ORDER BY id",
             (journal.id, on),
         ), datetime.fromisoformat(found["created_time"]))
 
