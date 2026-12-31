@@ -48,7 +48,7 @@ from trove.sync.attach_field import (
     named,
     names,
 )
-from trove.sync.attach_repeat import Earlier, kept_by, time_for
+from trove.sync.attach_repeat import Earlier, kept_by, time_for, told
 from trove.sync.body_write import Writer, then_queued
 from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
@@ -134,7 +134,7 @@ class _Block:
     def __init__(self, conn: sqlite3.Connection, client: NotionClient, files: Earlier,
                  journal: Journal, page_id: str, row: sqlite3.Row, arrived: float,
                  none_landed: str) -> None:
-        made = after_of(row)
+        made = told(row)
         self._id, self._name, self._write_id = made["block_id"], made["name"], row["id"]
         self._made = made
         self._conn, self._client, self._files = conn, client, files

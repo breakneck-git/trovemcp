@@ -328,8 +328,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field one of the two changed whose value is missing in `before`: the answer was `ok` and the write
   was marked as reverted, with that field left as the write had made it.
   So is the `revert` of a write of a body, or of a `move_page`, `create_page`, `trash_page` or
-  `restore_page`, where a list of blocks, a count, a flag, a place or a version in its row was
-  spoiled: before, it was `internal_error`, or went on by what the row held.
+  `restore_page`, where a list of blocks, the id of what they stood in, a count, a flag, a place
+  or a version in its row was spoiled: before, it was `internal_error`, or went on by what the row
+  held.
   So is the `revert` of an `attach_file` whose row lost the block or the property the file is in:
   before, it was `internal_error`. So is that of an `update_view` whose name, filter, sorts, quick
   filters or configuration were spoiled: before, what the row held went to Notion as it was. So is
@@ -364,15 +365,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file of the database, says so by the number of the row and the key in it, in its `dry_run` too,
   and puts no second file there, where what it goes by in the row is not there or not of the form a
   write keeps: `invalid_value` where that write was done, `outcome_unknown` where its outcome is
-  not known. The id of the block in capitals or with no dashes is the same id. A row that reads as a
-  whole one is gone by as it stands, and a second file is put there still: where the hash of the
-  request is another; where that write was done and the row holds the id of another block; where
-  its outcome is not known and the row holds nothing at all (`null`), or says that no request went
-  and holds no id of an upload. Before, it was an internal error, or went on by what the row held:
-  a second file was put there where the id of the block was another text, or where that of the
-  upload was `null` or not there. A file in a property that may be of another write left without an
-  outcome, whose row does not say which files were there before it, is `outcome_unknown` naming
-  that write.
+  not known. The id of the block or of the upload in capitals or with no dashes is the same id, for
+  the `revert` of that write too. A row whose values all have the right form is gone by as it
+  stands, so a second file may still be put there: for example where it holds the id of another
+  block, or says that no request went. Before, it was an internal error, or went on by what the
+  row held: a second file was put there where the id of the block was another text, or where that
+  of the upload was `null` or not there. A file in a property that may be of another write left
+  without an outcome, whose row does not say which files were there before it, is
+  `outcome_unknown` naming that write.
 - The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the
   body was edited when the database or a page above went to the trash right after the write:
   Notion gives the body empty then, and the write kept it as an empty one.

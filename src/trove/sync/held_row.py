@@ -45,9 +45,11 @@ from trove.write_values import is_image, is_rich, is_value
 
 
 class _ById(NamedTuple):
-    """An object with a value of one form under each key, which is an id."""
+    """An object with a value of one form under each key, which is an id; `key`: the form of
+    that, where it is one of a page or a block."""
 
     form: Form
+    key: Form = is_text
 
 
 class _Needs(NamedTuple):
@@ -103,7 +105,7 @@ _BLOCKS: Mapping[str, Form | _ById] = {
     "versions": is_texts,
     **dict.fromkeys(("written", "of", "trashed", "of_old"), is_count),
     **dict.fromkeys(("made_whole", "copied", UNSENT), is_flag),
-    "own": _are_kinds, "siblings": _ById(are_ids), "reads": _ById(is_count)}
+    "own": _are_kinds, "siblings": _ById(are_ids, key=is_id), "reads": _ById(is_count)}
 # A revert that wrote the body before back (`copied`) says which blocks it had still to trash.
 _BODY = _Holds({}, _BLOCKS, needs=(
     _Needs(lambda row: after_of(row).get("copied") is True, ("left",)),))
@@ -229,4 +231,6 @@ def _spoiled(held: Mapping[str, Any], forms: Mapping[str, Form | _ById], *,
             return repr(key)
         elif not all(map(form.form, value.values())):
             return f"a value of {key!r}"
+        elif not all(map(form.key, value)):
+            return f"a key of {key!r}"
     return None

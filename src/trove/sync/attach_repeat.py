@@ -207,7 +207,7 @@ class Earlier:
             "WHERE target_id = ? AND op = 'attach_file'", (page_id,)) if path is not None}
 
     def _there(self, row: sqlite3.Row) -> There:
-        return There(row, after_of(row), leaving=self.left_open(row["id"]))
+        return There(row, told(row), leaving=self.left_open(row["id"]))
 
     def left_open(self, write_id: int) -> sqlite3.Row | None:
         """The last revert of the write that was left without an outcome."""
@@ -222,7 +222,7 @@ class Earlier:
         now, or shows a link. `version_conflict` where the file has another path than the row
         keeps, or the row keeps none, unless the token's user edited the block last and the
         name, where Notion gives it, is ours."""
-        made = after_of(row)
+        made = told(row)
         block = self.block(made["block_id"], arrived)
         # The kind is looked at by itself: nobody saw what Notion leaves under the old key.
         if (block is None or block.get("type") != asked.block or not hosted(block.get(asked.block))
@@ -240,9 +240,8 @@ class Earlier:
 
     def block(self, block_id: str, arrived: float) -> dict | None:
         """The block as Notion has it now; None for one in its trash, or that the
-        integration cannot read. A row may spell its id otherwise than Notion does."""
-        block = self._get(arrived, self._client.get_block, hyphenated(block_id),
-                          unreadable_none=True)
+        integration cannot read."""
+        block = self._get(arrived, self._client.get_block, block_id, unreadable_none=True)
         return None if block is None or block.get("in_trash") else block
 
     def in_page(self, page_id: str, block: dict, arrived: float) -> bool:
@@ -302,7 +301,7 @@ class Earlier:
 
     def _settled(self, row: sqlite3.Row, asked: Asked,
                  arrived: float) -> There | Waiting | Lapsed | Unclear:
-        if not (kept := _told(row)):
+        if not (kept := told(row)):
             return _cannot_be_told(row, f"the row of write {row['id']} says nothing of its file, "
                                         "for what it held could not be read")
         if (what := unlike_kept(row, "upload_id", is_id, needed=True)) is not None:
@@ -389,7 +388,7 @@ class Earlier:
         opened = moment_of(row["created_at"])
         return [other for other in others
                 if _may_have_landed(other)
-                and (not (kept := _told(other)) or (kept.get("property") == place and alike(kept)))
+                and (not (kept := told(other)) or (kept.get("property") == place and alike(kept)))
                 and (place is None or opened is None or not lost_long_before(ended_at(other), opened))]
 
     def _children(self, page_id: str, arrived: float) -> Iterator[dict]:
@@ -434,29 +433,33 @@ def _namesakes(other: sqlite3.Row) -> set[str]:
     return set(held) if is_texts(held) else set()
 
 
-def _told(row: sqlite3.Row) -> dict[str, Any]:
+def told(row: sqlite3.Row) -> dict[str, Any]:
     """What the row of an attach_file keeps of its file, {} where it says nothing of it. Each
     opens with the name of its file, and the keep of the journal leaves that: one without it
-    could not be read, whatever is in its place since (`trim_past_keep`)."""
+    could not be read, whatever is in its place since (`trim_past_keep`). Its ids are as Notion
+    spells them, however the row does: they go into the paths of requests and into answers."""
     kept: dict[str, Any] = after_of(row)
-    return kept if isinstance(kept.get("name"), str) else {}
+    if not isinstance(kept.get("name"), str):
+        return {}
+    return {**kept, **{key: hyphenated(kept[key]) for key in ("block_id", "upload_id")
+                       if is_text(kept.get(key))}}
 
 
 def _may_have_landed(row: sqlite3.Row) -> bool:
     """Whether the request to the page of a row left without an outcome may have gone: not where
     the row says that none did, which it does until its upload is kept, in one write with that.
     One that says neither lost the upload since, unless it is past the keep of the journal, which
-    took what 0.4.0 said of that too; one that says nothing of its file (`_told`) may be of any."""
-    kept = _told(row)
+    took what 0.4.0 said of that too; one that says nothing of its file (`told`) may be of any."""
+    kept = told(row)
     return row["after_json"] is not None and (
         not kept or "upload_id" in kept or not (says_unsent(row) or past_keep(row)))
 
 
 def kept_by(row: sqlite3.Row, then: str) -> dict[str, Any]:
     """What the row of an attach_file keeps of its file; `invalid_value`, ending in `then`, the
-    way on by hand, where it says nothing (`_told`): it cannot be read, or a start found that
+    way on by hand, where it says nothing (`told`): it cannot be read, or a start found that
     it could not be and left it so (`rewrite.spoiled_write`)."""
-    if kept := _told(row):
+    if kept := told(row):
         return kept
     raise Refused("invalid_value", f"the row of write {row['id']} says nothing of its file, for "
                   f"what it held could not be read; nothing was written: {then}")

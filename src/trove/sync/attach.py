@@ -71,6 +71,7 @@ from trove.sync.attach_repeat import (
     Unclear,
     Waiting,
     made_of,
+    told,
     too_late,
 )
 from trove.sync.body_write import then_queued
@@ -82,7 +83,6 @@ from trove.sync.write_journal import (
     Journal,
     LookBroke,
     Unknown,
-    after_of,
     as_failures,
     before_repeat,
     failure,
@@ -279,7 +279,7 @@ class Attachments:
             return would(**to.would(None))
         in_time = partial(_in_time, arrived, gets=to.gets + (waiting is not None))
         if waiting is not None:
-            kept = after_of(waiting)
+            kept = told(waiting)
         else:
             data = file.taken(receive)
             if isinstance(before, Lapsed):
@@ -474,7 +474,7 @@ class Attachments:
                     **to.there(found.made), **found.warned()}
         journal.take(found.row)
         made = to.found(found.made, found.page, created=False)
-        return self._done(journal, to, after_of(found.row), made, created=False, found=found)
+        return self._done(journal, to, told(found.row), made, created=False, found=found)
 
     def _done(self, journal: Journal, to: InBody | InField, kept: dict[str, Any],
               made: Mapping[str, Any], *, created: bool, found: There | None = None) -> dict:

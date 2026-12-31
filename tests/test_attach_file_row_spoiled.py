@@ -17,6 +17,7 @@ import pytest
 from daemon import Daemon
 from fake_notion import FakeNotion
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
+from test_revert_attach_file import SPELLED, _spelled
 from test_spoiled_journal import PLACE, PLACES, Place
 
 from trove import db
@@ -74,20 +75,38 @@ def test_a_file_whose_row_is_spoiled_is_not_put_there_again(
     assert daemon.writes()[0] == before
 
 
-@pytest.mark.parametrize("other", [str.upper, lambda held: held.replace("-", "")],
-                         ids=["in capitals", "with no dashes"])
+@SPELLED
 def test_a_file_whose_row_spells_the_id_of_its_block_otherwise_is_found_there(
     daemon: Daemon, fake: FakeNotion, sender: Any, other: Callable[[str], str]  # noqa: F811
 ) -> None:
     place = PLACES["body"]
     made, _ = place.put(daemon, sender)
-    _spoil(daemon, made["write_id"], "block_id", other(made["block_id"]))
+    _spelled(daemon, made["write_id"], "block_id", other)
     held = place.held(fake)
 
     answer, asked = place.put(daemon, sender)
 
     assert answer["ok"] is True and answer["created"] is False, answer
     assert answer["write_id"] == made["write_id"] and not asked and place.held(fake) == held
+    assert answer["block_id"] == made["block_id"]
+
+
+@SPELLED
+@PLACE
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_file_whose_row_spells_the_id_of_its_upload_otherwise_is_there_once(
+    daemon: Daemon, fake: FakeNotion, sender: Any, place: Place, landed: bool,  # noqa: F811
+    other: Callable[[str], str]
+) -> None:
+    row = place.lost(daemon, fake, sender, landed=landed)
+    kept = json.loads(row["after_json"])
+    _spelled(daemon, row["id"], "upload_id", other)
+
+    answer, asked = place.put(daemon, sender)
+
+    assert (answer["ok"], answer.get("created")) == (True, not landed), answer
+    assert answer["write_id"] == row["id"] and not asked and len(place.held(fake)) == 1
+    assert json.loads(daemon.writes()[0]["after_json"])["upload_id"] == kept["upload_id"]
 
 
 @_cases([*((name, "upload_id", [*NO_ID, GONE]) for name in PLACES),

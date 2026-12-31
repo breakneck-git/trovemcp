@@ -50,6 +50,7 @@ from trove.sync import passes
 from trove.sync.write_journal import PAST_KEEP, trim_past_keep
 
 GONE = "<gone>"
+PLANTED = "words of another"
 PROFILE = "owner_and_people"
 LINK = {"type": "external", "external": {"url": "https://example.com/i.png"}}
 CUSTOM = {"type": "custom_emoji", "custom_emoji": {
@@ -445,6 +446,26 @@ def test_a_block_named_by_no_id_wherever_the_row_names_it_is_not_asked_of_notion
     assert not bad or bad not in told, told
 
 
+@pytest.mark.parametrize("bad", ["no id", "", PLANTED], ids=json.dumps)
+@pytest.mark.parametrize("nested", [False, True], ids=["the page", "a block"])
+def test_a_parent_of_blocks_named_by_no_id_is_refused(
+    daemon: Daemon, nested: bool, bad: str
+) -> None:
+    """Its blocks would come back, and the body they are back in would not be known."""
+    write_id = _done(_deleted(daemon))
+    after = json.loads(daemon.writes()[-1]["after_json"])
+    (was,) = (parent for parent in after["siblings"] if (parent != P1) is nested)
+    after["siblings"][bad] = after["siblings"].pop(was)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(after), write_id))
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted: a key of 'siblings' in "
+             f"`after` of the journal row of write {write_id} ", "nothing was written", "by hand")
+    told = daemon.revert(write_id, PROFILE)["error"]
+    assert not bad or bad not in told, told
+
+
 @pytest.mark.parametrize("wrote", [_viewed, _view_filled, _database])
 def test_a_row_that_does_not_say_what_a_field_held_before_is_refused(
     daemon: Daemon, wrote: Write
@@ -464,9 +485,6 @@ def test_a_row_that_does_not_say_what_a_field_held_before_is_refused(
         daemon.conn.execute("UPDATE writes SET before_json = '{}' WHERE id = ?", (write_id,))
     _refused(daemon, write_id, "is missing", "nothing was written")
     assert not any(one["reverted_by"] for one in daemon.writes())
-
-
-PLANTED = "words of another"
 
 
 @pytest.mark.parametrize(("wrote", "column", "path", "bad", "said"), [

@@ -43,6 +43,20 @@ from trove import write_protocol
 from trove.sync import attach_repeat, attach_revert
 from trove.sync.write_journal import landed_then_failed, trim_past_keep
 
+# An id in a row of the journal as Notion does not spell it: the same id.
+SPELLED = pytest.mark.parametrize("other", [str.upper, lambda held: held.replace("-", "")],
+                                  ids=["in capitals", "with no dashes"])
+
+
+def _spelled(daemon: Daemon, write_id: int, key: str, other: Callable[[str], str]) -> None:
+    """The id under `key` in the row of the write, spelled as `other` has it."""
+    (row,) = (row for row in daemon.writes() if row["id"] == write_id)
+    kept = json.loads(row["after_json"])
+    assert other(kept[key]) != kept[key]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps({**kept, key: other(kept[key])}), write_id))
+
 
 def _revert(daemon: Daemon, write_id: int, profile: str = "sender",
             **arguments: Any) -> types.CallToolResult:
@@ -254,6 +268,26 @@ def test_a_dry_run_says_what_would_go_and_sends_nothing(
     assert daemon.sent() == [] and fake.block_ids(P1) == [made["block_id"]]
     assert daemon.writes()[0]["reverted_by"] is None
     _off(daemon, _undo(daemon, made["write_id"]), made)
+
+
+@SPELLED
+@pytest.mark.parametrize("key", ["block_id", "upload_id"])
+def test_a_file_whose_row_spells_an_id_of_it_otherwise_goes(
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    key: str, other: Callable[[str], str]
+) -> None:
+    """The block has the name of its upload, so Notion is asked of both."""
+    with before_names(monkeypatch):
+        made, _ = _again(daemon, sender, name="my notes.txt")
+    _spelled(daemon, made["write_id"], key, other)
+
+    shown = _undo(daemon, made["write_id"], dry_run=True)
+    assert (shown["ok"], shown.get("block_id")) == (True, made["block_id"]), shown
+    answer = _undo(daemon, made["write_id"])
+
+    _off(daemon, answer, made)
+    assert answer["block_id"] == made["block_id"] and fake.deletes() == [made["block_id"]]
+    assert json.loads(daemon.writes()[-1]["after_json"])["block_id"] == made["block_id"]
 
 
 # -- a block that is not as the write left it ------------------------------------------------
