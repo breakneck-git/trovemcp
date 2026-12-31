@@ -1027,6 +1027,27 @@ def test_a_part_at_the_end_is_known_after_a_revert_that_wrote_nothing(
             "before at the end of the page") in again["error"], again
 
 
+def test_all_of_the_body_before_is_said_to_stand_after_a_revert_that_wrote_nothing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The first revert wrote it whole and failed to read it back, the next lost the answer to
+    its first request, which did not land."""
+    write_id = _replaced(daemon, fake)
+    fake.fail(rf"^/v1/blocks/{P1}/children$", 400, 1, method="GET", after=1)
+    whole = daemon.revert(write_id)
+    assert whole["code"] == "partial_write", whole
+    fake.fail(r"^/v1/blocks/[^/]+/children$", 502, 2, method="PATCH")
+    assert daemon.revert(write_id)["code"] == "outcome_unknown"
+    fake.clear_failures()
+    fake._children[P1].append(block("paragraph", "someone's"))
+
+    again = daemon.revert(write_id)
+
+    assert again["code"] == "version_conflict", again
+    assert (f"write {whole['write_id']}, a revert of write {write_id} broken off, left all of the "
+            "body before at the end of the page") in again["error"], again
+
+
 def test_the_part_at_the_start_is_of_the_last_revert_that_wrote_some(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

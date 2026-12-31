@@ -128,6 +128,21 @@ def test_links_to_the_trash_beside_a_list_not_read_whole(
     assert answer["version"] == _queried(daemon)["version"]
 
 
+def test_a_page_with_a_list_never_read_whole_is_written_where_another_is_not_read_now(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The version shown tells of the list the row holds cut."""
+    _props(fake)["Who"]["people"] = [{"object": "user", "id": one} for one in LINKS[:30]]
+    fake.fail(r"/properties/ewho", 400, times=10_000)
+    _hold(daemon, fake, 26, 2)
+    version = _queried(daemon)["version"]
+    fake.fail(r"/properties/eown", 400, times=10_000)
+
+    answer = _call(daemon, version, properties={"Name": "Ours"})
+
+    assert answer["ok"] is True, answer
+
+
 @HIDDEN
 @pytest.mark.parametrize("synced", [False, True])
 def test_a_relation_with_links_to_the_trash_edited_since_is_a_version_conflict(
@@ -144,6 +159,33 @@ def test_a_relation_with_links_to_the_trash_edited_since_is_a_version_conflict(
 
     assert answer["ok"] is False and answer["code"] == "version_conflict", answer
     assert fake.patches() == []
+
+
+def test_a_create_asked_again_shows_the_version_query_does_where_a_list_is_not_read_whole(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.cut_long_lists()
+    request = {"op": "create_page", "profile": "keeper", "parent": {"collection": "example_db"},
+               "properties": {"Name": "Made"}, "idempotency_key": "k1"}
+    made = daemon.call(**request)
+    assert made["ok"] is True, made
+    page = fake.page(made["id"])
+    page["properties"]["Who"] = {
+        "id": "ewho", "type": "people",
+        "people": [{"object": "user", "id": one} for one in LINKS[:30]]}
+    page["last_edited_time"] = EDITED_SINCE
+    fake.fail(r"/properties/ewho", 400, times=10_000)
+    _sync(daemon)
+    (cut,) = daemon.conn.execute(
+        "SELECT incomplete_json FROM pages WHERE id = ?", (made["id"],)).fetchone()
+    assert json.loads(cut).keys() == {"ewho"}
+
+    again = daemon.call(**request)
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert again["version"] == _queried(daemon, made["id"])["version"]
+    answer = _call(daemon, again["version"], page_id=made["id"], properties={"Name": "Ours"})
+    assert answer["ok"] is True, answer
 
 
 def test_a_create_asked_again_shows_the_version_query_does_once_its_links_are_in_the_trash(

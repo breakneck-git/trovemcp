@@ -599,6 +599,27 @@ def test_the_advice_of_a_delete_that_leaves_a_copy_with_no_original_is_one_that_
     assert len(fake.block_ids(P1)) == 30 + (shape == "a copy beside another block")
 
 
+def test_the_advice_counts_what_a_call_spends_before_it_reads_the_body(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read of where the page is leaves no time to delete all of it in one call."""
+    ids = _shape(fake, "copies at the top")
+    clock = priced(monkeypatch, _body_requests(daemon, fake) + 3)
+    fake.slow("GET", lambda: setattr(clock, "now", clock.now + 1))
+
+    alone = _write(daemon, "delete_blocks", block_ids=[ids["o"]])
+
+    assert alone["code"] == "body_too_large" and fake.deletes() == [], alone
+    assert alone["error"].endswith(
+        f"delete the copies on the page ({ids['c0']}, {ids['c1']}) before it, in a call of their "
+        "own"), alone
+    together = _write(daemon, "delete_blocks", block_ids=[ids["c0"], ids["c1"], ids["o"]])
+    assert together["code"] == "body_too_large" and fake.deletes() == [], together
+    for block_ids in ([ids["c0"], ids["c1"]], [ids["o"]]):
+        answer = _write(daemon, "delete_blocks", block_ids=block_ids)
+        assert answer["ok"] is True and answer["left"] == [], answer
+
+
 def test_the_advice_names_what_was_asked_for_and_is_to_go_in_the_call_before(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
