@@ -178,9 +178,9 @@ class PageWrites:
         if self._client.asked() != asked:
             # A revert asked about pages in the trash, which takes a while.
             look_anew()
-            if flagged_gone(page):
-                raise in_trash(page_id)
             files_as_held(live)
+        if flagged_gone(page):
+            raise in_trash(page_id)
         if refuse_lost is not None:
             refuse_lost(page_values.icon_lost(icon, page.get("icon")))
         page_values.icon_as_left(page, icon_left, back_of)
@@ -407,12 +407,13 @@ class PageWrites:
                                       incomplete)
         return {pid: whole[pid] for pid in cut}, unread, over & cut
 
-    def read_whole(self, page: dict) -> page_values.Read:
+    def read_whole(self, page: dict, refused_to: set[str] | None = None) -> page_values.Read:
         """The page's properties by id, each relation and people list of 25 or more
-        read whole (`relations.complete`), and those that could not be, by id."""
+        read whole (`relations.complete`, `refused_to` as there), and those that could not be,
+        by id."""
         try:
             whole, incomplete = relations.complete(
-                self._client, page, self._settings.sync.relation_page_limit
+                self._client, page, self._settings.sync.relation_page_limit, refused_to
             )
         except Stopped as exc:
             raise failure(exc) from None
@@ -471,7 +472,8 @@ class PageWrites:
         a page with a list not read whole after the write or now (`page_values.Left.untold`)."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = names_by_id(schema)
-        read = self.read_whole(page)
+        refused_to: set[str] = set()
+        read = self.read_whole(page, refused_to)
         checked, version = read, page_values.version_of(read)
         if body_since is not None and body_since[1] in (None, VERSION_UNKNOWN):
             raise Refused("version_conflict", "cannot tell whether the body changed since "
@@ -482,12 +484,15 @@ class PageWrites:
                 schema = write.stored_schema(self._conn, source)
                 names = names_by_id(schema)
             expected = left.held_to(read, expected, schema)
-        moved = expected is not None and page_values.moved(page, read, expected)
         # Once is enough: a list read whole now and not later is at another version then.
-        if left is not None and trash and (untold := left.untold(read)) \
-                and (not moved or left.stopping(read, schema) <= untold):
-            raise Refused("version_conflict", page_values.untold_text(
-                page_values.named(untold, names, page), then))
+        untold = left.untold(read) if left is not None and trash else set()
+        moved = left is not None and bool(untold) and bool(left.stopping(read, schema) - untold)
+        if untold and not moved:
+            told = page_values.named(untold, names, page)
+            if version != expected and untold <= page_values.unread_in(read[1]) - refused_to:
+                raise Failed("notion_error", page_values.unread_text(told))  # another try may tell
+            raise Refused("version_conflict", page_values.untold_text(told, then))
+        moved = moved or expected is not None and page_values.moved(page, read, expected)
         # Before the body is read: the page is read again after it, below after its body, else
         # by the look those reads make due (`write_place.Above`).
         above = self._places.above(journal, arrived)
@@ -525,8 +530,8 @@ class PageWrites:
             changed = page_values.changed(read, json.loads(stored["props_json"]),
                                           page_values.held_cut(stored), names) if moved else []
             stopping = left.stopping(read, schema) if moved and left is not None else set()
-            if stopping:
-                changed = page_values.named(stopping, names, page)
+            if left is not None and stopping:
+                changed = page_values.named(stopping - left.untold(read) or stopping, names, page)
             elif moved and reverts is not None:
                 since, held = reverts
                 live = read[0]

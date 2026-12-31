@@ -19,7 +19,18 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, MAIN, NOW, P1, P4, Daemon, main_schema, page_id, text
+from daemon import (
+    DS_MAIN,
+    MAIN,
+    NOW,
+    P1,
+    P4,
+    Daemon,
+    main_schema,
+    page_id,
+    read_at_most,
+    text,
+)
 from fake_notion import FakeNotion
 from test_write_cut_synced import MANY, _start
 
@@ -192,6 +203,29 @@ def test_a_long_list_as_it_was_does_not_stop_the_revert_past_a_property_that_lef
     del _props(fake, P4)["Site"]
 
     assert _reverted(daemon, fake, done["write_id"])["ok"] is True
+
+
+@pytest.mark.parametrize("grown", [False, True], ids=["as it was", "past what Trove reads"])
+@pytest.mark.parametrize("undone", ["update_page", "trash_page"])
+def test_a_list_not_read_after_the_write_does_not_stop_the_revert_past_a_property_that_came(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, undone: str, grown: bool
+) -> None:
+    """The revert does not touch the list: values put back, or the page out of the trash."""
+    read_at_most(daemon, monkeypatch, 1)
+    fake.cut_long_lists()
+    owner = _props(fake)["Owner"]
+    owner["relation"] = [{"id": page_id(n)} for n in range(200, 230)]
+    fake.fail(f"/properties/{owner['id']}", 404, times=500, method="GET")
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    write = _update(daemon, Amount=5) if undone == "update_page" else _trashed(daemon)[1]
+    if grown:
+        fake.clear_failures()
+        owner["relation"] += [{"id": page_id(n)} for n in range(300, 400)]
+    _comes(fake)
+
+    answer = _reverted(daemon, fake, write, "editor" if undone == "update_page" else "wide")
+
+    assert answer["ok"] is True, answer
 
 
 @pytest.mark.parametrize("synced", [False, True])

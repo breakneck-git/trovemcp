@@ -10,10 +10,9 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
-from dataclasses import replace
 
 import pytest
-from daemon import DS_OTHER, Daemon, page_id
+from daemon import DS_OTHER, Daemon, page_id, read_at_most
 from fake_notion import BOT_ID, PERSON_ID, FakeNotion
 from test_create_edited_since import as_of_040
 from test_write_create import create, daemon  # noqa: F401
@@ -696,12 +695,33 @@ def test_the_read_of_the_page_after_its_body_is_within_the_reads_of_one_call(
 # -- a relation of 25 or more, whose rest is read after the page --
 
 
-def made_long(d: Daemon, fake: FakeNotion, count: int) -> tuple[dict, dict]:
-    """A page with `count` members in its relation, and the write that trashed it."""
+# What Notion gives cut in a page: a member of each, as the page holds it.
+LONG: dict[str, Callable[[int], dict]] = {
+    "Owner": lambda n: {"id": page_id(n)},
+    "Who": lambda n: {"object": "user", "id": page_id(n)},
+    "Notes": lambda n: {"type": "mention", "plain_text": "p", "annotations": {},
+                        "mention": {"type": "page", "page": {"id": page_id(n)}}},
+}
+
+
+def add_members(fake: FakeNotion, page: dict, name: str, numbers: range) -> None:
+    prop = fake.page(page["id"])["properties"][name]
+    prop[prop["type"]] = [*prop[prop["type"]], *map(LONG[name], numbers)]
+
+
+def unread(fake: FakeNotion, page: dict, name: str, status: int = 404) -> None:
+    """Notion does not give the list whole from now on."""
+    prop = fake.page(page["id"])["properties"][name]
+    fake.fail(f"/properties/{prop['id']}", status, times=500, method="GET")
+
+
+def made_long(d: Daemon, fake: FakeNotion, count: int, name: str = "Owner") -> tuple[dict, dict]:
+    """A page with `count` members in its list `name`, and the write that trashed it."""
     fake.cut_long_lists()
     page = made(d)
-    owner = fake.page(page["id"])["properties"]["Owner"]
-    owner["relation"] = [{"id": page_id(200 + n)} for n in range(count)]
+    prop = fake.page(page["id"])["properties"][name]
+    prop[prop["type"]] = []
+    add_members(fake, page, name, range(200, 200 + count))
     return page, trash(d, page)
 
 
@@ -741,18 +761,80 @@ def test_a_list_that_cannot_be_read_does_not_keep_a_page_in_the_trash(
     assert not fake.page(page["id"])["in_trash"]
 
 
+@pytest.mark.parametrize("name", LONG)
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_list_not_read_since_a_restore_and_longer_than_trove_reads_now_keeps_the_page(
+        daemon: Daemon, fake: FakeNotion,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch, by: str, name: str) -> None:
+    read_at_most(daemon, monkeypatch, 1)
+    page, gone = made_long(daemon, fake, 30, name)
+    fake.slow("PATCH", lambda: unread(fake, page, name))
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    fake.slow("PATCH", lambda: None)
+    fake.clear_failures()
+    add_members(fake, page, name, range(900, 1000))
+
+    told = assert_left_live(daemon, fake, page, back["write_id"])["error"]
+
+    assert "not read whole" in told and f": {name}; " in told, told
+
+
+@pytest.mark.parametrize("name", LONG)
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_list_notion_refuses_to_give_at_the_revert_of_a_restore_keeps_the_page(
+        daemon: Daemon, fake: FakeNotion, by: str, name: str) -> None:  # noqa: F811
+    """It was read after the restore."""
+    page, gone = made_long(daemon, fake, 30, name)
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    unread(fake, page, name)
+
+    told = assert_left_live(daemon, fake, page, back["write_id"])["error"]
+
+    assert "not read whole" in told and f": {name}; " in told, told
+
+
+def test_a_list_too_long_to_read_at_a_restore_and_read_since_does_not_tell_of_an_edit(
+        daemon: Daemon, fake: FakeNotion,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit was raised between the two."""
+    read_at_most(daemon, monkeypatch, 1)
+    page, gone = made_long(daemon, fake, 130)
+    back = bring_back(daemon, page, gone, "restore_page")
+    assert back["ok"] is True, back
+    read_at_most(daemon, monkeypatch, 5)
+
+    told = assert_left_live(daemon, fake, page, back["write_id"])["error"]
+
+    assert "not read whole" in told and ": Owner; " in told, told
+
+
+@pytest.mark.parametrize("name", LONG)
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_long_list_nobody_edited_since_a_restore_goes_to_the_trash_with_the_page(
+        daemon: Daemon, fake: FakeNotion, by: str, name: str) -> None:  # noqa: F811
+    page, gone = made_long(daemon, fake, 30, name)
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+
+    undone = daemon.call(op="revert", profile="keeper", write_id=back["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.page(page["id"])["in_trash"]
+
+
+@pytest.mark.parametrize("name", LONG)
 @pytest.mark.parametrize("by", BROUGHT_BACK)
 def test_a_list_longer_than_trove_reads_does_not_stop_the_revert_of_a_restore(
         daemon: Daemon, fake: FakeNotion,  # noqa: F811
-        monkeypatch: pytest.MonkeyPatch, by: str) -> None:
-    settings = daemon.settings
-    monkeypatch.setattr(daemon.service._page_writes, "_settings", replace(
-        settings, sync=replace(settings.sync, relation_page_limit=1)))
-    page, gone = made_long(daemon, fake, 130)
+        monkeypatch: pytest.MonkeyPatch, by: str, name: str) -> None:
+    read_at_most(daemon, monkeypatch, 1)
+    page, gone = made_long(daemon, fake, 130, name)
     back = bring_back(daemon, page, gone, by)
     assert back["ok"] is True, back
     # An edit of such a list is not seen.
-    fake.page(page["id"])["properties"]["Owner"]["relation"].append({"id": page_id(900)})
+    add_members(fake, page, name, range(900, 901))
 
     undone = daemon.call(op="revert", profile="keeper", write_id=back["write_id"])
 

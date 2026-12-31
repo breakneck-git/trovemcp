@@ -2250,10 +2250,13 @@ its body have changed since. Where the journal has no version of that body (a
 page made from a template, or a body that could not be read after the write), such
 a revert is refused: use `trash_page`. So is one of a page with a relation or a
 people list of 25 or more, or a text with 25 page or user mentions, that Notion did
-not give whole after the write, or does not give at the revert: whether someone
-edited it is not known, and the refusal names it. One longer than
-`relation_page_limit` lets Trove read does not stop the revert: Trove does not see
-an edit of such a list, and the edit goes to the trash with the page.
+not give whole after the write, or refuses to give at the revert: whether someone
+edited it is not known, and the refusal names it. A list Notion gave after the write
+and cannot give at the revert for being busy or down fails the revert with
+`notion_error`: call it again. A list longer than `relation_page_limit` lets Trove read
+both after the write and at the revert does not stop it: Trove does not see an edit of
+such a list, and the edit goes to the trash with the page. One that Trove read after the
+write and that has grown past that limit since is an edit, and stops the revert.
 
 The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
 while the collection it shows, the name, the type, the filter, the sorts, the quick filters
@@ -2642,7 +2645,8 @@ one request a page, a page named in two relations too:
 
 Asking takes a while, so the page is then read again, its lists of 25 or more too, before anything is
 written. A page edited meanwhile, or moved, stops the `revert`: `version_conflict`, or `forbidden`
-where the profile holds no right to the new place. So does one put in the trash: `invalid_value`.
+where the profile holds no right to the new place. So does one put in the trash: `invalid_value`,
+as it is where the page was there before the call.
 Nothing is written then. A page of the relation restored meanwhile is such an edit, for the relation
 shows it again. The `dry_run` looks again too, and is refused the same.
 

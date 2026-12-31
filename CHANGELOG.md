@@ -191,9 +191,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it did not give it at the `revert` either, the page was taken for unchanged, and what a
   person had added to the list went to the trash with no word. Now the `revert` is refused
   `version_conflict`, on a page nobody edited too, that of a write made by an earlier version too.
-  The refusal names the list, and `trash_page` with `expected_version` as the way. A list longer
-  than `relation_page_limit` lets Trove read stops no such `revert`, as before: an edit a person
+  The refusal names the list, and `trash_page` with `expected_version` as the way. So it is where
+  the list has grown past what `relation_page_limit` lets Trove read since, but for a
+  `restore_page` or a `revert` made by an earlier version, whose row does not tell. A list longer
+  than that both after the write and at the `revert` stops it no more than before: an edit a person
   made in it goes to the trash with the page, with no word.
+- The same `revert` where Notion gave such a list after the write and refuses to give it now is
+  refused `version_conflict` too, with `trash_page` as the way. Before, it failed with
+  `notion_error`, however often it was called; it does so now only where Notion is busy or down. An
+  edit seen in another field is named whether the list can be read or not.
+- An `update_page`, or the `revert` of one, of a page that is in the trash in Notion, which the sync
+  has not seen yet, is refused `invalid_value`, "is in the trash: restore it first", with nothing
+  sent, and so is its `dry_run`. Before, the request was sent and Notion's own error came back, and
+  the `dry_run` said that the write would go.
 - The `revert` of an `update_page`, or of the `revert` of one, no longer writes over an edit a
   person made in a property the write set, between the write and the read of the page after it.
   Before, the edit was taken for what the write had left, `diff` in the answer gave it as written,

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -260,6 +261,13 @@ class Daemon:
         return [(m, p) for m, p in self.since_mark()
                 if not (writes_only and (m == "GET" or p.endswith("/query")))
                 and p.startswith(prefix or "")]
+
+
+def read_at_most(d: Daemon, monkeypatch: pytest.MonkeyPatch, requests: int) -> None:
+    """`relation_page_limit` of the writes: a list is read in so many requests, of 100 each."""
+    settings = replace(d.settings, sync=replace(d.settings.sync, relation_page_limit=requests))
+    for writes in (d.service._page_writes, d.service._page_creates):
+        monkeypatch.setattr(writes, "_settings", settings)
 
 
 def edited_and_passed_before(d: Daemon, path_regex: str, pid: str, *, after: int = 0) -> list[dict]:

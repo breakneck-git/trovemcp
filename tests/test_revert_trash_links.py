@@ -416,6 +416,29 @@ def test_a_page_put_in_the_trash_while_the_pages_are_asked_for_is_not_written(
 
 
 @DRY
+@pytest.mark.parametrize("by", ["revert", "update_page"])
+def test_a_page_in_the_trash_that_trove_holds_as_live_is_not_written(
+    daemon: Daemon, fake: FakeNotion, by: str, dry: bool  # noqa: F811
+) -> None:
+    """No page of a relation is asked for: the first look at the page tells."""
+    done = _update(daemon, Amount=5)
+    assert done["ok"] is True, done
+    fake.trash(P1)
+    daemon.mark = len(fake.requests)
+
+    refused = daemon.revert(done["write_id"], dry_run=dry) if by == "revert" else daemon.call(
+        profile="editor", page_id=P1, expected_version=done["version"],
+        properties={"Amount": 7}, dry_run=dry)
+
+    assert refused.get("code") == "invalid_value", refused
+    assert f"page {P1} is in the trash: restore it first" in refused["error"]
+    assert daemon.sent() == [] and daemon.writes()[-1]["state"] == "refused"
+    fake.restore(P1)
+    back = daemon.revert(done["write_id"])
+    assert back["ok"] is True and _props(fake)["Amount"]["number"] == 1, back
+
+
+@DRY
 def test_a_page_not_read_again_after_the_pages_in_the_trash_is_not_written(
     daemon: Daemon, fake: FakeNotion, dry: bool  # noqa: F811
 ) -> None:

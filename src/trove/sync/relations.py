@@ -56,7 +56,7 @@ class _OverLimit(Exception):
 
 
 def complete(
-    client: NotionClient, page: dict, limit: int
+    client: NotionClient, page: dict, limit: int, refused_to: set[str] | None = None
 ) -> tuple[dict[str, Any], dict[str, dict[str, int]] | None]:
     """A copy of the page's properties, keyed by property id, with every cut field whole.
 
@@ -67,7 +67,8 @@ def complete(
     cut by `limit` alone also says `"limit": limit`: another try with that limit
     would meet it again, which a failure's does not (`write.unchanged`). After a
     429 that outlasted the retries the page's remaining cut fields are not read
-    at all: they keep their slices and go into the second value too.
+    at all: they keep their slices and go into the second value too. `refused_to`: filled with
+    the ids of the fields Notion refused to give (a 4xx), as it may at another try too.
     """
     props: dict[str, Any] = {prop["id"]: dict(prop) for prop in page["properties"].values()}
     incomplete: dict[str, dict[str, int]] = {}
@@ -83,6 +84,8 @@ def complete(
             values = _read_all(client, page["id"], pid, kind, limit)
         except (_OverLimit, *_FAILURES) as exc:
             rate_limited = isinstance(exc, RateLimited)
+            if refused_to is not None and isinstance(exc, NotionHTTPError):
+                refused_to.add(pid)
             incomplete[pid] = {"known": len(prop.get(kind) or [])}
             if isinstance(exc, _OverLimit):
                 incomplete[pid]["limit"] = limit

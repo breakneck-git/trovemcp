@@ -126,13 +126,19 @@ def version_of(read: Read) -> str:
     return page_version(strip_volatile(whole), incomplete)
 
 
+# The mark of a list a reading failed on (`unread_in`), apart from that of one longer than
+# Trove reads, which a version takes for the same (CAPPED).
+UNREAD = "unread"
+
+
 def fields_of(read: Read) -> dict[str, str]:
     """Each property the version of the page as `read` is of, by id, as a mark of its value:
     what the row of a write keeps (`fields`), for the version tells a property that came to
-    the page or left it since from no edit."""
+    the page or left it since from no edit, nor a list that was not read (`UNREAD`)."""
     whole, incomplete = read
+    unread = unread_in(incomplete)
     return {
-        pid: _mark(normalize_whole(pid, prop, incomplete))
+        pid: UNREAD if pid in unread else _mark(normalize_whole(pid, prop, incomplete))
         for pid, prop in strip_volatile(whole).items() if prop.get("type") not in READ_ONLY_TYPES
     }
 
@@ -141,14 +147,24 @@ def _mark(value: Any) -> str:
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()[:16]
 
 
+_CUT = _mark(CAPPED)
+
+
+def _by_version(mark: str) -> str:
+    """`mark` as a version tells it from another."""
+    return _CUT if mark == UNREAD else mark
+
+
 @dataclass(frozen=True)
 class Left:
     """The page as the write being reverted left it: `fields`, those its row keeps
     (`fields_of`), None for a row of an older version. `trash`: the revert sends the page to
-    the trash, and what came to it since with it."""
+    the trash, and what came to it since with it. `made`: the write made the page, and sent
+    no list longer than Trove reads: a request reads as many as a write sends."""
 
     fields: Mapping[str, str] | None
     trash: bool = False
+    made: bool = False
 
     def came(self, read: Read) -> dict[str, Any]:
         """The properties of the page as `read` that came to it since."""
@@ -164,7 +180,8 @@ class Left:
         if self.fields is None:
             return set()
         now = fields_of(read)
-        stopping = {pid for pid in now if pid in self.fields and now[pid] != self.fields[pid]}
+        stopping = {pid for pid in now if pid in self.fields
+                    and _by_version(now[pid]) != _by_version(self.fields[pid])}
         if self.trash:
             stopping |= set(self.fields) - set(now)
             stopping |= {pid for pid, prop in self.came(read).items()
@@ -173,11 +190,14 @@ class Left:
 
     def untold(self, read: Read) -> set[str]:
         """The ids of the lists that do not tell whether they were edited since the write, the
-        page as `read`: one that could not be read whole now (`unread_in`), or was not after the
-        write and is now."""
-        held = self.fields or {}
-        return unread_in(read[1]) | {pid for pid, now in fields_of(read).items()
-                                     if held.get(pid) == _mark(CAPPED) != now}
+        page as `read`: one a reading failed on now or after the write, whatever is read of it
+        now, or one longer than Trove read then and whole now. A row without `fields` does not
+        say of one longer than Trove reads now whether it was read then: on a page the write
+        `made` it is such a one."""
+        if self.fields is None:
+            return set(read[1]) if self.made else unread_in(read[1])
+        return {pid for pid, now in fields_of(read).items()
+                if UNREAD in (now, was := self.fields.get(pid)) or was == _CUT != now}
 
     def held_to(self, read: Read, expected: str, schema: Mapping[str, Any]) -> str:
         """The version the revert holds the page to, the page as `read` now: `expected`, the

@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, Daemon, page_id, text
+from daemon import DS_MAIN, Daemon, page_id, read_at_most, text
 from fake_notion import FakeNotion
 from test_body import block
 from test_revert_properties import STAGES
@@ -420,23 +419,117 @@ def test_an_edit_beside_a_long_list_that_was_not_read_is_named(
 
     told = _stays(daemon, fake, answer)
 
-    assert "the page changed after it was read" in told and "Name" in told, told
+    assert "the page changed after it was read: Name; " in told, told
 
 
-def test_a_long_list_read_at_the_second_try_is_the_one_made(
+def _grow(fake: FakeNotion, name: str) -> None:
+    """A person adds 100 members: more than one request reads."""
+    kind, member = LISTS[name]
+    prop = _made(fake)["properties"][name]
+    prop[kind] = [*prop[kind], *(member(page_id(n)) for n in range(200, 300))]
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["now", "a row of 0.4.0"])
+@pytest.mark.parametrize("name", LISTS)
+def test_a_list_not_read_after_the_create_and_longer_than_trove_reads_since_keeps_the_page(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    name: str, earlier: bool
+) -> None:
+    """A create sends no list longer than one request reads: such a one is an edit, though the
+    row of 0.4.0 does not say that the list was not read."""
+    fake.cut_long_lists()
+    read_at_most(daemon, monkeypatch, 1)
+    _unread(fake, name, 404)
+    answer = create(daemon, "keeper", properties={"Name": "Made", name: MEMBERS}, body=BODY)
+    fake.clear_failures()
+    if earlier:
+        as_of_040(daemon, fake, answer["id"], answer["write_id"])
+    _grow(fake, name)
+
+    told = _stays(daemon, fake, answer)
+
+    assert "not read whole" in told and f": {name}; " in told, told
+
+
+@pytest.mark.parametrize("name", LISTS)
+def test_a_list_read_after_the_create_and_longer_than_trove_reads_since_is_an_edit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, name: str  # noqa: F811
+) -> None:
+    fake.cut_long_lists()
+    read_at_most(daemon, monkeypatch, 1)
+    answer = create(daemon, "keeper", properties={"Name": "Made", name: MEMBERS}, body=BODY)
+    _grow(fake, name)
+
+    assert f"the page changed after it was read: {name}; " in _stays(daemon, fake, answer)
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["now", "a row of 0.4.0"])
+@pytest.mark.parametrize("status", [400, 403, 404])
+@pytest.mark.parametrize("name", LISTS)
+def test_a_list_notion_refuses_to_give_at_the_revert_is_named_with_the_way_out(
+    daemon: Daemon, fake: FakeNotion, name: str, status: int, earlier: bool  # noqa: F811
+) -> None:
+    """It was read after the write: another try may be refused the same."""
+    fake.cut_long_lists()
+    answer = create(daemon, "keeper", properties={"Name": "Made", name: MEMBERS}, body=BODY)
+    if earlier:
+        as_of_040(daemon, fake, answer["id"], answer["write_id"])
+    _unread(fake, name, status)
+
+    told = _stays(daemon, fake, answer)
+
+    assert "not read whole" in told and f": {name}; " in told, told
+
+
+def test_a_list_not_read_after_the_create_is_not_told_by_another_try(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
-    """One the client asks for again by itself; and one the first revert could not read,
-    which is a failure to call again after."""
+    """Notion is down at the revert; back, it would not say what the list held then."""
+    fake.cut_long_lists()
+    _unread(fake, "Owner", 404)
+    answer = create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)
+    fake.clear_failures()
+    _unread(fake, "Owner", 502)
+
+    assert "not read whole" in _stays(daemon, fake, answer)
+
+
+@pytest.mark.parametrize("status", [404, 429, 502])
+@pytest.mark.parametrize("then", ["read", "not read"])
+def test_an_edit_beside_a_list_that_cannot_be_read_at_the_revert_is_named(
+    daemon: Daemon, fake: FakeNotion, then: str, status: int  # noqa: F811
+) -> None:
+    """The edit is seen whatever the list holds; of the list nothing is said."""
+    fake.cut_long_lists()
+    if then == "not read":
+        _unread(fake, "Owner", 404)
+    answer = create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)
+    fake.clear_failures()
+    fake.page(answer["id"])["properties"]["Name"]["title"] = text("Theirs")
+    _unread(fake, "Owner", status)
+
+    assert "the page changed after it was read: Name; " in _stays(daemon, fake, answer)
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["now", "a row of 0.4.0"])
+@pytest.mark.parametrize("status", [429, 502])
+def test_a_long_list_read_at_the_second_try_is_the_one_made(
+    daemon: Daemon, fake: FakeNotion, status: int, earlier: bool  # noqa: F811
+) -> None:
+    """One the client asks for again by itself; and one the first revert could not read as
+    Notion was busy or down, which is a failure to call again after."""
     fake.cut_long_lists()
     _unread(fake, "Owner", 502, times=1)
     answer = create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)
-    _unread(fake, "Owner", 404, times=1)
+    if earlier:
+        as_of_040(daemon, fake, answer["id"], answer["write_id"])
+    _unread(fake, "Owner", status)
 
     failed = daemon.revert(answer["write_id"], profile="keeper")
 
     assert failed["code"] == "notion_error" and "Owner" in failed["error"], failed
     assert not fake.page(answer["id"])["in_trash"]
+    fake.clear_failures()
     _goes(daemon, fake, answer)
 
 
@@ -455,9 +548,7 @@ def test_a_list_grown_past_what_trove_reads_is_named(
 ) -> None:
     """Its first 25, all that is held of it, are those asked."""
     fake.cut_long_lists()
-    settings = daemon.settings
-    monkeypatch.setattr(daemon.service._page_writes, "_settings", replace(
-        settings, sync=replace(settings.sync, relation_page_limit=1)))
+    read_at_most(daemon, monkeypatch, 1)
 
     def many() -> None:
         _made(fake)["properties"]["Who"]["people"] += [
