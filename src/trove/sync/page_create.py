@@ -720,7 +720,7 @@ class PageCreates:
             if create.template is None and not found.not_as_asked and found.body_told \
                     and not differed:
                 after["body_version"], ours = body_write.read_after(
-                    self._conn, self._client, page_id, create.tree)
+                    self._conn, self._client, journal, page_id, create.tree)
                 if after["body_version"] == VERSION_UNKNOWN and ours:  # not read
                     after[body_write.LEFT_AS] = body_blocks.kept_as(create.tree)
             if found.not_as_asked:

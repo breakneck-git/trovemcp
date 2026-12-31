@@ -151,7 +151,7 @@ class Row(NamedTuple):
         answer says of the page since."""
         with journal.failed_once_sent():
             _page, read, fresh = self.writes.taken_in(
-                self.page_id, self.source, json.loads(self.stored["schema_json"]),
+                journal, self.page_id, self.source, json.loads(self.stored["schema_json"]),
                 self.stored, [], page)
             version = page_values.version_of(read)
             journal.end("done", reason=None, version_after=version,

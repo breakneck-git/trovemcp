@@ -167,13 +167,14 @@ def _not_in(live: list[dict[str, Any]], block_ids: list[str]) -> list[str]:
 
 
 def not_at_the_end(write_id: int | None, trashed: list[str]) -> Refused:
-    """The blocks `trashed` by a delete_blocks are not brought back (`body_write.revertible`)."""
+    """The blocks `trashed` by a delete_blocks are not brought back (`body_write.revertible`),
+    refused before any of them is read in the trash."""
     return Refused(
         "invalid_value",
         f"write {write_id} trashed blocks that did not stand at the end of "
         f"their parent ({', '.join(trashed)}): Notion brings a block out of "
         "the trash to the end of its parent, not where it stood; they stay in "
-        f"the trash: {DELETE_FROM_HISTORY}")
+        f"the trash: {_seen_first(trashed, ())}{DELETE_FROM_HISTORY}")
 
 
 def as_they_stood(block_ids: list[str], siblings: dict[str, list[str]]) -> list[str]:
@@ -838,7 +839,7 @@ def _copy_then_trash(
     except (Failed, Unknown) as exc:
         left = with_copy()
         if whole and now is None and not isinstance(exc, LookBroke):
-            seen = read_after(conn, client, page_id, left, known=known)
+            seen = read_after(conn, client, journal, page_id, left, known=known)
             if seen == (VERSION_UNKNOWN, True):  # not read this time either
                 stands_written()
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
@@ -949,8 +950,8 @@ def unappended_at(conn: sqlite3.Connection, live: list[dict[str, Any]], page_id:
 
 
 def _missing(block_ids: list[str]) -> str:
-    """The way on for the blocks of a delete that no revert of it brings back: one of them at
-    the least was not read in the trash (`_seen_first`)."""
+    """The way on for the blocks of a delete that no revert of it brings back. Whether they were
+    read in the trash is not told here: each is to be looked for first (`_seen_first`)."""
     return (f"read_body, and {_seen_first(block_ids, ())}bring back from the page history in "
             f"Notion those of the delete's blocks that are missing: {', '.join(block_ids)}")
 

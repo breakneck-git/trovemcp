@@ -129,8 +129,9 @@ TRY_MAX_S = REQUEST_S + 1
 # none, nor does one brought back, a paragraph of the top level or in a toggle, a copy of a
 # synced block; nor a page under it that goes to the trash, comes back or is moved, nor a page
 # or a database under it renamed (a page made there does). An edit of a nested block moves it.
-# Whether a block a person deletes in the app does was not asked. An edit of a synced
-# block moves that of the page of the original, not of the page that holds a copy.
+# So does a block of the top level a person deletes in the app; one in a toggle was not
+# tried. An edit of a synced block moves that of the page of the original, not of the page
+# that holds a copy.
 SWEEP_S = 7 * 24 * 3600
 # The bodies due for that are looked for no more often than this: each look reads the
 # whole of `bodies`, its text too, in a transaction that keeps every other write waiting.

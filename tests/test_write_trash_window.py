@@ -601,6 +601,9 @@ def test_a_page_nobody_edited_since_a_restore_is_read_once_after_its_body(
         daemon: Daemon, fake: FakeNotion, by: str) -> None:  # noqa: F811
     page = made(daemon)
     gone = trash(daemon, page)
+    # A person was the last to edit it before: held to the answer, not to the page read first.
+    fake.page(page["id"]).update(last_edited_time="2026-10-31T09:00:00.000Z",
+                                 last_edited_by={"object": "user", "id": PERSON_ID})
     mark = len(fake.requests)
     back = bring_back(daemon, page, gone, by)
     assert back["ok"] is True, back
@@ -617,6 +620,28 @@ def test_a_page_nobody_edited_since_a_restore_is_read_once_after_its_body(
 
     assert undone["ok"] is True, undone
     assert fake.page(page["id"])["in_trash"]
+
+
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_block_a_person_deleted_since_a_restore_leaves_the_body_unknown(
+        daemon: Daemon, fake: FakeNotion, by: str) -> None:  # noqa: F811
+    """Seen live: a block of the top level deleted in the app moves the time of the page and who
+    edited it, as one deleted through the API does not."""
+    page = create(daemon, "keeper", properties={"Name": "Made by us"}, body="one\n\ntwo\n")
+    gone = trash(daemon, page)
+
+    def deleted() -> None:
+        fake.children[page["id"]].pop()
+        fake.page(page["id"]).update(last_edited_time="2026-11-01T09:00:00.000Z",
+                                     last_edited_by={"object": "user", "id": PERSON_ID})
+
+    done = as_live(fake, page["id"], "before its body is read", deleted)
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    assert done
+    assert body_kept(daemon, back["write_id"]) == "unknown"
+
+    assert_left_live(daemon, fake, page, back["write_id"])
 
 
 def edited_later(page: dict) -> None:

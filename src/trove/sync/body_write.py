@@ -118,7 +118,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
@@ -1544,7 +1544,7 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     away = found_changed(exc) and not writer.landed
     after, unread = version or VERSION_UNKNOWN, False
     if version is None and not (changed or away):
-        after, own = seen or read_after(conn, client, page_id, left, known=known)
+        after, own = seen or read_after(conn, client, journal, page_id, left, known=known)
         unread = own and after == VERSION_UNKNOWN
     if unread and told_later and left is not None and writer.landed \
             and (writer.keep is not None or not isinstance(exc, Unknown)):
@@ -1627,7 +1627,7 @@ def finished(conn: sqlite3.Connection, client: NotionClient, journal: Journal, p
     answer of the write itself shows (`_as_left`), warned of so too. `told_later`: as for
     `ended`."""
     if version is None:
-        version, own = read_after(conn, client, page_id, left, back or {})
+        version, own = read_after(conn, client, journal, page_id, left, back or {})
         if told_later and left is not None and own and version == VERSION_UNKNOWN:
             progress = {**progress, LEFT_AS: body.kept_as(left)}
     then_queued(conn, journal, page_id, partial(
@@ -1778,14 +1778,23 @@ def _either(kept: list[dict[str, Any]] | None, writer: Writer,
     return [v for v in (_reckoned(kept, writer), _reckoned(kept, writer, more=1)) if v]
 
 
-def version_after(conn: sqlite3.Connection, client: NotionClient, page: dict) -> str:
+def in_time(client: NotionClient, journal: Journal) -> AbstractContextManager[None]:
+    """What a write reads once it has landed: a request is sent again only while its caller
+    still waits. A pause Notion asks for that ends past that is not waited out: the write is
+    done, and the caller would be told that its outcome is not known."""
+    return client.repeating_within(
+        write_protocol.answer_left(time.monotonic() - journal.arrived))
+
+
+def version_after(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
+                  page: dict) -> str:
     """The version of the body of a page brought back from the trash, for its row, `page`
     being the answer to the request that did it; `unknown` when it cannot be read, or the
     page was edited since that answer (`read_after`)."""
-    return read_after(conn, client, page["id"], None, answered=page)[0]
+    return read_after(conn, client, journal, page["id"], None, answered=page)[0]
 
 
-def read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+def read_after(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
                left: list[dict[str, Any]] | None,
                back: dict[str, list[str]] | None = None, *,
                known: Mapping[str, list[dict]] | None = None,
@@ -1793,23 +1802,26 @@ def read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     """The version of the page's body read after a write, and whether that body is
     the one the write `left` (True with none given), the blocks `back` besides, each at
     the end of its parent (`at_the_end`), what is in them not known: the version of
-    another is `unknown`. So is that of a body that cannot be read, of which nothing more is
-    known. A bug of ours in the read is logged, not raised: the write already landed,
-    and its answer is still the client's. A stop is raised. `known`: the children the
-    read is given, by block (`body_read.Reader`). `answered`: the page as the answer to the
+    another is `unknown`. So is that of a body that cannot be read, or not while the caller
+    waits (`in_time`), of which nothing more is known. A bug of ours in the read is logged,
+    not raised: the write already landed, and its answer is still the client's. A stop is
+    raised. `known`: the children the read is given, by block (`body_read.Reader`).
+    `answered`: the page as the answer to the
     write gave it, where nothing else tells an edit from what the write left: the page is read
     once more after its body, and one edited since (`pages.edited_since`) is not known."""
     try:
-        reader = body_read.Reader(client, known=known)
-        now = body_read.tree(conn, client, page_id, reader)
-        back = back or {}
-        ours = {bare(block_id) for under in back.values() for block_id in under}
-        if left is not None and not (at_the_end(now, page_id, back)
-                                     and body.alike(left, pruned(now, ours))):
-            return VERSION_UNKNOWN, False
-        if answered is not None and edited_since(answered, reader.get(client.get_page, page_id)):
-            return VERSION_UNKNOWN, False
-        return body.render(now).version, True
+        with in_time(client, journal):
+            reader = body_read.Reader(client, known=known)
+            now = body_read.tree(conn, client, page_id, reader)
+            back = back or {}
+            ours = {bare(block_id) for under in back.values() for block_id in under}
+            if left is not None and not (at_the_end(now, page_id, back)
+                                         and body.alike(left, pruned(now, ours))):
+                return VERSION_UNKNOWN, False
+            if answered is not None and edited_since(
+                    answered, reader.get(client.get_page, page_id)):
+                return VERSION_UNKNOWN, False
+            return body.render(now).version, True
     except (Failed, Refused):
         return VERSION_UNKNOWN, True
     except Stopped:

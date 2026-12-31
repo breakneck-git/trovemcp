@@ -22,7 +22,7 @@ from fake_notion import FakeNotion
 from test_append_body import Clock, journaled_revert, priced
 from test_body import block
 from test_conflict_body_copy import _copy, _drain, _keep, _queue
-from test_delete_blocks import _delete, _restores
+from test_delete_blocks import HISTORY, SEE, _delete, _restores
 from test_delete_blocks_own_content import _own
 from test_delete_blocks_repeat import _edit
 from test_read_body import _put
@@ -37,11 +37,6 @@ from trove import db, sources, write_protocol
 from trove.notion import LOOKS_MAX
 from trove.sync import body_read, outside
 from trove.sync.write_journal import UNSENT
-
-# What is said first of blocks whose place was not read.
-SEE = ("see that none of them stands on another page now (brought back, it would be there twice), "
-       "then ")
-HISTORY = "bring back from the page history in Notion what is left of the delete"
 
 
 def _timed(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,

@@ -351,7 +351,8 @@ class PageWrites:
         (`trash_told`) is not asked for again, for a long call has no time left for it: one
         restored since is shown by the relation, and one restored and taken out of it in these
         seconds is taken for one in the trash yet."""
-        result, read, fresh = self.taken_in(page_id, source, schema, stored, planned, patched)
+        result, read, fresh = self.taken_in(
+            journal, page_id, source, schema, stored, planned, patched)
 
         def gone(one: str) -> bool:
             return trash_told.get(one, False) or self._places.gone(
@@ -388,13 +389,13 @@ class PageWrites:
         )
         return answer
 
-    def taken_in(self, page_id: str, source: Source, schema: dict, stored: sqlite3.Row,
-                 planned: list[Planned], patched: dict
+    def taken_in(self, journal: Journal, page_id: str, source: Source, schema: dict,
+                 stored: sqlite3.Row, planned: list[Planned], patched: dict
                  ) -> tuple[dict, page_values.Read, bool]:
         """The page a PATCH was just answered for, read back and written through: as
         Notion has it now, or as it was `patched` where it could not be read; what its
         version is of (`as_written`); whether the database holds it so."""
-        fresh, fetched_at = self.read_after(page_id)
+        fresh, fetched_at = self.read_after(journal, page_id)
         result = fresh if fresh is not None else patched
         schema = self.learn(source, schema, planned, result)
         written = None if fresh is None else self.write_through(
@@ -645,7 +646,8 @@ class PageWrites:
             if not trash:
                 after |= page_values.looks_of(page if answer_lost else patched)
                 after["body_version"] = VERSION_UNKNOWN \
-                    if answer_lost else body_write.version_after(self._conn, self._client, patched)
+                    if answer_lost else body_write.version_after(
+                        self._conn, self._client, journal, patched)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
 
@@ -806,9 +808,12 @@ class PageWrites:
             )
         return sent
 
-    def read_after(self, page_id: str) -> tuple[dict | None, str | None]:
+    def read_after(self, journal: Journal, page_id: str) -> tuple[dict | None, str | None]:
+        """The page as Notion has it after a write, and when it was read; None where it
+        cannot be read, or not while the caller waits (`body_write.in_time`)."""
         try:
-            page = self._client.get_page(page_id)
+            with body_write.in_time(self._client, journal):
+                page = self._client.get_page(page_id)
         except (NotionHTTPError, NotionUnavailable, RateLimited, Stopped) as exc:
             log.warning("%s: written, but not read back: %s", page_id, advised(str(exc), exc))
             return None, None

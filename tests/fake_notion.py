@@ -946,7 +946,7 @@ class FakeNotion:
         self._edits += 1
         page["last_edited_time"] = self.edited_as or _whole_minute(
             f"2026-11-01T00:{self._edits // 60:02d}:{self._edits % 60:02d}.000Z")
-        # Seen live: of a page brought back too. A block deleted moves neither.
+        # Seen live: of a page brought back too. A block deleted through the API moves neither.
         page["last_edited_by"] = {"object": "user", "id": BOT_ID}
         for pid, before, after in moved:
             self._move_other_side(ds_id, pid, page_id, before, after)

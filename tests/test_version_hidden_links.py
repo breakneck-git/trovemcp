@@ -1,6 +1,7 @@
 """The version `query` shows for a page whose relation holds pages in the trash is the one a write
-checks. Notion takes the first 25 links of a relation, leaves out those to pages in the trash
-and says that there are more: read whole, such a relation may hold fewer than 25, or none.
+checks. Notion takes the first 25 links of a relation (26 in the answer to a query of the
+database), leaves out those to pages in the trash and says that there are more: read whole, such a
+relation may hold fewer than 25, or none.
 
 Notion is the fake on 127.0.0.1; every id and value is invented.
 """

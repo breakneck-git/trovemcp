@@ -32,6 +32,7 @@ from test_write_create import (  # noqa: F401 - `daemon` is a fixture
 from trove import db
 from trove.sync import passes
 from trove.sync.body_write import version_after
+from trove.sync.write_journal import Journal
 
 BODY = "One **bold**, `code` and a [link](https://example.com).\n\n- two\n  - three\n\n1. four\n"
 NOT_KNOWN = "cannot tell whether the body changed since write"
@@ -361,7 +362,7 @@ def as_of_040(d: Daemon, fake: FakeNotion, page: str, write_id: int) -> None:
     """The row of the write as 0.4.0 left it."""
     after = _after(d, write_id)
     del after["fields"]
-    after["body_version"] = version_after(d.conn, d.client, fake.page(page))
+    after["body_version"] = version_after(d.conn, d.client, Journal(d.conn), fake.page(page))
     assert after["body_version"] != "unknown"
     with d.conn:
         d.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",

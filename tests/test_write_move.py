@@ -31,10 +31,12 @@ from daemon import (
 from db_fixtures import ITEM_KEYS
 from fake_notion import FakeNotion
 from test_server_write import CALLER, Session, _config, _payload, _session
+from test_write_read_after import limited
 
 from trove import db, sources
 from trove.sync import outside, page_move, page_values, passes
 from trove.sync.write_journal import LANDED_THEN_FAILED
+from trove.write_protocol import ANSWER_TIMEOUT_S
 
 FOLDER = page_id(500)  # a page outside databases, under the workspace
 MOVE = f"/v1/pages/{P2}/move"
@@ -117,6 +119,24 @@ def test_a_move_to_a_collection_posts_its_parent_and_writes_through(
     assert (row["op"], row["state"], row["collection"]) == ("move_page", "done", "other_db")
     assert json.loads(row["before_json"])["parent"]["data_source_id"] == DS_MAIN
     assert json.loads(row["after_json"])["parent"]["data_source_id"] == DS_OTHER
+
+
+@pytest.mark.parametrize(("pause", "read"), [(300, False), (60, True)],
+                         ids=["ends past the wait", "ends within it"])
+def test_the_schema_a_move_added_to_is_waited_for_only_while_the_caller_waits(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, pause: int, read: bool
+) -> None:
+    clock = limited(monkeypatch, daemon, fake, "POST", pause, 1, path="^/v1/data_sources/")
+    began = clock.now
+
+    answer = to_other(daemon)
+
+    assert answer["ok"] is True and answer["db_fresh"] is True, answer
+    assert (clock.now - began >= pause) is read
+    assert clock.now - began < ANSWER_TIMEOUT_S
+    assert held(daemon, P2) == (DS_OTHER, None)
+    (row,) = daemon.writes()
+    assert row["state"] == "done", row
 
 
 def state_of(d: Daemon, collection: str) -> tuple[int, int]:

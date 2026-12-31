@@ -2305,7 +2305,9 @@ hosts, and the `revert` of one is refused where the icon is not the one it left.
 compares the body, the icon and the cover with those the write left: it is refused
 `version_conflict`, with `trash_page` as the way, where someone changed one since, and
 where the icon or the cover is a file Notion hosts, which does not tell. A custom emoji
-is compared by its id, not by its name or link. A relation or people list of 25 or more, or a
+is compared by its id, not by its name or link. A link to a page in the trash that someone takes
+out of a relation in Notion is no edit: neither the version Trove holds nor that of the page as
+Notion has it changes. A relation or people list of 25 or more, or a
 title or text with 25 page or user mentions (Notion gives no more in a page), that
 cannot be read whole at that look stops only a write that sends it (`notion_error`):
 a write of other fields goes on, the list held as cut on both sides, if the call
@@ -2530,19 +2532,9 @@ writing again. Where Notion did not give the body after the write, `body_version
 if the body is the one the write left, and is refused if anybody edited it since. The `revert` of
 a `create_page` whose body could not be read then does the same: it trashes the page if the body
 is the one the page was made with, and is refused if anybody edited it since. The `revert` of a
-`delete_blocks` is refused, for `revertible` is false. The body of a page that `restore_page`
-brought back is not known to Trove: where it could not be read, or Notion's answer to the request
-that brought the page back was lost, the `revert` is refused `version_conflict`, even where nobody
-edited the page: `trash_page` with `expected_version` trashes it. So is the `revert` of a
-`create_page` or a `restore_page` after which Notion did not give the rest of a relation or a
-people list of 25 or more, or of a text with 25 page or user mentions: whether anybody edited it
-since is not known. After a lost answer, `page` in the answer of `restore_page` may
-already hold an edit made since, while its `version` is of the page
-before that edit: a write by that `version` is refused. With the answer there, the page is read once
-more after its body, and where someone edited it meanwhile, or it could not be read, that `revert`
-is refused so too. A block deleted in those seconds, and an edit made in the same minute by the
-connection Trove writes with, may not be seen. A page in the body renamed meanwhile, by an
-`update_page` through Trove too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
+`delete_blocks` is refused, for `revertible` is false. Where Notion
+asks for a pause that would end past the wait for the answer, it is not waited out: the write
+is done, and what was not read by then is as what Notion did not give. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body` or a
 `delete_blocks` is such a write itself; an edit made inside a block that the last
@@ -2559,6 +2551,22 @@ their place, so two words with only a U+2028 or a U+000B between them become one
 `body_version` does not hold: spaces and tabs at the ends of a line of a list item, a
 quote, or a paragraph or a heading with no children (with children they are seen, and
 in a toggle heading with or without them).
+
+The body of a page that `restore_page` brought back is not known to Trove: where it could not be
+read, or Notion's answer to the request that brought the page back was lost, the `revert` is
+refused `version_conflict`, even where nobody edited the page: `trash_page` with
+`expected_version` trashes it. So is the `revert` of a `create_page` or a `restore_page` after
+which Notion did not give the rest of a relation or a people list of 25 or more, or of a text
+with 25 page or user mentions: whether anybody edited it since is not known. After a lost answer,
+`page` in the answer of `restore_page` may already hold an edit made since, while its `version`
+is of the page before that edit: a write by that `version` is refused. With the answer there, the
+page is read once more after its body, and where someone edited it meanwhile, or it could not be
+read, that `revert` is refused so too. A page in the body renamed meanwhile, by an `update_page`
+through Trove too, is such an edit: its title is part of the body. What may not be seen: a block
+another program deleted through the API in those seconds; an edit made in the same minute by the
+connection Trove writes with, and one a person made before the body was read, where that connection
+edited the page after it in the same minute; and what a person wrote in a page they brought back
+themselves between Trove's last look at it and its request.
 
 After an `update_block`, or its `revert`, the body is not read again: its `body_version` is reckoned from the
 body read before the write and the block as Notion answered it. Where that block is not

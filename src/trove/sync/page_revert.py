@@ -30,7 +30,7 @@ from trove.sync import (
 from trove.sync.attach_field import Row
 from trove.sync.attach_repeat import Earlier
 from trove.sync.attach_revert import TAKE_OFF, TAKE_OUT
-from trove.sync.body_revert import DELETE_FROM_HISTORY, NOT_KNOWN, Reverts, moved_blocks
+from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, flagged_gone, names_by_id
@@ -377,6 +377,7 @@ class PageReverts:
         # What no level reverts is said before the level is asked for: the
         # refusal of a level sends the caller to a profile that holds it.
         siblings = u.progress.get("siblings")
+        trashed = u.progress.get("trashed_ids") or []
         # Notion brings a block out of the trash to the end of its parent:
         # only blocks that stood there come back where they were.
         if siblings is None:
@@ -385,8 +386,7 @@ class PageReverts:
                 f"write {write_id} was journaled before where its blocks stood was "
                 "kept: Notion brings a block out of the trash to the end of its "
                 "parent, and whether that is where they stood is not known; they stay "
-                f"in the trash: {DELETE_FROM_HISTORY}")
-        trashed = u.progress.get("trashed_ids") or []
+                f"in the trash: {body_revert.from_history(trashed)}")
         yet = None
         if u.settle is not None:
             again = body_revert.goes_again(u.progress, trashed)

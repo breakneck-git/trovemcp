@@ -19,7 +19,7 @@ from fake_notion import FakeNotion
 from test_append_body import Clock, _append, priced, stopped_revert
 from test_body import block
 from test_body_writes_repeat import _body_gets
-from test_delete_blocks import _delete, _restores
+from test_delete_blocks import HISTORY, SEE, _delete, _restores
 from test_delete_blocks_own_content import _own
 from test_delete_blocks_repeat import _edit
 from test_read_body import _put
@@ -1547,7 +1547,7 @@ def test_blocks_that_would_come_back_past_one_a_page_was_put_in_wait_for_it_to_b
         assert refused.get("code") == "invalid_value", refused
         assert "did not stand at the end of their parent" in refused["error"], refused
         assert f"({gone[0]}, {gone[1]})" in refused["error"], refused
-        assert "page history" in refused["error"], refused
+        assert f"they stay in the trash: {SEE}{HISTORY}" in refused["error"], refused
     assert len(daemon.sent()) == sent
 
     puts()

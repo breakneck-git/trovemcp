@@ -586,6 +586,7 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "saw_429_since",
         "wait_left_since",
         "raising_429",
+        "repeating_within",
         "iter_query_at",
         "received_at",
         "last_answer",

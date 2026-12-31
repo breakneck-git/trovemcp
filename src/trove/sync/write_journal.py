@@ -617,10 +617,14 @@ def target_name(kind: str | None) -> str:
 class Journal:
     """The `writes` row of one call."""
 
-    def __init__(self, conn: sqlite3.Connection, **fields: Any) -> None:
+    def __init__(self, conn: sqlite3.Connection, *, arrived: float = math.inf,
+                 **fields: Any) -> None:
         self._conn = conn
         self.id: int | None = None
         self._fields = fields
+        # When the call came (`time.monotonic`): its client waits from there. A row written
+        # beside that of the call is none's.
+        self.arrived = arrived
         self.created_at: str | None = None
         # The row this call reverts: its own row's `reverts` when it opens, and
         # the reverted row's `reverted_by` when this one is done.

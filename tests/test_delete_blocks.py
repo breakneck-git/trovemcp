@@ -19,6 +19,11 @@ from test_read_body import _put
 
 from trove.sync import body_read
 
+# What is said first of blocks whose place was not read.
+SEE = ("see that none of them stands on another page now (brought back, it would be there twice), "
+       "then ")
+HISTORY = "bring back from the page history in Notion what is left of the delete"
+
 
 def _delete(daemon: Daemon, block_ids: object, **extra: object) -> dict:
     if "expected_body_version" not in extra:
@@ -710,7 +715,7 @@ def test_the_revert_of_a_delete_journaled_without_the_siblings_is_refused(
 
     assert answer["code"] == "invalid_value", answer
     assert "where its blocks stood" in answer["error"], answer
-    assert "page history in Notion" in answer["error"], answer
+    assert f"they stay in the trash: {SEE}{HISTORY}: {blocks[3]['id']}" in answer["error"], answer
     assert _restores(fake) == []
 
 

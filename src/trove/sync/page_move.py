@@ -13,7 +13,7 @@ from trove.flatten import page_parent
 from trove.notion import NotionClient, WriteUncertain
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Source, bare, hyphenated
-from trove.sync import page_values, passes, write, write_place, writes_admin
+from trove.sync import body_write, page_values, passes, write, write_place, writes_admin
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import names_by_id, same_parent
 from trove.sync.write_journal import (
@@ -106,13 +106,14 @@ class PageMoves:
         except WriteUncertain as exc:
             self._move_landed(page_id, was, to, exc.reason)
         with journal.failed_once_sent():
-            after, fetched_at = self._page_writes.read_after(page_id)
+            after, fetched_at = self._page_writes.read_after(journal, page_id)
             answer: dict[str, Any] = {"ok": True, "write_id": journal.id, "moved": moved,
                                       "db_fresh": False}
             version_after = None
             if to["type"] == "data_source_id" and missing != "omit":
                 # Notion added to the schema what the page held and it lacked.
-                passes.schema_read_again(self._conn, self._client, target)
+                with body_write.in_time(self._client, journal):
+                    passes.schema_read_again(self._conn, self._client, target)
             if after is not None:
                 schema = write.stored_schema(self._conn, target)
                 names = names_by_id(schema)

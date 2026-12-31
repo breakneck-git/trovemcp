@@ -18,7 +18,7 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append
 from test_body import block
-from test_delete_blocks import _delete
+from test_delete_blocks import HISTORY, SEE, _delete
 from test_read_body import _put
 from test_write_place_repeat import _going_on
 from test_write_stopped import _restart, _row, started  # noqa: F401 - a fixture
@@ -236,6 +236,8 @@ def test_a_delete_killed_with_a_block_left_after_those_trashed_says_they_stay_in
     # `e` and, not landed, `d` stood after what went: Notion brings a block back to the end.
     assert answer["code"] == "invalid_value", answer
     assert "did not stand at the end" in answer["error"], answer
+    # Nor were they read there: someone may have moved one to another page.
+    assert f"they stay in the trash: {SEE}{HISTORY}" in answer["error"], answer
     row = _row(d, write_id)
     assert row["state"] == "failed" and json.loads(row["after_json"])["trashed_ids"] == went, row
 

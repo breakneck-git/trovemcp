@@ -535,6 +535,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `delete_blocks` that finds a block a revert before brought back gone again, as
   where a trash whose answer was lost lands late, names it and the blocks left to bring back from
   the page history.
+- A write that has landed answers in time where Notion asks for a long pause at the read after it:
+  a pause that would end past the wait for the answer is not waited out, and what was not read is
+  not known (`body_version` null, or `db_fresh` false). Before, the caller was told that the
+  outcome of a write that was done is not known.
 - Where the `revert` of a `delete_blocks` sends to the page history for blocks it did not read in
   the trash, it says to see first that none of them stands on another page now. Before, it did not:
   a block someone had moved there, brought back, stood in both places.

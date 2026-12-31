@@ -1015,14 +1015,24 @@ class NotionClient:
         `repeat_s`, only while the repeat would begin within so many seconds of the entry,
         else NotionUnavailable. The time of one outside holds inside too."""
         before = getattr(self._mine, "raising_429", False)
-        until = getattr(self._mine, "repeat_until", math.inf)
         self._mine.raising_429 = True
-        if repeat_s is not None:
-            self._mine.repeat_until = min(until, self._clock() + repeat_s)
+        try:
+            with self.repeating_within(math.inf if repeat_s is None else repeat_s):
+                yield
+        finally:
+            self._mine.raising_429 = before
+
+    @contextmanager
+    def repeating_within(self, seconds: float) -> Iterator[None]:
+        """A request this thread sends inside is sent again, whatever for, only while the
+        repeat would begin within so many seconds of the entry: a pause that ends past them
+        is not waited out, RateLimited or NotionUnavailable is raised at once. The time of
+        one outside holds inside too."""
+        until = getattr(self._mine, "repeat_until", math.inf)
+        self._mine.repeat_until = min(until, self._clock() + seconds)
         try:
             yield
         finally:
-            self._mine.raising_429 = before
             self._mine.repeat_until = until
 
     @contextmanager

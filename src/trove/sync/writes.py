@@ -542,6 +542,7 @@ class WriteService:
         journal = _Journal(
             self._conn, op=call.op, profile=call.profile, caller=call.caller,
             peer_uid=call.peer_uid, target_kind="page", target_id=call.page_id,
+            arrived=arrived,
         )
         sent = self._client.writes_sent()
         try:
