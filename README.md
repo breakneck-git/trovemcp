@@ -2434,8 +2434,10 @@ is written anew at the end, as new blocks, and read back, and only then the bloc
 stood before it go to the trash. A call trashes as many blocks as it has time for and
 names the rest in `left`: call `revert` on the same `write_id` again until `left` is
 empty. Between the calls the page holds both bodies. Where such a `revert`, stopped before
-`left` was empty, was itself reverted, that of the write is refused `invalid_value` and names the
-writes to `revert` first, in their order. A `revert` that does not go on says
+`left` was empty, was itself reverted to the end, `left` empty, that of the write starts anew. Where
+that was not carried to its end, or was itself reverted, that of the write is refused
+`invalid_value` and names the writes to `revert` first, in their order; one that is not made yet is
+named by the answer that will hold its `write_id`. A `revert` that does not go on says
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it, those a `revert` wrote among them, but not

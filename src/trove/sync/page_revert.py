@@ -37,7 +37,6 @@ from trove.sync.write_journal import (
     BRING_BACK,
     ROW_AFTER,
     ROW_BEFORE,
-    ROW_ID_MAX,
     STOPPED,
     UNKNOWN,
     VERSION_UNKNOWN,
@@ -54,6 +53,7 @@ from trove.sync.write_journal import (
     moved_in_or_out,
     past_keep,
     revert_again,
+    row_of,
     says_unsent,
     target_name,
 )
@@ -134,10 +134,7 @@ class PageReverts:
 
     def _row(self, write_id: int) -> sqlite3.Row | None:
         """The row of the write a caller names; None where there is none."""
-        if not 0 < write_id <= ROW_ID_MAX:
-            return None
-        return next(iter(db.rows_read(
-            self._conn, "SELECT * FROM writes WHERE id = ?", (write_id,))), None)
+        return row_of(self._conn, write_id)
 
     def reverse_asked(self, write_id: Any) -> str | None:
         """The operation a revert of `write_id` carries out; None where none is told, or

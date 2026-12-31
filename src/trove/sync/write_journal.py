@@ -653,6 +653,13 @@ def chain_of(conn: sqlite3.Connection, write_id: int) -> list[sqlite3.Row]:
     return db.rows_read(conn, _CHAIN, (write_id,))
 
 
+def row_of(conn: sqlite3.Connection, write_id: int) -> sqlite3.Row | None:
+    """The row of write `write_id`; None where there is none."""
+    if not 0 < write_id <= ROW_ID_MAX:
+        return None
+    return next(iter(db.rows_read(conn, "SELECT * FROM writes WHERE id = ?", (write_id,))), None)
+
+
 def _said(held: str | None) -> dict[str, Any]:
     """The `before_json` or the `after_json` of any row, one spoiled too: {} where it is no
     JSON or no object."""
