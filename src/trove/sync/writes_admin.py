@@ -461,6 +461,16 @@ class AdminWrites:
 
     # -- revert -------------------------------------------------------------
 
+    def within_rights(self, journal: Journal, profile: Profile, row: sqlite3.Row,
+                      done: str) -> None:
+        """Refused as `revert` is for a profile with no right to what `row` wrote, by the look
+        it takes, for a row it cannot go by (`held_row`): no write of a view is one."""
+        reverse = REVERSE.get(done)
+        if reverse == "update_schema":
+            self._written(journal, profile, reverse, row)
+        elif reverse is not None:
+            self._database_named(journal, profile, reverse, row)
+
     def revert(self, journal: Journal, profile: Profile, row: sqlite3.Row, done: str,
                *, dry_run: bool, arrived: float) -> dict:
         """The reverse of a done admin write, by its row. `arrived`: when the call came."""

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from daemon import (
     DS_MAIN,
+    DS_OTHER,
     DS_PEOPLE,
     P1,
     P2,
@@ -31,7 +32,12 @@ from fake_notion import PERSON_ID, FakeNotion, database_of
 from test_body import block
 from test_read_body import _put
 from test_revert_taken_up import _stopped_at
-from test_write_admin import PROFILES_4, admin_daemon, stored_hash  # noqa: F401 - a fixture
+from test_write_admin import (  # noqa: F401 - a fixture
+    PROFILES_4,
+    admin_daemon,
+    stored_hash,
+    views_of,
+)
 from test_write_place_repeat import _going_on
 
 GONE = "<gone>"
@@ -199,6 +205,11 @@ def _restored(daemon: Daemon) -> dict[str, Any]:
 Write = Callable[[Daemon], dict[str, Any]]
 
 
+def _viewed(daemon: Daemon) -> dict[str, Any]:
+    (view,) = views_of(daemon.fake)
+    return daemon.call(op="update_view", profile=PROFILE, view_id=view["id"], name="Ours")
+
+
 def _done(answer: dict[str, Any]) -> int:
     assert answer["ok"] is True, answer
     write_id: int = answer["write_id"]
@@ -234,20 +245,20 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
 
 @pytest.mark.parametrize(("wrote", "column", "path", "bad", "key"), [
     # A text: of a page, a schema, a database.
-    (_texts, "before", "properties.enam.title", 5, "properties.enam"),
-    (_texts, "before", "properties.enam.title", None, "properties.enam"),
-    (_texts, "before", "properties.enam.title", GONE, "properties.enam"),
-    (_texts, "before", "properties.enam.title.0", None, "properties.enam"),
-    (_texts, "before", "properties.enot.rich_text.0.type", ["x"], "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.0.text", GONE, "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.0.text.content", 5, "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.0.plain_text", None, "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.0.annotations", "x", "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.1.text.link", "x", "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.1.text.link.url", 5, "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.2.mention", "x", "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.2.mention.type", {}, "properties.enot"),
-    (_texts, "before", "properties.enot.rich_text.2.mention.user", "x", "properties.enot"),
+    (_texts, "before", "properties.enam.title", 5, "properties"),
+    (_texts, "before", "properties.enam.title", None, "properties"),
+    (_texts, "before", "properties.enam.title", GONE, "properties"),
+    (_texts, "before", "properties.enam.title.0", None, "properties"),
+    (_texts, "before", "properties.enot.rich_text.0.type", ["x"], "properties"),
+    (_texts, "before", "properties.enot.rich_text.0.text", GONE, "properties"),
+    (_texts, "before", "properties.enot.rich_text.0.text.content", 5, "properties"),
+    (_texts, "before", "properties.enot.rich_text.0.plain_text", None, "properties"),
+    (_texts, "before", "properties.enot.rich_text.0.annotations", "x", "properties"),
+    (_texts, "before", "properties.enot.rich_text.1.text.link", "x", "properties"),
+    (_texts, "before", "properties.enot.rich_text.1.text.link.url", 5, "properties"),
+    (_texts, "before", "properties.enot.rich_text.2.mention", "x", "properties"),
+    (_texts, "before", "properties.enot.rich_text.2.mention.type", {}, "properties"),
+    (_texts, "before", "properties.enot.rich_text.2.mention.user", "x", "properties"),
     (_named, "before", "title", "x", "title"),
     (_named, "before", "title", None, "title"),
     (_named, "before", "title.0.text.content", {}, "title"),
@@ -265,36 +276,33 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_database, "before", "cover.type", ["x"], "cover"),
     (_database, "before", "cover.external", 5, "cover"),
     (_database, "after", "cover.external", "x", "cover"),
-    (_texts, "before", "properties.efil.files", "x", "properties.efil"),
-    (_texts, "before", "properties.efil.files.0", None, "properties.efil"),
-    (_texts, "before", "properties.efil.files.0.type", {}, "properties.efil"),
-    (_texts, "before", "properties.efil.files.0.external", True, "properties.efil"),
+    (_texts, "before", "properties.efil.files", "x", "properties"),
+    (_texts, "before", "properties.efil.files.0", None, "properties"),
+    (_texts, "before", "properties.efil.files.0.type", {}, "properties"),
+    (_texts, "before", "properties.efil.files.0.external", True, "properties"),
     # The rest of the types a write takes.
-    (_texts, "before", "properties.etag.multi_select", None, "properties.etag"),
-    (_texts, "before", "properties.etag.multi_select.0", {}, "properties.etag"),
-    (_texts, "before", "properties.ests.select", "x", "properties.ests"),
-    (_others, "before", "properties.epst.status", {}, "properties.epst"),
-    (_others, "before", "properties.eamt.number", True, "properties.eamt"),
-    (_others, "before", "properties.edue.date", 5, "properties.edue"),
-    (_others, "before", "properties.edon.checkbox", None, "properties.edon"),
-    (_others, "before", "properties.eown.relation", None, "properties.eown"),
-    (_others, "before", "properties.eown.relation.0.id", GONE, "properties.eown"),
-    (_others, "before", "properties.ewho.people.0", {}, "properties.ewho"),
-    (_others, "before", "properties.eurl.url", ["x"], "properties.eurl"),
-    (_others, "before", "properties.epml.email", 5, "properties.epml"),
-    (_others, "before", "properties.epph.phone_number", 5, "properties.epph"),
-    (_others, "before", "properties.eppl.place", "x", "properties.eppl"),
-    (_others, "before", "properties.eppl.place.lat", "x", "properties.eppl"),
-    (_others, "before", "properties.epve.verification", ["x"], "properties.epve"),
-    (_others, "before", "properties.epve.verification.state", GONE, "properties.epve"),
-    (_others, "before", "properties.epve.verification.date", 5, "properties.epve"),
-    (_others, "before", "properties.edue", 5, "properties.edue"),
+    (_texts, "before", "properties.etag.multi_select", None, "properties"),
+    (_texts, "before", "properties.etag.multi_select.0", {}, "properties"),
+    (_texts, "before", "properties.ests.select", "x", "properties"),
+    (_others, "before", "properties.epst.status", {}, "properties"),
+    (_others, "before", "properties.eamt.number", True, "properties"),
+    (_others, "before", "properties.edue.date", 5, "properties"),
+    (_others, "before", "properties.edon.checkbox", None, "properties"),
+    (_others, "before", "properties.eown.relation", None, "properties"),
+    (_others, "before", "properties.eown.relation.0.id", GONE, "properties"),
+    (_others, "before", "properties.ewho.people.0", {}, "properties"),
+    (_others, "before", "properties.eurl.url", ["x"], "properties"),
+    (_others, "before", "properties.epml.email", 5, "properties"),
+    (_others, "before", "properties.epph.phone_number", 5, "properties"),
+    (_others, "before", "properties.eppl.place", "x", "properties"),
+    (_others, "before", "properties.eppl.place.lat", "x", "properties"),
+    (_others, "before", "properties.epve.verification", ["x"], "properties"),
+    (_others, "before", "properties.epve.verification.state", GONE, "properties"),
+    (_others, "before", "properties.epve.verification.date", 5, "properties"),
+    (_others, "before", "properties.edue", 5, "properties"),
     (_others, "after", "properties", 5, "properties"),
-    # A flag, and a key that no update_database writes: all of its before goes to Notion.
     (_database, "before", "is_locked", None, "is_locked"),
     (_database, "before", "is_inline", 5, "is_inline"),
-    (_database, "before", "in_trash", True, "in_trash"),
-    (_database, "before", "parent", {"type": "workspace"}, "parent"),
     # What a write of a body made, trashed and left.
     (_appended, "after", "made", 5, "made"),
     (_appended, "after", "made", None, "made"),
@@ -310,9 +318,9 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_deleted, "after", "own", [None], "own"),
     (_deleted, "after", "own", ["x"], "own"),
     (_deleted, "after", "siblings", ["x"], "siblings"),
-    (_deleted, "after", f"siblings.{P1}", None, f"siblings.{P1}"),
-    (_deleted, "after", f"siblings.{P1}.0", 5, f"siblings.{P1}"),
-    (_deleted, "after", "reads", {"x": "y"}, "reads.x"),
+    (_deleted, "after", f"siblings.{P1}", None, "siblings"),
+    (_deleted, "after", f"siblings.{P1}.0", 5, "siblings"),
+    (_deleted, "after", "reads", {"x": "y"}, "reads"),
     (_deleted, "after", "unsent", "x", "unsent"),
     # A place, a version, a flag of the trash.
     (_moved, "before", "parent", "x", "parent"),
@@ -323,7 +331,7 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_moved, "after", "parent.data_source_id", GONE, "parent"),
     (_created, "after", "body_version", 5, "body_version"),
     (_created, "after", "properties", "x", "properties"),
-    (_created, "after", "properties.eamt.number", "x", "properties.eamt"),
+    (_created, "after", "properties.eamt.number", "x", "properties"),
     (_trashed, "before", "in_trash", None, "in_trash"),
     (_trashed, "before", "in_trash", 0, "in_trash"),
     (_restored, "before", "in_trash", "x", "in_trash"),
@@ -337,6 +345,30 @@ def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
 
     _refused(daemon, write_id, f"write {write_id} cannot be reverted", f"`{column}`",
              repr(key), "nothing was written", "by hand")
+
+
+PLANTED = "words of another"
+
+
+@pytest.mark.parametrize(("wrote", "column", "path", "bad", "said"), [
+    # All of the before of an update_database goes to Notion: a key it never writes too.
+    (_database, "before", "in_trash", True, "a key in `before`"),
+    (_database, "before", "parent", {"type": "workspace"}, "a key in `before`"),
+    (_database, "before", PLANTED, "x", "a key in `before`"),
+    (_texts, "before", f"properties.{PLANTED}", 5, "a value of 'properties' in `before`"),
+    (_created, "after", f"properties.{PLANTED}", 5, "a value of 'properties' in `after`"),
+    (_deleted, "after", f"siblings.{PLANTED}", 5, "a value of 'siblings' in `after`"),
+    (_deleted, "after", "reads", {PLANTED: "x"}, "a value of 'reads' in `after`"),
+])
+def test_a_key_that_is_no_key_of_the_journal_is_not_repeated_in_the_refusal(
+    daemon: Daemon, wrote: Write, column: str, path: str, bad: Any, said: str
+) -> None:
+    write_id = _done(wrote(daemon))
+    _spoil(daemon, write_id, column, path, bad)
+
+    _refused(daemon, write_id, f"{said} of the journal row of write {write_id} ")
+    told = daemon.revert(write_id, PROFILE)["error"]
+    assert not any(key in told for key in (PLANTED, "in_trash", "parent")), told
 
 
 @pytest.mark.parametrize("state", ["unknown", "pending"])
@@ -428,6 +460,163 @@ def test_a_spoiled_row_of_another_write_stops_nothing(daemon: Daemon) -> None:
     write_id = _done(_named(daemon))
 
     assert daemon.revert(write_id, PROFILE)["ok"] is True
+
+
+# -- the rights to what it wrote come first ------------------------------------------
+
+
+NO_RIGHTS = """
+[profiles.commenter]
+comment = ["example_db", "other_db"]
+
+[profiles.page_only]
+write = ["page:00000000-0000-4000-8000-000000000099"]
+
+[profiles.mover]
+admin = ["other_db"]
+"""
+
+
+def _undone(wrote: Write) -> Write:
+    """The revert of the write: what is reverted is that."""
+    return lambda daemon: daemon.revert(_done(wrote(daemon)), PROFILE)
+
+
+def _as_whole_and_spoiled(
+    daemon: Daemon, write_id: int, row: int, profile: str, dry_run: bool, column: str, path: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What a revert answers `profile` over the row as it was written, and over it spoiled."""
+    answers = []
+    for spoil in (False, True):
+        if spoil:
+            _spoil(daemon, row, column, path, 5)
+        daemon.mark = len(daemon.fake.requests)
+        answer = daemon.revert(write_id, profile, dry_run=dry_run)
+        assert daemon.sent() == []
+        own = daemon.writes()[-1]
+        assert answer.pop("write_id") == own["id"]
+        answers.append({**answer, **{key: own[key] for key in (
+            "state", "reason", "collection", "target_kind", "target_id")}})
+    return answers[0], answers[1]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(("wrote", "column", "path", "profiles"), [
+    (_texts, "before", "properties.enot.rich_text", ("bystander", "commenter", "page_only")),
+    (_texts, "before", f"properties.{PLANTED}", ("bystander", "commenter")),
+    (_appended, "after", "made", ("bystander", "commenter", "page_only")),
+    (_deleted, "after", "own", ("bystander", "commenter")),
+    (_trashed, "before", "in_trash", ("bystander", "commenter", "editor")),
+    (_restored, "after", "body_version", ("bystander", "commenter", "editor")),
+    (_created, "after", "body_version", ("bystander", "commenter", "editor")),
+    (_moved, "before", "parent", ("bystander", "commenter", "editor", "owner")),
+    (_database, "before", "title", ("bystander", "commenter", "editor", "keeper")),
+    (_database, "before", PLANTED, ("bystander", "editor")),
+    (_named, "before", "title", ("bystander", "commenter", "editor", "keeper")),
+    (_viewed, "before", "name", ("bystander", "commenter", "editor", "keeper")),
+    (_undone(_texts), "after", "properties.enot.rich_text", ("bystander", "commenter")),
+    (_undone(_trashed), "before", "in_trash", ("bystander", "editor")),
+    (_undone(_moved), "after", "parent", ("bystander", "editor")),
+    (_undone(_database), "before", "title", ("bystander", "editor")),
+    (_undone(_named), "before", "title", ("bystander", "editor")),
+])
+def test_a_profile_with_no_right_to_the_target_is_told_that_alone(
+    daemon: Daemon, wrote: Write, column: str, path: str, profiles: tuple[str, ...], dry_run: bool
+) -> None:
+    write_id = _done(wrote(daemon))
+    with daemon.profiles_path.open("a") as file:
+        file.write(NO_RIGHTS)
+
+    for profile in profiles:
+        kept = daemon.writes()[write_id - 1][f"{column}_json"]
+        whole, spoiled = _as_whole_and_spoiled(
+            daemon, write_id, write_id, profile, dry_run, column, path)
+        assert whole["code"] == "forbidden", (profile, whole)
+        assert spoiled == whole, profile
+        with daemon.conn:
+            daemon.conn.execute(f"UPDATE writes SET {column}_json = ? WHERE id = ?",
+                                (kept, write_id))
+
+
+@pytest.mark.parametrize("profile", ["bystander", "commenter"])
+def test_so_it_is_told_where_another_row_of_the_chain_is_spoiled(
+    daemon: Daemon, profile: str
+) -> None:
+    first = _done(_texts(daemon))
+    back = _done(daemon.revert(first, PROFILE))
+    again = _done(daemon.revert(back, PROFILE))
+    with daemon.profiles_path.open("a") as file:
+        file.write(NO_RIGHTS)
+
+    for row in (first, back):
+        whole, spoiled = _as_whole_and_spoiled(
+            daemon, again, row, profile, False, "before", "properties.enot.rich_text")
+        assert whole["code"] == "forbidden" and spoiled == whole
+
+
+def test_so_it_is_told_where_a_revert_that_broke_off_is_spoiled(daemon: Daemon) -> None:
+    write_id = _done(_replaced(daemon))
+    _stopped_at(daemon, daemon.fake, "DELETE", daemon.fake.block_ids(P1)[1], True)
+    broke = daemon.revert(write_id, PROFILE)["write_id"]
+    _going_on(daemon, daemon.fake)
+
+    whole, spoiled = _as_whole_and_spoiled(
+        daemon, write_id, broke, "bystander", False, "after", "left")
+    assert whole["code"] == "forbidden" and spoiled == whole
+
+
+def test_the_right_is_asked_where_the_page_is_now(daemon: Daemon) -> None:
+    """The row was written under another collection than the one that holds the page since."""
+    write_id = _done(_values(daemon, {"Amount": 9}, P2))
+    _done(_moved(daemon))
+    with daemon.profiles_path.open("a") as file:
+        file.write(NO_RIGHTS)
+    _spoil(daemon, write_id, "before", "properties.eamt.number", "x")
+
+    assert daemon.revert(write_id, "mover")["code"] == "invalid_value"
+    refused = daemon.revert(write_id, "editor")
+    assert (refused["code"], "'other_db'" in refused["error"]) == ("forbidden", True), refused
+
+
+def test_the_right_to_undo_a_move_is_asked_where_the_page_is_now(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Moved on by hand to a collection the profile holds, from one it does not, in which Trove
+    has it until the next pass."""
+    was = copy.deepcopy(fake.page(P2)["parent"])
+    write_id = _done(_moved(daemon))
+    fake.page(P2)["parent"] = was
+
+    assert daemon.revert(write_id, "owner")["code"] == "version_conflict"
+    _spoil(daemon, write_id, "before", "parent", 5)
+    assert daemon.revert(write_id, "owner")["code"] == "invalid_value"
+
+
+@pytest.mark.parametrize(("wrote", "column", "key"), [
+    (_texts, "before", "icon"), (_appended, "after", "made"), (_trashed, "before", "in_trash")])
+def test_a_page_moved_by_hand_since_is_no_reason_to_wait_for_the_sync(
+    daemon: Daemon, fake: FakeNotion, wrote: Write, column: str, key: str
+) -> None:
+    """The profile holds both places: the row stays spoiled wherever the page is."""
+    write_id = _done(wrote(daemon))
+    daemon.profiles_path.write_text(PROFILES_4.replace(
+        '"example_db", "example_people"', '"example_db", "example_people", "other_db"'))
+    fake.page(P1)["parent"] = {"type": "data_source_id", "data_source_id": DS_OTHER,
+                               "database_id": database_of(DS_OTHER)}
+    _spoil(daemon, write_id, column, key, 5)
+
+    _refused(daemon, write_id, repr(key))
+
+
+def test_a_row_that_is_whole_is_refused_in_the_order_it_was(daemon: Daemon) -> None:
+    """What it was done with is told before the rights, and nothing is read for them."""
+    write_id = _done(_texts(daemon))
+    _done(daemon.revert(write_id, PROFILE))
+    daemon.mark = len(daemon.fake.requests)
+
+    answer = daemon.revert(write_id, "bystander")
+    assert (answer["code"], "already reverted" in answer["error"]) == ("invalid_value", True)
+    assert daemon.requests() == []
 
 
 # -- the options and the relation of a schema ----------------------------------------

@@ -172,7 +172,11 @@ class PageReverts:
                           "was written: look at what it wrote and put it back by hand")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
-        held_row.check(self._conn, row, self._done_op)
+        try:
+            held_row.check(self._conn, row, self._done_op)
+        except Refused:
+            self._within_rights(journal, profile, row)
+            raise
         if row["op"] == "revert" and row["state"] in ("failed", UNKNOWN) \
                 and row["reverts"] is not None and self._done_op(row) == "delete_blocks":
             # A revert of a delete_blocks that stopped part way: the delete's
@@ -557,6 +561,27 @@ class PageReverts:
             return
         raise Refused("invalid_value",
                       f"write {row['id']} is unknown: it may or may not have landed; {then}")
+
+    def _within_rights(self, journal: Journal, profile: Profile, row: sqlite3.Row) -> None:
+        """Refused as the revert of `row` is for a profile with no right to what the row wrote, by
+        the look that revert takes: for a row it cannot go by, whose refusal is for one that has
+        the right. A row that is whole is not looked at so: its revert says some things first."""
+        done, page_id = self._done_op(row), row["target_id"]
+        if row["target_kind"] != "page":
+            self._admin.within_rights(journal, profile, row, done)
+            return
+        reverse = REVERSE.get(done)
+        if reverse is None or not page_id:
+            return  # nobody has a revert of it
+        source, _stored = self._places.stored(page_id, gone_too=True)
+        journal.note(collection=source.name)
+        look = self._places.at_place if reverse == "move_page" else self._places.allow_held
+        try:
+            look(profile, REVERSE_LEVEL[reverse], source=source, page_id=page_id)
+        except Refused as exc:
+            # The rights are looked at before the place: they hold.
+            if exc.code != "version_conflict":
+                raise
 
     def _stopped(self, profile: Profile, row: sqlite3.Row) -> None:
         """A write of `_BEFORE_SENT` an earlier daemon stopped in (`close_stopped`):

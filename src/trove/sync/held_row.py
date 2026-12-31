@@ -2,7 +2,8 @@
 
 A row whose JSON cannot be read says nothing, and each revert has its words for that. One spoiled
 inside is an object still: what a revert reads of it would break the call, or go to Notion as it
-is. `check` refuses it before the first request, by the number of the row and the key.
+is. `check` refuses it before anything is sent, by the number of the row and the key: one of the
+table, for any other is text of the row itself, which the refusal does not repeat.
 
 The table has the keys a revert reads, by what the row did (`PageReverts._done_op`); a key it
 does not have is not looked at. None is right only where a write keeps it. A key that is not
@@ -26,7 +27,7 @@ Form = Callable[[Any], bool]
 
 
 class _ById(NamedTuple):
-    """An object with a value of one form under each key: the key at fault is named."""
+    """An object with a value of one form under each key, which is an id."""
 
     form: Form
 
@@ -136,37 +137,35 @@ def check(conn: sqlite3.Connection, asked: sqlite3.Row,
         for column, held, forms, alone in (
                 ("before", before if isinstance(before, dict) else {}, holds.before, holds.alone),
                 ("after", after, holds.after, False)):
-            if (key := _spoiled(held, forms, alone=alone)) is not None:
-                raise _refused(asked, row, column, key, "is not what a write keeps there")
+            if (what := _spoiled(held, forms, alone=alone)) is not None:
+                raise _refused(asked, row, column, what, "is not what a write keeps there")
         for needs in holds.needs:
             if needs.where(row) and not any(key in after for key in needs.one_of):
-                raise _refused(asked, row, "after", needs.one_of[0],
+                raise _refused(asked, row, "after", repr(needs.one_of[0]),
                                "is missing, and a write keeps it there")
 
 
-def _refused(asked: sqlite3.Row, row: sqlite3.Row, column: str, key: str, how: str) -> Refused:
+def _refused(asked: sqlite3.Row, row: sqlite3.Row, column: str, what: str, how: str) -> Refused:
     return Refused(
         "invalid_value",
-        f"write {asked['id']} cannot be reverted: {key!r} in `{column}` of the journal row of "
+        f"write {asked['id']} cannot be reverted: {what} in `{column}` of the journal row of "
         f"write {row['id']} {how}; nothing was written: look at what write {asked['id']} wrote "
         "and put it back by hand")
 
 
 def _spoiled(held: Mapping[str, Any], forms: Mapping[str, Form | _ById], *,
              alone: bool) -> str | None:
-    """The first key of `held` whose value is not of its form, None where each is."""
+    """What of `held` is not of its form first, as the refusal names it; None where all is."""
     for key, value in held.items():
         form = forms.get(key)
         if form is None:
             if alone:
-                return key
+                return "a key"
         elif not isinstance(form, _ById):
             if not form(value):
-                return key
+                return repr(key)
         elif not isinstance(value, dict):
-            return key
-        else:
-            for one, inner in value.items():
-                if not form.form(inner):
-                    return f"{key}.{one}"
+            return repr(key)
+        elif not all(map(form.form, value.values())):
+            return f"a value of {key!r}"
     return None

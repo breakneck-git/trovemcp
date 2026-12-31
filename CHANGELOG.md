@@ -268,13 +268,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of an `update_page`, `update_database` or `update_schema`, or of a revert of one,
   is refused `invalid_value` before anything is sent where a title, a description, an icon, a
   cover, a flag or the value of a property in its journal row was spoiled in the file of the
-  database. The refusal names the row and the key; the row may be that of the write a revert
-  undid, or of another revert of it. Before, it was `internal_error`, or what the row held went
-  to Notion as it was: a text without its words was put back empty. So is a key in the row of an
-  `update_database` that it does not write, and the colour or the description of an option.
+  database. The refusal names the row and the key, but not the id of a property or of a block; the
+  row may be that of the write a revert undid, or of another revert of it. Before, it was
+  `internal_error`, or what the row held went to Notion as it was: a text without its words was
+  put back empty. So is a key in the `before` of an `update_database` that it does not write, and
+  the colour or the description of an option.
   So is the `revert` of a write of a body, or of a `move_page`, `create_page`, `trash_page` or
   `restore_page`, where a list of blocks, a count, a flag, a place or a version in its row was
-  spoiled: before, it was `internal_error`, or went on by what the row held.
+  spoiled: before, it was `internal_error`, or went on by what the row held. A profile with no
+  right to what the write changed is told `forbidden`, as for a row that is whole.
 - The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the
   body was edited when the database or a page above went to the trash right after the write:
   Notion gives the body empty then, and the write kept it as an empty one.
