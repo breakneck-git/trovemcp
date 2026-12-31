@@ -1145,13 +1145,14 @@ class Came:
     after: float = 0.0
     slowed: float = 1.0
 
-    def too_late(self, client: NotionClient, pause_s: float) -> bool:
-        """`write_protocol.too_late` of this call, a write sent after `pause_s` more seconds."""
+    def too_late(self, client: NotionClient, pause_s: float, look: bool) -> bool:
+        """`write_protocol.too_late` of this call, a write sent after `pause_s` more seconds;
+        with `look`, once the page and its lists are read again."""
         lost = self.turn - self.at - self.parsed + client.lost_s() - self.lost_s
         return write_protocol.too_late(
             time.monotonic() - self.at + pause_s, lost + pause_s,
             _usual(client, client.asked() - self.asked) + self.parsed,
-            self.after, self.slowed)
+            self.after, self.slowed, self.after if look else 0.0)
 
     @contextmanager
     def reading(self, client: NotionClient) -> Iterator[None]:

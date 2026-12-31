@@ -1964,7 +1964,8 @@ hung left no time for the write, the call is refused `notion_error` at once: it 
 call again. Once a part of the write landed, or may have, it goes on to its end. While Notion is
 slow throughout, 2 s to a read, the answer about a page whose long lists take 30 requests may
 still come after the 180 s, the write done, and a write to one whose lists take 80 is refused so
-each time.
+each time. With `[sync] rps` below 1, a write to a page with long lists may be refused so each
+time until the pass of the sync that is running ends, for its requests go in between.
 `sync_down` says that the call wrote nothing: the daemon cannot be reached, or is stopping. A
 read whose answer is lost, or that failed in the daemon, is `sync_down` too: nothing was
 read. So is a dry run whose answer is lost: nothing was written. A file on its way to Notion as

@@ -671,8 +671,9 @@ class PageReverts:
         page = self._places.allow_held(profile, REVERSE_LEVEL[REVERSE[done]], source, page_id)
         try:
             as_before = row["version_before"] is None or (
-                not page_values.moved(page, self._page_writes.read_whole(page),
-                                      row["version_before"])
+                not page_values.moved(
+                    page, page_values.of_another_write(self._page_writes.read_whole(page)),
+                    row["version_before"])
                 and _holds_before(row, done, page)
                 and self._holds_lists_before(row, stored, page))
         except Failed as exc:

@@ -24,6 +24,8 @@ from trove.notion import (
     RateLimited,
     Stopped,
     advised,
+    out_of_time,
+    refused_for_the_page,
 )
 from trove.profiles import Profile
 from trove.settings import Settings, Source
@@ -35,6 +37,7 @@ from trove.sync.write_journal import (
     Journal,
     NotLanded,
     Unknown,
+    as_failures,
     before_repeat,
     failure,
     in_trash,
@@ -424,18 +427,27 @@ class PageWrites:
 
     def read_whole(self, page: dict, refused_to: set[str] | None = None) -> page_values.Read:
         """The page's properties by id, each relation and people list of 25 or more
-        read whole (`relations.complete`, `refused_to` as there), and those that could not be,
-        by id. Before a write, what it takes is what the read after the write will
-        (`Deadline.reading`)."""
+        read whole (`relations.complete`), and those that could not be, by id, with the words
+        of the deadline that stopped one (`page_values.OUT_OF_TIME`). `refused_to`: filled with
+        the ids of those Notion refused to give of this page (`refused_for_the_page`), as it
+        may at another try too. Before a write, what it takes is what the read after the write
+        will (`Deadline.reading`)."""
         deadline = self._client.deadline()
+        failed: dict[str, relations.Failure] = {}
         try:
             with nullcontext() if deadline is None else deadline.reading(self._client):
                 whole, incomplete = relations.complete(
-                    self._client, page, self._settings.sync.relation_page_limit, refused_to
+                    self._client, page, self._settings.sync.relation_page_limit, failed
                 )
         except Stopped as exc:
             raise failure(exc) from None
-        return whole, incomplete or {}
+        told: dict[str, dict[str, Any]] = {pid: {**why} for pid, why in (incomplete or {}).items()}
+        for pid, failed_on in failed.items():
+            if refused_to is not None and refused_for_the_page(failed_on):
+                refused_to.add(pid)
+            if out_of_time(failed_on):
+                told[pid][page_values.OUT_OF_TIME] = failure(failed_on).message
+        return whole, told
 
     def version(self, page: dict) -> str:
         """The version of the page as read now, its lists whole: the one `query`
@@ -504,7 +516,7 @@ class PageWrites:
                           f"write {body_since[0]}; {then}")
         if left is not None and expected is not None:
             if trash and page_values.status_unknown(left.came(read), schema) \
-                    and passes.schema_read_again(self._conn, self._client, source):
+                    and self._schema_known(source):
                 schema = write.stored_schema(self._conn, source)
                 names = names_by_id(schema)
             expected = left.held_to(read, expected, schema)
@@ -514,7 +526,8 @@ class PageWrites:
         if untold and not moved:
             told = page_values.named(untold, names, page)
             if version != expected and untold <= page_values.unread_in(read[1]) - refused_to:
-                raise Failed("notion_error", page_values.unread_text(told))  # another try may tell
+                raise Failed("notion_error", page_values.unread_text(  # another try may tell
+                    told, (read[1][pid] for pid in untold)))
             raise Refused("version_conflict", page_values.untold_text(told, then))
         moved = moved or expected is not None and page_values.moved(page, read, expected)
 
@@ -850,12 +863,19 @@ class PageWrites:
                 self._conn, self._client, self._settings, source, schema, page, fetched_at, stored
             )
 
+    def _schema_known(self, source: Source) -> bool:
+        """The schema of the collection read again for a write to come: whether it was. Failed
+        where the deadline of the call stopped it: nothing was learnt of what it holds."""
+        with as_failures():
+            return passes.schema_read_again(self._conn, self._client, source, before_write=True)
+
     def schema_anew(self, source: Source, refused: Refused) -> dict:
         """The schema of the collection read again, for values `refused` for a property or
         an option it lacks: Notion may have it since the last full pass. Any other refusal
-        stands, and so does this one where the schema cannot be read."""
+        stands, and so does this one where the schema cannot be read, but for one the deadline
+        of the call stopped (`_schema_known`)."""
         if (refused.code not in ("unknown_property", "unknown_option")
-                or not passes.schema_read_again(self._conn, self._client, source)):
+                or not self._schema_known(source)):
             raise refused
         return write.stored_schema(self._conn, source)
 

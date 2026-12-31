@@ -24,7 +24,6 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     next_cursor,
-    refused_for_the_page,
 )
 from trove.settings import Settings, Source, bare
 from trove.sources import is_pages, known
@@ -50,6 +49,7 @@ from trove.version import object_of, page_version
 log = logging.getLogger("trove.sync")
 
 _FAILURES = (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete)
+Failure = NotionHTTPError | NotionUnavailable | RateLimited | NotionIncomplete
 
 
 class _OverLimit(Exception):
@@ -57,7 +57,7 @@ class _OverLimit(Exception):
 
 
 def complete(
-    client: NotionClient, page: dict, limit: int, refused_to: set[str] | None = None
+    client: NotionClient, page: dict, limit: int, failed: dict[str, Failure] | None = None
 ) -> tuple[dict[str, Any], dict[str, dict[str, int]] | None]:
     """A copy of the page's properties, keyed by property id, with every cut field whole.
 
@@ -68,29 +68,29 @@ def complete(
     cut by `limit` alone also says `"limit": limit`: another try with that limit
     would meet it again, which a failure's does not (`write.unchanged`). After a
     429 that outlasted the retries the page's remaining cut fields are not read
-    at all: they keep their slices and go into the second value too. `refused_to`: filled with
-    the ids of the fields Notion refused to give of this page (`refused_for_the_page`), as it
-    may at another try too.
+    at all: they keep their slices and go into the second value too. `failed`: filled with
+    what the reading of each field failed on, by its id, that 429 for those not read after it.
     """
     props: dict[str, Any] = {prop["id"]: dict(prop) for prop in page["properties"].values()}
     incomplete: dict[str, dict[str, int]] = {}
-    rate_limited = False
+    rate_limited: RateLimited | None = None
     for pid, prop in props.items():
         if not capped(prop):
             continue
         kind = prop["type"]
-        if rate_limited:
-            incomplete[pid] = {"known": len(prop.get(kind) or [])}
-            continue
         try:
+            if rate_limited is not None:
+                raise rate_limited
             values = _read_all(client, page["id"], pid, kind, limit)
-        except (_OverLimit, *_FAILURES) as exc:
-            rate_limited = isinstance(exc, RateLimited)
-            if refused_to is not None and refused_for_the_page(exc):
-                refused_to.add(pid)
+        except _OverLimit:
+            incomplete[pid] = {"known": len(prop.get(kind) or []), "limit": limit}
+            continue
+        except _FAILURES as exc:
+            if isinstance(exc, RateLimited):
+                rate_limited = exc
+            if failed is not None:
+                failed[pid] = exc
             incomplete[pid] = {"known": len(prop.get(kind) or [])}
-            if isinstance(exc, _OverLimit):
-                incomplete[pid]["limit"] = limit
             continue
         if kind == "relation":
             prop["relation"] = [{"id": v["id"]} for v in values]

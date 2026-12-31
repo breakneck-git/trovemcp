@@ -58,6 +58,14 @@ def spent(daemon: Daemon, monkeypatch: pytest.MonkeyPatch) -> Spent:
     return spent
 
 
+@pytest.fixture
+def still(spent: Spent, daemon: Daemon, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seconds that pass left out: a test within a second or two of a limit."""
+    at = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: at + spent.s)
+    monkeypatch.setattr(daemon.client, "_clock", time.monotonic)
+
+
 def _call(op: str, **request: object) -> Callable[[Daemon], Callable[[], dict]]:
     return lambda d: lambda: d.call(op=op, profile="mover", **request)
 
@@ -353,6 +361,35 @@ def test_the_reads_after_the_write_are_reckoned_at_the_pace_of_those_before(
     assert again["ok"] is True, again
 
 
+@pytest.mark.parametrize("at", ["the write", "a list before it"])
+@pytest.mark.parametrize(("requests", "pause", "goes"), [
+    (75, 0, True), (90, 0, True), (70, 10, True), (75, 2, False), (75, 10, False),
+    (90, 10, False)])
+def test_the_page_read_again_after_a_pause_is_reckoned_with(
+        daemon: Daemon, fake: FakeNotion, spent: Spent, still: None,
+        monkeypatch: pytest.MonkeyPatch, requests: int, pause: int, goes: bool, at: str) -> None:
+    """However short the pause, the lists are read once more for it. With 70 requests the answer
+    still comes in the 180 s; with 75 it would not, and a call made again has the time."""
+    _long(daemon, fake, monkeypatch, requests)
+    _priced(fake, spent)
+    if pause:
+        method, path = ("PATCH", f"^/v1/pages/{P1}$") if at == "the write" \
+            else ("GET", "/properties/")
+        fake.fail(path, 429, 1, method=method, retry_after=str(pause), code="rate_limited")
+
+    answer = _page(daemon)()
+
+    if goes:
+        assert answer["ok"] is True, answer
+        assert spent.s < ANSWER_TIMEOUT_S
+        return
+    assert answer["code"] == "notion_error" and NOTHING in answer["error"], answer
+    before = spent.s
+    again = _page(daemon)()
+    assert again["ok"] is True, again
+    assert spent.s - before < ANSWER_TIMEOUT_S
+
+
 def _seldom(daemon: Daemon, fake: FakeNotion, spent: Spent, monkeypatch: pytest.MonkeyPatch,
             requests: int, rps: float = 0.5) -> None:
     """The page of `_long` with a low `[sync] rps`."""
@@ -372,19 +409,21 @@ def test_a_long_list_read_at_few_requests_a_second_stops_no_write(
     assert spent.s > ANSWER_TIMEOUT_S
 
 
-@pytest.mark.parametrize("pause", [40, 200])
+@pytest.mark.parametrize(("requests", "rps", "pause"), [(30, 0.5, 40), (30, 0.5, 200),
+                                                        (5, 0.1, 25)])
 def test_a_pause_that_leaves_no_time_at_few_requests_a_second_is_not_waited_out(
         daemon: Daemon, fake: FakeNotion, spent: Spent, monkeypatch: pytest.MonkeyPatch,
-        pause: int) -> None:
-    """62 s of reads go before the write, and as many after it: 40 s more do not fit."""
-    _seldom(daemon, fake, spent, monkeypatch, 30)
+        requests: int, rps: float, pause: int) -> None:
+    """Some 60 s of reads go before the write, and as many after it: 40 s more do not fit, nor
+    25 s with the reads once more after them."""
+    _seldom(daemon, fake, spent, monkeypatch, requests, rps=rps)
     fake.fail(f"^/v1/pages/{P1}$", 429, 1, method="PATCH", retry_after=str(pause),
               code="rate_limited")
 
     answer = _page(daemon)()
 
     assert answer["code"] == "notion_error" and NOTHING in answer["error"], answer
-    assert spent.s < 70
+    assert spent.s < 75
     before = spent.s
     again = _page(daemon)()
     assert again["ok"] is True, again

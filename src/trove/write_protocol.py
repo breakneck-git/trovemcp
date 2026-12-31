@@ -85,18 +85,24 @@ def past_answer(spent: float, left: float, slowed: float) -> bool:
     return left * slowed > answer_left(spent)
 
 
-def too_late(spent: float, lost: float, usual: float, after: float, slowed: float) -> bool:
+def too_late(spent: float, lost: float, usual: float, after: float, slowed: float,
+             look: float = 0.0) -> bool:
     """Whether a write about to go, `spent` seconds into its call, would be answered after
     the wait for it, where the same call made again would not: refused where it would be
     too, a call would be refused each time. So it is where the write alone does not fit,
     but for a call whose requests so far take as long at their prices (`usual`, in
     seconds); and where the write with the reads `after` it, of so many seconds at their
     prices, does not fit at the pace `slowed` (`past_answer`), and would had the call not
-    `lost` so many of `spent`: on its turn behind other writes, and on requests sent again."""
+    `lost` so many of `spent`: on its turn behind other writes, and on requests sent again.
+    `look`: what the write goes by is read once more before it, so many seconds at their
+    prices, for the wait alone. That is no reason to refuse a call that would end within the
+    margin: it is late only past the wait itself."""
     if past_answer(spent, PATCH_COST_S, 1.0) and not past_answer(usual, PATCH_COST_S, 1.0):
         return True
     left = PATCH_COST_S + after
-    return past_answer(spent, left, slowed) and not past_answer(spent - lost, left, slowed)
+    late = past_answer(spent, left, slowed) \
+        or past_answer(spent - ANSWER_MARGIN_S, left + look, slowed)
+    return late and not past_answer(spent - lost, left, slowed)
 
 
 def answer_left(spent: float) -> float:

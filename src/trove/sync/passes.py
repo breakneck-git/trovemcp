@@ -40,6 +40,7 @@ from trove.notion import (
     RequestStats,
     SourceInTrash,
     Stopped,
+    out_of_time,
     refused_for_the_page,
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
@@ -107,13 +108,18 @@ def refresh_schema(
     return write.store_schema(conn, source, schema, now)
 
 
-def schema_read_again(conn: sqlite3.Connection, client: NotionClient, source: Source) -> bool:
+def schema_read_again(conn: sqlite3.Connection, client: NotionClient, source: Source,
+                      *, before_write: bool = False) -> bool:
     """The schema of a data source a write just changed, read again into the
     database at once, so that describe gives its hash before the next pass:
-    whether it was. A read that fails leaves it to that pass."""
+    whether it was. A read that fails leaves it to that pass. `before_write`: the write is
+    still to come and goes by it, so one the deadline of the call stopped (`out_of_time`) is
+    raised: a call made again may read it."""
     try:
         refresh_schema(conn, client, source, db.utc_now())
-    except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped):
+    except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped) as exc:
+        if before_write and out_of_time(exc):
+            raise
         return False
     return True
 

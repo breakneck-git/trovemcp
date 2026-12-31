@@ -587,11 +587,17 @@ def _retry_after(raw: str | None, attempt: int) -> float:
     return seconds
 
 
+def out_of_time(exc: Exception) -> bool:
+    """Whether a request was given up for the deadline of its call (`TOO_LATE`)."""
+    return str(exc).endswith(TOO_LATE)
+
+
 class Deadline(Protocol):
     """How long a call has to be answered (`NotionClient.answered_by`)."""
 
-    def too_late(self, client: NotionClient, pause_s: float) -> bool:
-        """Whether a write sent once `pause_s` more seconds went would be answered too late."""
+    def too_late(self, client: NotionClient, pause_s: float, look: bool) -> bool:
+        """Whether a write sent once `pause_s` more seconds went would be answered too late;
+        `look`: what it goes by is read once more before it."""
 
     def reading(self, client: NotionClient) -> AbstractContextManager[None]:
         """Reads a write takes again once it landed: what they take is reckoned with."""
@@ -1057,7 +1063,8 @@ class NotionClient:
         write of it lands or its answer is lost: that one is not left half way. Till then a
         pause that ends too late is not waited out, of a read too, RateLimited or
         NotionUnavailable raised at once, and a write is not sent too late, looked at right
-        before it goes, past every look (`before_repeat`): NotionUnavailable, `NOT_SENT`."""
+        before it goes, past every look (`before_repeat`), and before the look that a pause
+        made due: NotionUnavailable, `NOT_SENT`."""
         before = self.deadline()
         self._mine.deadline = deadline
         try:
@@ -1070,9 +1077,9 @@ class NotionClient:
         written (`answered_by`)."""
         return getattr(self._mine, "deadline", None)
 
-    def _too_late(self, pause_s: float = 0.0) -> bool:
+    def _too_late(self, pause_s: float = 0.0, *, look: bool = False) -> bool:
         deadline = self.deadline()
-        return deadline is not None and deadline.too_late(self, pause_s)
+        return deadline is not None and deadline.too_late(self, pause_s, look)
 
     @contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
@@ -1368,6 +1375,8 @@ class NotionClient:
         if write and getattr(self._mine, "look", None) is None:
             attempts = min(attempts, 1)
         if write and self.looked_at() is not None:
+            if self.pauses() != self.looked_at() and self._too_late(look=True):
+                raise NotionUnavailable(NOT_SENT + TOO_LATE)
             self.look_last()
         self._mine.asked = self.asked() + 1
         for attempt in range(attempts):
@@ -1385,7 +1394,7 @@ class NotionClient:
                 self._mine.pauses = self.pauses() + 1
                 raise
             except _Retry as retry:
-                if self._too_late(retry.pause_s):
+                if self._too_late(retry.pause_s, look=write):
                     if retry.limited:
                         raise RateLimited(retry.pause_s, TOO_LATE) from None
                     raise NotionUnavailable(f"{retry.reason}; {TOO_LATE}", retry.reached,

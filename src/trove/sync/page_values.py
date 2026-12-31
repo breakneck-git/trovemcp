@@ -121,7 +121,9 @@ def readable(props: dict) -> dict:
 
 # A page's properties by id with its lists of 25 or more read whole, and the ids of
 # those that could not be, with why (`relations.complete`): `PageWrites.read_whole`.
-Read = tuple[dict[str, Any], dict[str, dict[str, int]]]
+Read = tuple[dict[str, Any], dict[str, dict[str, Any]]]
+# Of such a list, the words of what stopped its reading, where that was the deadline of the call.
+OUT_OF_TIME = "out_of_time"
 
 
 def version_of(read: Read) -> str:
@@ -263,12 +265,12 @@ def filled(props: Mapping[str, Mapping[str, Any]], schema: Mapping[str, Any]) ->
             and not _empty(prop, known.get(pid) or {})]
 
 
-def over_limit(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
+def over_limit(incomplete: Mapping[str, Mapping[str, Any]]) -> set[str]:
     """The ids of the lists longer than Trove reads."""
     return {pid for pid, why in incomplete.items() if "limit" in why}
 
 
-def unread_in(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
+def unread_in(incomplete: Mapping[str, Mapping[str, Any]]) -> set[str]:
     """The ids of the lists a reading failed on: not those longer than Trove reads
     (`over_limit`), which is no failure. What such a list held is not known, and a version
     marks it alike whatever it holds: two readings that both failed on it do not tell that
@@ -312,13 +314,13 @@ def moved(page: dict, read: Read, expected: str, beside: Beside | None = None) -
     if unread:
         told = None if beside is None else beside.moved(read, expected)
         if told is None:
-            raise Failed("notion_error", unread_text(unread))
+            raise Failed("notion_error", unread_text(unread, read[1].values()))
         return told
     return True
 
 
 def not_read(fields: Iterable[tuple[str | None, str]],
-             incomplete: Mapping[str, Mapping[str, int]]) -> list[str]:
+             incomplete: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """The names of `fields` (id, name) that could not be read whole, by
     `incomplete` (`unread_in`)."""
     unread = unread_in(incomplete)
@@ -356,7 +358,8 @@ def check_cut(page: dict, planned: list[Planned], read: Read) -> dict[str, Any]:
         )
     unread = not_read(((p.pid, p.name) for p in planned if p.pid in cut_now), incomplete)
     if unread:
-        raise Failed("notion_error", unread_text(unread))
+        raise Failed("notion_error", unread_text(
+            unread, (incomplete[pid] for pid in cut_now if pid in incomplete)))
     return {pid: whole[pid] for pid in cut_now}
 
 
@@ -391,9 +394,20 @@ def refuse_lost(replaced: list[str], *, files: bool = False) -> None:
         )
 
 
-def unread_text(names: list[str]) -> str:
-    return ("a list of 25 or more, or a text of 25 mentions or more, could not be read "
-            "whole: " + ", ".join(sorted(names)))
+def unread_text(names: list[str], whys: Iterable[Mapping[str, Any]] = ()) -> str:
+    """`whys`: what is known of each reading that failed (`Read`): one the deadline of the call
+    stopped is said in its own words, which say that this call wrote nothing."""
+    stopped = [why[OUT_OF_TIME] for why in whys if OUT_OF_TIME in why]
+    return "; ".join(["a list of 25 or more, or a text of 25 mentions or more, could not be read "
+                      "whole: " + ", ".join(sorted(names)), *stopped[:1]])
+
+
+def of_another_write(read: Read) -> Read:
+    """`read` for words about a write before this call: that this one wrote nothing would be
+    taken for that one (`OUT_OF_TIME`)."""
+    whole, incomplete = read
+    return whole, {pid: {key: value for key, value in why.items() if key != OUT_OF_TIME}
+                   for pid, why in incomplete.items()}
 
 
 def untold_text(names: list[str], then: str) -> str:
