@@ -226,7 +226,7 @@ class PageWrites:
                 above.at(parent_of(seen))
 
         name_above(page)
-        icon_before = strip_file(page.get("icon"))
+        icon_before = page.get("icon")  # with its link, which the row does not keep
 
         sent_again = False
 
@@ -254,7 +254,11 @@ class PageWrites:
             the page, and read only where the rest does not tell that it is neither. A
             relation that lacks pages in the trash alone holds what was sent. One that is as
             before too looks the same with the link to them and without: the list goes once
-            more, which is safe, and after that the outcome is unknown."""
+            more, which is safe, and after that the outcome is unknown. So it is at once where
+            Notion hosts the icon and it may not be the one before (`look_untold`)."""
+            if "icon" in body and page_values.look_untold(seen.get("icon"), icon_before):
+                raise Unknown("the answer to the write was lost; the page does not hold what was "
+                              "sent, and " + page_values.hosted_text(["icon"]))
             properties = props_as_read(seen)
             hidden: list[str] = []
 
@@ -312,10 +316,13 @@ class PageWrites:
             now_held = by_id(seen["properties"])
             files_as_held(now_held)
             if not page_values.icon_landed(seen, body):
-                if lost and not page_values.icon_as(seen, icon_before):
+                now = seen.get("icon")
+                if lost and (page_values.look_untold(now, icon_before)
+                             or not page_values.icon_as(seen, icon_before)):
                     raise Failed("version_conflict", page_values.conflict(["icon"]))
-                icon_before = now = strip_file(seen.get("icon"))
-                journal.update(before_json=canonical_json(page_values.record(before, now)))
+                icon_before = now
+                journal.update(before_json=canonical_json(
+                    page_values.record(before, strip_file(now))))
             name_above(seen)
 
         # A list that takes the place of files Notion hosts goes once: lost and landed late, it

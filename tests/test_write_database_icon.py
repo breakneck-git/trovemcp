@@ -342,3 +342,21 @@ def test_an_uploaded_cover_nobody_changed_does_not_stop_a_revert(
 
     assert answer["ok"] is True, answer
     assert (held["icon"], held["cover"]) == (EMOJI, hosted("a"))
+
+
+def test_a_cover_notion_took_over_from_its_link_does_not_stop_the_revert_of_the_write(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write left a cover Notion hosts; read again, that one has another link."""
+    held = fake.database(DB_MAIN)
+    held.update(icon=EMOJI, cover=COVER)
+    with monkeypatch.context() as took:
+        took.setattr(fake, "_icon", lambda _sent: hosted("a"))
+        done = update(daemon, cover="https://example.com/new.png")
+    assert done["ok"] is True and held["cover"] == hosted("a"), done
+    held["cover"] = hosted("a", sig=2)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert held["cover"] == COVER

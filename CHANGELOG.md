@@ -462,6 +462,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A write over an icon or a cover uploaded in Notion of a database, or over such an icon of its
   collection, whose answer was lost, is `outcome_unknown` where someone uploaded another image at
   that moment. Before, the answer said that the write did not land, though it had.
+- An `update_page_destructive` that writes over a page's icon uploaded in Notion, and whose answer
+  was lost, does not write over another image someone uploaded there at that moment: it is
+  `outcome_unknown`. Before, it was sent again and that image was lost, the answer `ok`.
 - The `revert` of an `update_page` or a `trash_page` goes on where a property was added to the
   collection since, or left it, and that of a `create_page` or a `restore_page` where one was added
   and is empty. Before, each was refused `version_conflict` though nobody edited the page. The

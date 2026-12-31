@@ -449,6 +449,13 @@ def look_untold(look: Any, left: Any) -> bool:
         (path := path_hash(look)) is None or path != path_hash(left))
 
 
+def hosted_text(names: Iterable[str]) -> str:
+    """Why a target that has not what was sent does not tell whether it is as before: `names`,
+    of its icon and its cover those of which `look_untold` holds."""
+    return (f"Notion hosts the image of its {' and its '.join(names)}, as before the write: "
+            "nothing tells whether it is the same one, so look in Notion")
+
+
 def looks_of(page: dict) -> dict[str, Any]:
     """The icon and the cover of `page` as the row of a write keeps them."""
     return {key: strip_file(page.get(key)) for key in LOOKS}

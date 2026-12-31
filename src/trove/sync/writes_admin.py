@@ -80,7 +80,7 @@ from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
 from trove.sync.body_write import in_time, warned
-from trove.sync.page_values import LOOKS, look_told, look_untold
+from trove.sync.page_values import LOOKS, hosted_text, look_told, look_untold
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
@@ -1562,9 +1562,8 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
                           f"({exc.message})") from None
         done = check.landed(seen)
         if not done and (untold := check.untold(seen)):
-            raise Unknown(f"{lost}; {what} does not hold what was sent, and Notion hosts the "
-                          f"image of its {' and its '.join(untold)}, as before the write: "
-                          "nothing tells whether it is the same one, so look in Notion")
+            raise Unknown(f"{lost}; {what} does not hold what was sent, and "
+                          + hosted_text(untold))
         if whether_landed(done, check.untouched(seen), lost, what):
             return _Sent(seen, lost)
         return None
