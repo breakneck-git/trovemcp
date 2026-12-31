@@ -1648,23 +1648,42 @@ def test_a_revert_that_found_the_database_so_already_is_not_reverted(
     assert db_patches(fake) == patched
 
 
-@pytest.mark.parametrize("before", ["{}", '{"in_trash": null}', '{"in_trash": 0}',
-                                    '{"in_trash": 1}'])
 @pytest.mark.parametrize("op", ["trash_database", "restore_database"])
 def test_a_row_that_does_not_say_where_the_database_was_is_reverted(
-    daemon: Daemon, fake: FakeNotion, op: str, before: str
+    daemon: Daemon, fake: FakeNotion, op: str
 ) -> None:
     trashed = op == "trash_database"
     fake.database(DB_MAIN)["in_trash"] = not trashed
     done = daemon.call(op=op, profile="owner", collection="example_db")
     with daemon.conn:
-        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
-                            (before, done["write_id"]))
+        daemon.conn.execute("UPDATE writes SET before_json = '{}' WHERE id = ?",
+                            (done["write_id"],))
 
     undone = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
 
     assert undone["ok"] is True, undone
     assert fake.database(DB_MAIN)["in_trash"] is not trashed
+
+
+@pytest.mark.parametrize("held", ["null", "0", "1", '"false"'])
+@pytest.mark.parametrize("op", ["trash_database", "restore_database"])
+def test_a_row_of_a_database_that_holds_no_flag_there_is_refused(
+    daemon: Daemon, fake: FakeNotion, op: str, held: str
+) -> None:
+    """A write keeps true or false: what stands there instead is not taken for either."""
+    trashed = op == "trash_database"
+    fake.database(DB_MAIN)["in_trash"] = not trashed
+    done = daemon.call(op=op, profile="owner", collection="example_db")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (f'{{"in_trash": {held}}}', done["write_id"]))
+    patched = db_patches(fake)
+
+    refused = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert refused.get("code") == "invalid_value" and "'in_trash'" in refused["error"], refused
+    assert db_patches(fake) == patched
+    assert fake.database(DB_MAIN)["in_trash"] is trashed
 
 
 def test_trash_database_needs_admin(daemon: Daemon, fake: FakeNotion) -> None:

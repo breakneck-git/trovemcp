@@ -29,8 +29,12 @@ from daemon import (
     text,
 )
 from fake_notion import PERSON_ID, FakeNotion, database_of
+from test_attach_file import PDF, Sender, _sender
+from test_attach_file_property import _by_hand, _files
 from test_body import block
 from test_read_body import _put
+from test_revert_attach_file import _unknown as _block_unknown
+from test_revert_attach_file_property import _unknown
 from test_revert_taken_up import _stopped_at
 from test_write_admin import (  # noqa: F401 - a fixture
     PROFILES_4,
@@ -39,6 +43,8 @@ from test_write_admin import (  # noqa: F401 - a fixture
     views_of,
 )
 from test_write_place_repeat import _going_on
+
+from trove.sync.write_journal import trim_past_keep
 
 GONE = "<gone>"
 PROFILE = "owner_and_people"
@@ -202,12 +208,48 @@ def _restored(daemon: Daemon) -> dict[str, Any]:
     return daemon.call(op="restore_page", profile=PROFILE, page_id=P1)
 
 
+def _attached(daemon: Daemon, **more: Any) -> dict[str, Any]:
+    """A file put at the end of the page, or in a property of it."""
+    with daemon.profiles_path.open("a") as file:
+        file.write(_sender(daemon.root))
+    one = Sender(daemon, page_id=P1, **more)
+    assert one.heard() == {"go": True}
+    one.send(PDF)
+    answer = one.heard()
+    one.leave()
+    return answer
+
+
+def _attached_in_field(daemon: Daemon) -> dict[str, Any]:
+    _files(daemon.fake).append(_by_hand("q3.pdf", 5))
+    return _attached(daemon, property="Files")
+
+
+def _base_trashed(daemon: Daemon) -> dict[str, Any]:
+    return daemon.call(op="trash_database", profile=PROFILE, collection="example_db")
+
+
+def _base_restored(daemon: Daemon) -> dict[str, Any]:
+    _done(_base_trashed(daemon))
+    return daemon.call(op="restore_database", profile=PROFILE, collection="example_db")
+
+
 Write = Callable[[Daemon], dict[str, Any]]
 
 
 def _viewed(daemon: Daemon) -> dict[str, Any]:
     (view,) = views_of(daemon.fake)
     return daemon.call(op="update_view", profile=PROFILE, view_id=view["id"], name="Ours")
+
+
+def _view_filled(daemon: Daemon) -> dict[str, Any]:
+    """Every field of a view, which had none of them but a name."""
+    (view,) = views_of(daemon.fake)
+    return daemon.call(op="update_view", profile=PROFILE, view_id=view["id"], name="Ours",
+                       filter={"property": "Done", "checkbox": {"equals": True}},
+                       sorts=[{"property": "Due", "direction": "ascending"}],
+                       quick_filters={"Done": {"checkbox": {"equals": True}}},
+                       configuration={"type": "table"})
 
 
 def _done(answer: dict[str, Any]) -> int:
@@ -336,6 +378,29 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_trashed, "before", "in_trash", 0, "in_trash"),
     (_restored, "before", "in_trash", "x", "in_trash"),
     (_restored, "after", "body_version", None, "body_version"),
+    (_base_trashed, "before", "in_trash", None, "in_trash"),
+    (_base_trashed, "before", "in_trash", 0, "in_trash"),
+    (_base_restored, "before", "in_trash", "x", "in_trash"),
+    # A file: where it was put, and what it is known by.
+    (_attached, "after", "block_id", GONE, "block_id"),
+    (_attached, "after", "block_id", None, "block_id"),
+    (_attached, "after", "block_id", {}, "block_id"),
+    (_attached, "after", "path_hash", 5, "path_hash"),
+    (_attached, "after", "upload_id", ["x"], "upload_id"),
+    (_attached_in_field, "after", "property", GONE, "block_id"),
+    (_attached_in_field, "after", "property", 5, "property"),
+    (_attached_in_field, "after", "path_hash", None, "path_hash"),
+    (_attached_in_field, "after", "namesakes", 5, "namesakes"),
+    (_attached_in_field, "after", "namesakes", [None], "namesakes"),
+    # A view: all of its before goes to Notion.
+    (_viewed, "before", "name", None, "name"),
+    (_viewed, "before", "name", "", "name"),
+    (_viewed, "before", "name", 5, "name"),
+    (_view_filled, "before", "filter", "x", "filter"),
+    (_view_filled, "before", "filter", [], "filter"),
+    (_view_filled, "before", "sorts", {}, "sorts"),
+    (_view_filled, "before", "quick_filters", ["x"], "quick_filters"),
+    (_view_filled, "before", "configuration", True, "configuration"),
 ])
 def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
     daemon: Daemon, wrote: Write, column: str, path: str, bad: Any, key: str
@@ -355,6 +420,8 @@ PLANTED = "words of another"
     (_database, "before", "in_trash", True, "a key in `before`"),
     (_database, "before", "parent", {"type": "workspace"}, "a key in `before`"),
     (_database, "before", PLANTED, "x", "a key in `before`"),
+    (_viewed, "before", PLANTED, "x", "a key in `before`"),
+    (_viewed, "before", "parent", {"type": "workspace"}, "a key in `before`"),
     (_texts, "before", f"properties.{PLANTED}", 5, "a value of 'properties' in `before`"),
     (_created, "after", f"properties.{PLANTED}", 5, "a value of 'properties' in `after`"),
     (_deleted, "after", f"siblings.{PLANTED}", 5, "a value of 'siblings' in `after`"),
@@ -394,6 +461,35 @@ def test_a_spoiled_row_of_a_revert_that_broke_off_is_refused_by_its_own_number(
              repr(path.split(".")[0]), "`after`", "by hand")
 
 
+@pytest.mark.parametrize("state", ["unknown", "pending"])
+@pytest.mark.parametrize(("path", "bad"), [
+    ("namesakes", 5), ("namesakes", None), ("namesakes.0", {}), ("namesakes.0", 5)])
+def test_a_spoiled_row_of_a_revert_that_may_have_taken_a_file_off_is_refused_by_its_number(
+    daemon: Daemon, fake: FakeNotion, state: str, path: str, bad: Any
+) -> None:
+    """The next revert tells the file from those of its name by what that one saw beside it."""
+    made = _attached_in_field(daemon)
+    broke = _unknown(daemon, fake, made, landed=True)
+    if state == "pending":
+        reopen(daemon, broke)
+    _spoil(daemon, broke, "after", path, bad)
+
+    _refused(daemon, made["write_id"], f"write {made['write_id']} cannot be reverted",
+             f"row of write {broke}", "'namesakes'", "`after`", "by hand")
+
+
+@pytest.mark.parametrize("landed", [True, False])
+@pytest.mark.parametrize(("wrote", "unknown"), [
+    (_attached, _block_unknown), (_attached_in_field, _unknown)])
+def test_a_revert_of_a_file_that_broke_off_is_gone_by_as_it_is_kept(
+    daemon: Daemon, fake: FakeNotion, wrote: Write, unknown: Any, landed: bool
+) -> None:
+    made = wrote(daemon)
+    unknown(daemon, fake, made, landed)
+
+    assert daemon.revert(made["write_id"], PROFILE)["ok"] is True
+
+
 @pytest.mark.parametrize("icon", [LINK, CUSTOM, BUILT_IN, {"type": "emoji", "emoji": "🐳"}],
                          ids=lambda icon: icon["type"])
 def test_a_row_that_holds_what_notion_gives_goes_back(
@@ -410,7 +506,8 @@ def test_a_row_that_holds_what_notion_gives_goes_back(
 
 
 @pytest.mark.parametrize("wrote", [_appended, _replaced, _deleted, _updated, _moved, _created,
-                                   _trashed, _restored])
+                                   _trashed, _restored, _attached, _attached_in_field,
+                                   _base_trashed, _base_restored, _viewed, _view_filled])
 def test_a_row_of_a_body_or_of_a_page_that_holds_what_a_write_keeps_goes_back(
     daemon: Daemon, wrote: Write
 ) -> None:
@@ -431,6 +528,61 @@ def test_a_page_with_nothing_in_its_fields_is_put_back_to_that(
     assert _done(daemon.revert(write_id, PROFILE))
     page = fake.page(P2)
     assert page["icon"] is None and page["properties"] == before["properties"]
+
+
+def _to_state(daemon: Daemon, write_id: int, state: str) -> None:
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = ?, reason = NULL WHERE id = ?",
+                            (state, write_id))
+
+
+@pytest.mark.parametrize(("state", "said"), [
+    ("unknown", "attach_file the same file again"), ("pending", "is pending: it may still land"),
+    ("failed", "it did not land as far as the daemon saw")])
+@pytest.mark.parametrize(("wrote", "place"), [
+    (_attached, "block_id"), (_attached_in_field, "property")])
+def test_a_file_that_got_to_no_place_yet_is_told_by_what_became_of_its_write(
+    daemon: Daemon, wrote: Write, place: str, state: str, said: str
+) -> None:
+    """The row has its place once the file is there."""
+    write_id = _done(wrote(daemon))
+    _spoil(daemon, write_id, "after", place, GONE)
+    _to_state(daemon, write_id, state)
+
+    _refused(daemon, write_id, said)
+
+
+def test_a_file_whose_row_says_nothing_is_told_so(daemon: Daemon) -> None:
+    write_id = _done(_attached(daemon))
+    for path, bad in (("name", 5), ("name", GONE), ("block_id", GONE)):
+        _spoil(daemon, write_id, "after", path, bad)
+        _refused(daemon, write_id, "says nothing of its file")
+
+
+def test_a_file_in_a_property_that_notion_gave_no_link_of_is_not_told_there(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A write that is done keeps no `path_hash` then."""
+    write_id = _done(_attached_in_field(daemon))
+    _spoil(daemon, write_id, "after", "path_hash", GONE)
+
+    for dry_run in (True, False):
+        daemon.mark = len(fake.requests)
+        answer = daemon.revert(write_id, PROFILE, dry_run=dry_run)
+        assert answer["code"] == "version_conflict", answer
+        assert "cannot be told from the 'q3.pdf' that is there" in answer["error"], answer
+        assert "nothing was written" in answer["error"] and daemon.sent() == []
+
+
+@pytest.mark.parametrize(("path", "bad"), [("block_id", GONE), ("block_id", 5), ("name", 5)])
+def test_a_file_past_the_keep_is_told_so_whatever_its_row_holds(
+    daemon: Daemon, path: str, bad: Any
+) -> None:
+    write_id = _done(_attached(daemon))
+    trim_past_keep(daemon.conn, "2999-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z")
+    _spoil(daemon, write_id, "after", path, bad)
+
+    _refused(daemon, write_id, "past writes_keep_days")
 
 
 # -- the rows it goes by -------------------------------------------------------------
@@ -514,6 +666,9 @@ def _as_whole_and_spoiled(
     (_database, "before", PLANTED, ("bystander", "editor")),
     (_named, "before", "title", ("bystander", "commenter", "editor", "keeper")),
     (_viewed, "before", "name", ("bystander", "commenter", "editor", "keeper")),
+    (_base_trashed, "before", "in_trash", ("bystander", "commenter", "editor", "keeper")),
+    (_attached, "after", "block_id", ("bystander", "commenter", "page_only")),
+    (_attached_in_field, "after", "property", ("bystander", "commenter", "page_only")),
     (_undone(_texts), "after", "properties.enot.rich_text", ("bystander", "commenter")),
     (_undone(_trashed), "before", "in_trash", ("bystander", "editor")),
     (_undone(_moved), "after", "parent", ("bystander", "editor")),

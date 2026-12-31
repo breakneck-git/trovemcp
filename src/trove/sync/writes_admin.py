@@ -120,10 +120,12 @@ DATABASE_FIELDS = ("title", "description", "icon", "cover", "is_inline", "is_loc
 # What update_database would empty by `clear` (the MCP server drops null
 # arguments): Notion empties neither, so naming one is refused `api_unsupported`.
 _DATABASE_CLEARED = ("icon", "cover")
+# What update_view empties by `clear`, and the type of each that is not null; a view keeps
+# a name.
+VIEW_CLEARED: Mapping[str, type] = {
+    "filter": dict, "sorts": list, "quick_filters": dict, "configuration": dict}
 # What update_view writes; create_view takes them too, but `name`.
-_VIEW_FIELDS = ("name", "filter", "sorts", "quick_filters", "configuration")
-# What update_view empties by `clear`; a view keeps a name.
-_VIEW_CLEARED = tuple(k for k in _VIEW_FIELDS if k != "name")
+_VIEW_FIELDS = ("name", *VIEW_CLEARED)
 # What the revert of a create_view compares: all of a view that a person changes in it.
 # Its link and the times Notion keeps are no edit of it.
 _VIEW_MADE = ("data_source_id", "type", *_VIEW_FIELDS)
@@ -464,10 +466,12 @@ class AdminWrites:
     def within_rights(self, journal: Journal, profile: Profile, row: sqlite3.Row,
                       done: str) -> None:
         """Refused as `revert` is for a profile with no right to what `row` wrote, by the look
-        it takes, for a row it cannot go by (`held_row`): no write of a view is one."""
+        it takes, for a row it cannot go by (`held_row`)."""
         reverse = REVERSE.get(done)
         if reverse == "update_schema":
             self._written(journal, profile, reverse, row)
+        elif reverse == "update_view":
+            self._view(journal, profile, reverse, row["target_id"])
         elif reverse is not None:
             self._database_named(journal, profile, reverse, row)
 
@@ -1200,11 +1204,10 @@ def _view_body(request: Mapping[str, Any], *, empty_ok: bool = False) -> dict[st
     """The fields of a view a request writes: those it gives, and those it
     names in `clear`, as null."""
     body: dict[str, Any] = {k: request[k] for k in _VIEW_FIELDS if k in request}
-    _cleared(request, body, _VIEW_CLEARED)
+    _cleared(request, body, tuple(VIEW_CLEARED))
     if "name" in body and (not isinstance(body["name"], str) or not body["name"].strip()):
         raise Refused("invalid_value", "name of a view must be a text, and not an empty one")
-    for key, kind in (("filter", dict), ("sorts", list), ("quick_filters", dict),
-                      ("configuration", dict)):
+    for key, kind in VIEW_CLEARED.items():
         if body.get(key) is not None and not isinstance(body[key], kind):
             raise Refused("invalid_value", f"{key} must be {'a list' if kind is list else 'an object'}")
     if not body and not empty_ok:

@@ -18,8 +18,9 @@ from typing import Any, NamedTuple
 
 from trove import db
 from trove.profiles import TRASH_LEVEL
-from trove.sync.write_journal import UNSENT, after_of, before_of
-from trove.sync.writes_admin import DATABASE_FIELDS
+from trove.sync.attach_revert import TAKE_OFF
+from trove.sync.write_journal import UNSENT, after_of, before_of, past_keep
+from trove.sync.writes_admin import DATABASE_FIELDS, VIEW_CLEARED
 from trove.write_base import Refused
 from trove.write_values import is_image, is_rich, is_value
 
@@ -78,6 +79,20 @@ def _is_place(held: Any) -> bool:
     return not held or kind == "workspace" or (_is_text(kind) and _is_text(held.get(kind)))
 
 
+def _is_view_name(held: Any) -> bool:
+    return _is_text(held) and held != ""
+
+
+def _is_null_or(kind: type) -> Form:
+    return lambda held: held is None or isinstance(held, kind)
+
+
+def _is_file_put(row: sqlite3.Row) -> bool:
+    """Whether the row is of an attach_file that ended done, and says of which file: any other
+    has the refusals of its own revert (`attach_repeat.kept_by`), and its place once it is done."""
+    return row["state"] == "done" and _is_text(after_of(row).get("name"))
+
+
 # None: the page had no such property, or has none since.
 _VALUES = _ById(lambda held: held is None or is_value(held))
 _PAGE: Mapping[str, Form | _ById] = {"properties": _VALUES, "icon": is_image}
@@ -97,6 +112,12 @@ _BODY = _Holds({}, _BLOCKS, needs=(
     _Needs(lambda row: after_of(row).get("copied") is True, ("left",)),))
 _PLACE = {"parent": _is_place}
 _TRASHED = {"in_trash": _is_flag}
+# `path_hash` is not in every row that is done: Notion may give no link of the file.
+_FILE = _Holds({}, {
+    **dict.fromkeys(("block_id", "property", "path_hash", "upload_id"), _is_text),
+    "namesakes": _is_texts}, needs=(_Needs(_is_file_put, ("block_id", "property")),))
+_VIEW = {"name": _is_view_name,
+         **{key: _is_null_or(kind) for key, kind in VIEW_CLEARED.items()}}
 _HOLDS: Mapping[str, _Holds] = {
     "append_body": _BODY,
     "replace_body": _BODY,
@@ -109,6 +130,11 @@ _HOLDS: Mapping[str, _Holds] = {
     "update_page_destructive": _Holds(_PAGE, _PAGE),
     "update_schema": _Holds(_SOURCE, _SOURCE),
     "update_database": _Holds(_DATABASE, _DATABASE, alone=True),
+    "trash_database": _Holds(_TRASHED, {}),
+    "restore_database": _Holds(_TRASHED, {}),
+    "update_view": _Holds(_VIEW, {}, alone=True),
+    "attach_file": _FILE,
+    TAKE_OFF: _Holds({}, {"namesakes": _is_texts}),
 }
 
 # The row, those it undoes up to the write, and every revert below that one: what a revert goes
@@ -129,9 +155,10 @@ SELECT * FROM writes WHERE id IN (SELECT id FROM chain) ORDER BY id
 def check(conn: sqlite3.Connection, asked: sqlite3.Row,
           done: Callable[[sqlite3.Row], str]) -> None:
     """`invalid_value` where the row `asked` to be reverted, or another of its chain, holds a
-    value of no form its write keeps, or lacks a key it always does. `done`: what a row did."""
+    value of no form its write keeps, or lacks a key it always does. `done`: what a row did.
+    One past the keep of the journal has no revert, and is told so whatever is left in it."""
     for row in db.rows_read(conn, _CHAIN, (asked["id"],)):
-        if (holds := _HOLDS.get(done(row))) is None:
+        if (holds := _HOLDS.get(done(row))) is None or past_keep(row):
             continue
         before, after = before_of(row), after_of(row)
         for column, held, forms, alone in (
