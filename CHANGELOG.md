@@ -325,6 +325,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row stays as it was. Before, a number in the flag that says that no request went had a second
   page or comment made where the first was there; the rest was `internal_error`, went into the
   answer as the row held it, or, for the block of a comment, into the request to Notion.
+- An `attach_file` of a file sent before, where the journal row of that write was spoiled in the
+  file of the database, says so by the number of the row and the key in it, in its `dry_run` too,
+  and puts no second file there: `invalid_value` where that write was done, `outcome_unknown`
+  where its outcome is not known. Before, it was an internal error, or went on by what the row
+  held. A file in a property that may be of another write left without an outcome, whose row does
+  not say which files were there before it, is `outcome_unknown` naming that write.
 - The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the
   body was edited when the database or a page above went to the trash right after the write:
   Notion gives the body empty then, and the write kept it as an empty one.

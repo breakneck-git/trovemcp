@@ -503,7 +503,7 @@ def _without_upload(row: dict[str, Any]) -> dict[str, Any]:
 
 @PLACE
 @pytest.mark.parametrize("held", [
-    lambda row: None, lambda row: json.dumps({**_without_upload(row), "upload_id": None}),
+    lambda row: None, lambda row: json.dumps(_without_upload(row)),
 ], ids=["nothing", "no upload"])
 def test_a_file_whose_row_holds_no_upload_never_went_and_is_put_there(
     daemon: Daemon, fake: FakeNotion, sender: Any, place: Place,  # noqa: F811

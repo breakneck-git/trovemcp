@@ -33,7 +33,7 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same, is_id
 from trove.sync import body_queue, write
 from trove.sync.rewrite import rewrite, spoiled_write
-from trove.sync.row_form import Form, is_flag, spoiled
+from trove.sync.row_form import Form, is_flag, missing, spoiled
 from trove.version import canonical_json, object_of, read_json
 from trove.write_base import (
     ABOVE,
@@ -335,11 +335,19 @@ def kept_by_key(earlier: sqlite3.Row, key: str, form: Form, made: str) -> Any:
     where it has no such key; refused where that is of no `form`, what its write keeps there: gone
     by, it would break the call, go to Notion or be answered as it is, or have a second `made`
     sent. To be asked before the row is taken up (`Journal.take`): a refusal after would end it."""
-    after = after_of(earlier)
-    if key in after and not form(after[key]):
-        raise Refused("invalid_value", f"{spoiled(repr(key), 'after', earlier['id'])}, and that "
-                      f"write holds this idempotency_key; {_with_a_new_key(made)}")
-    return after.get(key)
+    if (what := unlike_kept(earlier, key, form)) is not None:
+        raise Refused("invalid_value", f"{what}, and that write holds this idempotency_key; "
+                      f"{_with_a_new_key(made)}")
+    return after_of(earlier).get(key)
+
+
+def unlike_kept(row: sqlite3.Row, key: str, form: Form, *, needed: bool = False) -> str | None:
+    """What a refusal says of `key` in the `after_json` of `row` where that is of no `form`, or,
+    `needed`, is not there; None where it is as a write keeps it."""
+    after = after_of(row)
+    if key not in after:
+        return missing(repr(key), "after", row["id"]) if needed else None
+    return None if form(after[key]) else spoiled(repr(key), "after", row["id"])
 
 
 def listing_wait(earlier: sqlite3.Row) -> float:

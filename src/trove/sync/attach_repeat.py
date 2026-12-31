@@ -44,6 +44,7 @@ from trove.flatten import hosted, path_hash
 from trove.notion import NotionClient
 from trove.sync import body_read, write_area
 from trove.sync.attach_field import Field, Files, named
+from trove.sync.row_form import is_text, is_texts
 from trove.sync.write_journal import (
     BY_NAME,
     SENT_NAMED,
@@ -60,6 +61,7 @@ from trove.sync.write_journal import (
     open_before,
     read,
     says,
+    unlike_kept,
 )
 from trove.upload_files import block_of
 from trove.version import canonical_json
@@ -160,7 +162,11 @@ class Earlier:
             return self.settled(row, asked, arrived)
         if row["reverted_by"] is not None:
             return None
-        kept_by(row, "look at the page, and where the file is not there send it under another name")
+        kept_by(row, _LOOK_THERE)
+        # What `in_field` or `_in_place` goes by.
+        for key in ("path_hash",) if asked.field else ("block_id", "path_hash", "upload_id"):
+            if (what := unlike_kept(row, key, is_text, needed=key == "block_id")) is not None:
+                raise Refused("invalid_value", f"{what}; nothing was written: {_LOOK_THERE}")
         if asked.field is not None:
             held = self.in_field(row, asked.field, asked.field.files(live),
                                  _LOOK.format("property"))
@@ -292,9 +298,10 @@ class Earlier:
     def _settled(self, row: sqlite3.Row, asked: Asked,
                  arrived: float) -> There | Waiting | Lapsed | Unclear:
         if not (kept := _told(row)):
-            return Unclear(row, f"the row of write {row['id']} says nothing of its file, for what "
-                                "it held could not be read, and whether the file is on the page "
-                                f"cannot be told; {_ANYWAY}")
+            return _cannot_be_told(row, f"the row of write {row['id']} says nothing of its file, "
+                                        "for what it held could not be read")
+        if (what := unlike_kept(row, "upload_id", is_text)) is not None:
+            return _cannot_be_told(row, what)
         upload = self._get(arrived, self._client.get_file_upload, kept["upload_id"])
         since = self._attached(row, upload)
         if not isinstance(since, datetime):
@@ -334,13 +341,15 @@ class Earlier:
         """The one file of the name asked in the property that was not there before the
         request of `row` and that no other row knows; the page is read after its upload was
         said to be attached."""
+        if (what := unlike_kept(row, "namesakes", is_texts, needed=True)) is not None:
+            return _cannot_be_told(row, what)
         page = self._get(arrived, self._client.get_page, asked.page_id)
         known = {*after_of(row)["namesakes"], *self._paths(asked.page_id)}
         found = [path for path in named(field.files(page), asked.name) if path not in known]
         beside = self._open_beside(row, asked, lambda made: (
             as_compared(made["name"]) == as_compared(asked.name)))
         other = next((other["id"] for other in beside
-                      if not set(found) <= set(after_of(other).get("namesakes", ()))), None)
+                      if not set(found) <= _namesakes(other)), None)
         there = f"in property {field.name!r}"
         if len(found) > 1:
             which = f"more than one {asked.name!r} {there} could be it"
@@ -402,9 +411,22 @@ class Earlier:
 _READ_S = write_protocol.call_seconds(gets=1)
 _TO_READ = "look for the file"
 _ANYWAY = "to put the file there all the same, send it under another name"
+_LOOK_THERE = "look at the page, and where the file is not there send it under another name"
 # The way on where what is there cannot be told from the file.
 _LOOK = ("; nothing was written: look at the {}, and where the file is not there send it under "
          "another name")
+
+
+def _cannot_be_told(row: sqlite3.Row, why: str) -> Unclear:
+    """What became of the file of `row`, where the row itself does not say what to look by."""
+    return Unclear(row, f"{why}, and whether the file is on the page cannot be told; {_ANYWAY}")
+
+
+def _namesakes(other: sqlite3.Row) -> set[str]:
+    """The files of its name that were in the property before the request of `other`; none where
+    its row does not say, or not as a write keeps them: any that is there may be its own."""
+    held = after_of(other).get("namesakes")
+    return set(held) if is_texts(held) else set()
 
 
 def _told(row: sqlite3.Row) -> dict[str, Any]:
@@ -417,9 +439,10 @@ def _told(row: sqlite3.Row) -> dict[str, Any]:
 
 def _may_have_landed(row: sqlite3.Row) -> bool:
     """Whether the request to the page of a row left without an outcome went: its upload is
-    kept with that. So may that of one that says nothing of its file have (`_told`)."""
+    kept with that, whatever is in its place since. So may that of one that says nothing of its
+    file have (`_told`)."""
     kept = _told(row)
-    return kept.get("upload_id") is not None or (not kept and row["after_json"] is not None)
+    return "upload_id" in kept or (not kept and row["after_json"] is not None)
 
 
 def kept_by(row: sqlite3.Row, then: str) -> dict[str, Any]:
