@@ -214,7 +214,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `revert` is refused where they make a list of more than 100. One restored and taken out of the
   relation since is not put back, and `warning` names it. Where Notion finds no such page the
   `revert` is refused `invalid_value`, and where it does not tell it fails with `notion_error`;
-  nothing is written. A write made by an earlier version is reverted as before, without such links.
+  nothing is written. After the last of them the page is read again: one edited, moved or put in the
+  trash while Notion was asked is not written over, and the `revert`, or its `dry_run`, is refused.
+  Where there are more such pages than the call has time to ask about, the refusal says how to put
+  the values back by hand. A write made by an earlier version is reverted as before, without such
+  links.
 - An `update_page` whose answer was lost is known for one that landed where all the relation lacks
   is in the trash; before, it was `outcome_unknown`. Where all it added is in the trash the page
   does not tell, and the list is sent once more. Where Notion does not say whether such a page is

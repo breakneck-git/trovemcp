@@ -93,6 +93,13 @@ _CLIMBS_MAX = 2
 _Links = dict[tuple[str, str], dict | None]
 
 
+class NoTimeToAsk(Failed):
+    """Notion was not asked: the call would have no time for all it may ask of it after."""
+
+    def __init__(self) -> None:
+        super().__init__("notion_error", "the call has no time left to ask Notion")
+
+
 class Above:
     """The pages above what one write changes, whose bodies name it (`Journal.under`), as the
     last look before its request finds them: each look says where the page or the database
@@ -463,9 +470,9 @@ class Places:
 
     def _ask_once(self, get: Callable[[str], dict], oid: str, arrived: float,
                   rest: float) -> dict:
-        """`_asked_once`, which says why it was not told (`failure`)."""
+        """`_asked_once`, which says why it was not told (`failure`, `NoTimeToAsk`)."""
         if write_protocol.past_answer(time.monotonic() - arrived, REQUEST_S + rest, 1.0):
-            raise Failed("notion_error", "the call has no time left to ask Notion")
+            raise NoTimeToAsk
         with as_failures(), self._client.raising_429(repeat_s=0):
             return get(oid)
 

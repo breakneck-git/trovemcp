@@ -13,6 +13,7 @@ import sqlite3
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import cache
 from typing import Any
 
 from trove.errors import UnknownType
@@ -421,13 +422,15 @@ def otherwise(planned: Iterable[Planned], read: Read, gone: Callable[[str], bool
     by property id the pages in the trash that a relation as asked does not show: Notion keeps
     its link to them, until a list without them is written. Of a list that could not be read
     whole nothing is told, but one longer than Trove reads is longer than a write sends.
-    `gone`: whether a page is in the trash, asked of those lacking, up to the first that is not.
+    `gone`: whether a page is in the trash, asked of those lacking, up to the first that is not,
+    once of a page that two relations lack.
     A page whose database, or a page above it, is in the trash reads the same and yet is shown
     in the relation (seen live): one of these that a person took out in between is not told, for
     that needs one more request."""
     whole, incomplete = read
     unread, over = unread_in(incomplete), over_limit(incomplete)
     names, hidden = [], {}
+    gone = cache(gone)
     for p in planned:
         if p.pid in unread or p.pid not in over and found_as(p, whole.get(p.pid)):
             continue

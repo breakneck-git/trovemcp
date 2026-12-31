@@ -2323,7 +2323,9 @@ of that write asks Notion about each ([What a revert does](#what-a-revert-does))
 the place of the page and the rights there before their first request, and again before a
 request is sent again, or sent the first time once a read of the call had to wait (a 429,
 a 5xx, a network error). `apply_template_destructive`, and `add_comment` on a block or in a
-discussion, read the page once more right before their first request. With the place they look at
+discussion, read the page once more right before their first request. The `revert` of an
+`update_page` that asked Notion about pages in the trash looks at the page again after the last of
+them, before its first request, and so does its `dry_run`. With the place they look at
 what else the write goes by: the version of the page, where the write names one, the body to
 erase, the place a page is moved to, the block a comment is on. What changed meanwhile stops
 the write. A look that had to wait itself is taken anew, three times in all at most, then the
@@ -2622,7 +2624,7 @@ and found it so already changed nothing: its `revert` is refused, a revert's own
 
 **Links to pages in the trash.** The `revert` of an `update_page`, or of the `revert` of one, asks
 Notion about each page that `warning` named in the answer to the write, before it writes anything,
-one request a page:
+one request a page, a page named in two relations too:
 
 - It is in the trash still: its link goes back with the list, one the write itself added too, for
   Trove cannot tell which were there before. Where that makes more than 100 pages, the `revert` is
@@ -2632,8 +2634,17 @@ one request a page:
 - Notion finds no such page: it was deleted for good, or closed to the integration. Notion would
   refuse the whole write, so the `revert` is refused `invalid_value`. Open the page to the
   integration and revert again, or put the values back with `update_page`, without that link.
-- Notion does not tell, or the call has no time left to ask: `notion_error`, with nothing written.
-  Revert again.
+- Notion does not tell: `notion_error`, with nothing written. Revert again.
+- The call has no time left to ask: `notion_error`, with nothing written. A `revert` again may end
+  the same way where there are many such pages, some 50 or more: then put the values back by hand,
+  `update_page` with those in `before` of the write (`list_writes`), and the links to pages in the
+  trash are lost for good.
+
+Asking takes a while, so the page is then read again, its lists of 25 or more too, before anything is
+written. A page edited meanwhile, or moved, stops the `revert`: `version_conflict`, or `forbidden`
+where the profile holds no right to the new place. So does one put in the trash: `invalid_value`.
+Nothing is written then. A page of the relation restored meanwhile is such an edit, for the relation
+shows it again. The `dry_run` looks again too, and is refused the same.
 
 A page that was restored, taken out of the relation and put in the trash again, alone or with its
 database, cannot be told from one that never left the trash: its link comes back.

@@ -38,6 +38,7 @@ from trove.sync.write_journal import (
     Unknown,
     before_repeat,
     failure,
+    in_trash,
     look_failed,
     once_sent,
     send_write,
@@ -114,7 +115,8 @@ class PageWrites:
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
-        from the page's properties and icon as read now. `icon` is
+        from the page's properties and icon as read now; where it asks Notion for anything, the
+        page is looked at once more after it, in a dry run too. `icon` is
         the page's icon object to write (None clears it), or `page_values.KEEP`. `page`: the
         page as `Places.allow_held` read it. `refuse_lost`: called at each look with what
         the icon written would lose (`page_values.icon_lost`), it refuses if that is anything;
@@ -148,17 +150,37 @@ class PageWrites:
         page_values.at_version(page, read, expected, lambda: conflict(read), Refused, beside)
         version = expected
 
+        def look_anew() -> None:
+            """The page after other reads: an edit made during them is held to `expected` too."""
+            nonlocal page, read, live
+            page = self._places.at_place(profile, level, page_id, source)
+            read = self.read_whole(page)
+            page_values.at_version(page, read, expected, lambda: conflict(read), Refused, beside)
+            live = by_id(page["properties"])
+
+        def files_as_held(held: Mapping[str, Any]) -> None:
+            """The lists of files to write, made anew in place of the page as it holds them now:
+            a person may have put another file under the name of one Notion hosts, which no
+            version tells, and its link lives an hour."""
+            for p in planned:
+                if p.kind == "files":
+                    p.api[:] = with_kept(p, held.get(p.pid))[0].api
+
+        asked = self._client.asked()
         try:
             planned = planner(schema, live, page.get("icon"))
         except Refused as exc:
             schema = self.schema_anew(source, exc)
             names = names_by_id(schema)
-            # An edit made while the schema was read is held to `expected` too.
-            page = self._places.at_place(profile, level, page_id, source)
-            read = self.read_whole(page)
-            page_values.at_version(page, read, expected, lambda: conflict(read), Refused, beside)
-            live = by_id(page["properties"])
+            look_anew()
+            asked = self._client.asked()
             planned = planner(schema, live, page.get("icon"))
+        if self._client.asked() != asked:
+            # A revert asked about pages in the trash, which takes a while.
+            look_anew()
+            if flagged_gone(page):
+                raise in_trash(page_id)
+            files_as_held(live)
         if refuse_lost is not None:
             refuse_lost(page_values.icon_lost(icon, page.get("icon")))
         page_values.icon_as_left(page, icon_left, back_of)
@@ -208,7 +230,7 @@ class PageWrites:
 
         sent_again = False
 
-        def in_trash(pages: list[str]) -> bool:
+        def all_in_trash(pages: Iterable[str]) -> bool:
             """Whether all of `pages`, which the relation lacks after a lost answer, are in the
             trash. Unknown where Notion does not say of one: the write may have landed."""
             for one in pages:
@@ -260,7 +282,7 @@ class PageWrites:
                 as_before = as_before and not over and all(
                     page_values.unchanged(before[p.pid], whole[p.pid]) for p in lists)
             if sent and hidden:
-                sent = (sent_again or not as_before) and in_trash(hidden)
+                sent = (sent_again or not as_before) and all_in_trash(dict.fromkeys(hidden))
                 if sent and as_before:
                     raise Unknown("the answer to the write was lost; the page shows what "
                                   "it showed before, and what was added is in the trash "
@@ -276,9 +298,8 @@ class PageWrites:
             now is what is before the write, unless it is the one sent, which a
             request whose answer was `lost` may have left. After such a request
             another icon stops the write: it may have been put over the one sent.
-            A list of files is made anew of the page as it is now, in place, for the client
-            encodes the body anew each time: a person may have put another file under the
-            name of one Notion hosts, which no version tells, and its link lives an hour."""
+            A list of files is made anew of the page as it is now (`files_as_held`), for the
+            client encodes the body anew each time."""
             nonlocal icon_before, sent_again
             sent_again = sent_again or lost
             seen, read = self._still_at(profile, level, page_id, source, expected, seen,
@@ -289,9 +310,7 @@ class PageWrites:
                 page_values.icon_as_left(seen, icon_left, back_of)
             page_values.check_cut(seen, planned, read)
             now_held = by_id(seen["properties"])
-            for p in planned:
-                if p.kind == "files":
-                    p.api[:] = with_kept(p, now_held.get(p.pid))[0].api
+            files_as_held(now_held)
             if not page_values.icon_landed(seen, body):
                 now = strip_file(seen.get("icon"))
                 if lost and now != icon_before:

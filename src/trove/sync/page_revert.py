@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from trove import body
+from trove import body, write_protocol
 from trove.flatten import flatten_value, hosted, strip_file
 from trove.notion import REQUEST_S, NotionClient
 from trove.profiles import OP_LEVEL, TRASH_LEVEL, Profile, trash_level
@@ -547,12 +547,13 @@ class PageReverts:
                 "back through its API; set it again by hand",
             )
         taken_out: list[str] = []
+        told: dict[str, bool] = {}
         answer = self._page_writes.carry_out(
             u.journal, u.page_id, u.source, u.stored, u.live, u.row["version_after"],
             # Once a call: no refusal of `_planned_before` has the schema read again.
             lambda schema, live, icon_now: _planned_before(
                 before, schema, live, u.progress.get("in_trash") or {},
-                partial(self._in_trash_yet, u, taken_out)),
+                partial(self._in_trash_yet, u, taken_out, told)),
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
             arrived=u.since.at, refuse_lost=None, back_of=write_id,
             icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
@@ -560,26 +561,42 @@ class PageReverts:
         )
         return body_write.warned(answer, taken_out)
 
-    def _in_trash_yet(self, u: _Undo, taken_out: list[str], name: str,
+    def _in_trash_yet(self, u: _Undo, taken_out: list[str], told: dict[str, bool], name: str,
                       pages: list[str]) -> list[str]:
         """Those of `pages` the revert puts back into the relation `name`, which held them when
         its write was done, in the trash, and did not show them. The page is at the version the
         write left, and would be had one been restored and taken out since: one out of the
         trash is not put back, and `taken_out` says so. Refused where Notion finds one no more,
-        for it would refuse the whole write; failed where it does not tell."""
+        for it would refuse the whole write; failed where it does not tell. `told`: by page,
+        whether it is in the trash, of the relations asked for before."""
         write_id = u.row["id"]
+        by_hand = (f"put the values back by hand: update_page page_id={u.page_id} with those in "
+                   f"'before' of write {write_id} (tool {LIST_WRITES})")
+        # After a page is asked for: the look at the page of the write, which reads no more than
+        # the call did so far, the PATCH, and the page read back.
+        rest = 3 * REQUEST_S + write_protocol.call_seconds(
+            self._client.asked() - u.since.asked - len(told))
         kept: list[str] = []
         out: list[str] = []
         unfound: list[str] = []
         for one in pages:
+            trashed = told.get(one)
             try:
-                # After it, the PATCH and the page read back.
-                trashed = self._places.trashed(one, arrived=u.since.at, rest=2 * REQUEST_S)
+                if trashed is None:
+                    trashed = self._places.trashed(one, arrived=u.since.at, rest=rest)
+            except write_place.NoTimeToAsk as exc:
+                raise Failed(exc.code, f"{name}: the call has no time left to ask Notion whether "
+                             f"page {one}, in the trash when write {write_id} was done, still "
+                             "is; nothing was written; a revert again may end the same way "
+                             f"where there are many such pages: then {by_hand}, and the links "
+                             "to pages in the trash are lost for good") from None
             except Failed as exc:
                 raise Failed(exc.code, f"{name}: page {one} was in the trash when write "
                              f"{write_id} was done, and whether it still is could not be read: "
                              f"{exc.message}; nothing was written; revert again",
                              exc.status, answered=exc.answered) from None
+            if trashed is not None:
+                told[one] = trashed
             (unfound if trashed is None else kept if trashed else out).append(one)
         if unfound:
             raise Refused(
@@ -587,9 +604,8 @@ class PageReverts:
                 f"{name}: Notion finds no page {', '.join(unfound)}, which the relation linked "
                 f"to in the trash when write {write_id} was done: it was deleted for good or "
                 "closed to the integration, and Notion would refuse the whole revert; nothing "
-                "was written; open it to the integration and revert again, or put the values "
-                f"back by hand: update_page page_id={u.page_id} with those in 'before' of write "
-                f"{write_id} (tool {LIST_WRITES}), and the link to it is lost for good")
+                f"was written; open it to the integration and revert again, or {by_hand}, and the "
+                "link to it is lost for good")
         if out:
             taken_out.append(f"{name}: {', '.join(out)} not put back: in the trash when write "
                              f"{write_id} was done, restored and taken out of the relation since")

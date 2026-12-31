@@ -2,20 +2,26 @@
 such a page and does not show it, so whether it still stands is told by the page alone. Each is
 asked for before anything is sent: one in the trash yet goes back with the list, one out of it
 that the relation does not show was taken out since, and one Notion does not find would have the
-whole write refused.
+whole write refused. Then the page of the write is looked at once more.
 
 Notion is the fake on 127.0.0.1; every id and value is invented.
 """
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
+
 import pytest
-from daemon import DS_PEOPLE, MAIN, P1, Daemon, page_id
+from daemon import DS_OTHER, DS_PEOPLE, MAIN, P1, Daemon, page_id
 from fake_notion import FakeNotion
+from support import link_hash
+from test_attach_file_property import _by_hand
 from test_update_edited_since import (
     LOST,
     OURS,
     SIZE,
+    THEIRS,
     _again,
     _asked_of,
     _held,
@@ -156,22 +162,29 @@ def test_a_page_not_told_of_stops_the_revert_until_it_is(
     assert done["ok"] is True and set(_held(fake)) == set(back), done
 
 
-@pytest.mark.parametrize("left", [-1, 5])
+@pytest.mark.parametrize(("ids", "left"), [
+    (OURS[:3], -1), (OURS[:3], 15), (OURS, 15), (OURS, 25)],
+    ids=["none", "short", "none for a long list", "long"])
 def test_a_page_is_asked_for_only_while_the_call_has_time_to_write(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
-    left: float
+    ids: list[str], left: float
 ) -> None:
-    ids = OURS[:3]
+    """After it come a look at the page, the PATCH and the page read back, and with the look
+    all it read before: the page, and the rest of a list past its 25."""
     write, back = _to_revert(daemon, fake, ids, "revert")
     monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S",
-                        write_protocol.ANSWER_MARGIN_S + 3 * REQUEST_S + left)
+                        write_protocol.ANSWER_MARGIN_S + 4 * REQUEST_S + left)
+    monkeypatch.setattr(write_protocol, "GET_COST_S", 10.0)
 
     answer = daemon.revert(write)
 
-    if left > 0:
+    if left > 10 * (1 + (ids is OURS)):
         assert answer["ok"] is True and set(_held(fake)) == set(back), answer
         return
     assert answer.get("code") == "notion_error" and "time" in answer["error"], answer
+    for word in ("Owner", ids[1], "nothing was written", "may end the same way", "by hand",
+                 f"update_page page_id={P1}", f"'before' of write {write}", "are lost"):
+        assert word in answer["error"], answer
     assert _asked_of(daemon, ids[1]) == 0 and daemon.sent() == []
 
 
@@ -289,6 +302,205 @@ def test_two_relations_keep_each_its_pages_in_the_trash(
         assert set(_held(fake)) == owner
         assert {r["id"] for r in _props(fake)["Also"]["relation"]} == also
         assert all(i in answer["warning"] for i in (x, y, z))
+
+
+# -- the page looked at once more, after the pages in the trash were asked for --
+
+
+def _while_asked(fake: FakeNotion, one: str, then: Callable[[], object]) -> list[bool]:
+    """`then` while Notion is asked for the page `one`, before it answers; what is filled once
+    it ran."""
+    ran: list[bool] = []
+
+    def hook() -> None:
+        if not ran and fake.requests[-1][1] == f"/v1/pages/{one}":
+            ran.append(True)
+            then()
+
+    fake.slow("GET", hook)
+    return ran
+
+
+def _adds_a_page(fake: FakeNotion, _ids: list[str]) -> None:
+    _props(fake)["Owner"]["relation"].append({"id": THEIRS})
+
+
+def _edits_another_field(fake: FakeNotion, _ids: list[str]) -> None:
+    _props(fake)["Amount"]["number"] = 77
+
+
+def _restores_the_page_asked_for(fake: FakeNotion, ids: list[str]) -> None:
+    fake.restore(ids[1])
+
+
+DRY = pytest.mark.parametrize("dry", [True, False], ids=["dry", "sent"])
+
+
+def _refused_unsent(d: Daemon, write: int, answer: dict, code: str) -> None:
+    """Refused with `code`, nothing sent, and `write` reverted by none."""
+    assert answer["ok"] is False and answer["code"] == code, answer
+    assert d.sent() == []
+    rows = {row["id"]: row for row in d.writes()}
+    last = rows[max(rows)]
+    assert (last["op"], last["state"], last["reason"]) == ("revert", "refused", code)
+    assert rows[write]["reverted_by"] is None
+
+
+@SIZE
+@DEPTH
+@DRY
+@pytest.mark.parametrize(("edit", "field"), [
+    (_restores_the_page_asked_for, "Owner"), (_adds_a_page, "Owner"),
+    (_edits_another_field, "Amount"),
+])
+def test_an_edit_made_while_the_pages_are_asked_for_stops_the_revert(
+    daemon: Daemon, fake: FakeNotion, ids: list[str], depth: str, dry: bool,  # noqa: F811
+    edit: Callable[[FakeNotion, list[str]], None], field: str
+) -> None:
+    write, back = _to_revert(daemon, fake, ids, depth)
+    was = copy.deepcopy(_props(fake))
+    ran = _while_asked(fake, ids[1], lambda: edit(fake, ids))
+
+    refused = daemon.revert(write, dry_run=dry)
+
+    assert ran and field in refused["error"], refused
+    _refused_unsent(daemon, write, refused, "version_conflict")
+    # The link is there, and so is what the person did.
+    fake.restore(ids[1])
+    assert ids[1] in _held(fake)
+    assert (THEIRS in _held(fake)) is (edit is _adds_a_page)
+    assert _props(fake)["Amount"]["number"] == (77 if edit is _edits_another_field else 1)
+    # Undone, the edit does not stop the revert called again.
+    _props(fake).update(was)
+    fake.trash(ids[1])
+    done = daemon.revert(write)
+    assert done["ok"] is True and set(_held(fake)) == set(back), done
+
+
+@DRY
+@DEPTH
+@pytest.mark.parametrize(("profile", "code"), [
+    ("editor", "forbidden"), ("wide", "version_conflict")])
+def test_a_page_moved_while_the_pages_are_asked_for_is_not_written(
+    daemon: Daemon, fake: FakeNotion, depth: str, dry: bool, profile: str,  # noqa: F811
+    code: str
+) -> None:
+    """Moved to a database the profile holds no right to, it is refused for that."""
+    ids = OURS[:3]
+    write, _back = _to_revert(daemon, fake, ids, depth)
+    ran = _while_asked(fake, ids[1], lambda: fake.set_parent(
+        P1, {"type": "data_source_id", "data_source_id": DS_OTHER}))
+
+    refused = daemon.revert(write, profile=profile, dry_run=dry)
+
+    assert ran
+    _refused_unsent(daemon, write, refused, code)
+
+
+@DRY
+@DEPTH
+def test_a_page_put_in_the_trash_while_the_pages_are_asked_for_is_not_written(
+    daemon: Daemon, fake: FakeNotion, depth: str, dry: bool  # noqa: F811
+) -> None:
+    ids = OURS[:3]
+    write, back = _to_revert(daemon, fake, ids, depth)
+    ran = _while_asked(fake, ids[1], lambda: fake.trash(P1))
+
+    refused = daemon.revert(write, dry_run=dry)
+
+    assert ran and f"page {P1} is in the trash" in refused["error"], refused
+    _refused_unsent(daemon, write, refused, "invalid_value")
+    fake.restore(P1)
+    done = daemon.revert(write)
+    assert done["ok"] is True and set(_held(fake)) == set(back), done
+
+
+@DRY
+def test_a_page_not_read_again_after_the_pages_in_the_trash_is_not_written(
+    daemon: Daemon, fake: FakeNotion, dry: bool  # noqa: F811
+) -> None:
+    ids = OURS[:3]
+    write, _back = _to_revert(daemon, fake, ids, "revert")
+    ran = _while_asked(fake, ids[1], lambda: fake.fail(PAGE, 500, times=99, method="GET"))
+
+    failed = daemon.revert(write, dry_run=dry)
+
+    assert ran and failed.get("code") == "notion_error" and daemon.sent() == [], failed
+
+
+def test_the_page_and_its_long_lists_are_read_again_after_the_last_page_asked_for(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    write, _back = _to_revert(daemon, fake, OURS, "revert")
+    page = f"/v1/pages/{P1}"
+
+    assert daemon.revert(write)["ok"] is True
+
+    paths = [path.split("?")[0] for _method, path in daemon.since_mark()]
+    whole = [page, f"{page}/properties/eown"]
+    # Before the PATCH, and the PATCH.
+    assert paths[:6] == [*whole, f"/v1/pages/{OURS[1]}", *whole, page]
+    assert daemon.since_mark()[5][0] == "PATCH"
+
+
+def test_a_revert_with_no_page_in_the_trash_reads_the_page_once_before_it_writes(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    answer = _update(daemon, Amount=5)
+    daemon.mark = len(fake.requests)
+
+    assert daemon.revert(answer["write_id"])["ok"] is True
+
+    page = f"/v1/pages/{P1}"
+    assert daemon.since_mark() == [("GET", page), ("PATCH", page), ("GET", page)]
+
+
+def test_a_file_put_in_place_of_its_namesake_while_the_pages_are_asked_for_stays(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """No version tells one from the other, and Notion takes back a file it hosts by the link
+    of its last read alone."""
+    ids, theirs = OURS[:3], _by_hand("a.pdf", 77)
+    _props(fake)["Files"]["files"] = [_by_hand("a.pdf", 1)]
+    fake.last_links_only = True
+    _start(daemon, fake, ids, ids[:2])
+    answer = _update(daemon, Owner=ids, Files=[
+        {"name": "a.pdf", "url": None}, {"name": "b", "url": "https://files.example.test/b"}])
+    assert answer["ok"] is True, answer
+    ran = _while_asked(fake, ids[1],
+                       lambda: _props(fake)["Files"]["files"].__setitem__(0, theirs))
+
+    done = daemon.revert(answer["write_id"])
+
+    assert ran and done["ok"] is True, done
+    assert [link_hash(one) for one in _props(fake)["Files"]["files"]] == [link_hash(theirs)]
+
+
+def test_a_page_two_relations_hold_is_asked_for_once(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = OURS[:3]
+    _start(daemon, fake, ids, ids[:2])
+    _props(fake)["Also"] = {"id": "eals", "type": "relation", "relation": [{"id": ids[1]}],
+                            "has_more": False}
+    _again(daemon, fake, Also={"id": "eals", "name": "Also", "type": "relation", "relation": {
+        "data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}})
+    daemon.mark = len(fake.requests)
+
+    answer = _update(daemon, Owner=ids, Also=ids[1:])
+
+    assert answer["warning"].count(ids[1]) == 2, answer
+    assert _asked_of(daemon, ids[1]) == 1
+    daemon.mark = len(fake.requests)
+    assert daemon.revert(answer["write_id"], dry_run=True)["ok"] is True
+    assert _asked_of(daemon, ids[1]) == 1
+    _taken_out(fake, ids[1])
+    also = _props(fake)["Also"]
+    also["relation"] = [x for x in also["relation"] if x["id"] != ids[1]]
+    done = daemon.revert(answer["write_id"])
+    # Out of the trash, it is told of both.
+    assert done["ok"] is True and done["warning"].count(ids[1]) == 2, done
+    assert "Owner: " in done["warning"] and "Also: " in done["warning"]
 
 
 # -- a write whose answer was lost, and whose page does not tell whether it landed --
