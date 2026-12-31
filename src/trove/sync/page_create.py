@@ -618,7 +618,7 @@ class PageCreates:
 
         try:
             candidates = made_since(self._conn, journal.id, listed(), self.bot(), since,
-                                    op="create_page", named="target_id")
+                                    op="create_page", named="target_id", indexed=True)
         except (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete,
                 Stopped) as exc:
             raise Unknown(

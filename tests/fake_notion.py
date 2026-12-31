@@ -985,6 +985,9 @@ class FakeNotion:
             raise _invalid("body.parent.type should be `page_id` or `data_source_id`")
         return {"object": "page", "id": page_id}
 
+    # The id of each page created, by its number.
+    page_ids = "00000000-0000-4000-9000-{:012d}"
+
     def _create_page(self, body: Any) -> dict:
         """POST a page into a data source or under a page: every property of
         the schema, empty unless given — under a page, the title alone — the icon,
@@ -1009,7 +1012,7 @@ class FakeNotion:
         _within_levels(children, 0)
         stored = self._new_blocks(children, depth=0)
         self._created += 1
-        page_id = f"00000000-0000-4000-9000-{self._created:012d}"
+        page_id = self.page_ids.format(self._created)
         self._children[page_id] = stored
         made = _whole_minute(_stamp(self._now()))
         self._pages[page_id] = {

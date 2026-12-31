@@ -352,7 +352,7 @@ def test_a_request_of_a_write_that_failed_ends_the_call_in_one_place() -> None:
 def test_what_another_write_made_is_told_in_one_place() -> None:
     """The look for what a lost request made leaves out what another row names, of a page, a
     comment or a file alike."""
-    assert _said(r"SELECT 1 FROM writes WHERE.* id != \?|FROM writes WHERE op = \? AND id != \?") \
+    assert _said(r"SELECT 1 FROM writes WHERE.* id != \?|WHERE op = \? AND writes\.id != \?") \
         == ["sync/write_journal.py"]
 
 

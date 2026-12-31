@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -945,6 +946,72 @@ def test_a_lost_answer_and_a_failed_look_then_a_retry_takes_the_page(
     assert again["id"] == new and len(fake.posts()) == 1
     assert stored(daemon, new) is not None
     assert daemon.writes()[0]["state"] == "done"
+
+
+def _odd(page_id: str) -> str:
+    return "-" + page_id.replace("-", "").upper()[:3] + "-" + page_id.replace("-", "")[3:]
+
+
+@pytest.mark.parametrize("spelled", [str, str.upper, lambda held: held.replace("-", ""), _odd],
+                         ids=["as Notion spells it", "in capitals", "with no dashes",
+                              "with others"])
+@pytest.mark.parametrize("landed", [True, False], ids=["landed", "not landed"])
+def test_the_page_of_another_create_is_not_ours_however_its_row_spells_its_id(
+    daemon: Daemon, fake: FakeNotion, landed: bool, spelled: Callable[[str], str]
+) -> None:
+    """Both within the minute Notion's times are cut to."""
+    fake.page_ids = "0a1b2c3d-0000-4000-9000-{:012d}"
+    theirs = create(daemon, properties={"Name": "Theirs"})
+    with daemon.conn:
+        assert daemon.conn.execute(
+            "UPDATE writes SET target_id = ? WHERE id = ? AND target_id = ?",
+            (spelled(theirs["id"]), theirs["write_id"], theirs["id"])).rowcount == 1
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=landed)
+
+    answer = create(daemon, properties={"Name": "Ours"}, idempotency_key="k-beside")
+
+    if landed:
+        assert answer["ok"] is True and answer["id"] != theirs["id"], answer
+        assert answer["page"]["Name"] == "Ours" and len(created_ids(fake)) == 2
+    else:
+        assert (answer["ok"], answer["code"]) == (False, "outcome_unknown"), answer
+        assert created_ids(fake) == [theirs["id"]]
+
+
+def test_a_page_another_write_only_commented_on_since_is_still_the_one_made(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row of the other names the page too, but not as one it made."""
+    lost, made = _lands_with_its_answer_lost(daemon, fake, "k-noted")
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, NOW)
+    noted = daemon.call(op="add_comment", profile="editor", page_id=made, text="a note")
+    assert noted["ok"] is True and daemon.writes()[-1]["target_id"] == made, noted
+
+    again = create(daemon, properties={"Name": "Today"}, idempotency_key="k-noted")
+
+    assert again["ok"] is True and again["created"] is False, again
+    assert (again["id"], again["write_id"]) == (made, lost["write_id"]), again
+
+
+def test_the_look_for_the_page_of_a_lost_post_does_not_read_the_whole_journal(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A journal is kept for long, and the look holds up every other write."""
+    assert create(daemon, properties={"Name": "Theirs"})["ok"] is True
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    said: list[str] = []
+    daemon.conn.set_trace_callback(said.append)
+    try:
+        answer = create(daemon, properties={"Name": "Ours"}, idempotency_key="k-long")
+    finally:
+        daemon.conn.set_trace_callback(None)
+
+    assert answer["ok"] is True and answer["created"] is True, answer
+    asked = [sql for sql in said if re.search(r"^SELECT target_id FROM .*writes", sql)]
+    assert asked, said
+    plans = [str(step["detail"]) for sql in asked
+             for step in daemon.conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+    assert not [step for step in plans if step.startswith("SCAN writes")], plans
 
 
 def test_a_daemon_that_died_after_the_post_is_followed_by_the_look(

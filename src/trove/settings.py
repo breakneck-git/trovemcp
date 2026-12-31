@@ -38,6 +38,16 @@ def bare(notion_id: str) -> str:
     return notion_id.replace("-", "").lower()
 
 
+def spelled_starts(notion_id: str, digits: int = 8) -> set[str]:
+    """How any text begins that is the id by `bare`, to look one up by an index: its first
+    `digits`, each in either case, or fewer of them and a dash."""
+    starts, begun = set(), {""}
+    for digit in bare(notion_id)[:digits]:
+        starts |= {held + "-" for held in begun}
+        begun = {held + one for held in begun for one in (digit, digit.upper())}
+    return starts | begun
+
+
 def is_id(value: object) -> TypeGuard[str]:
     """A text of 32 hex digits, with dashes or without, in either case: what may
     go into the path of a request to Notion as an id."""
