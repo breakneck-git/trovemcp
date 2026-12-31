@@ -252,6 +252,7 @@ def unreplace(
     and whether that is all of it (only its read back was not made); the body
     changed since, the refusal says of the part and names that way; with no such part
     it says `edited`, the way that keeps the edit (None: there is none to say here).
+    The edit met only as the first request is sent again is told the same.
 
     `stood`: how many blocks of the top level the write found, and the version of
     the body they made; None where it sent some of them to the trash. The first
@@ -320,18 +321,13 @@ def _unreplace_open(
     waited = since.spent(client)
     expected = expected_version(request)
     dry_run: bool = request["dry_run"]
-    try:
-        with or_else(FROM_HISTORY), or_by_hand(edited if part_by is None else None):
-            live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
-    except Failed as exc:
-        if exc.code != "version_conflict" or part_by is None:
-            raise
+    if part_by is not None:
         by, whole = part_by
-        raise Failed(exc.code, (
-            f"{exc.message}; write {by}, a revert of write {journal.reverts} broken "
-            f"off, left {'all' if whole else 'a part'} of the body before at the end of the "
-            f"page, to trash with the blocks that stood before it: "
-            f"{by_hand(began, edited=True)}")) from None
+        edited = (f"write {by}, a revert of write {journal.reverts} broken off, left "
+                  f"{'all' if whole else 'a part'} of the body before at the end of the page, to "
+                  f"trash with the blocks that stood before it: {by_hand(began)}")
+    with or_else(FROM_HISTORY), or_by_hand(edited):
+        live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
     put_back = None if row_out is None else _row_out(live, request["markdown"], row_out)
     if put_back is not None:
         row, position = put_back
@@ -355,7 +351,8 @@ def _unreplace_open(
     carries_all(body.render(live), "the revert", by_hand(began))
     return warned(_copy_then_trash(
         conn, client, journal, page_id, live, blocks, expected, writer, admit=admit,
-        dry_run=dry_run, since=since, waited=waited, pace=pace, began=began), made.changed)
+        dry_run=dry_run, since=since, waited=waited, pace=pace, began=began, edited=edited),
+        made.changed)
 
 
 def _row_out(live: list[dict[str, Any]], markdown: str, version: str,
@@ -409,11 +406,12 @@ def _copy_then_trash(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     live: list[dict[str, Any]], blocks: list[dict[str, Any]], expected: str,
     writer: Writer, *, admit: Callable[[str], None], dry_run: bool, since: Came,
-    waited: Spent, pace: Pace, began: int,
+    waited: Spent, pace: Pace, began: int, edited: str | None,
 ) -> dict:
     """`blocks`, the body before a write, written at the end of the body `live`,
     read at `expected` at `pace`, then the blocks of the top level of `live` to the trash,
-    from the first. `began`: the row that holds that body (`unreplace`).
+    from the first. `began`: the row that holds that body, `edited`: the way by hand where
+    someone edited the body `live` before any of it was written (`unreplace`).
 
     None of them is sent there before the body before stands written after them
     and is read back as that (`body.alike`), and the row says so (`copied`) with
@@ -463,6 +461,8 @@ def _copy_then_trash(
         # Only a block that is in the body just read goes to the trash from it.
         _to_trash(now, ours, 0, told=True)
     except (Failed, Unknown) as exc:
+        if isinstance(exc, BodyChanged) and not exc.says_way:
+            writer.edited = edited
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       left=[*live, *writer.tree], known=known)

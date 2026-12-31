@@ -219,9 +219,12 @@ def _update_open(
     parse: Callable[[str], body.Parsed],
 ) -> dict:
     waited = since.spent(client)
-    with or_by_hand(None if back_of is None else (
-            f"read_body, then update_block block {block_id} with 'before' of write {back_of} "
-            f"(tool {LIST_WRITES}), any edit of it carried over into it")):
+    way = None if back_of is None else (
+        f"read_body, then update_block block {block_id} with 'before' of write {back_of} (tool "
+        f"{LIST_WRITES}), any edit of it carried over into it; where the body holds that block "
+        "no more, append_body that text where it stood, or, where that was inside another "
+        "block, add it there by hand in Notion")
+    with or_by_hand(way):
         live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
     writer.pace = pace
     target, parent = _target(live, page_id, block_id)
@@ -240,7 +243,7 @@ def _update_open(
         return warned(journal.dry_run(notion_request={
             "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent}), changed)
     try:
-        with body_kept(conn, client, page_id, expected, writer, live):
+        with or_by_hand(way), body_kept(conn, client, page_id, expected, writer, live):
             now = writer.update(target, sent)
     except (Failed, Unknown) as exc:
         # One request: a failure of it left nothing written, and no version of the body.
@@ -708,7 +711,7 @@ def _fewer(blocks: list[dict[str, Any]]) -> str:
     return _NO_PIECE
 
 
-def by_hand(write_id: int, *, edited: bool = False) -> str:
+def by_hand(write_id: int) -> str:
     """How the body before a write is put back by hand, where its revert does not
     do it: the one text of every refusal that leaves it to the caller.
 
@@ -717,16 +720,19 @@ def by_hand(write_id: int, *, edited: bool = False) -> str:
     than one request carries. The text says so, and what is left then (`FROM_HISTORY`).
     Where that is, and why, `append_body` alone tells, by its refusal (`_less`)."""
     return (f"the body before is in 'before' of write {write_id} (tool {LIST_WRITES}): "
-            f"{in_pieces('it', edited=edited)}")
+            f"{in_pieces('it')}")
 
 
-def in_pieces(what: str, *, edited: bool) -> str:
-    """The way of `by_hand` with the text `what`. `edited`: someone edited the body since, and
-    what they did stays where it stands: it is in none of that text."""
+def in_pieces(what: str) -> str:
+    """The way of `by_hand` with the text `what`. Someone may have edited the body since the
+    write, or may before the way is taken, whatever the caller knows of it: what they did is in
+    none of that text, and stays where it stands. A part of the text that a revert broken off
+    wrote is added since too, and is no one's edit: left, it would stand there twice."""
     return (f"append_body {what} at the end, in pieces if it is long, then delete_blocks the "
-            "blocks that stood before it (read_body with_ids names them), "
-            f"{'none edited or added since, ' if edited else ''}in several calls if there are "
-            f"many; where {_REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
+            "blocks that stood before it (read_body with_ids names them), any part of it that a "
+            "revert broken off wrote among them, but none that someone edited, itself or a block "
+            "inside it, or added since, in several calls if there are many; where "
+            f"{_REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
 
 
 def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spent) -> str:
@@ -1652,6 +1658,8 @@ class Writer:
         self.copied: bool | None = None
         # That revert: the row that holds the body before (`body_revert.unreplace`).
         self.began: int | None = None
+        # That revert, ended by an edit someone made: the way by hand that keeps it.
+        self.edited: str | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
         self.page = ""  # the page the blocks go to (`append`)
@@ -1785,7 +1793,8 @@ class Writer:
         will: the way by hand. One Notion does not take (`taken` false, `_taken`) goes
         back neither by a revert again nor by an append_body; one it may not (None) is told
         both ways. With nothing of it sent that
-        may have landed its row holds back no revert, and the body is someone else's to read."""
+        may have landed its row holds back no revert: the body `edited` since is told the way
+        its next revert will tell, any other is someone else's to read."""
         if self.copied is False:
             if taken is False:
                 return ("Notion does not take the body before, and a revert again would be "
@@ -1801,6 +1810,8 @@ class Writer:
             if self.landed or lost:
                 assert self.began is not None
                 return by_hand(self.began)
+            if self.edited is not None:
+                return self.edited
         if not known or (self.mode == "delete" and not (
                 self.trashed and revertible(self.old[:self.trashed], self.siblings))):
             return "read the body before writing it again"

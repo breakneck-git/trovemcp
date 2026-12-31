@@ -203,12 +203,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `replace_body`, done or stopped part-way, or of another `revert` that is undone
   by the body before it, refused `version_conflict` because someone edited the body since, names the
   write whose `before` holds that body, and how to put it back by hand with the edit kept. Before,
-  it said only to read the body again.
+  it said only to read the body again. Where that body is lost from the journal and the revert would
+  not have needed it, the refusal names the page history in Notion.
 - So does the `revert` of a `delete_blocks`, which names the blocks left to bring back from the page
   history in Notion, and that of an `update_block`, which names the write whose `before` holds the
-  text of the block. Before, both said only to read the body again.
-- The way by hand of a `revert` broken off while it wrote the body before back, the body edited
-  since, leaves the edited blocks out of those to trash. Before, it had the edit trashed with them.
+  text of the block, and `append_body` for it where the block was taken out of the body. Before,
+  both said only to read the body again.
+- The `revert` of a `replace_body` or an `update_block` that meets such an edit only as it sends its
+  first request again, after Notion asked to wait, names the same way. Before, it said only to read
+  the body again.
+- The way by hand to put a body back in pieces, wherever a refused `revert` names it, leaves out of
+  the blocks to trash those that someone edited, themselves or a block inside them, or added since,
+  and has the part of that body a `revert` broken off wrote trashed. Before, it named every block
+  that stood before the body put back, and an edit was trashed with them.
 - The `revert` of a later call of a `revert` made in several no longer says that the first is past
   `writes_keep_days` where it is not: of one reverted since, it names the first call. Where the
   first is, and the body the later one left is not known, it says so. Before, it named the later

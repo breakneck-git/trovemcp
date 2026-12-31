@@ -349,11 +349,11 @@ def test_a_bug_of_ours_at_the_first_append_of_the_body_before_says_the_way_by_ha
     _the_way_by_hand(again["error"], write_id)
 
 
-def test_an_edit_before_anything_of_the_body_before_was_written_says_to_read_the_body(
+def test_an_edit_before_anything_of_the_body_before_was_written_says_the_way_that_keeps_it(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """Nothing of it landed and its row holds back no revert: the body is not
-    the one the replace left, and that is all there is to say."""
+    """Nothing of it landed and its row holds back no revert: the next one would find the edit
+    before it writes, and this says at once what that will."""
     from test_write_place_repeat import _wait_out
 
     write_id, _before, _after = _replaced(daemon, fake, old=3, new=2)
@@ -363,8 +363,9 @@ def test_an_edit_before_anything_of_the_body_before_was_written_says_to_read_the
     changed = daemon.revert(write_id)
 
     assert changed["code"] == "version_conflict", changed
-    assert changed["error"].endswith("read the body before writing it again"), changed
-    assert "append_body" not in changed["error"], changed
+    assert "read the body before writing it again" not in changed["error"], changed
+    assert (f"0 of 3 blocks were written: read_body, then replace_body with 'before' of write "
+            f"{write_id} (tool list_writes)") in changed["error"], changed
 
 
 def _by_hand_with_the_edit(daemon: Daemon, fake: FakeNotion, write_id: int, holds: int,

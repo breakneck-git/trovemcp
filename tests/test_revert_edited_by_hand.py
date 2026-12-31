@@ -13,14 +13,14 @@ from typing import Any
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_append_body import _append, priced
+from test_append_body import _append, journaled_revert, priced
 from test_body import block
 from test_body_after_failed_write import DEEP
 from test_read_body import _put
 from test_revert_append_put_back import _past_keep, _undone
 from test_revert_replace_broken_off import APPENDS
 from test_revert_replace_in_parts import _replaced
-from test_revert_replace_in_place import _replace, _row
+from test_revert_replace_in_place import _replace, _row, _to_the_end
 
 HISTORY = "bring back from the page history in Notion what is left of the delete"
 KEPT_NO_MORE = "past writes_keep_days"
@@ -97,7 +97,9 @@ def test_the_refused_revert_of_an_update_of_a_block_names_the_row_of_its_text(
 
     assert said.endswith(
         f"nothing was written: read_body, then update_block block {block_id} with 'before' of "
-        f"write {write_id} (tool list_writes), any edit of it carried over into it"), said
+        f"write {write_id} (tool list_writes), any edit of it carried over into it; where the "
+        "body holds that block no more, append_body that text where it stood, or, where that was "
+        "inside another block, add it there by hand in Notion"), said
     _write(daemon, "update_block", block_id=block_id, markdown=_before(daemon, write_id))
     assert daemon.read_ok()["markdown"] == f"{'new' if again else 'old'}\n\nbeside\n\ntheirs\n"
 
@@ -136,9 +138,10 @@ def _in_pieces(said: str, write_id: int) -> None:
     assert (f"read_body, then replace_body with 'before' of write {write_id} (tool list_writes), "
             "any edit of the body carried over into it; where replace_body refuses that, "
             "append_body 'before' at the end, in pieces if it is long, then delete_blocks the "
-            "blocks that stood before it (read_body with_ids names them), none edited or added "
-            "since, in several calls if there are many; where append_body refuses even the "
-            "smallest piece") in said, said
+            "blocks that stood before it (read_body with_ids names them), any part of it that a "
+            "revert broken off wrote among them, but none that someone edited, itself or a block "
+            "inside it, or added since, in several calls if there are many; where append_body "
+            "refuses even the smallest piece") in said, said
 
 
 @pytest.mark.parametrize("why", ["long", "not carried"])
@@ -165,22 +168,6 @@ def test_the_way_in_pieces_keeps_the_edit_where_replace_body_refuses_the_body(
     assert fake.block_ids(P1)[0] == theirs
     assert daemon.read_ok()["markdown"].endswith(before)
     assert len(fake.block_ids(P1)) == 1 + len(parts)
-
-
-def test_a_part_of_the_body_before_left_beside_an_edit_is_not_trashed_with_it(
-    daemon: Daemon, fake: FakeNotion
-) -> None:
-    write_id, _before_it, _after = _replaced(daemon, fake, old=102, new=1)
-    fake.fail(APPENDS, 400, 1, method="PATCH", after=1)
-    assert daemon.revert(write_id)["code"] == "partial_write"
-    _theirs(fake)
-
-    said = _refused(daemon, fake, write_id)
-
-    assert "left a part of the body before at the end of the page" in said, said
-    assert ("delete_blocks the blocks that stood before it (read_body with_ids names them), none "
-            "edited or added since, in several calls") in said, said
-    assert "replace_body" not in said, said
 
 
 @pytest.mark.parametrize("beside", ["a paragraph", "a callout"])
@@ -281,6 +268,100 @@ def test_a_first_call_that_holds_another_body_is_not_said_to_be_past_the_keep(
     assert KEPT_NO_MORE not in said, said
     assert (f"write {second} is one of the reverts that took write {write_id} out in parts, and "
             f"no journal row of theirs holds the body write {write_id} left") in said, said
+
+
+def _put_back_and_reverted_anew(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> tuple[int, list[int], list[int], str]:
+    """A replace whose revert was itself reverted after two of its calls, and which was then
+    reverted in several calls more: the write, the rows of the two and of those, and the body
+    the write left."""
+    write_id, _before_it, after = _replaced(daemon, fake, old=2, new=12)
+    priced(monkeypatch, 8)
+    calls = [daemon.revert(write_id) for _ in range(2)]
+    assert all(answer["ok"] and answer["left"] for answer in calls), calls
+    priced(monkeypatch, 100)
+    assert daemon.revert(calls[-1]["write_id"])["ok"] is True
+    assert daemon.read_ok()["markdown"] == after
+    priced(monkeypatch, 8)
+    anew = [answer["write_id"] for answer in _to_the_end(daemon, write_id)]
+    priced(monkeypatch, 100)
+    assert len(anew) >= 3
+    return write_id, [answer["write_id"] for answer in calls], anew, after
+
+
+def test_a_revert_made_in_parts_again_begins_from_its_own_first_call(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The calls before the write was put back count for nothing: of them the first is past the
+    keep here, and the second holds a body the first had moved."""
+    _write_id, calls, anew, after = _put_back_and_reverted_anew(daemon, fake, monkeypatch)
+    _past_keep(daemon, calls[0])
+
+    answer = daemon.revert(anew[-1])
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == after
+
+
+def test_a_call_of_a_revert_goes_on_from_the_one_before_it_though_that_was_reverted_since(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first call is reverted by the write right after the second: the body it left was
+    brought back by hand. The second read a body the first had moved."""
+    write_id, _before_it, after = _replaced(daemon, fake, old=2, new=12)
+    priced(monkeypatch, 8)
+    first = daemon.revert(write_id)
+    left = list(fake._children[P1])
+    second = daemon.revert(write_id)
+    assert first["left"] and second["left"], (first, second)
+    priced(monkeypatch, 100)
+    fake.put_children(P1, left)
+    undone = daemon.revert(first["write_id"])
+    assert (undone["ok"], undone["write_id"]) == (True, second["write_id"] + 1), undone
+
+    said = _refused(daemon, fake, second["write_id"])
+
+    assert f"replace_body with 'before' of write {first['write_id']} " in said, said
+    assert _before(daemon, first["write_id"]) == after
+
+
+@pytest.mark.parametrize("trimmed", ["before it was put back", "after the call"])
+def test_a_body_no_row_holds_is_not_said_to_be_past_the_keep_for_a_call_of_another_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, trimmed: str
+) -> None:
+    """The calls of one revert say nothing of the body another begins from; nor does a call
+    after the one asked, past the keep before it by a clock set back."""
+    write_id, calls, anew, _after = _put_back_and_reverted_anew(daemon, fake, monkeypatch)
+    _past_keep(daemon, calls[0] if trimmed == "before it was put back" else anew[2])
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_before = 'x' WHERE id = ?", (anew[0],))
+
+    said = _refused(daemon, fake, anew[1], "invalid_value")
+
+    assert KEPT_NO_MORE not in said, said
+    assert f"no journal row of theirs holds the body write {write_id} left" in said, said
+
+
+def test_a_revert_that_wrote_blocks_too_is_not_told_as_one_that_only_took_some_out(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row of an older process, which wrote the whole body back in one call: its blocks are
+    others now, and to append those of the write again would leave these beside them."""
+    _put(fake, P1, [block("paragraph", "stands")])
+    write_id = _append(daemon, "a\n\nb\n")["write_id"]
+    held, left_by_append = daemon.read_ok()["markdown"], _row(daemon, write_id)["version_after"]
+    _put(fake, P1, [block("paragraph", "stands")])
+    by = journaled_revert(
+        daemon, write_id, "done", before_json=json.dumps(held), version_before=left_by_append,
+        after_json=json.dumps({"written": 1, "of": 1, "trashed": 3, "of_old": 3}),
+        version_after=daemon.read_ok()["body_version"])
+    _theirs(fake)
+
+    said = _refused(daemon, fake, by)
+
+    assert f"replace_body with 'before' of write {by} (tool list_writes)" in said, said
+    assert "where they stood" not in said, said
 
 
 # -- a refusal of another kind -----------------------------------------------------------

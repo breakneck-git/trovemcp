@@ -185,7 +185,7 @@ class PageReverts:
                     f"{row['reverts']} that the body holds no more: {held} has them")
         return (f"read_body, then replace_body with {held}, any edit of the body carried over "
                 "into it; where replace_body refuses that, "
-                f"{body_write.in_pieces(before, edited=True)}")
+                f"{body_write.in_pieces(before)}")
 
     # -- revert --------------------------------------------------------------
 
@@ -502,7 +502,9 @@ class PageReverts:
                         part_by=None if unkept else part_by,
                         # Nor is this one said where another is, a look at the blocks a
                         # revert may have put back.
-                        edited=None if unkept or unsure is not None
+                        edited=no_text if unkept and part_by is not None
+                        else None if unsure is not None
+                        else body_write.FROM_HISTORY if unkept
                         else self._before_by_hand(row, began),
                         row_out=began["version_before"] if self._reverts.took_a_row(row, progress)
                         else None)
@@ -515,9 +517,6 @@ class PageReverts:
                                   "before the ids of its blocks were kept: its revert is by the "
                                   "body before it") from None
                 except Failed as exc:
-                    if exc.code == "version_conflict" and unkept and part_by is not None:
-                        raise Failed(exc.code, f"{exc.message}; {no_text}", exc.status,
-                                     answered=exc.answered) from None
                     if exc.code != "version_conflict" or unsure is None:
                         raise
                     raise Failed(exc.code, (
