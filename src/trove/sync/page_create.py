@@ -692,12 +692,15 @@ class PageCreates:
             if found.read_since:
                 # Told of the page only once it is taken: a field filled in does not say that
                 # the page is another's (`held_to_asked`).
+                with body_write.in_time(self._client, journal):
+                    filled = self._filled_since(create, page)
                 found = found._replace(not_as_asked=tuple(dict.fromkeys(
-                    (*found.not_as_asked, *self._filled_since(create, page)))))
+                    (*found.not_as_asked, *filled))))
             schema = self._page_writes.learn(create.source, create.schema, create.planned, page)
-            written = self._page_writes.write_through(create.source, schema, page, fetched_at, None)
+            written = self._page_writes.write_through(
+                journal, create.source, schema, page, fetched_at, None)
             fresh = written is not None
-            read = self._page_writes.as_written(page, written)
+            read = self._page_writes.as_written(journal, page, written)
             # What the page came without, read after it: a person may have been there first.
             rest = page_values.cut(by_id(page["properties"]), create.planned)
             found = found._replace(not_as_asked=tuple(dict.fromkeys((

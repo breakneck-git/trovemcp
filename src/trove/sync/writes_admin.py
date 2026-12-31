@@ -78,7 +78,7 @@ from trove.notion import (
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
-from trove.sync.body_write import warned
+from trove.sync.body_write import in_time, warned
 from trove.sync.page_values import look_told
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
@@ -431,7 +431,7 @@ class AdminWrites:
         sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
                      look_again, since, check, "the data source")
         with journal.failed_once_sent():
-            fresh = passes.schema_read_again(self._conn, self._client, source)
+            fresh = self._schema_after(journal, source)
             result = write.stored_schema(self._conn, source) if fresh else sent.target
             after_props = result.get("properties") or {}
             unsure = _not_as_left(sent, after_props)
@@ -452,6 +452,12 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after),
                         version_after=after_hash or VERSION_UNKNOWN)
             return warned(answer, plan.cut)
+
+    def _schema_after(self, journal: Journal, source: Source) -> bool:
+        """The schema of a data source the write changed into the database, while the caller
+        waits (`body_write.in_time`): whether it was read (`passes.schema_read_again`)."""
+        with in_time(self._client, journal):
+            return passes.schema_read_again(self._conn, self._client, source)
 
     # -- revert -------------------------------------------------------------
 
@@ -619,8 +625,7 @@ class AdminWrites:
                 made = _read(self._client.get_database, db_id)
             ds_id = made["data_sources"][0]["id"]
             name = discover.adopt(self._conn, self._settings, ds_id, title)
-            fresh = passes.schema_read_again(self._conn, self._client,
-                                             Source(name=name, data_source_id=ds_id))
+            fresh = self._schema_after(journal, Source(name=name, data_source_id=ds_id))
             answer = {
                 "ok": True, "write_id": journal.id, "collection": name,
                 "data_source_id": ds_id, "database": _database_shown(made),
@@ -776,7 +781,7 @@ class AdminWrites:
                 if body["in_trash"]:
                     write.trashed_again(self._conn, source.data_source_id)
                 else:
-                    passes.schema_read_again(self._conn, self._client, source)
+                    self._schema_after(journal, source)
                     write.brought_back(self._conn, source.data_source_id)
 
         def extra(held: dict) -> dict[str, Any]:

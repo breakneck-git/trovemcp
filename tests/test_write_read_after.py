@@ -12,13 +12,21 @@ from collections.abc import Callable
 from functools import partial
 
 import pytest
-from daemon import Daemon
+from daemon import DS_MAIN, MAIN, NOW, O21, Daemon, page_id
 from fake_notion import FakeNotion
 from test_append_body import Clock
+from test_create_edited_since import STAGES, _lost, _made
 from test_write_create import create, daemon  # noqa: F401
-from test_write_trash_window import add_paragraph, bring_back, made, trash
+from test_write_trash_window import (
+    add_members,
+    add_paragraph,
+    bring_back,
+    made,
+    made_long,
+    trash,
+)
 
-from trove.sync import body_write, writes
+from trove.sync import body_write, passes, writes
 from trove.write_protocol import ANSWER_TIMEOUT_S
 
 
@@ -121,6 +129,122 @@ def test_a_pause_that_ends_within_it_is(
     assert 120 <= clock.now - began < ANSWER_TIMEOUT_S
     assert _kept(daemon, answer) != "unknown"
     assert answer.get("db_fresh", True) is True
+
+
+def _long_updated(d: Daemon, fake: FakeNotion) -> Callable[[], dict]:
+    fake.cut_long_lists()
+    page = made(d)
+    add_members(fake, page, "Owner", range(200, 230))
+    passes.full_pass(d.conn, d.client, d.settings, MAIN, NOW)
+    return _update(d, {**page, "version": d.version(page["id"])})
+
+
+def _long_restored(d: Daemon, fake: FakeNotion) -> Callable[[], dict]:
+    page, gone = made_long(d, fake, 30)
+    return lambda: bring_back(d, page, gone, "restore_page")
+
+
+def _long_created(d: Daemon, fake: FakeNotion) -> Callable[[], dict]:
+    fake.cut_long_lists()
+    owners = [page_id(200 + n) for n in range(30)]
+    return lambda: create(d, "keeper", properties={"Name": "Another", "Owner": owners})
+
+
+# A page with a list Notion gives cut, by the write, and the method of its request.
+LONG_LISTS: dict[str, tuple[Callable[[Daemon, FakeNotion], Callable[[], dict]], str]] = {
+    "update_page": (_long_updated, "PATCH"),
+    "restore_page": (_long_restored, "PATCH"),
+    "create_page": (_long_created, "POST"),
+}
+PAUSES = pytest.mark.parametrize(("pause", "read"), [(300, False), (60, True)],
+                                 ids=["ends past the wait", "ends within it"])
+
+
+@PAUSES
+@pytest.mark.parametrize("by", LONG_LISTS)
+def test_a_long_list_is_waited_for_only_while_the_caller_waits(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        by: str, pause: int, read: bool) -> None:
+    """The list not read is kept cut, and said to be, as where Notion did not give it."""
+    prepared, method = LONG_LISTS[by]
+    write = prepared(daemon, fake)
+    clock = limited(monkeypatch, daemon, fake, method, pause, 1, path="/properties/eown")
+    began = clock.now
+
+    answer = write()
+
+    assert answer["ok"] is True, answer
+    assert (clock.now - began >= pause) is read
+    assert clock.now - began < ANSWER_TIMEOUT_S
+    (row,) = [r for r in daemon.writes() if r["id"] == answer["write_id"]]
+    assert row["state"] == "done", row
+    held = daemon.row(row["target_id"])
+    assert (held["incomplete_json"] is None) is read
+    assert len(json.loads(held["props_json"])["eown"]["relation"]) == (30 if read else 25)
+
+
+@PAUSES
+def test_a_long_list_of_a_page_not_taken_in_is_waited_for_only_while_the_caller_waits(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        pause: int, read: bool) -> None:
+    """Notion gives the page back with an edit time that is none: it is not kept, and its
+    lists are read for the version in the answer alone."""
+    write = _long_updated(daemon, fake)
+    clock = limited(monkeypatch, daemon, fake, "PATCH", pause, 1, path="/properties/eown")
+    began, (made_id,) = clock.now, fake.children
+
+    def garbled() -> None:
+        if fake.page(made_id)["properties"]["Name"]["title"][0]["plain_text"] == "Renamed":
+            fake.page(made_id)["last_edited_time"] = "soon"
+
+    fake.slow("GET", garbled)
+
+    answer = write()
+
+    assert answer["ok"] is True and answer["db_fresh"] is False, answer
+    assert (clock.now - began >= pause) is read
+    assert clock.now - began < ANSWER_TIMEOUT_S
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+@PAUSES
+def test_the_other_side_of_a_relation_is_waited_for_only_while_the_caller_waits(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        pause: int, read: bool) -> None:
+    page = made(daemon)
+    clock = limited(monkeypatch, daemon, fake, "PATCH", pause, 1, path=f"/pages/{O21}$")
+    before, began = daemon.row(O21)["fetched_at"], clock.now
+
+    answer = daemon.call(op="update_page", profile="keeper", page_id=page["id"],
+                         properties={"Owner": [O21]}, expected_version=page["version"])
+
+    assert answer["ok"] is True and answer["db_fresh"] is True, answer
+    assert (clock.now - began >= pause) is read
+    assert clock.now - began < ANSWER_TIMEOUT_S
+    assert (daemon.row(O21)["fetched_at"] != before) is read
+    assert daemon.writes()[-1]["state"] == "done"
+
+
+@PAUSES
+def test_the_schema_a_made_page_is_held_to_is_waited_for_only_while_the_caller_waits(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+        pause: int, read: bool) -> None:
+    """The answer to the POST is lost, and the page found has a status the schema held lacks:
+    with it not read again, the status Notion gives by itself is taken for a person's."""
+    fake.source(DS_MAIN)["properties"]["Stage"] = {
+        "id": "estg", "name": "Stage", "type": "status", "status": STAGES}
+    given = next(o for o in STAGES["options"] if o["name"] == "Waiting")
+    _lost(fake, lambda: _made(fake)["properties"]["Stage"].update(status=given))
+    clock = limited(monkeypatch, daemon, fake, "POST", pause, 1, path="^/v1/data_sources/")
+    began = clock.now
+
+    answer = create(daemon, "keeper", properties={"Name": "Another"})
+
+    assert answer["ok"] is True, answer
+    assert (clock.now - began >= pause) is read
+    assert clock.now - began < ANSWER_TIMEOUT_S
+    assert answer.get("not_as_asked") == (None if read else ["Stage"])
+    assert daemon.writes()[-1]["state"] == "done"
 
 
 @pytest.mark.parametrize("edited", [False, True], ids=["as it was left", "edited since"])

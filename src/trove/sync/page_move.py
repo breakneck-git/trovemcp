@@ -117,11 +117,13 @@ class PageMoves:
             if after is not None:
                 schema = write.stored_schema(self._conn, target)
                 names = names_by_id(schema)
-                written = self._page_writes.write_through(target, schema, after, fetched_at, stored)
+                written = self._page_writes.write_through(
+                    journal, target, schema, after, fetched_at, stored)
                 answer["db_fresh"] = written is not None
                 answer["page"], version_after = page_values.shown(
                     page_id, after, names,
-                    page_values.version_of(self._page_writes.as_written(after, written)))
+                    page_values.version_of(
+                        self._page_writes.as_written(journal, after, written)))
                 answer["version"] = version_after
             journal.end("done", after_json=canonical_json({"parent": to}),
                         version_after=version_after)

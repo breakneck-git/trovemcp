@@ -399,8 +399,8 @@ class PageWrites:
         result = fresh if fresh is not None else patched
         schema = self.learn(source, schema, planned, result)
         written = None if fresh is None else self.write_through(
-            source, schema, fresh, fetched_at, stored)
-        return result, self.as_written(result, written), written is not None
+            journal, source, schema, fresh, fetched_at, stored)
+        return result, self.as_written(journal, result, written), written is not None
 
     def lists(
         self, page: dict, planned: list[Planned]
@@ -432,13 +432,17 @@ class PageWrites:
         shows and a write checks (`stored_version`)."""
         return page_values.version_of(self.read_whole(page))
 
-    def as_written(self, page: dict, written: page_values.Read | None) -> page_values.Read:
+    def as_written(self, journal: Journal, page: dict,
+                   written: page_values.Read | None) -> page_values.Read:
         """A page just written through, its lists whole: what `passes.write_through`
         wrote, `written`, a list cut by a reading that failed too. Its version
         (`page_values.version_of`) is the one `query` shows for the row
         (`stored_version`), and a later reading could take in an edit the answer does
         not show. Read anew (`read_whole`) only when the page was not written."""
-        return self.read_whole(page) if written is None else written
+        if written is not None:
+            return written
+        with body_write.in_time(self._client, journal):
+            return self.read_whole(page)
 
     # -- trash_page / restore_page -----------------------------------------
 
@@ -623,7 +627,7 @@ class PageWrites:
                                              conflict=lambda now: conflict(now, True, False),
                                              since=since)
         with journal.failed_once_sent():
-            fresh, taken = self._take_flipped(source, schema, patched, stored, trash,
+            fresh, taken = self._take_flipped(journal, source, schema, patched, stored, trash,
                                               fetched_at, checked)
             # What is read after a lost answer may hold an edit made since the write: the row,
             # and the version given, are of the page as last looked at before it. Of a body
@@ -653,6 +657,7 @@ class PageWrites:
 
     def _take_flipped(
         self,
+        journal: Journal,
         source: Source,
         schema: dict,
         page: dict,
@@ -670,8 +675,8 @@ class PageWrites:
             write.mark_gone(self._conn, source, [page["id"]], db.utc_now(),
                             fetched_at=fetched_at)
             return True, checked
-        written = self.write_through(source, schema, page, fetched_at, stored)
-        return written is not None, self.as_written(page, written)
+        written = self.write_through(journal, source, schema, page, fetched_at, stored)
+        return written is not None, self.as_written(journal, page, written)
 
     # -- Notion --------------------------------------------------------------
 
@@ -821,16 +826,19 @@ class PageWrites:
 
     def write_through(
         self,
+        journal: Journal,
         source: Source,
         schema: dict,
         page: dict,
         fetched_at: str | None,
         stored: sqlite3.Row | None,
     ) -> page_values.Read | None:
-        """The fresh page into the database (`passes.write_through`)."""
-        return passes.write_through(
-            self._conn, self._client, self._settings, source, schema, page, fetched_at, stored
-        )
+        """The fresh page into the database (`passes.write_through`), its long lists and the
+        other side of its relations read while the caller waits (`body_write.in_time`)."""
+        with body_write.in_time(self._client, journal):
+            return passes.write_through(
+                self._conn, self._client, self._settings, source, schema, page, fetched_at, stored
+            )
 
     def schema_anew(self, source: Source, refused: Refused) -> dict:
         """The schema of the collection read again, for values `refused` for a property or
