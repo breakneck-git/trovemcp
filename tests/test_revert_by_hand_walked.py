@@ -152,10 +152,10 @@ NEW = "new 0\n\nnew 1\n\nnew 2\n\nnew 3\n"
 
 
 def _broken_revert(daemon: Daemon, fake: FakeNotion, op: str, broken: str,
-                   new: str = NEW) -> tuple[int, int, str]:
+                   new: str = NEW, old: int = 102) -> tuple[int, int, str]:
     """A write of a body (`new`) and its revert broken off among the requests `broken`: their rows, and
-    the body before the write."""
-    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    the body before the write, of `old` blocks."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(old)])
     before = daemon.read_ok()["markdown"]
     write_id = _write(daemon, op, markdown=new)["write_id"]
     path, method, landed = {"trashes": ("^/v1/blocks/[^/]+$", "DELETE", 2),
@@ -185,8 +185,11 @@ def test_what_a_revert_of_a_revert_wrote_anew_is_no_edit_of_someone(
     assert left_at is not None and (left_at == "unknown") is (then == "left unknown"), left_at
     _edit(fake, "added")
 
-    _walk_the_chain(daemon, fake, _refused(daemon, fake, write_id), write_id, NEW)
+    # With the body it left not known, whether anyone edited it is not known either.
+    said = _refused(daemon, fake, write_id,
+                    "invalid_value" if then == "left unknown" else "version_conflict")
 
+    _walk_the_chain(daemon, fake, said, write_id, NEW)
     now = daemon.read_ok()["markdown"]
     assert now == f"theirs\n\n{before}", now
 
@@ -753,6 +756,32 @@ def test_the_start_of_a_list_is_not_said_to_be_set_back_with_a_block_to_trash_go
     _write(daemon, "delete_blocks", block_ids=[i for i in left if i in stand and i != made[1]])
     assert fake.block_ids(P1) == [i for i in stand if i in (made[1], like) or i not in made]
     assert daemon.read_ok()["markdown"].count("new") == 2
+
+
+def test_the_start_of_a_list_is_told_beside_a_block_a_lost_trash_took(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The first of the blocks left to trash is in the trash, though its answer was lost: it is
+    not one gone from the body, and with the list set back the revert goes on."""
+    _put(fake, P1, [block("paragraph", "a")])
+    write_id = _write(daemon, "append_body", markdown="new 0\n\nnew 1\n\n1. new 2\n")["write_id"]
+    made = fake.block_ids(P1)[1:]
+    fake.fail(f"/v1/blocks/{made[1]}$", 502, 1, method="DELETE", applied=True)
+    fake.fail(f"/v1/blocks/{made[1]}$", 500, 9, method="GET")
+    lost = daemon.revert(write_id)
+    fake.clear_failures()
+    after = json.loads(_row(daemon, lost["write_id"])["after_json"])
+    assert (lost["code"], after["left"], fake.block_ids(P1)[1:]) == (
+        "outcome_unknown", made[1:], made[2:]), lost
+    listed = fake._children[P1][1]["numbered_list_item"]
+    listed["list_start_index"] = 4
+
+    said = _refused(daemon, fake, write_id)
+
+    assert said.endswith(f"{LIST_WAY}nothing was written"), said
+    del listed["list_start_index"]
+    assert daemon.revert(write_id)["ok"] is True
+    assert daemon.read_ok()["markdown"] == "a\n"
 
 
 @pytest.mark.parametrize(("op", "ends"), [

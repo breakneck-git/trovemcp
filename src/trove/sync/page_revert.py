@@ -338,8 +338,9 @@ class PageReverts:
                                     dry_run=request["dry_run"], arrived=since.at)
         source, stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
-        with self._places.held(profile, REVERSE_LEVEL[reverse], source,
-                               page_id) as (live, admit):
+        with (self._places.held(profile, REVERSE_LEVEL[reverse], source,
+                                page_id) as (live, admit),
+              self._reverts.reverted_in_turn(journal, row, page_id, since=since)):
             journal.reverts = write_id
             dry_run: bool = request["dry_run"]
             if reverse == TAKE_OFF:
@@ -445,13 +446,8 @@ class PageReverts:
                 unkept = not isinstance(text, str)
                 # What an earlier revert of it left to trash, at the version that
                 # one left: this one goes on with it, as that of an append does.
-                rest, version, gone = self._reverts.left_by_reverts(
-                    write_id, page_id, None, row["version_after"],
-                    partial(body_revert.left_by_hand, whose), since=since, in_body=True,
-                    whose=whose, began=began["id"],
-                    # Of a body that is lost the version alone is known too.
-                    lost_start=lost_start if not unkept or lost_start is not None
-                    else began["version_before"] or VERSION_UNKNOWN)
+                rest, version, gone = self._reverts.left_of_a_body(
+                    row, began, page_id, whose, since=since)
                 if rest is not None:
                     return body_revert.unappend(self._conn, self._client, journal, page_id, rest,
                                                version, admit=admit, dry_run=dry_run,

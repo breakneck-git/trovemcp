@@ -226,6 +226,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too, and has what a `revert` wrote trashed: it says how to tell those blocks by their text.
   Before, it named every block that stood before the body put back, and an edit was trashed with
   them.
+- The `revert` of an `append_body` or a `replace_body` whose own `revert`, stopped part-way, was
+  reverted in turn names the writes to revert first, in their order, each until `left` is empty;
+  after them it goes on. The code is `invalid_value`. Before, it was refused `version_conflict`: it
+  said that the body had changed, though nobody had edited it, and named blocks to trash that were
+  no longer on the page, or left a second copy of the text there. Where someone did edit the body
+  since, or the body the last of those reverts left is not known, it names the way by hand to the
+  body before the write.
 - The `revert` of a later call of a `revert` made in several no longer says that the first is past
   `writes_keep_days` where it is not: of one reverted since, it names the first call. Where the
   first is, and the body the later one left is not known, it says so. Before, it named the later
