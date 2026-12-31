@@ -2247,9 +2247,13 @@ reverse — the values before an update, formatting included, if the page has
 not changed since; a restore for a trash, if its fields have not changed in
 the trash; a trash for a create or a restore, if neither the page's fields nor
 its body have changed since. Where the journal has no version of that body (a
-page made from a template, or a body that could not be read after the write), or
-a list of 25 or more could not be read whole after the write, such a revert is
-refused: use `trash_page`.
+page made from a template, or a body that could not be read after the write), such
+a revert is refused: use `trash_page`. So is one of a page with a relation or a
+people list of 25 or more, or a text with 25 page or user mentions, that Notion did
+not give whole after the write, or does not give at the revert: whether someone
+edited it is not known, and the refusal names it. One longer than
+`relation_page_limit` lets Trove read does not stop the revert: Trove does not see
+an edit of such a list, and the edit goes to the trash with the page.
 
 The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
 while the collection it shows, the name, the type, the filter, the sorts, the quick filters

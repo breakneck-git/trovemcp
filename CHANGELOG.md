@@ -190,9 +190,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relation or a people list of 25 or more, or of a text with 25 page or user mentions. Before,
   where it did not give it at the `revert` either, the page was taken for unchanged, and what a
   person had added to the list went to the trash with no word. Now the `revert` is refused
-  `version_conflict`, on a page nobody edited too, and names `trash_page` with `expected_version`
-  as the way. A list longer than `relation_page_limit` lets Trove read stops no `revert` of a
-  `restore_page`, as before.
+  `version_conflict`, on a page nobody edited too, that of a write made by an earlier version too.
+  The refusal names the list, and `trash_page` with `expected_version` as the way. A list longer
+  than `relation_page_limit` lets Trove read stops no such `revert`, as before: an edit a person
+  made in it goes to the trash with the page, with no word.
 - The `revert` of an `update_page`, or of the `revert` of one, no longer writes over an edit a
   person made in a property the write set, between the write and the read of the page after it.
   Before, the edit was taken for what the write had left, `diff` in the answer gave it as written,

@@ -30,6 +30,8 @@ from test_write_create import (  # noqa: F401 - `daemon` is a fixture
     put_others,
 )
 
+from trove.sync.body_write import version_after
+
 BODY = "One **bold**, `code` and a [link](https://example.com).\n\n- two\n  - three\n\n1. four\n"
 NOT_KNOWN = "cannot tell whether the body changed since write"
 
@@ -354,6 +356,17 @@ def test_a_long_list_nobody_edited_is_as_asked(
     _goes(daemon, fake, create(daemon, "keeper", idempotency_key="k1", **asked))
 
 
+def as_of_040(d: Daemon, fake: FakeNotion, page: str, write_id: int) -> None:
+    """The row of the write as 0.4.0 left it."""
+    after = _after(d, write_id)
+    del after["fields"]
+    after["body_version"] = version_after(d.conn, d.client, fake.page(page))
+    assert after["body_version"] != "unknown"
+    with d.conn:
+        d.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                       (json.dumps(after), write_id))
+
+
 def _unread(fake: FakeNotion, name: str, status: int, times: int = 500) -> None:
     """Notion refuses the next `times` reads of the rest of the list."""
     fake.fail(f"/properties/{PIDS[name]}", status, times=times, method="GET")
@@ -373,9 +386,41 @@ def test_a_long_list_that_could_not_be_read_whole_is_not_taken_for_the_one_made(
     answer = create(daemon, "keeper", properties={"Name": "Made", name: MEMBERS}, body=BODY)
 
     assert "not_as_asked" not in answer, answer
-    assert _after(daemon, answer["write_id"])["body_version"] == "unknown"
     _add_one(fake, name)
-    assert NOT_KNOWN in _stays(daemon, fake, answer)
+    told = _stays(daemon, fake, answer)
+    assert "not read whole" in told and f": {name}; " in told and "body" not in told, told
+    assert "the page changed" not in told.replace("whether the page changed", ""), told
+
+
+@pytest.mark.parametrize("name", LISTS)
+def test_a_row_of_an_earlier_version_does_not_let_a_page_with_an_unread_list_go(
+    daemon: Daemon, fake: FakeNotion, name: str  # noqa: F811
+) -> None:
+    """0.4.0 kept the version of the body beside a list it could not read, and no marks of the
+    fields."""
+    fake.cut_long_lists()
+    _unread(fake, name, 404)
+    answer = create(daemon, "keeper", properties={"Name": "Made", name: MEMBERS}, body=BODY)
+    as_of_040(daemon, fake, answer["id"], answer["write_id"])
+    _add_one(fake, name)
+
+    told = _stays(daemon, fake, answer)
+
+    assert "not read whole" in told and f": {name}; " in told, told
+
+
+def test_an_edit_beside_a_long_list_that_was_not_read_is_named(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The list is read by the time of the revert."""
+    fake.cut_long_lists()
+    _unread(fake, "Owner", 404, times=1)
+    answer = create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)
+    fake.page(answer["id"])["properties"]["Name"]["title"] = text("Theirs")
+
+    told = _stays(daemon, fake, answer)
+
+    assert "the page changed after it was read" in told and "Name" in told, told
 
 
 def test_a_long_list_read_at_the_second_try_is_the_one_made(

@@ -131,10 +131,13 @@ def fields_of(read: Read) -> dict[str, str]:
     the page or left it since from no edit."""
     whole, incomplete = read
     return {
-        pid: hashlib.sha256(
-            canonical_json(normalize_whole(pid, prop, incomplete)).encode()).hexdigest()[:16]
+        pid: _mark(normalize_whole(pid, prop, incomplete))
         for pid, prop in strip_volatile(whole).items() if prop.get("type") not in READ_ONLY_TYPES
     }
+
+
+def _mark(value: Any) -> str:
+    return hashlib.sha256(canonical_json(value).encode()).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -166,6 +169,14 @@ class Left:
             stopping |= {pid for pid, prop in self.came(read).items()
                          if not _empty(prop, _by_id(schema).get(pid) or {})}
         return stopping
+
+    def untold(self, read: Read) -> set[str]:
+        """The ids of the lists that do not tell whether they were edited since the write, the
+        page as `read`: one that could not be read whole now (`unread_in`), or was not after the
+        write and is now."""
+        held = self.fields or {}
+        return unread_in(read[1]) | {pid for pid, now in fields_of(read).items()
+                                     if held.get(pid) == _mark(CAPPED) != now}
 
     def held_to(self, read: Read, expected: str, schema: Mapping[str, Any]) -> str:
         """The version the revert holds the page to, the page as `read` now: `expected`, the
@@ -345,6 +356,13 @@ def refuse_lost(replaced: list[str], *, files: bool = False) -> None:
 def unread_text(names: list[str]) -> str:
     return ("a list of 25 or more, or a text of 25 mentions or more, could not be read "
             "whole: " + ", ".join(sorted(names)))
+
+
+def untold_text(names: list[str], then: str) -> str:
+    """The words of a revert refused for lists that do not tell of an edit (`Left.untold`)."""
+    return ("cannot tell whether the page changed since the write: a list of 25 or more, or a "
+            "text of 25 mentions or more, was not read whole after the write, or is not now: "
+            f"{', '.join(sorted(names))}; {then}")
 
 
 def unchanged(before: Any, now: Any) -> bool:

@@ -677,9 +677,8 @@ class PageCreates:
         answer it came in, then the row done. One found holding something not as
         asked, or whose body could not be read, keeps no body version: its revert
         does not trash what may be another's. Nor does one a person edited since: a list
-        the page came cut, whose rest, read after it, is not as asked, or could not be read
-        (`page_values.unread_in`), or a body, read after the row is written, that is not the
-        one asked. `differed`: made by another request,
+        the page came cut, whose rest, read after it, is not as asked, or a body, read after the
+        row is written, that is not the one asked. `differed`: made by another request,
         whose row does not keep its markdown to hold the body to."""
         page, fetched_at = found.page, found.fetched_at
         page_id = page["id"]
@@ -718,7 +717,7 @@ class PageCreates:
             # Notion fills a template's body after it answers: no version to keep.
             after["body_version"] = VERSION_UNKNOWN
             if create.template is None and not found.not_as_asked and found.body_told \
-                    and not differed and not page_values.unread_in(read[1]):
+                    and not differed:
                 after["body_version"], ours = body_write.read_after(
                     self._conn, self._client, page_id, create.tree)
                 if after["body_version"] == VERSION_UNKNOWN and ours:  # not read

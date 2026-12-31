@@ -15,6 +15,7 @@ from dataclasses import replace
 import pytest
 from daemon import DS_OTHER, Daemon, page_id
 from fake_notion import BOT_ID, PERSON_ID, FakeNotion
+from test_create_edited_since import as_of_040
 from test_write_create import create, daemon  # noqa: F401
 
 from trove.sync import body_read
@@ -704,10 +705,12 @@ def made_long(d: Daemon, fake: FakeNotion, count: int) -> tuple[dict, dict]:
     return page, trash(d, page)
 
 
+@pytest.mark.parametrize("earlier", [False, True], ids=["now", "a row of 0.4.0"])
 @pytest.mark.parametrize("status", [400, 403, 404])
 @pytest.mark.parametrize("by", BROUGHT_BACK)
 def test_a_list_no_reading_gave_whole_since_a_restore_is_not_taken_for_unchanged(
-        daemon: Daemon, fake: FakeNotion, by: str, status: int) -> None:  # noqa: F811
+        daemon: Daemon, fake: FakeNotion, by: str, status: int,  # noqa: F811
+        earlier: bool) -> None:
     """The page reads the same at the restore and at its revert, for neither read the list."""
     page, gone = made_long(daemon, fake, 30)
     fake.slow("PATCH", lambda: fake.fail("/properties/eown", status, times=500, method="GET"))
@@ -715,8 +718,27 @@ def test_a_list_no_reading_gave_whole_since_a_restore_is_not_taken_for_unchanged
     assert back["ok"] is True, back
     fake.page(page["id"])["properties"]["Owner"]["relation"].append({"id": page_id(900)})
 
-    assert_left_live(daemon, fake, page, back["write_id"])
-    assert body_kept(daemon, back["write_id"]) == "unknown"
+    if earlier:
+        as_of_040(daemon, fake, page["id"], back["write_id"])
+    told = assert_left_live(daemon, fake, page, back["write_id"])["error"]
+    assert "not read whole" in told and ": Owner; " in told and "body" not in told, told
+
+
+def test_a_list_that_cannot_be_read_does_not_keep_a_page_in_the_trash(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    """Brought back, the page takes no edit with it."""
+    fake.cut_long_lists()
+    page = made(daemon)
+    fake.page(page["id"])["properties"]["Owner"]["relation"] = [
+        {"id": page_id(200 + n)} for n in range(30)]
+    fake.fail("/properties/eown", 404, times=500, method="GET")
+    current = daemon.call(op="trash_page", profile="keeper", page_id=page["id"])
+    assert current["ok"] is True, current
+
+    back = daemon.call(op="revert", profile="keeper", write_id=current["write_id"])
+
+    assert back["ok"] is True, back
+    assert not fake.page(page["id"])["in_trash"]
 
 
 @pytest.mark.parametrize("by", BROUGHT_BACK)
@@ -729,6 +751,8 @@ def test_a_list_longer_than_trove_reads_does_not_stop_the_revert_of_a_restore(
     page, gone = made_long(daemon, fake, 130)
     back = bring_back(daemon, page, gone, by)
     assert back["ok"] is True, back
+    # An edit of such a list is not seen.
+    fake.page(page["id"])["properties"]["Owner"]["relation"].append({"id": page_id(900)})
 
     undone = daemon.call(op="revert", profile="keeper", write_id=back["write_id"])
 

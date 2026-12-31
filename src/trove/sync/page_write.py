@@ -447,9 +447,9 @@ class PageWrites:
         before each time the PATCH is sent again, at its place alone with no version
         asked: the pause after a 429 is as long as Notion asks. A page brought back
         keeps the version of its body in the row, for a revert that trashes it to
-        check: `unknown` once an answer was lost, where a list could not be read whole
-        (`page_values.unread_in`), or where the page was edited between the answer and the
-        read of its body, and that revert is refused."""
+        check: `unknown` once an answer was lost, or where the page was edited between the
+        answer and the read of its body, and that revert is refused. So is one that would trash
+        a page with a list not read whole after the write or now (`page_values.Left.untold`)."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = names_by_id(schema)
         read = self.read_whole(page)
@@ -464,6 +464,11 @@ class PageWrites:
                 names = names_by_id(schema)
             expected = left.held_to(read, expected, schema)
         moved = expected is not None and page_values.moved(page, read, expected)
+        # Once is enough: a list read whole now and not later is at another version then.
+        if left is not None and trash and (untold := left.untold(read)) \
+                and (not moved or left.stopping(read, schema) <= untold):
+            raise Refused("version_conflict", page_values.untold_text(
+                page_values.named(untold, names, page), then))
         # Before the body is read: the page is read again after it, below after its body, else
         # by the look those reads make due (`write_place.Above`).
         above = self._places.above(journal, arrived)
@@ -597,8 +602,7 @@ class PageWrites:
                                      "fields": page_values.fields_of(taken)}
             if not trash:
                 after["body_version"] = VERSION_UNKNOWN \
-                    if answer_lost or page_values.unread_in(taken[1]) \
-                    else body_write.version_after(self._conn, self._client, patched)
+                    if answer_lost else body_write.version_after(self._conn, self._client, patched)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
 
