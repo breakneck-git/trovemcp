@@ -92,8 +92,8 @@ def limited(monkeypatch: pytest.MonkeyPatch, d: Daemon, fake: FakeNotion, method
     return clock
 
 
-@pytest.mark.parametrize(("pause", "times"), [(300, 1), (100, 2)],
-                         ids=["one too long", "the second too long"])
+@pytest.mark.parametrize(("pause", "times"), [(300, 1), (100, 2), (170, 1)],
+                         ids=["one too long", "the second too long", "into the margin"])
 @pytest.mark.parametrize("by", WRITES)
 def test_a_pause_that_would_end_past_the_wait_for_the_answer_is_not_waited(
         daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
@@ -276,3 +276,33 @@ def test_a_replace_read_after_the_wait_waits_for_nothing_and_its_revert_tells_th
         assert answer["ok"] is True, answer
         after = daemon.call(op="read_body", profile="keeper", page_id=page["id"])
         assert after["markdown"] == read["markdown"] == "Old\n"
+
+
+def test_the_revert_of_a_replace_reads_its_copy_again_only_while_the_caller_waits(
+        daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """The body before is written back and the read of it refused; the caller is gone by the
+    second read. The next revert goes on from the copy."""
+    page = create(daemon, "keeper", properties={"Name": "Made by us"}, body="Old\n")
+    read = daemon.call(op="read_body", profile="keeper", page_id=page["id"])
+    done = daemon.call(op="replace_body", profile="keeper", page_id=page["id"],
+                       markdown="New\n", expected_body_version=read["body_version"])
+    clock = limited(monkeypatch, daemon, fake, "PATCH", 5, 1, takes=ANSWER_TIMEOUT_S)
+    waits = fake._slow["PATCH"]
+
+    def goes() -> None:
+        fake.fail("^/v1/blocks/", 400, 1, method="GET", code="validation_error")
+        waits()
+
+    fake.slow("PATCH", goes)
+    began = clock.now
+
+    first = daemon.revert(done["write_id"], profile="keeper")
+
+    assert first["code"] == "partial_write", first
+    assert clock.now - began < ANSWER_TIMEOUT_S + 1
+    fake.slow("PATCH", lambda: None)
+    fake.clear_failures()
+    again = daemon.revert(done["write_id"], profile="keeper")
+    assert again["ok"] is True, again
+    after = daemon.call(op="read_body", profile="keeper", page_id=page["id"])
+    assert after["markdown"] == read["markdown"]

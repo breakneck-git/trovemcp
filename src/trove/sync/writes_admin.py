@@ -56,6 +56,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from types import MappingProxyType
 from typing import Any, NamedTuple
 from urllib.parse import unquote
@@ -79,7 +80,7 @@ from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
 from trove.sync.body_write import in_time, warned
-from trove.sync.page_values import look_told
+from trove.sync.page_values import LOOKS, look_told, look_untold
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
@@ -187,11 +188,13 @@ class _Sent(NamedTuple):
 @dataclass(frozen=True)
 class _Check:
     """How a write whose answer was lost is looked for: `read` the target, then whether
-    it holds what was sent (`landed`), or else is as it was before (`untouched`)."""
+    it holds what was sent (`landed`), or else is as it was before (`untouched`), but for
+    what does not tell (`untold`, `_untold`)."""
 
     read: Callable[[], dict]
     landed: Callable[[dict], bool]
     untouched: Callable[[dict], bool]
+    untold: Callable[[dict], list[str]] = lambda _seen: []
 
 
 @dataclass(frozen=True)
@@ -233,8 +236,8 @@ class _Before:
     """What a write keeps from its target before it: `take` of the target as the
     first look found it, then as each later look, all before a request that lands,
     finds it: the target that look reads is what is before the write: the row keeps the
-    last (`held`) and the answer shows it. `check` is made of each target first: what it
-    refuses stops the write."""
+    last (`held`) and the answer shows it; `seen` is that target whole. `check` is made of
+    each target first: what it refuses stops the write."""
 
     def __init__(self, journal: Journal, look: _Look, take: Callable[[dict], Any],
                  check: Callable[[dict], None] = lambda _seen: None) -> None:
@@ -243,7 +246,7 @@ class _Before:
 
     def _of(self, seen: dict) -> None:
         self._check(seen)
-        self.held = self._take(seen)
+        self.seen, self.held = seen, self._take(seen)
         self._journal.update(before_json=canonical_json(self.held))
 
     def again(self) -> dict:
@@ -405,20 +408,21 @@ class AdminWrites:
             if "title" in plan.body and not same_text(plan.body["title"], plan.before["title"]):
                 above.of_source(live)
 
-        def look_again() -> None:
-            above.before_source()
-            live, anew = planned()
-            plan.before = anew.before
-            name_above(live)
-
         journal.open("pending")
-        first, plan = planned()
+        last, plan = planned()
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
             return warned(journal.dry_run(schema_hash=expected, notion_request=notion_request,
                                           **_lost_shown(plan)), plan.cut)
-        name_above(first)
+        name_above(last)
+
+        def look_again() -> None:
+            nonlocal last
+            above.before_source()
+            last, anew = planned()
+            plan.before = anew.before
+            name_above(last)
 
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
@@ -427,7 +431,8 @@ class AdminWrites:
                 for key in ("title", "icon") if key in plan.before)
 
         check = _Check(lambda: _read(self._client.get_data_source, ds_id),
-                       lambda seen: all(holds(seen) for holds in plan.checks), untouched)
+                       lambda seen: all(holds(seen) for holds in plan.checks), untouched,
+                       lambda seen: _untold(plan.before, last, seen))
         sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
                      look_again, since, check, "the data source")
         with journal.failed_once_sent():
@@ -1028,7 +1033,8 @@ class AdminWrites:
         check = _Check(lambda: _read(target.get, target_id), lambda seen: all(
             target.holds(k, seen.get(k), v) for k, v in body.items()
         ), lambda seen: all(
-            target.holds(k, target.taken(seen, k), v) for k, v in before.held.items()))
+            target.holds(k, target.taken(seen, k), v) for k, v in before.held.items()),
+            lambda seen: _untold(body, before.seen, seen))
         patched = _send(self._client, lambda: target.patch(target_id, body),
                         lambda: target.looked(before.again()), look.since, check,
                         f"the {target.kind}").target
@@ -1353,17 +1359,26 @@ def _flat_diff(keys: Iterable[str], before: Mapping[str, Any], after: Mapping[st
 
 def _database_holds(key: str, now: Any, sent: Any) -> bool:
     """Whether a field of a database as read holds what was sent, or what was there before:
-    a text with its formatting, any other as an answer shows it (`_database_same`)."""
+    a text with its formatting, any other by `_database_same`."""
     if key in ("title", "description"):
         return same_text(sent or [], now or [])
     return _database_same(key, now, sent)
 
 
+def _untold(written: Iterable[str], before: Mapping[str, Any],
+            seen: Mapping[str, Any]) -> list[str]:
+    """Which of the icon and the cover among the fields `written` may be, as `seen` now, the
+    one that was there `before` the write and may be another (`look_untold`)."""
+    return [key for key in LOOKS
+            if key in written and look_untold(seen.get(key), before.get(key))]
+
+
 def _database_same(key: str, now: Any, left: Any) -> bool:
     """Whether two reads of a field of a database, or a read and what was sent, compare as
-    the same: as an answer shows them, an icon by what tells it from another."""
-    now, left = _database_flat(key, now), _database_flat(key, left)
-    return bool(now == left or (key == "icon" and look_told(now) == look_told(left)))
+    the same: as an answer shows them, an icon or a cover by what tells it from another, for
+    an answer shows a cover Notion hosts as none."""
+    told = look_told if key in LOOKS else partial(_database_flat, key)
+    return bool(told(now) == told(left))
 
 
 def _database_shown(database: dict) -> dict[str, Any]:
@@ -1545,7 +1560,12 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
         except Failed as exc:
             raise Unknown(f"{lost} and {what} could not be read to see whether it landed "
                           f"({exc.message})") from None
-        if whether_landed(check.landed(seen), check.untouched(seen), lost, what):
+        done = check.landed(seen)
+        if not done and (untold := check.untold(seen)):
+            raise Unknown(f"{lost}; {what} does not hold what was sent, and Notion hosts the "
+                          f"image of its {' and its '.join(untold)}, as before the write: "
+                          "nothing tells whether it is the same one, so look in Notion")
+        if whether_landed(done, check.untouched(seen), lost, what):
             return _Sent(seen, lost)
         return None
 

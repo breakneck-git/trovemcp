@@ -25,6 +25,7 @@ from trove.flatten import (
     flatten_value,
     hosted,
     page_url,
+    path_hash,
     strip_file,
     strip_volatile,
 )
@@ -212,7 +213,7 @@ class Left:
         untold: list[str] = []
         for key, left in zip(LOOKS, (self.icon, self.cover), strict=True):
             if self.trash and not _as_left(page, key, left):
-                (untold if hosted(left) and hosted(page.get(key)) else changed).append(key)
+                (untold if look_untold(page.get(key), left) else changed).append(key)
         return changed, untold
 
     def held_to(self, read: Read, expected: str, schema: Mapping[str, Any]) -> str:
@@ -438,6 +439,14 @@ def look_told(look: Any) -> Any:
         return kind, unicodedata.normalize("NFC", held or "").replace("\ufe0f", "")
     told = (held.get("id") or held.get("url")) if isinstance(held, dict) else None
     return (kind, told) if told else look
+
+
+def look_untold(look: Any, left: Any) -> bool:
+    """Whether nothing tells if `look`, an icon or a cover as read now, is `left`, the one
+    there before: Notion hosts both, and they are not of one link (`path_hash`), as those of a
+    row never are, which keeps none."""
+    return hosted(left) and hosted(look) and (
+        (path := path_hash(look)) is None or path != path_hash(left))
 
 
 def looks_of(page: dict) -> dict[str, Any]:

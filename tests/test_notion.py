@@ -321,6 +321,19 @@ def test_with_repeat_s_no_repeat_begins_once_that_time_is_out(
     assert len(fake.requests) == 6
 
 
+def test_the_time_of_one_outside_holds_inside_one_of_more(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.fail(r"/query$", 500, times=10)
+    client = timed_client(fake, time_)
+
+    with (client.repeating_within(1.2), client.repeating_within(60),
+          pytest.raises(NotionUnavailable)):
+        client.query_data_source(DS, filter=None)
+
+    assert (len(fake.requests), time_.sleeps) == (2, [0.5])
+
+
 def test_under_raising_429_a_5xx_is_retried_as_ever(fake: FakeNotion, time_: FakeTime) -> None:
     fake.fail(r"/query$", 500, times=10)
     client = timed_client(fake, time_)
