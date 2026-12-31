@@ -139,8 +139,9 @@ def _in_pieces(said: str, write_id: int) -> None:
             "any edit of the body carried over into it; where replace_body refuses that, "
             "append_body 'before' at the end, in pieces if it is long, then delete_blocks the "
             "blocks that stood before it (read_body with_ids names them), any that a revert "
-            "wrote among them, but none that someone edited, itself or a block "
-            f"inside it, or added since write {write_id}, in several calls if there are many; "
+            "wrote among them (their text is in 'before' of the writes made earlier), but none that "
+            "someone else edited, itself or a block inside it, or added once write "
+            f"{write_id} began, in several calls if there are many; "
             "where append_body refuses even the smallest piece") in said, said
 
 
@@ -170,7 +171,7 @@ def test_the_way_in_pieces_keeps_the_edit_where_replace_body_refuses_the_body(
     assert len(fake.block_ids(P1)) == 1 + len(parts)
 
 
-def test_the_way_in_pieces_for_a_later_call_of_a_revert_counts_from_that_call(
+def test_the_way_in_pieces_for_a_later_call_of_a_revert_leaves_only_the_edit(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The row of the first call holds the body; what the later one wrote is to go too."""
@@ -180,13 +181,18 @@ def test_the_way_in_pieces_for_a_later_call_of_a_revert_counts_from_that_call(
     assert first["code"] == "partial_write", first
     second = daemon.revert(write_id)
     assert second["ok"] is True and second["left"] == [], second
-    _theirs(fake)
+    theirs = _theirs(fake)
 
     said = _refused(daemon, fake, second["write_id"])
 
     assert f"replace_body with 'before' of write {first['write_id']} (tool list_writes)" in said, said
-    assert f"or added since write {second['write_id']}, in several calls" in said, said
-    assert _before(daemon, first["write_id"]) == after
+    assert "any that a revert wrote among them" in said, said
+    assert f"or added once write {write_id} began, in several calls" in said, said
+    gone = [i for i in fake.block_ids(P1) if i != theirs]
+    _write(daemon, "append_body", markdown=_before(daemon, first["write_id"]))
+    for at in range(0, len(gone), 60):
+        _write(daemon, "delete_blocks", block_ids=gone[at:at + 60])
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{after}"
 
 
 @pytest.mark.parametrize("beside", ["a paragraph", "a callout"])

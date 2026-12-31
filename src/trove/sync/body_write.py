@@ -137,7 +137,6 @@ from trove.sync.write_journal import (
     LookBroke,
     NotLanded,
     Unknown,
-    after_of,
     as_failures,
     before_repeat,
     chain_of,
@@ -731,30 +730,18 @@ def by_hand(conn: sqlite3.Connection, began: int) -> str:
 def in_pieces(conn: sqlite3.Connection, what: str, began: int) -> str:
     """The way of `by_hand` with the text `what`, from the row `began`. Someone may have edited
     the body since, or may before the way is taken, whatever the caller knows of it: what they
-    did is in none of that text, and stays where it stands. The write to count from is named
-    (`_all_ours_at`): what stands since before it is to go. What a revert broken off after it
-    wrote is no one's edit either: left, it would stand there twice."""
+    did is in none of that text, and stays where it stands. It is counted from the first write
+    of the chain, the one that a revert undoes in the end, and from its beginning: a write may
+    end, `done`, with a block in the body that someone added among its requests. What it wrote
+    and what the reverts below it did is no one's edit: left, it would stand there twice. No
+    row names the blocks a revert wrote, but their text is that of a body one of these found."""
+    first = chain_of(conn, began)[0]["id"]
     return (f"append_body {what} at the end, in pieces if it is long, then delete_blocks the "
             "blocks that stood before it (read_body with_ids names them), any that a revert wrote "
-            "among them, but none that someone edited, itself or a block inside it, or added since "
-            f"write {_all_ours_at(conn, began)}, in several calls if there are many; where "
+            "among them (their text is in 'before' of the writes made earlier), but none that "
+            "someone else edited, itself or a block inside it, or added once write "
+            f"{first} began, in several calls if there are many; where "
             f"{_REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
-
-
-def _all_ours_at(conn: sqlite3.Connection, began: int) -> int:
-    """Of the chain of the row `began`, a write and every revert below it, the last that wrote
-    blocks and left the body its own; the write itself where none did. Each goes on only from a
-    body one of them left, so what is added after that one and by none of them is someone
-    else's, and all that stood by then is not. The write reverted is not enough: a revert of its
-    revert writes its blocks anew, long after it.
-
-    One that failed is not it, though it knows the version it left: it may have ended at the
-    edit, which stood in the body by then (`_reckoned`). Nor is one that only sent blocks to the
-    trash: it added none, and reads no body after, so an edit made under it is not seen."""
-    chain = chain_of(conn, began)
-    return max((row["id"] for row in chain
-                if row["state"] == "done" and row["version_after"] not in (None, VERSION_UNKNOWN)
-                and after_of(row).get("written") != 0), default=chain[0]["id"])
 
 
 def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spent) -> str:

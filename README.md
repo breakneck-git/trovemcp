@@ -2437,8 +2437,9 @@ empty. Between the calls the page holds both bodies. A `revert` that does not go
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it, those a `revert` wrote among them, but not
-those that someone edited, themselves or a block inside them, or added since the write the
-refusal names to count from; where `append_body` refuses even
+those that someone else edited, themselves or a block inside them, or added once the write the
+refusal names began. `list_writes` does not name the blocks a `revert` wrote: their text is in
+`before` of the writes made earlier. Where `append_body` refuses even
 the smallest piece of it with `body_too_large`, only the page history in Notion brings it back.
 Where Notion refuses to take the body before (HTTP 400) in words Trove does not know, the refusal
 names both: `revert` again, and, refused so again, the same way by hand. An
