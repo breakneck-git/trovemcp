@@ -2402,7 +2402,7 @@ def _bound_kept(bound: str | None) -> str | None:
     """A day in a form other than `YYYY-MM-DD` is kept as its midnight: seen live of
     `20260115`, of a day by its week not asked. A time is kept to the minute, its seconds left
     out: seen live."""
-    if bound is None or re.fullmatch(r"\d{4}-\d\d-\d\d|.*[T ].*", bound):
+    if bound is None or re.fullmatch(r"\d{4,}-\d\d-\d\d|.*[T ].*", bound):
         return bound and re.sub(
             r"(T\d\d:\d\d):(?!00(\.0*)?(\D|$))\d\d(\.\d+)?", r"\1:00.000", bound)
     return f"{datetime.fromisoformat(bound).date()}T00:00:00.000+00:00"
@@ -2561,9 +2561,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
             date = {"start": _whole_minute(_stamp(fake._now())), "end": None,
                     "time_zone": None}
         by = {"object": "user", "id": BOT_ID} if state == "verified" else None
-        end = (date or {}).get("end")
-        if (state == "verified" and end and fake.expires_before is not None
-                and datetime.fromisoformat(end) < fake.expires_before):
+        until = (date or {}).get("end")
+        if (state == "verified" and until and fake.expires_before is not None
+                and datetime.fromisoformat(until) < fake.expires_before):
             state = "expired"
         return {"state": state, "date": date, "verified_by": by}
     if kind == "place":

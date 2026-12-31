@@ -54,7 +54,7 @@ from trove.sync.write_place import Places
 from trove.tool_names import LIST_WRITES
 from trove.write_base import Refused
 from trove.write_protocol import WRITE_VALUE_CHARS_MAX
-from trove.write_values import Planned, hosted_names, restore, with_kept
+from trove.write_values import RELATION_MAX, Planned, hosted_names, restore, with_kept
 
 log = logging.getLogger("trove.sync.write")
 
@@ -548,7 +548,8 @@ class PageReverts:
             )
         return self._page_writes.carry_out(
             u.journal, u.page_id, u.source, u.stored, u.live, u.row["version_after"],
-            lambda schema, live, icon_now: _planned_before(before, schema, live),
+            lambda schema, live, icon_now: _planned_before(
+                before, schema, live, u.progress.get("in_trash") or {}),
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
             arrived=u.since.at, refuse_lost=None, back_of=write_id,
             icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
@@ -709,10 +710,14 @@ def _files_came(raw: Any, now: Any) -> list[Any]:
     return list((Counter(hosted_names(now)) - Counter(hosted_names(raw))).elements())
 
 
-def _planned_before(before: Mapping[str, Any], schema: dict, live: dict) -> list[Planned]:
+def _planned_before(before: Mapping[str, Any], schema: dict, live: dict,
+                    hidden: Mapping[str, list[str]]) -> list[Planned]:
     """The values a revert writes: the raw objects a row holds from before its write, each
     in its type's write form, the files Notion hosts as the page holds them now (`live`).
-    `version_conflict` where the page has no such property now, or one of another type."""
+    `hidden`: by property id, the pages in the trash that a relation held after the write and
+    did not show (`page_values.otherwise`). Whether it held them before is not known, and a list
+    without them would lose the link for good, so they go with it. `version_conflict` where the
+    page has no such property now, or one of another type."""
     names, known = names_by_id(schema), by_id(schema.get("properties") or {})
     planned = []
     for pid, raw in before.items():
@@ -732,6 +737,12 @@ def _planned_before(before: Mapping[str, Any], schema: dict, live: dict) -> list
             raise Refused("version_conflict", f"{name} holds files Notion hosts that it did not "
                           f"before the write ({', '.join(map(repr, came))}): the revert would "
                           "lose them; undo the write by hand")
+        if kept := hidden.get(pid):
+            raw = {**raw, "relation": [*(raw.get("relation") or []), *({"id": i} for i in kept)]}
+            if (count := len({one["id"] for one in raw["relation"]})) > RELATION_MAX:
+                raise Refused("invalid_value", f"{name}: {count} pages to put back with those in "
+                              f"the trash that Notion does not show ({', '.join(kept)}), and a "
+                              f"relation takes at most {RELATION_MAX}; nothing was written")
         planned.append(with_kept(restore(pid, name, raw, known.get(pid)), now)[0])
     return planned
 

@@ -55,6 +55,8 @@ EXTRA_KEYS_SHOWN = 10
 
 # The keys of a date as a write sends it.
 DATE_KEYS = ("start", "end", "time_zone")
+# A day of a year past those Python holds, which Notion may give.
+_FAR_DAY = re.compile(r"\d{5,}-\d{2}-\d{2}")
 # A relation write takes at most 100 pages.
 RELATION_MAX = 100
 # A files write: at most 100 links, each https and at most LINK_MAX long, under a name of
@@ -676,7 +678,7 @@ def _same_date(now: Any, wanted: Any) -> bool:
     if read_zone is not None and read_zone != written_zone:
         return False
     written = [wanted[k] for k in ("start", "end") if wanted.get(k) is not None]
-    beside_time = any(_day(one) is None for one in written)
+    beside_time = any(_day(one) is None and not _FAR_DAY.fullmatch(one) for one in written)
     return all(
         now[k][:16] == f"{day}T00:00"
         if beside_time and wanted.get(k) and now.get(k) and (day := _day(wanted[k])) is not None

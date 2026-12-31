@@ -588,7 +588,7 @@ class PageCreates:
         """What of the fields asked, by name, and of the icon `page` holds not as `create`
         asked."""
         props = by_id(page.get("properties") or {})
-        differs = page_values.otherwise(create.planned, (props, {}), self._gone(create))
+        differs, _ = page_values.otherwise(create.planned, (props, {}), self._gone(create))
         # A template may set its own icon over the one asked, as it fills the body.
         if create.icon is not None and create.template is None \
                 and not page_values.icon_as(page, create.icon):
@@ -700,7 +700,8 @@ class PageCreates:
             rest = page_values.cut(by_id(page["properties"]), create.planned)
             found = found._replace(not_as_asked=tuple(dict.fromkeys((
                 *found.not_as_asked, *page_values.otherwise(
-                    [p for p in create.planned if p.pid in rest], read, self._gone(create))))))
+                    [p for p in create.planned if p.pid in rest], read,
+                    self._gone(create))[0]))))
             shown, version = page_values.shown(page_id, page, create.names,
                                                page_values.version_of(read))
             live = props_as_read(page)

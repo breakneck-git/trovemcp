@@ -389,29 +389,46 @@ def found_as(planned: Planned, prop: dict | None) -> bool:
     )
 
 
-def otherwise(planned: Iterable[Planned], read: Read, gone: Callable[[str], bool]) -> list[str]:
-    """The names of those of `planned` the page as `read` holds not as asked (`found_as`). Of
-    a list that could not be read whole nothing is told, but one longer than Trove reads is
-    longer than a write sends. A relation that lacks pages in the trash alone is as asked:
-    Notion takes them and shows them again once they are back. `gone`: whether a page is there,
-    asked of those lacking, up to the first that is not."""
+def otherwise(planned: Iterable[Planned], read: Read, gone: Callable[[str], bool]
+              ) -> tuple[list[str], dict[str, list[str]]]:
+    """The names of those of `planned` the page as `read` holds not as asked (`found_as`), and
+    by property id the pages in the trash that a relation as asked does not show: Notion keeps
+    its link to them, until a list without them is written. Of a list that could not be read
+    whole nothing is told, but one longer than Trove reads is longer than a write sends.
+    `gone`: whether a page is in the trash, asked of those lacking, up to the first that is not.
+    A page whose database, or a page above it, is in the trash reads the same and yet is shown
+    in the relation (seen live): one of these that a person took out in between is not told, for
+    that needs one more request."""
     whole, incomplete = read
     unread = set(incomplete) - (over := over_limit(incomplete))
-    return [p.name for p in planned if p.pid not in unread
-            and (p.pid in over or not (found_as(p, prop := whole.get(p.pid))
-                                       or _lacks_gone_alone(p, prop, gone)))]
+    names, hidden = [], {}
+    for p in planned:
+        if p.pid in unread or p.pid not in over and found_as(p, whole.get(p.pid)):
+            continue
+        lacks = [] if p.pid in over else lacking(p, whole.get(p.pid))
+        if lacks and all(map(gone, lacks)):
+            hidden[p.pid] = lacks
+        else:
+            names.append(p.name)
+    return names, hidden
 
 
-def _lacks_gone_alone(planned: Planned, prop: Mapping[str, Any] | None,
-                      gone: Callable[[str], bool]) -> bool:
-    """Whether a relation lacks nothing but pages in the trash. A page whose database, or a page
-    above it, is in the trash reads the same and yet is shown in the relation (seen live): one of
-    these that a person took out in between is not told, for that needs one more request."""
+def lacking(planned: Planned, prop: Mapping[str, Any] | None) -> list[str]:
+    """The pages `planned` writes that a relation does not show, where it shows no other;
+    none where it does, or is no relation."""
     if planned.kind != "relation" or not prop or prop.get("type") != "relation":
-        return False
+        return []
     held, asked = ({bare(i): i for i in ids} for ids in (flatten_value(prop), planned.flat))
-    return held.keys() <= asked.keys() and all(
-        gone(page_id) for key, page_id in asked.items() if key not in held)
+    return [asked[key] for key in asked if key not in held] if held.keys() <= asked.keys() else []
+
+
+def hidden_said(planned: Iterable[Planned], hidden: Mapping[str, list[str]]) -> dict[str, str]:
+    """The `warning` of an answer on the pages in the trash that a relation keeps and does not
+    show (`otherwise`), when there are any."""
+    said = "; ".join(f"{p.name}: {', '.join(hidden[p.pid])}" for p in planned if p.pid in hidden)
+    return {"warning": "Notion keeps in the relation, and does not show, its pages in the trash "
+            f"({said}): a list written without them takes them out, and they are not there when "
+            "restored"} if said else {}
 
 
 def _compared_runs(rich: list[dict]) -> list[dict]:

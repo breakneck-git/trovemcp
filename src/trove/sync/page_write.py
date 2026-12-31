@@ -206,15 +206,30 @@ class PageWrites:
         name_above(page)
         icon_before = strip_file(page.get("icon"))
 
+        gone = partial(self._places.gone, arrived=arrived, rest=0.0)
+        sent_again = False
+
         def holds(seen: dict) -> tuple[bool, bool]:
             """Whether the page holds all that was sent, and whether it holds all that
             was there before. A list of 25 or more is judged whole, never by its cut in
-            the page, and read only where the rest does not tell that it is neither."""
+            the page, and read only where the rest does not tell that it is neither. A
+            relation that lacks pages in the trash alone holds what was sent. One that is as
+            before too looks the same with the link to them and without: the list goes once
+            more, which is safe, and after that the outcome is unknown."""
             properties = props_as_read(seen)
+            hidden: list[str] = []
+
+            def there(p: Planned, prop: dict | None) -> bool:
+                if landed(p, prop):
+                    return True
+                lacks = page_values.lacking(p, prop)
+                hidden.extend(lacks)
+                return bool(lacks)
+
             cut = page_values.cut(properties, planned)
             short = [p for p in planned if p.pid not in cut]
             sent = page_values.icon_landed(seen, body) and all(
-                landed(p, properties.get(p.pid)) for p in short)
+                there(p, properties.get(p.pid)) for p in short)
             as_before = ("icon" not in body or strip_file(seen.get("icon")) == icon_before) \
                 and all(page_values.unchanged(before[p.pid], properties.get(p.pid)) for p in short)
             if cut and (sent or as_before):
@@ -224,9 +239,16 @@ class PageWrites:
                 # One longer than Trove reads is neither: no such list is written,
                 # nor written over.
                 lists = [p for p in planned if p.pid in cut]
-                sent = sent and not over and all(landed(p, whole[p.pid]) for p in lists)
+                sent = sent and not over and all(there(p, whole[p.pid]) for p in lists)
                 as_before = as_before and not over and all(
                     page_values.unchanged(before[p.pid], whole[p.pid]) for p in lists)
+            if sent and hidden:
+                sent = (sent_again or not as_before) and all(map(gone, hidden))
+                if sent and as_before:
+                    raise Unknown("the answer to the write was lost; the page shows what "
+                                  "it showed before, and what was added is in the trash "
+                                  f"({', '.join(hidden)}), which Notion does not show in a "
+                                  "relation, so that does not tell whether it landed")
             return sent, as_before
 
         def still(seen: dict | None, lost: bool) -> None:
@@ -240,7 +262,8 @@ class PageWrites:
             A list of files is made anew of the page as it is now, in place, for the client
             encodes the body anew each time: a person may have put another file under the
             name of one Notion hosts, which no version tells, and its link lives an hour."""
-            nonlocal icon_before
+            nonlocal icon_before, sent_again
+            sent_again = sent_again or lost
             seen, read = self._still_at(profile, level, page_id, source, expected, seen,
                                         conflict, beside)
             if refuse_lost is not None:
@@ -290,7 +313,7 @@ class PageWrites:
         edit made since: a value not as asked is named (`not_as_asked`), and `diff` tells the
         one asked. `arrived`: when the call came."""
         result, read, fresh = self.taken_in(page_id, source, schema, stored, planned, patched)
-        otherwise = page_values.otherwise(
+        otherwise, hidden = page_values.otherwise(
             planned, read, partial(self._places.gone, arrived=arrived, rest=0.0))
         after_live = props_as_read(result)
         diff = {p.name: [diff[p.name][0], p.flat if p.name in otherwise
@@ -306,6 +329,7 @@ class PageWrites:
             "db_fresh": fresh,
             **page_values.made_key(page_values.to_make(planned)),
             **({"not_as_asked": otherwise} if otherwise else {}),
+            **page_values.hidden_said(planned, hidden),
         }
         # Last: a row is done only once its answer is made.
         journal.end(
@@ -315,7 +339,8 @@ class PageWrites:
                 strip_file(result.get("icon")) if icon_written else page_values.KEEP,
                 page_values.to_make(planned),
             ), "fields": page_values.fields_of(read),
-                **({"not_as_asked": otherwise} if otherwise else {})}),
+                **({"not_as_asked": otherwise} if otherwise else {}),
+                **({"in_trash": hidden} if hidden else {})}),
             version_after=version_after,
         )
         return answer

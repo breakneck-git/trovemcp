@@ -2302,7 +2302,14 @@ to a page in the trash is not named: Notion takes it, shows the relation without
 shows the page there again once it is restored. (One whose database, or a page above it, is in
 the trash is shown.) For each page a relation lacks Trove asks Notion whether it is in the trash,
 one request a page, while the call has time for it; where Notion does not tell, the relation is
-named.
+named. Another order of the pages, people or options of a list is not named, nor are blanks at the
+ends of a text.
+
+A list written to a relation takes the place of all it held. Notion shows no page in the trash
+there, and neither does `query`, so a list made from what `query` shows leaves such a page out:
+its link is lost for good, the page is not in the relation once it is restored, and no `revert`
+brings the link back. Trove does not look for such links before a write. Those a write sets itself
+are known: `warning` in the answer names them, and the `revert` of the write keeps them.
 
 `update_page`, `add_comment`, `apply_template`, `apply_template_destructive`,
 `move_page`, `trash_page`, `restore_page` and the `revert` of a write of a page look at
@@ -2582,7 +2589,7 @@ others: call it with `dry_run` first.
 
 | The write | Its revert | Level |
 |---|---|---|
-| `update_page` | puts back the values and the icon, formatting included; refused where the answer has `not_as_asked` | `write` |
+| `update_page` | puts back the values and the icon, formatting included; a relation keeps its links to the pages in the trash that `warning` named, those the write itself added too, for Trove cannot tell which were there before, and is refused where that makes more than 100 pages; refused where the answer has `not_as_asked` | `write` |
 | `create_page`, `restore_page` | sends the page to the trash | `delete` |
 | `trash_page` | brings the page back | `delete` |
 | `append_body` | sends the blocks it made to the trash | `write`, and more for blocks that hold a page or a database |

@@ -398,7 +398,8 @@ def test_a_relation_to_a_page_in_the_trash_is_as_asked(
     assert "not_as_asked" not in answer, answer
     assert ids[1] not in str(daemon.props(P1)["eown"]) and ids[0] in str(daemon.props(P1)["eown"])
     assert daemon.revert(answer["write_id"])["ok"] is True
-    assert _props(fake)["Owner"]["relation"] == before
+    # Whether the relation held the link before the write is not known: it is kept.
+    assert _props(fake)["Owner"]["relation"] == [*before, {"id": ids[1]}]
 
 
 def test_a_page_is_asked_about_only_where_a_relation_lacks_it(
@@ -579,3 +580,152 @@ def test_a_relation_that_held_a_page_twice_is_put_back_as_asked(
     assert answer["ok"] is True and answer["diff"]["Owner"][0].count(most[0]) == 2, answer
     assert back["ok"] is True and "not_as_asked" not in back, back
     assert [x["id"] for x in _props(fake)["Owner"]["relation"]] == most
+
+
+# -- the link to a page in the trash, which no answer shows --
+
+DUAL = pytest.mark.parametrize("dual", [False, True], ids=["one-way", "two-way"])
+
+
+def _held(fake: FakeNotion) -> list[str]:
+    """What Notion holds in the relation, its pages in the trash too."""
+    return [x["id"] for x in _props(fake)["Owner"]["relation"]]
+
+
+def _start(d: Daemon, fake: FakeNotion, ids: list[str], held: list[str], *,
+           dual: bool = False) -> None:
+    """The pages `ids`, those of `held` in the relation, and the second of them in the trash."""
+    fake.cut_long_lists()
+    if dual:
+        fake.link_dual(DS_MAIN, "eown", DS_PEOPLE, "pmain")
+    _related(fake, ids)
+    _props(fake)["Owner"]["relation"] = [{"id": i} for i in held]
+    fake.trash(ids[1])
+    passes.full_pass(d.conn, d.client, d.settings, MAIN, db.utc_now())
+
+
+@SIZE
+@DUAL
+@LOST
+def test_a_revert_and_its_revert_keep_the_link_to_a_page_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, ids: list[str], dual: bool, lost: bool  # noqa: F811
+) -> None:
+    *before, added = ids
+    _start(daemon, fake, ids, before, dual=dual)
+
+    _loses(fake, lost)
+    answer = _update(daemon, Owner=ids)
+    for held in (before, ids, before):
+        assert answer["ok"] is True and "not_as_asked" not in answer, answer
+        assert "Owner" in answer["warning"] and ids[1] in answer["warning"]
+        assert ids[1] not in answer["page"]["Owner"]
+        fake.clear_failures()
+        _loses(fake, lost)
+        answer = daemon.revert(answer["write_id"])
+        assert set(_held(fake)) == set(held)
+
+    fake.restore(ids[1])
+    assert set(_held(fake)) == set(before) and added not in _held(fake)
+
+
+def test_a_write_that_shows_all_it_set_has_no_word_of_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _start(daemon, fake, OURS[:3], [])
+    answer = _update(daemon, Owner=[OURS[0], OURS[2]])
+    assert answer["ok"] is True and "warning" not in answer, answer
+    (row,) = daemon.writes()
+    assert "in_trash" not in json.loads(row["after_json"])
+
+
+def test_a_lost_write_whose_page_a_person_took_out_since_is_not_taken_for_one_that_landed(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = OURS[:4]
+    _start(daemon, fake, ids, [])
+    _loses(fake, True)
+    ran = _once_written(fake, lambda: _props(fake)["Owner"]["relation"].pop())
+
+    answer = _update(daemon, Owner=ids)
+
+    assert ran and answer.get("code") == "outcome_unknown", answer
+    assert len(fake.patches()) == 1
+
+
+@pytest.mark.parametrize("applied", [True, False])
+def test_a_lost_write_that_adds_only_a_page_in_the_trash_is_sent_again(
+    daemon: Daemon, fake: FakeNotion, applied: bool  # noqa: F811
+) -> None:
+    """The page looks the same with the link and without it."""
+    ids = OURS[:2]
+    _start(daemon, fake, ids, ids[:1])
+    fake.fail(f"^/v1/pages/{P1}$", 502, times=1, method="PATCH", applied=applied)
+
+    answer = _update(daemon, Owner=ids)
+
+    assert answer["ok"] is True and ids[1] in answer["warning"], answer
+    assert _held(fake) == ids
+
+
+def test_a_write_lost_twice_that_adds_only_a_page_in_the_trash_is_not_known(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = OURS[:2]
+    _start(daemon, fake, ids, ids[:1])
+    fake.fail(f"^/v1/pages/{P1}$", 502, times=2, method="PATCH", applied=True)
+
+    answer = _update(daemon, Owner=ids)
+
+    assert answer.get("code") == "outcome_unknown" and "trash" in answer["error"], answer
+
+
+def test_a_revert_that_would_put_back_over_100_pages_with_those_in_the_trash_is_refused(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = [page_id(200 + i) for i in range(RELATION_MAX + 1)]
+    _start(daemon, fake, ids, [ids[0], *ids[2:]])
+    answer = _update(daemon, Owner=ids[:2])
+    assert answer["ok"] is True, answer
+    daemon.mark = len(fake.requests)
+
+    refused = daemon.revert(answer["write_id"])
+
+    assert refused.get("code") == "invalid_value", refused
+    assert "101 pages" in refused["error"] and "trash" in refused["error"]
+    assert daemon.sent() == []
+
+
+# -- values at the edge of what is told apart --
+
+
+@LOST
+def test_a_range_of_days_past_the_year_9999_is_put_back_as_asked(
+    daemon: Daemon, fake: FakeNotion, lost: bool  # noqa: F811
+) -> None:
+    """No date of such a year is taken from a caller: only a revert writes one."""
+    far = {"start": "2026-11-01", "end": "10000-01-01", "time_zone": None}
+    _props(fake)["Due"]["date"] = far
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    out = _update(daemon, Due=None)["write_id"]
+    _loses(fake, lost)
+
+    answer = daemon.revert(out)
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    assert _props(fake)["Due"]["date"]["end"] == far["end"]
+
+
+@LOST
+def test_a_status_without_options_written_null_is_as_asked(
+    daemon: Daemon, fake: FakeNotion, lost: bool  # noqa: F811
+) -> None:
+    """Seen live: `default_option` is null only where the status has no options."""
+    _props(fake)["Stage"] = {"id": "estg", "type": "status", "status": None}
+    _again(daemon, fake, Stage={"id": "estg", "name": "Stage", "type": "status",
+                                "status": {"options": [], "groups": [], "default_option": None}})
+    _loses(fake, lost)
+
+    answer = _update(daemon, Stage=None, Amount=5)
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    assert answer["page"]["Stage"] is None
