@@ -11,7 +11,6 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
-from functools import partial
 from typing import Any
 
 from trove import body as body_blocks
@@ -112,6 +111,7 @@ class PageWrites:
         back_of: int | None = None,
         icon_left: Any = page_values.KEEP,
         left: page_values.Left | None = None,
+        trash_told: Mapping[str, bool] | None = None,
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
@@ -127,7 +127,8 @@ class PageWrites:
         another there, at any look, is `version_conflict`, for no version covers the icon.
         `left`: the properties that write left, where `expected` is the version it left: the
         page is held to the version the first look finds it at, where only properties that came
-        or left since tell the two apart."""
+        or left since tell the two apart. `trash_told`: by page, whether Notion said in this call
+        that it is in the trash, filled by `planner`."""
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
@@ -328,7 +329,7 @@ class PageWrites:
         with journal.failed_once_sent():
             return self._after_patch(
                 journal, page_id, source, schema, stored, names, planned, diff, patched,
-                "icon" in body, arrived,
+                "icon" in body, arrived, trash_told or {},
             )
 
     def _after_patch(
@@ -344,13 +345,21 @@ class PageWrites:
         patched: dict,
         icon_written: bool,
         arrived: float,
+        trash_told: Mapping[str, bool],
     ) -> dict:
         """Take the page in, close the row, answer. What is read after the PATCH may hold an
         edit made since: a value not as asked is named (`not_as_asked`), and `diff` tells the
-        one asked. `arrived`: when the call came."""
+        one asked. `arrived`: when the call came. A page Notion said is in the trash
+        (`trash_told`) is not asked for again, for a long call has no time left for it: one
+        restored since is shown by the relation, and one restored and taken out of it in these
+        seconds is taken for one in the trash yet."""
         result, read, fresh = self.taken_in(page_id, source, schema, stored, planned, patched)
-        otherwise, hidden = page_values.otherwise(
-            planned, read, partial(self._places.gone, arrived=arrived, rest=0.0))
+
+        def gone(one: str) -> bool:
+            return trash_told.get(one, False) or self._places.gone(
+                one, arrived=arrived, rest=0.0)
+
+        otherwise, hidden = page_values.otherwise(planned, read, gone)
         after_live = props_as_read(result)
         diff = {p.name: [diff[p.name][0], p.flat if p.name in otherwise
                          else page_values.flat(after_live.get(p.pid))] for p in planned}

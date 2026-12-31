@@ -10,11 +10,13 @@ Notion is the fake on 127.0.0.1; every id and value is invented.
 from __future__ import annotations
 
 import copy
+import json
+import time
 from collections.abc import Callable
 
 import pytest
-from daemon import DS_OTHER, DS_PEOPLE, MAIN, P1, Daemon, page_id
-from fake_notion import FakeNotion
+from daemon import DS_OTHER, DS_PEOPLE, MAIN, P1, Daemon, page_id, read_at_most
+from fake_notion import PROPERTY_PAGE_SIZE, FakeNotion
 from support import link_hash
 from test_attach_file_property import _by_hand
 from test_update_edited_since import (
@@ -28,6 +30,7 @@ from test_update_edited_since import (
     _loses,
     _once_written,
     _props,
+    _related,
     _start,
     _update,
 )
@@ -169,11 +172,11 @@ def test_a_page_is_asked_for_only_while_the_call_has_time_to_write(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
     ids: list[str], left: float
 ) -> None:
-    """After it come a look at the page, the PATCH and the page read back, and with the look
-    all it read before: the page, and the rest of a list past its 25."""
+    """After it comes a look at the page, which reads all the call read before, the page and the
+    rest of a list past its 25, with time for one request that hangs."""
     write, back = _to_revert(daemon, fake, ids, "revert")
     monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S",
-                        write_protocol.ANSWER_MARGIN_S + 4 * REQUEST_S + left)
+                        write_protocol.ANSWER_MARGIN_S + 2 * REQUEST_S + left)
     monkeypatch.setattr(write_protocol, "GET_COST_S", 10.0)
 
     answer = daemon.revert(write)
@@ -182,10 +185,117 @@ def test_a_page_is_asked_for_only_while_the_call_has_time_to_write(
         assert answer["ok"] is True and set(_held(fake)) == set(back), answer
         return
     assert answer.get("code") == "notion_error" and "time" in answer["error"], answer
-    for word in ("Owner", ids[1], "nothing was written", "may end the same way", "by hand",
-                 f"update_page page_id={P1}", f"'before' of write {write}", "are lost"):
+    for word in ("Owner", ids[1], "nothing was written", "many such pages", "long lists",
+                 "Notion is slow", "revert again later", "by hand", f"update_page page_id={P1}", f"'before' of write {write}", "are lost"):
         assert word in answer["error"], answer
+    assert answer["error"].index("revert again later") < answer["error"].index("by hand")
     assert _asked_of(daemon, ids[1]) == 0 and daemon.sent() == []
+
+
+def test_a_page_asked_for_of_one_relation_is_not_reckoned_in_the_look_after_that_of_another(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    ids = OURS[:4]
+    _start(daemon, fake, ids, ids[:2])
+    fake.trash(ids[2])
+    _props(fake)["Also"] = {"id": "eals", "type": "relation", "relation": [{"id": ids[2]}],
+                            "has_more": False}
+    _again(daemon, fake, Also={"id": "eals", "name": "Also", "type": "relation", "relation": {
+        "data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}})
+    answer = _update(daemon, Owner=[*ids[:2], ids[3]], Also=ids[2:])
+    assert answer["ok"] is True, answer
+    # Time for the look to read the page, and not for one request more.
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S",
+                        write_protocol.ANSWER_MARGIN_S + 2 * REQUEST_S + 15)
+    monkeypatch.setattr(write_protocol, "GET_COST_S", 10.0)
+    daemon.mark = len(fake.requests)
+
+    done = daemon.revert(answer["write_id"])
+
+    assert done["ok"] is True, done
+    assert [_asked_of(daemon, one) for one in ids[1:3]] == [1, 1]
+
+
+def _takes(fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, get: float, patch: float) -> None:
+    """Each GET takes `get` seconds from here on and each PATCH `patch`: counted, not waited."""
+    real, spent = time.monotonic, [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: real() + spent[0])
+    fake.slow("GET", lambda: spent.append(spent.pop() + get))
+    fake.slow("PATCH", lambda: spent.append(spent.pop() + patch))
+
+
+def _reverted_there_and_back(d: Daemon, fake: FakeNotion, write: int, ids: list[str],
+                             before: list[str]) -> None:
+    """`write`, which left `ids` in the relation, reverted, and its revert reverted: each as
+    asked, and each page in the trash, all but the first of `before`, asked for once in a call."""
+    for back in (before, ids):
+        d.mark = len(fake.requests)
+        answer = d.revert(write)
+        assert answer["ok"] is True and "not_as_asked" not in answer, answer
+        assert set(_held(fake)) == set(back)
+        assert all(one in answer["warning"] for one in before[1:])
+        assert {_asked_of(d, one) for one in before[1:]} == {1}
+        write = answer["write_id"]
+
+
+@pytest.mark.parametrize(("hidden", "requests"), [(1, 25), (2, 54), (1, 60), (2, 60)])
+def test_a_revert_beside_a_long_list_ends_as_asked_and_is_itself_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    hidden: int, requests: int
+) -> None:
+    """A list of the page, not of the write, is read in `requests` requests, each time the page
+    is looked at."""
+    read_at_most(daemon, monkeypatch, 100)
+    daemon.settings = daemon.service._page_writes._settings
+    ids = OURS[:hidden + 2]
+    _props(fake)["Who"]["people"] = [{"object": "user", "id": page_id(10000 + n)}
+                                     for n in range(requests * PROPERTY_PAGE_SIZE)]
+    _start(daemon, fake, ids, ids[:-1])
+    for one in ids[2:-1]:
+        fake.trash(one)
+    fake.page(P1)["last_edited_time"] = "2026-10-16T11:00:00.000Z"
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    answer = _update(daemon, Owner=ids)
+    assert answer["ok"] is True, answer
+    _takes(fake, monkeypatch, write_protocol.GET_COST_S, write_protocol.PATCH_COST_S)
+
+    _reverted_there_and_back(daemon, fake, answer["write_id"], ids, ids[:-1])
+
+
+def test_a_revert_with_many_pages_in_the_trash_ends_as_asked_and_is_itself_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The write held one of them: the others are put in its row."""
+    ids, more = OURS[:3], [page_id(3000 + n) for n in range(89)]
+    write, before = _to_revert(daemon, fake, ids, "revert")
+    held = _props(fake)["Owner"]["relation"]
+    _related(fake, more)
+    _props(fake)["Owner"]["relation"] = held
+    for one in more:
+        fake.trash(one)
+    row = next(row for row in daemon.writes() if row["id"] == write)
+    after = json.loads(row["after_json"])
+    after["in_trash"]["eown"] += more
+    daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                        (json.dumps(after), write))
+    daemon.conn.commit()
+    _takes(fake, monkeypatch, write_protocol.GET_COST_S, write_protocol.PATCH_COST_S)
+
+    _reverted_there_and_back(daemon, fake, write, [*ids, *more], [*before, *more])
+
+
+@SIZE
+def test_a_live_page_taken_out_right_after_the_revert_is_not_as_asked(
+    daemon: Daemon, fake: FakeNotion, ids: list[str]  # noqa: F811
+) -> None:
+    """Notion was asked in the call about another page, and not about this one."""
+    write, _back = _to_revert(daemon, fake, ids, "revert")
+    ran = _once_written(fake, lambda: _props(fake)["Owner"]["relation"].remove({"id": ids[0]}))
+
+    done = daemon.revert(write)
+
+    assert ran and done["ok"] is True and done["not_as_asked"] == ["Owner"], done
+    assert (_asked_of(daemon, ids[0]), _asked_of(daemon, ids[1])) == (1, 1)
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["first", "last"])

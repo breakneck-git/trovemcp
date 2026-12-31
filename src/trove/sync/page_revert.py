@@ -557,7 +557,7 @@ class PageReverts:
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
             arrived=u.since.at, refuse_lost=None, back_of=write_id,
             icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
-            left=page_values.Left(u.progress.get("fields")),
+            left=page_values.Left(u.progress.get("fields")), trash_told=told,
         )
         return body_write.warned(answer, taken_out)
 
@@ -573,8 +573,9 @@ class PageReverts:
         by_hand = (f"put the values back by hand: update_page page_id={u.page_id} with those in "
                    f"'before' of write {write_id} (tool {LIST_WRITES})")
         # After a page is asked for: the look at the page of the write, which reads no more than
-        # the call did so far, the PATCH, and the page read back.
-        rest = 3 * REQUEST_S + write_protocol.call_seconds(
+        # the call did so far, and one request that hangs. The PATCH and the page read back have
+        # no time of their own: past it the write is done and its row whole, the answer late.
+        rest = REQUEST_S + write_protocol.call_seconds(
             self._client.asked() - u.since.asked - len(told))
         kept: list[str] = []
         out: list[str] = []
@@ -587,9 +588,11 @@ class PageReverts:
             except write_place.NoTimeToAsk as exc:
                 raise Failed(exc.code, f"{name}: the call has no time left to ask Notion whether "
                              f"page {one}, in the trash when write {write_id} was done, still "
-                             "is; nothing was written; a revert again may end the same way "
-                             f"where there are many such pages: then {by_hand}, and the links "
-                             "to pages in the trash are lost for good") from None
+                             "is: there are many such pages, the page has long lists, which are "
+                             "read whole, or Notion is slow or other writes were waited for; "
+                             "nothing was written; revert again later; if it ends the same way "
+                             f"then, {by_hand}, and the links to pages in the trash are lost for "
+                             "good") from None
             except Failed as exc:
                 raise Failed(exc.code, f"{name}: page {one} was in the trash when write "
                              f"{write_id} was done, and whether it still is could not be read: "

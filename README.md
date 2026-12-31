@@ -2638,10 +2638,12 @@ one request a page, a page named in two relations too:
   refuse the whole write, so the `revert` is refused `invalid_value`. Open the page to the
   integration and revert again, or put the values back with `update_page`, without that link.
 - Notion does not tell: `notion_error`, with nothing written. Revert again.
-- The call has no time left to ask: `notion_error`, with nothing written. A `revert` again may end
-  the same way where there are many such pages, some 50 or more: then put the values back by hand,
-  `update_page` with those in `before` of the write (`list_writes`), and the links to pages in the
-  trash are lost for good.
+- The call has no time left to ask: `notion_error`, with nothing written. There are many such
+  pages, the page has long lists, Notion is slow, or other writes were waited for. Lists of 25 or
+  more are read whole, 100 entries a request: at the usual speed of Notion there is time for some
+  60 such requests, less one for every two pages in the trash. Revert again later. If it ends the
+  same way then, put the values back by hand, `update_page` with those in `before` of the write
+  (`list_writes`): the links to pages in the trash are then lost for good.
 
 Asking takes a while, so the page is then read again, its lists of 25 or more too, before anything is
 written. A page edited meanwhile, or moved, stops the `revert`: `version_conflict`, or `forbidden`

@@ -226,9 +226,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `revert` is refused `invalid_value`, and where it does not tell it fails with `notion_error`;
   nothing is written. After the last of them the page is read again: one edited, moved or put in the
   trash while Notion was asked is not written over, and the `revert`, or its `dry_run`, is refused.
-  Where there are more such pages than the call has time to ask about, the refusal says how to put
-  the values back by hand. A write made by an earlier version is reverted as before, without such
-  links.
+  Where the call has no time to ask about them all, for there are many, the page has long lists or
+  Notion is slow, nothing is written, and the refusal says to revert again later, and how to put
+  the values back by hand if that ends the same way. A write made by an earlier version is
+  reverted as before, without such links.
 - An `update_page` whose answer was lost is known for one that landed where all the relation lacks
   is in the trash; before, it was `outcome_unknown`. Where all it added is in the trash the page
   does not tell, and the list is sent once more. Where Notion does not say whether such a page is
