@@ -468,11 +468,16 @@ class AdminWrites:
         """Refused as `revert` is for a profile with no right to what `row` wrote, by the look
         it takes, for a row it cannot go by (`held_row`)."""
         reverse = REVERSE.get(done)
+        if reverse is None:
+            return  # nobody has a revert of it
         if reverse == "update_schema":
             self._written(journal, profile, reverse, row)
-        elif reverse == "update_view":
+            return
+        # Before the look: it opens the row, which takes `reverts` then.
+        journal.reverts = row["id"]
+        if reverse == "update_view":
             self._view(journal, profile, reverse, row["target_id"])
-        elif reverse is not None:
+        else:
             self._database_named(journal, profile, reverse, row)
 
     def revert(self, journal: Journal, profile: Profile, row: sqlite3.Row, done: str,

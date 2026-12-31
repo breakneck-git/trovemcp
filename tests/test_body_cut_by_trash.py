@@ -807,6 +807,25 @@ def test_a_page_made_with_no_body_takes_no_look_at_the_trash(
     assert "/children" in _gets(daemon)[-1], _gets(daemon)
 
 
+@pytest.mark.parametrize("op", ["create_page", "restore_page"])
+def test_a_body_read_with_blocks_after_a_write_takes_no_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    asked: dict[str, Any] = {"parent": {"collection": "example_db"},
+                             "properties": {"Name": "Deep"}, "body": "Hello"}
+    if op == "restore_page":
+        _put(fake, P1, _blocks())
+        assert daemon.call(op="trash_page", profile="wide", page_id=P1)["ok"] is True
+        asked = {"page_id": P1}
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op=op, profile="wide", **asked)
+
+    kept = json.loads(daemon.writes()[-1]["after_json"])["body_version"]
+    assert answer["ok"] is True and kept not in ("unknown", EMPTY), answer
+    assert "/children" in _gets(daemon)[-1], _gets(daemon)
+
+
 def test_a_page_found_by_another_request_with_its_key_is_not_kept_with_an_empty_body_either(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

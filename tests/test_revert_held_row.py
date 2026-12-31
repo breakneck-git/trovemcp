@@ -1,7 +1,7 @@
 """The revert of a write whose journal row is spoiled inside: what it holds is an object still,
 but a title, an icon or a value of a property in it is of no form a write keeps.
 
-It is refused before anything is sent, with the number of the row and the key in it, by a dry
+It is refused before anything is written, with the number of the row and the key in it, by a dry
 run too; a row that holds what Notion gives is reverted as before. The calls go by the socket of
 the daemon, Notion is the fake on 127.0.0.1. Every id, name and value is invented.
 """
@@ -18,6 +18,7 @@ from daemon import (
     DS_MAIN,
     DS_OTHER,
     DS_PEOPLE,
+    MAIN,
     P1,
     P2,
     T11,
@@ -44,6 +45,8 @@ from test_write_admin import (  # noqa: F401 - a fixture
 )
 from test_write_place_repeat import _going_on
 
+from trove import db
+from trove.sync import passes
 from trove.sync.write_journal import trim_past_keep
 
 GONE = "<gone>"
@@ -332,6 +335,7 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_others, "before", "properties.edon.checkbox", None, "properties"),
     (_others, "before", "properties.eown.relation", None, "properties"),
     (_others, "before", "properties.eown.relation.0.id", GONE, "properties"),
+    (_others, "before", "properties.eown.relation.0.id", "", "properties"),
     (_others, "before", "properties.ewho.people.0", {}, "properties"),
     (_others, "before", "properties.eurl.url", ["x"], "properties"),
     (_others, "before", "properties.epml.email", 5, "properties"),
@@ -340,6 +344,7 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_others, "before", "properties.eppl.place.lat", "x", "properties"),
     (_others, "before", "properties.epve.verification", ["x"], "properties"),
     (_others, "before", "properties.epve.verification.state", GONE, "properties"),
+    (_others, "before", "properties.epve.verification.state", "x", "properties"),
     (_others, "before", "properties.epve.verification.date", 5, "properties"),
     (_others, "before", "properties.edue", 5, "properties"),
     (_others, "after", "properties", 5, "properties"),
@@ -356,6 +361,7 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_replaced, "after", "of_old", ["x"], "of_old"),
     (_deleted, "after", "trashed_ids", 5, "trashed_ids"),
     (_deleted, "after", "trashed_ids.0", None, "trashed_ids"),
+    (_deleted, "after", "restored_ids", 5, "restored_ids"),
     (_deleted, "after", "own", "x", "own"),
     (_deleted, "after", "own", [None], "own"),
     (_deleted, "after", "own", ["x"], "own"),
@@ -505,6 +511,24 @@ def test_a_row_that_holds_what_notion_gives_goes_back(
     assert database["icon"] == fake.source(DS_MAIN)["icon"] == fake.page(P1)["icon"] == icon
 
 
+@pytest.mark.parametrize("state", ["verified", "unverified", "expired"])
+def test_a_verification_goes_back_from_each_state_notion_has(
+    daemon: Daemon, fake: FakeNotion, state: str
+) -> None:
+    """Notion alone makes one `expired`: it is verified anew, to the same end."""
+    held = fake.page(P1)["properties"]["Checked"]["verification"]
+    held.update(state=state, date=None if state == "unverified" else held["date"])
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    write_id = _done(_values(daemon, {"Checked": {
+        "state": "verified" if state == "unverified" else "unverified"}}))
+    daemon.mark = len(fake.requests)
+
+    assert _done(daemon.revert(write_id, PROFILE))
+    ((_method, _path, sent, _headers),) = (one for one in daemon.requests() if one[0] == "PATCH")
+    assert sent["properties"]["epve"]["verification"]["state"] == (
+        "unverified" if state == "unverified" else "verified")
+
+
 @pytest.mark.parametrize("wrote", [_appended, _replaced, _deleted, _updated, _moved, _created,
                                    _trashed, _restored, _attached, _attached_in_field,
                                    _base_trashed, _base_restored, _viewed, _view_filled])
@@ -528,6 +552,15 @@ def test_a_page_with_nothing_in_its_fields_is_put_back_to_that(
     assert _done(daemon.revert(write_id, PROFILE))
     page = fake.page(P2)
     assert page["icon"] is None and page["properties"] == before["properties"]
+
+
+@pytest.mark.parametrize("wrote", [_created, _others])
+def test_a_row_of_a_property_gone_since_the_write_goes_back(daemon: Daemon, wrote: Write) -> None:
+    """A write keeps null for one that the page read after it has no more."""
+    write_id = _done(wrote(daemon))
+    _spoil(daemon, write_id, "after", "properties.eamt", None)
+
+    assert daemon.revert(write_id, PROFILE)["ok"] is True
 
 
 def _to_state(daemon: Daemon, write_id: int, state: str) -> None:
@@ -585,6 +618,15 @@ def test_a_file_past_the_keep_is_told_so_whatever_its_row_holds(
     _refused(daemon, write_id, "past writes_keep_days")
 
 
+def test_a_move_whose_row_names_no_place_is_told_so(daemon: Daemon) -> None:
+    """The row of a page whose parent Notion did not name holds an empty one: it is whole."""
+    write_id = _done(_moved(daemon))
+    _spoil(daemon, write_id, "before", "parent", {})
+
+    _refused(daemon, write_id, f"the place of the page before write {write_id} is lost",
+             "move it back by hand")
+
+
 # -- the rows it goes by -------------------------------------------------------------
 
 
@@ -612,6 +654,16 @@ def test_a_spoiled_row_of_another_write_stops_nothing(daemon: Daemon) -> None:
     write_id = _done(_named(daemon))
 
     assert daemon.revert(write_id, PROFILE)["ok"] is True
+
+
+def test_a_row_that_undoes_itself_has_no_revert(daemon: Daemon) -> None:
+    """No write leaves such a row: a revert comes after what it reverts."""
+    first = _done(_named(daemon))
+    back = _done(daemon.revert(first, PROFILE))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET reverts = id WHERE id = ?", (back,))
+
+    _refused(daemon, back, f"write {back} (revert) has no revert")
 
 
 # -- the rights to what it wrote come first ------------------------------------------
@@ -648,7 +700,7 @@ def _as_whole_and_spoiled(
         own = daemon.writes()[-1]
         assert answer.pop("write_id") == own["id"]
         answers.append({**answer, **{key: own[key] for key in (
-            "state", "reason", "collection", "target_kind", "target_id")}})
+            "state", "reason", "collection", "target_kind", "target_id", "reverts")}})
     return answers[0], answers[1]
 
 
@@ -731,6 +783,17 @@ def test_the_right_is_asked_where_the_page_is_now(daemon: Daemon) -> None:
     assert daemon.revert(write_id, "mover")["code"] == "invalid_value"
     refused = daemon.revert(write_id, "editor")
     assert (refused["code"], "'other_db'" in refused["error"]) == ("forbidden", True), refused
+
+
+def test_the_row_of_a_refusal_has_the_collection_the_page_is_in_now(daemon: Daemon) -> None:
+    """Of a row that is whole and of one that is spoiled alike."""
+    write_id = _done(_values(daemon, {"Amount": 9}, P2))
+    _done(_moved(daemon))
+
+    whole, spoiled = _as_whole_and_spoiled(
+        daemon, write_id, write_id, "editor", False, "before", "properties.eamt")
+    assert (whole["code"], whole["collection"]) == ("forbidden", "other_db")
+    assert spoiled == whole
 
 
 def test_the_right_to_undo_a_move_is_asked_where_the_page_is_now(

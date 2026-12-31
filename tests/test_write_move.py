@@ -742,7 +742,7 @@ def test_revert_of_a_page_from_the_workspace_is_refused(
     answer = daemon.call(op="revert", profile="mover", write_id=moved["write_id"])
 
     assert answer["code"] == "invalid_value", answer
-    assert "workspace" in answer["error"]
+    assert "moved the page from at the top of the workspace" in answer["error"]
     assert len(moves(fake)) == 1
 
 

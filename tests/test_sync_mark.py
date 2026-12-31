@@ -455,24 +455,24 @@ def test_an_error_nobody_foresaw_is_told_by_its_kind_alone(tmp_path: Path, fake)
     assert b"Example title" not in state_of(tmp_path / "t.db").read_bytes()
 
 
-def _with_a_write_that_is_no_text(path: Path) -> None:
-    """One byte of what a write in the journal overwrote is lost, and it is read at a start."""
+def _with_a_title_that_is_no_text(path: Path) -> None:
+    """One byte of the title of a collection is lost, and it is read at a start: Python's
+    module fails the read, and quotes the title."""
     conn = db.open_writer(path)
     with db.transaction(conn):
-        conn.execute("INSERT INTO writes(created_at, op, state, before_json) VALUES "
-                     "(?, 'update_page', 'done', CAST(? AS TEXT))",
-                     (NOW, b'{"url": "Example title \xff"}'))
-        conn.execute("DELETE FROM sync_meta WHERE key = ?", (write_journal.SCRUBBED_THROUGH,))
+        titled = conn.execute("UPDATE data_sources SET title = CAST(? AS TEXT) WHERE id = ?",
+                              (b"Example title \xff", DS_A))
+        assert titled.rowcount == 1
     db.close_writer(conn, path)
 
 
-def test_what_the_journal_holds_is_not_quoted_in_the_reason(tmp_path: Path, fake) -> None:
+def test_what_the_database_holds_is_not_quoted_in_the_reason(tmp_path: Path, fake) -> None:
     path = tmp_path / "t.db"
     env = process_env(tmp_path, fake.base_url, STILL)
     with syncing(env, path) as sync:
         sync.terminate()
         assert sync.wait(timeout=30) == 0
-    _with_a_write_that_is_no_text(path)
+    _with_a_title_that_is_no_text(path)
     ended = ran(env)
     assert ended.returncode == 1 and "Example title" in ended.stderr
 

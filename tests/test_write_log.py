@@ -6,7 +6,10 @@ Every id, name and value is invented.
 
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
+from pathlib import Path
 
 import pytest
 from daemon import P1, P2, Daemon
@@ -63,13 +66,44 @@ def test_a_move_landed_though_its_answer_was_lost(
         (LOGGER, logging.INFO)]
 
 
-def test_a_revert_whose_row_cannot_be_read(
+def test_a_revert_whose_row_holds_a_text_that_cannot_be_read(
+    daemon: Daemon, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It is refused in words; the turns it takes are told by the rest of the row."""
+    write_id = _update(daemon)["write_id"]
+    with daemon.conn:  # a text SQLite cannot decode
+        daemon.conn.execute("UPDATE writes SET reason = CAST(x'ff' AS TEXT) WHERE id = ?",
+                            (write_id,))
+    with caplog.at_level(logging.INFO):
+        answer = daemon.revert(write_id, profile="editor")
+    assert answer["code"] == "invalid_value", answer
+    assert "the reason of its journal row cannot be read; nothing was written" in answer["error"]
+    assert _names(caplog, "is not known") == []
+
+
+def _smash_what_it_held(conn: sqlite3.Connection, path: Path, write_id: int) -> None:
+    """Bytes of no meaning over the pages of the file that hold the rest of a long row."""
+    mark = "held before "
+    with conn:
+        conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                     (json.dumps(mark * 3000), write_id))
+    assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+    raw = bytearray(path.read_bytes())
+    size = int.from_bytes(raw[16:18], "big")
+    held = [at for at in range(size, len(raw), size)  # but for its leaf, where the row begins
+            if raw[at] != 0x0D and mark.encode() * 2 in raw[at:at + size]]
+    assert len(held) > 2
+    for at in held:
+        raw[at:at + size] = b"\xa5" * size
+    path.write_bytes(raw)
+    conn.execute("PRAGMA shrink_memory")  # the pages as they were are kept in memory
+
+
+def test_a_revert_whose_row_is_damaged_on_the_disk(
     daemon: Daemon, caplog: pytest.LogCaptureFixture
 ) -> None:
     write_id = _update(daemon)["write_id"]
-    with daemon.conn:  # a text SQLite cannot decode: a row damaged on disk
-        daemon.conn.execute("UPDATE writes SET reason = CAST(x'ff' AS TEXT) WHERE id = ?",
-                            (write_id,))
+    _smash_what_it_held(daemon.conn, daemon.root / "t.db", write_id)
     with caplog.at_level(logging.INFO):
         assert daemon.revert(write_id, profile="editor")["code"] == "internal_error"
     assert _names(caplog, f"which turns the revert of write {write_id} takes is not known") == [

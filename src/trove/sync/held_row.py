@@ -2,7 +2,7 @@
 
 A row whose JSON cannot be read says nothing, and each revert has its words for that. One spoiled
 inside is an object still: what a revert reads of it would break the call, or go to Notion as it
-is. `check` refuses it before anything is sent, by the number of the row and the key: one of the
+is. `check` refuses it before anything is written, by the number of the row and the key: one of the
 table, for any other is text of the row itself, which the refusal does not repeat.
 
 The table has the keys a revert reads, by what the row did (`PageReverts._done_op`); a key it

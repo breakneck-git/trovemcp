@@ -575,6 +575,8 @@ class PageReverts:
             return  # nobody has a revert of it
         source, _stored = self._places.stored(page_id, gone_too=True)
         journal.note(collection=source.name)
+        if reverse == "move_page":
+            journal.reverts = row["id"]
         look = self._places.at_place if reverse == "move_page" else self._places.allow_held
         try:
             look(profile, REVERSE_LEVEL[reverse], source=source, page_id=page_id)
@@ -662,7 +664,7 @@ class PageReverts:
         """What a row did to its page: its own op, or for a revert the reverse of
         what the row it reverts did, by `reverts`; a row older than it, by
         `reverted_by`, which only a revert done left. A revert's row comes after
-        the one it reverts, so the chain ends."""
+        the one it reverts, so the chain ends; "" where one that was spoiled does not."""
         if row["op"] != "revert":
             return row["op"]
         if row["reverts"] is not None:
@@ -670,7 +672,9 @@ class PageReverts:
         else:
             undone = next(iter(db.rows_read(
                 self._conn, "SELECT * FROM writes WHERE reverted_by = ?", (row["id"],))), None)
-        return "" if undone is None else REVERSE.get(self._done_op(undone), "")
+        if undone is None or undone["id"] >= row["id"]:
+            return ""
+        return REVERSE.get(self._done_op(undone), "")
 
 
 def _refuse_uploaded_since(write_id: int, lost: list[str]) -> None:

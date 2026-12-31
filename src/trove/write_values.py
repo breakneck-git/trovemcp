@@ -72,6 +72,7 @@ _KEYCAP = re.compile("[0-9#*]\ufe0f?\u20e3")
 _NO_PART_OF_AN_EMOJI = re.compile(r"\s|://|[0-9A-Za-z]")
 # The states a write may ask of `verification`; Notion alone makes it `expired`.
 VERIFICATION_STATES = ("verified", "unverified")
+_VERIFICATION_READ = (*VERIFICATION_STATES, "expired")
 # A place: the coordinates a write needs (each with its limit) and its optional
 # strings. Notion looks nothing up from a name or an address.
 PLACE_LIMITS = {"lat": 90, "lon": 180}
@@ -282,7 +283,7 @@ def _is_place(held: Any) -> bool:
 
 
 def _is_verification(held: Any) -> bool:
-    return isinstance(held, dict) and isinstance(held.get("state"), str) \
+    return isinstance(held, dict) and held.get("state") in _VERIFICATION_READ \
         and (held.get("date") is None or _is_date(held["date"]))
 
 
