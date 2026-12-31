@@ -421,6 +421,71 @@ def test_the_start_of_a_list_set_before_a_revert_that_only_trashes_is_told_the_o
     assert daemon.read_ok()["markdown"] == before
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside an edit"])
+@pytest.mark.parametrize("wrote", ["append", "replace", "replace stopped before its trashes"])
+def test_the_start_of_a_list_set_once_a_part_of_a_revert_landed_is_told_as_the_next_tells_it(
+    daemon: Daemon, fake: FakeNotion, wrote: str, beside: bool
+) -> None:
+    """The list is among the blocks left to trash. The next revert names one way: to set the
+    list back, or, where another block was edited too, to trash by hand."""
+    _put(fake, P1, [block("paragraph", "a"), block("paragraph", "b")])
+    before = daemon.read_ok()["markdown"]
+    new = "new 0\n\n1. new 1\n\nnew 2\n"
+    if wrote == "append":
+        write_id = _write(daemon, "append_body", markdown=new)["write_id"]
+    elif wrote == "replace":
+        write_id = _replace(daemon, new)["write_id"]
+    else:
+        fake.fail(f"/v1/blocks/{fake.block_ids(P1)[0]}$", 400, 1, method="DELETE")
+        failed = _replace(daemon, new)
+        assert failed["code"] == "partial_write", failed
+        write_id = failed["write_id"]
+    listed = next(b for b in fake._children[P1] if b["type"] == "numbered_list_item")
+    at = fake.block_ids(P1).index(listed["id"])
+
+    def someone() -> None:
+        listed["numbered_list_item"]["list_start_index"] = 4
+        if beside:
+            _edit(fake, "changed", fake.block_ids(P1).index(listed["id"]) + 1)
+
+    fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE", after=1, then=someone)
+
+    own = daemon.revert(write_id)
+    usual = _refused(daemon, fake, write_id)
+
+    assert at >= 1 and (own["ok"], own["code"]) == (False, "partial_write"), own
+    assert "1 of the 3 blocks were trashed" in own["error"], own
+    for said in (own["error"], usual):
+        assert (LIST_WAY in said) is not beside and (TO_TRASH in said) is beside, said
+    named = f"block {listed['id']} has changed since the body was read" in own["error"]
+    assert named is beside, own
+    if not beside:
+        del listed["numbered_list_item"]["list_start_index"]
+        assert daemon.revert(write_id)["ok"] is True
+        assert daemon.read_ok()["markdown"] == before
+
+
+def test_the_start_of_a_list_set_among_the_requests_of_a_delete_is_an_edit_as_any(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The same delete called again is refused, for a block of it is in the trash: it is not
+    said to go once the list is set back."""
+    _put(fake, P1, [block("paragraph", "a"), block("numbered_list_item", "b"),
+                    block("paragraph", "c")])
+    listed = fake._children[P1][1]["numbered_list_item"]
+    fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE", after=1,
+              then=lambda: listed.update(list_start_index=4))
+
+    answer = daemon.call(op="delete_blocks", profile="editor", page_id=P1,
+                         block_ids=fake.block_ids(P1)[:2],
+                         expected_body_version=daemon.read_ok()["body_version"])
+
+    assert (answer["ok"], answer["code"]) == (False, "partial_write"), answer
+    assert "1 of the 2 blocks were trashed" in answer["error"], answer
+    assert "has changed since the body was read" in answer["error"], answer
+    assert "call again" not in answer["error"], answer
+
+
 # -- the body before is lost -------------------------------------------------------------
 
 

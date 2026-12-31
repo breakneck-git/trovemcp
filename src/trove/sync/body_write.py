@@ -1254,6 +1254,12 @@ class EditOutOfTime(OutOfTime):
                          "for; nothing was written: call again")
 
 
+def _but_for_counting(now: body.Body, expected: str) -> bool:
+    """Whether `now` is the body at `expected` but for where a numbered list starts or what it
+    is counted in."""
+    return now.uncounted == expected
+
+
 def _at_version(conn: sqlite3.Connection, page_id: str, now: body.Body, expected: str, *,
                 told: bool = False) -> None:
     """BodyChanged unless the body `now` of the page is the body read at `expected`: the
@@ -1262,7 +1268,7 @@ def _at_version(conn: sqlite3.Connection, page_id: str, now: body.Body, expected
     if now.version != expected:
         copy_behind(conn, page_id, now.version)
         why = f"the body has changed since it was read: {_READ_AGAIN}"
-        counted = now.uncounted == expected
+        counted = _but_for_counting(now, expected)
         if counted:
             why = ("but for where a numbered list starts or what it is counted in, the body is "
                    "as it was: that was set since, or it was read by 0.3.2 or older, which did "
@@ -1315,6 +1321,11 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
                 # nothing to this).
                 left = (f", and is not written over; the body: {_READ_AGAIN}; "
                         "nothing was written")
+            if writer is not None and writer.rest is not None:
+                # The next revert reads the whole body at the version this one leaves.
+                stands, leaves = body.render(now), body.render(was).version
+                if _but_for_counting(stands, leaves):
+                    _at_version(conn, page_id, stands, leaves, told=True)
             raise BodyChanged(f"block {block_id} {what}{left}")
 
     with before_repeat(client, look, also=True):
