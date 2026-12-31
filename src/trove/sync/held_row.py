@@ -42,7 +42,8 @@ class _Needs(NamedTuple):
 
 class _Holds(NamedTuple):
     """The form of each key of `before` and of `after`; `alone`: `before` goes to Notion whole,
-    so a key without a form is refused."""
+    so a key without a form is refused, and so, of a write done, is a `before` without a key
+    `after` has: the write keeps the same keys in both, and that one would not be put back."""
 
     before: Mapping[str, Form | _ById]
     after: Mapping[str, Form | _ById]
@@ -166,6 +167,11 @@ def check(conn: sqlite3.Connection, asked: sqlite3.Row,
                 ("after", after, holds.after, False)):
             if (what := _spoiled(held, forms, alone=alone)) is not None:
                 raise _refused(asked, row, column, what, "is not what a write keeps there")
+        if holds.alone and row["state"] == "done" and isinstance(before, dict) \
+                and (lost := after.keys() - before.keys()):
+            key = min(lost)
+            raise _refused(asked, row, "before", repr(key) if key in holds.before else "a key",
+                           "is missing, and a write keeps it there")
         for needs in holds.needs:
             if needs.where(row) and not any(key in after for key in needs.one_of):
                 raise _refused(asked, row, "after", repr(needs.one_of[0]),

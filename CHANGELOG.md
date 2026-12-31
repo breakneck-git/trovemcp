@@ -289,14 +289,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `internal_error`, or what the row held went to Notion as it was: a text without its words was
   put back empty, and a verification in a state Notion does not have as `verified`. So is a key in
   the `before` of an `update_database` or an `update_view` that it does not write, which the
-  refusal calls "a key" without its name, and the colour or the description of an option.
+  refusal calls "a key" without its name, and the colour or the description of an option. So is a
+  field one of the two changed whose value is missing in `before`: the answer was `ok` and the write
+  was marked as reverted, with that field left as the write had made it.
   So is the `revert` of a write of a body, or of a `move_page`, `create_page`, `trash_page` or
   `restore_page`, where a list of blocks, a count, a flag, a place or a version in its row was
   spoiled: before, it was `internal_error`, or went on by what the row held.
-  So is the `revert` of an `attach_file` whose row lost the block or the property the file is in,
-  of a `trash_database` or `restore_database` whose flag was spoiled, and of an `update_view` whose
-  name, filter, sorts, quick filters or configuration were: before, the first was
-  `internal_error`, and what the row of a view held went to Notion as it was.
+  So is the `revert` of an `attach_file` whose row lost the block or the property the file is in:
+  before, it was `internal_error`. So is that of an `update_view` whose name, filter, sorts, quick
+  filters or configuration were spoiled: before, what the row held went to Notion as it was. So is
+  that of a `trash_database` or `restore_database` whose flag was spoiled: before, one with 0, 1 or
+  `null` there was reverted.
   What is deeper in a value, such as the address of a link or the id in a mention, is not checked:
   Notion refuses the whole request where the form of that is wrong, and nothing is written.
   A profile with no right to what the write changed is told `forbidden`, as for a row that is

@@ -47,7 +47,7 @@ from test_write_place_repeat import _going_on
 
 from trove import db
 from trove.sync import passes
-from trove.sync.write_journal import trim_past_keep
+from trove.sync.write_journal import PAST_KEEP, trim_past_keep
 
 GONE = "<gone>"
 PROFILE = "owner_and_people"
@@ -418,6 +418,27 @@ def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
              repr(key), "nothing was written", "by hand")
 
 
+@pytest.mark.parametrize("wrote", [_viewed, _view_filled, _database])
+def test_a_row_that_does_not_say_what_a_field_held_before_is_refused(
+    daemon: Daemon, wrote: Write
+) -> None:
+    """The write changed the field, and its revert would leave it so and be told as done."""
+    write_id = _done(wrote(daemon))
+    (row,) = (row for row in daemon.writes() if row["id"] == write_id)
+    for key in json.loads(row["after_json"]):
+        _spoil(daemon, write_id, "before", key, GONE)
+
+        _refused(daemon, write_id, f"write {write_id} cannot be reverted", "`before`",
+                 "is missing", "nothing was written")
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                                (row["before_json"], write_id))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = '{}' WHERE id = ?", (write_id,))
+    _refused(daemon, write_id, "is missing", "nothing was written")
+    assert not any(one["reverted_by"] for one in daemon.writes())
+
+
 PLANTED = "words of another"
 
 
@@ -428,6 +449,7 @@ PLANTED = "words of another"
     (_database, "before", PLANTED, "x", "a key in `before`"),
     (_viewed, "before", PLANTED, "x", "a key in `before`"),
     (_viewed, "before", "parent", {"type": "workspace"}, "a key in `before`"),
+    (_viewed, "after", PLANTED, "x", "a key in `before`"),
     (_texts, "before", f"properties.{PLANTED}", 5, "a value of 'properties' in `before`"),
     (_created, "after", f"properties.{PLANTED}", 5, "a value of 'properties' in `after`"),
     (_deleted, "after", f"siblings.{PLANTED}", 5, "a value of 'siblings' in `after`"),
@@ -616,6 +638,24 @@ def test_a_file_past_the_keep_is_told_so_whatever_its_row_holds(
     _spoil(daemon, write_id, "after", path, bad)
 
     _refused(daemon, write_id, "past writes_keep_days")
+
+
+@pytest.mark.parametrize(("path", "bad"), [("trashed", "x"), ("made", 5), ("left", 5)])
+def test_a_row_past_the_keep_below_the_one_asked_for_stops_nothing(
+    daemon: Daemon, path: str, bad: Any
+) -> None:
+    """The revert asked for is fresh; the write it undid is past the keep, and nothing in its row
+    is gone by."""
+    write_id = _done(_appended(daemon))
+    back = _done(daemon.revert(write_id, PROFILE))
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET before_json = NULL, after_json = ? WHERE id = ?",
+            (json.dumps({PAST_KEEP: "2026-12-31T00:00:00.000Z", path: bad}), write_id))
+
+    answer = daemon.revert(back, PROFILE, dry_run=True)
+
+    assert answer["ok"] is True, answer
 
 
 def test_a_move_whose_row_names_no_place_is_told_so(daemon: Daemon) -> None:
