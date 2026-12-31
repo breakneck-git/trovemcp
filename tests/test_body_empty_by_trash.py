@@ -1,13 +1,15 @@
 """A body Notion lists empty because the page is under one in the trash, where that it is empty
 decides what a call does: it is not taken for an empty body (`body_read.whole`). The call is
 refused `body_not_kept`, naming what to restore, with nothing sent and no row of the journal
-closed by it. A body that is empty costs one look at the trash, one with blocks none.
+closed by it. A body that is empty costs one look at the trash and is listed again, one with
+blocks neither.
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -29,6 +31,8 @@ from test_read_body import (
 )
 from test_revert_taken_up import _unknown, break_reads
 from test_write_place_repeat import _going_on
+
+from trove.sync import body_read
 
 LISTING = f"/v1/blocks/{P1}/children"
 
@@ -111,7 +115,7 @@ def test_a_write_to_a_body_the_trash_hides_sends_nothing(
 
 
 @pytest.mark.parametrize("empty", [True, False])
-def test_a_write_looks_at_the_trash_once_where_the_body_is_empty_alone(
+def test_a_write_looks_at_the_trash_and_lists_again_where_the_body_is_empty_alone(
     daemon: Daemon, fake: FakeNotion, empty: bool  # noqa: F811
 ) -> None:
     _in_a_database(fake, [] if empty else _two())
@@ -122,7 +126,8 @@ def test_a_write_looks_at_the_trash_once_where_the_body_is_empty_alone(
 
     assert answer["ok"] is True, answer
     page = f"/v1/pages/{P1}"
-    assert _asked(daemon) == [page, f"/v1/blocks/{P1}", LISTING, *([page] if empty else [])]
+    assert _asked(daemon) == [page, f"/v1/blocks/{P1}", LISTING,
+                             *([page, LISTING] if empty else [])]
 
 
 # -- before a request is sent again --------------------------------------------------
@@ -216,9 +221,11 @@ def test_a_copy_of_the_body_before_hidden_by_the_trash_is_not_told_as_edited(
     assert answer["code"] == "partial_write", answer
     assert f"restore database {DATABASE} from the trash" in answer["error"], answer
     assert "someone edited it" not in answer["error"], answer
-    assert _rows(daemon)[answer["write_id"]]["version_after"] == "unknown"
     _back(fake)
     assert len(fake.block_ids(P1)) == 3
+    again = daemon.revert(done["write_id"], profile="wide")
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == "one\n\ntwo\n"
 
 
 # -- the page made with no body, and its revert --------------------------------------
@@ -263,6 +270,196 @@ def test_a_page_made_empty_and_still_so_goes_to_the_trash_after_one_look(
     listed = asked.index(f"/v1/blocks/{page}/children")
     # The look, then the page read after its body.
     assert asked[listed + 1:].count(f"/v1/pages/{page}") == 2, asked
+
+
+# -- the trash gone again before it is looked at -------------------------------------
+
+
+def _blink(fake: FakeNotion, of: str) -> None:
+    """The database goes to the trash as the children of `of` are listed for the first time,
+    and is back as the page of them is read by its id."""
+    gone: list[bool] = []
+
+    def passes() -> None:
+        path = fake.requests[-1][1].split("?")[0]
+        if not gone and re.fullmatch(rf"/v1/blocks/{of}/children", path):
+            gone.append(True)
+            _trash_above(fake)
+        elif gone and path.startswith("/v1/pages/"):
+            _back(fake)
+
+    fake.slow("GET", passes)
+
+
+def test_a_page_made_empty_does_not_go_to_the_trash_with_text_hidden_for_a_moment(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    write_id, page = _made(daemon, fake)
+    _put(fake, page, [block("paragraph", "theirs")])
+    daemon.mark = len(fake.requests)
+    _blink(fake, page)
+
+    answer = daemon.revert(write_id, profile="wide")
+
+    assert fake.database(DATABASE)["in_trash"] is False
+    assert answer["code"] == "version_conflict", answer
+    assert daemon.sent() == [] and fake.page(page)["in_trash"] is False
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_write_to_a_body_hidden_for_a_moment_sends_nothing(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    _in_a_database(fake, [])
+    version = _version(daemon)
+    _put(fake, P1, [block("paragraph", "theirs")])
+    daemon.mark = len(fake.requests)
+    _blink(fake, P1)
+
+    answer = _write(daemon, op, version, markdown="mine\n")
+
+    assert answer["code"] == "version_conflict", answer
+    assert daemon.sent() == []
+
+
+def test_a_body_hidden_for_a_moment_is_read(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    _in_a_database(fake, _two())
+    _blink(fake, P1)
+
+    assert daemon.read_ok()["markdown"] == "one\n\ntwo\n"
+
+
+# -- the block just made, whose children are found by their place --------------------
+
+DEEP = "- a\n\n  - b\n\n    - c\n\n      - d\n\n        - e\n"
+JUST_MADE = rf"(?!{P1}/)[^/]+"
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_write_stopped_as_the_trash_hides_the_block_it_made_says_what_to_restore(
+    daemon: Daemon, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    """The first request made three levels; the rest goes under the third, found by its place
+    under the second. Nobody moved it, and once the database is back the write is undone."""
+    _in_a_database(fake, _two())
+    stood = fake.block_ids(P1)
+    version = _version(daemon)
+    _at_listing(fake, JUST_MADE, lambda: _trash_above(fake))
+
+    answer = _write(daemon, op, version, markdown=DEEP)
+
+    assert answer["code"] == "partial_write", answer
+    assert f"restore database {DATABASE} from the trash" in answer["error"], answer
+    assert "3 of 5 blocks were written" in answer["error"], answer
+    assert "another stands in its place" not in answer["error"], answer
+    row = daemon.writes()[-1]
+    assert (row["state"], row["reason"]) == ("failed", "body_not_kept"), row
+    _back(fake)
+    undone = daemon.revert(answer["write_id"], profile="wide")
+    assert undone["ok"] is True and not undone["left"], undone
+    assert fake.block_ids(P1) == stood and _version(daemon) == version
+
+
+def test_a_revert_stopped_as_the_trash_hides_the_block_it_made_goes_on_once_it_is_back(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _in_a_database(fake, [])
+    first = _write(daemon, "append_body", _version(daemon), markdown=DEEP)
+    before = daemon.read_ok()
+    done = _write(daemon, "replace_body", before["body_version"], markdown="new\n")
+    assert first["ok"] is done["ok"] is True, done
+    _at_listing(fake, JUST_MADE, lambda: _trash_above(fake))
+
+    cut = daemon.revert(done["write_id"], profile="wide")
+
+    assert cut["code"] == "partial_write", cut
+    assert f"restore database {DATABASE} from the trash" in cut["error"], cut
+    _back(fake)
+    again = daemon.revert(done["write_id"], profile="wide")
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok() == before
+
+
+def test_an_edit_made_since_a_write_was_stopped_by_the_trash_is_not_undone_with_it(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _in_a_database(fake, [])
+    _at_listing(fake, JUST_MADE, lambda: _trash_above(fake))
+    cut = _write(daemon, "append_body", _version(daemon), markdown=DEEP)
+    assert cut["code"] == "partial_write", cut
+    _back(fake)
+    (made,) = fake.block_ids(P1)
+    fake.put_children(P1, [block("paragraph", "theirs"), *fake._children[P1]])
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(cut["write_id"], profile="wide")
+
+    assert answer["code"] == "version_conflict" and made in answer["error"], answer
+    assert daemon.sent() == []
+
+
+def test_the_children_of_a_block_just_made_hidden_for_a_moment_are_found(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _in_a_database(fake, [])
+    version = _version(daemon)
+    _blink(fake, JUST_MADE)
+
+    answer = _write(daemon, "append_body", version, markdown=DEEP)
+
+    assert answer["ok"] is True and answer["written"] == 5, answer
+    assert daemon.read_ok()["markdown"] == DEEP
+
+
+# -- what the requests on an empty body cost, and are counted to -----------------------
+
+
+def test_a_body_with_no_blocks_is_counted_as_it_is_read(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The page, its listing, the look at the trash and the listing again."""
+    _in_a_database(fake, [])
+    daemon.mark = len(fake.requests)
+
+    daemon.read_ok()
+
+    assert _asked(daemon) == [f"/v1/blocks/{P1}", LISTING, f"/v1/pages/{P1}", LISTING]
+    assert body_read.reads([])[0] == 4
+    assert body_read.reads(_two())[0] == 2
+
+
+# -- a write done whose body after was not read --------------------------------------
+
+
+@pytest.mark.parametrize(("op", "way"), [
+    ("append_body", 'delete_blocks the blocks "made"'),
+    ("replace_body", "replace_body with"),
+])
+def test_the_revert_of_a_write_whose_body_after_was_not_read_says_so(
+    daemon: Daemon, fake: FakeNotion, op: str, way: str  # noqa: F811
+) -> None:
+    _in_a_database(fake, _two())
+    version = _version(daemon)
+    _at_listing(fake, P1, lambda: _trash_above(fake), after=1)
+    done = _write(daemon, op, version, markdown="mine\n")
+    assert done["ok"] is True and done["body_version"] is None, done
+    _back(fake)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(done["write_id"], profile="wide")
+
+    assert answer["code"] == "version_conflict", answer
+    assert "the body has changed" not in answer["error"], answer
+    assert "was not read" in answer["error"] and "read_body" in answer["error"], answer
+    assert way in answer["error"], answer
+    assert daemon.sent() == []
+    # A row journaled before it said whether it knows all the blocks it made: done, it does.
+    kept = json.loads(_rows(daemon)[done["write_id"]]["after_json"])
+    kept.pop("made_whole", None)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(kept), done["write_id"]))
+    assert way in daemon.revert(done["write_id"], profile="wide")["error"]
 
 
 # -- a page found after a lost answer ------------------------------------------------

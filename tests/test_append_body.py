@@ -1482,15 +1482,16 @@ def test_an_append_after_which_the_body_reads_in_as_many_requests_is_written(
 def test_a_top_level_past_100_blocks_is_counted_as_its_pages_of_children(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The read before (2), the appends and the read after: the page and its
-    # children in pages of 100 — 101 take two appends and two pages: 7; 100, 5.
+    # The read before (4: an empty body is looked at in the trash and listed again), the
+    # appends and the read after: the page and its children in pages of 100 — 101 take two
+    # appends and two pages: 9; 100, 7.
     _put(fake, P1, [])
     version = daemon.read_ok()["body_version"]
-    priced(monkeypatch, 6)
+    priced(monkeypatch, 8)
 
     answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(101)),
                      expected_body_version=version)
-    assert answer["code"] == "body_too_large" and "7 requests" in answer["error"], answer
+    assert answer["code"] == "body_too_large" and "9 requests" in answer["error"], answer
     assert fake.appends() == []
 
     answer = _append(daemon, "\n\n".join(f"p{k}" for k in range(100)),

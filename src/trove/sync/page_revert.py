@@ -212,23 +212,12 @@ class PageReverts:
         if partly and row["version_after"] in (None, VERSION_UNKNOWN):
             # An edit of someone else's, a trash of its own that landed late, or a body
             # not read after: the row does not tell.
-            progress = after_of(row)
-            if "made" not in progress and not isinstance(before_of(row), str):
-                then = f"{lost_before(write_id)}; read_body, and {BRING_BACK}"
-            elif "made" not in progress:
-                then = (f"read_body, then replace_body with {ROW_BEFORE}, any edit "
-                        "of the body carried over into it")
-            elif progress.get("made_whole"):
-                then = (f'read_body with_ids, then delete_blocks the blocks "made" in {ROW_AFTER} '
-                        "names that nobody has edited since")
-            else:  # `made` is not all it made, or (an older row) not only that
-                then = "read_body and remove what it wrote by hand"
             changed = row["reason"] == "version_conflict"
             raise Refused(
                 "invalid_value",
                 f"write {write_id} is partly written"
                 + (", stopped as the body was not as it had read it" if changed else "")
-                + f": {then}",
+                + f": {_body_by_hand(row, row)}",
             )
         # A body partly written, with the body it left known, is reverted as a
         # done row is: the version check keeps it safe.
@@ -328,6 +317,15 @@ class PageReverts:
                                                             REVERSE_LEVEL[reverse], page_id,
                                                             source))
             progress = after_of(row)
+            if row["version_after"] == VERSION_UNKNOWN and (
+                    done in ("append_body", "replace_body")
+                    or (done == "delete_blocks" and row["op"] != "revert")):
+                # Of a write done: the row does not say which of the two it was.
+                raise Refused(
+                    "version_conflict",
+                    f"the body after write {write_id} was not read, or someone edited it before "
+                    "it was: a revert cannot tell an edit in it from the write; nothing was "
+                    f"written: {_body_by_hand(row, self._reverts.began(row))}")
             made: list[str] | None = progress.get("made")
             # A revert of a part of its revert wrote the body anew: the blocks it
             # made are others now, and it goes back by the body before it, below.
@@ -733,6 +731,27 @@ def _admit_restore(write_id: int, own: list[str] | None,
             out = "call by a profile that holds the level"
         raise Refused(exc.code, f"{why}, and its revert takes level {level}, as {restore} "
                       f"does; {exc.message}; nothing was written: {out}") from None
+
+
+def _body_by_hand(row: sqlite3.Row, began: sqlite3.Row) -> str:
+    """How what a write of a body did is undone by hand, where the body it left is not known:
+    `row` the write, `began` the row that holds the body before it (`Reverts.began`)."""
+    progress = after_of(row)
+    if "trashed_ids" in progress:
+        return (f"read_body, then {_DELETE_FROM_HISTORY}: "
+                f"{', '.join(progress['trashed_ids'])}")
+    if "made" not in progress and not isinstance(before_of(began), str):
+        return f"{lost_before(began['id'])}; read_body, and {BRING_BACK}"
+    if "made" not in progress:
+        before = ROW_BEFORE if began["id"] == row["id"] else (
+            f"'before' of write {began['id']} (tool {LIST_WRITES})")
+        return (f"read_body, then replace_body with {before}, any edit "
+                "of the body carried over into it")
+    if progress.get("made_whole", row["state"] == "done"):
+        return (f'read_body with_ids, then delete_blocks the blocks "made" in {ROW_AFTER} '
+                "names that nobody has edited since")
+    # `made` is not all it made, or (an older row) not only that
+    return "read_body and remove what it wrote by hand"
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:

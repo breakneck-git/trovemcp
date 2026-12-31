@@ -369,7 +369,8 @@ def test_a_copy_written_to_an_empty_page_is_told_by_the_row_that_says_it_was_emp
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     write_id = _replaced(daemon, fake, old=3, new=0)[0]
-    fake.fail(TO_BODY, 503, 3, method="GET", after=1)
+    # The body it finds is empty, and is listed twice.
+    fake.fail(TO_BODY, 503, 3, method="GET", after=2)
     assert daemon.revert(write_id)["code"] == "partial_write"
     fake.clear_failures()
     assert json.loads(daemon.writes()[-1]["before_json"]) == ""

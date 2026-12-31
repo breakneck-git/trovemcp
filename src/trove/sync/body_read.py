@@ -298,13 +298,16 @@ def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
     blocks of its top level each with its children under `children`: the page,
     each page of `notion.PAGE_SIZE` of its children, and so of each block that
     has some, but those of the ids `known`, whose children the reader is given
-    (`Reader`). A block that says it has some and has none takes the look at a page out of
-    the trash and a second listing too, but in a copy of a synced block (`Reader.listed`)."""
+    (`Reader`). A body with no blocks (`whole`), and a block that says it has some and has
+    none (`Reader.listed`), but in a copy of a synced block, take the look at a page out of
+    the trash and a second listing too."""
     gets, blocks = 1, 0
 
     def level(children: list[dict], ours: bool) -> None:
         nonlocal gets, blocks
         gets += max(1, -(-len(children) // notion.PAGE_SIZE))
+        if ours and not children:
+            gets += 2
         blocks += len(children)
         for child in children:
             # read_body asks for the children of a block Notion says has some,
@@ -312,10 +315,7 @@ def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
             if (child.get("has_children") or child.get("children")) \
                     and child.get("type") not in OWN_CONTENT \
                     and child.get("id") not in known:
-                mine = ours and not is_copy(child)
-                if mine and not child.get("children"):
-                    gets += 2
-                level(child.get("children") or [], mine)
+                level(child.get("children") or [], ours and not is_copy(child))
 
     level(tree, True)
     return gets, blocks
@@ -442,13 +442,16 @@ def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str,
 def whole(conn: sqlite3.Connection, client: NotionClient, page_id: str,
           reader: Reader | None = None) -> list[dict]:
     """`tree`, for a caller that goes by it where it is empty: a body read so is looked at in
-    the trash (`check_empty`), one request where the page is out of it. The one rule of every
-    read whose emptiness decides what a call does or says: of a write before it, before a
-    request of it is sent again and after it, of a revert, of a page found, of a comment."""
+    the trash (`check_empty`), and where the page is out of it, listed again, for it may have
+    been back before it was looked at (as `Reader.listed` of a block): what it holds then is
+    the body. Two requests, counted by `reads`. The one rule of every read whose emptiness
+    decides what a call does or says: of a write before it, before a request of it is sent
+    again and after it, of a revert, of a page found, of a comment."""
     reader = reader or Reader(client)
     blocks = tree(conn, client, page_id, reader)
     if not blocks:
         check_empty(client, reader, page_id)
+        blocks = reader.children(page_id)
     return blocks
 
 

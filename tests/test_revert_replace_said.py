@@ -40,7 +40,7 @@ def _the_way_by_hand(error: str, write_id: int) -> None:
 # -- the answer ------------------------------------------------------------------------
 
 
-def test_a_revert_with_no_block_to_trash_answers_with_nonetrashed(
+def test_a_revert_with_no_block_to_trash_answers_with_none_trashed(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """An empty body replaced by an empty one: the blocks before stand, all none
@@ -469,7 +469,7 @@ def test_a_block_moved_away_while_the_body_before_is_written_is_said_of_the_body
     _the_way_by_hand(answer["error"], write_id)
 
 
-def test_the_first_block_moved_away_while_the_body_before_is_written_is_nottrashed(
+def test_the_first_block_moved_away_while_the_body_before_is_written_is_not_trashed(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Nor is the first of the blocks passed over: by its id a DELETE would reach

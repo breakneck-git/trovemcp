@@ -684,10 +684,12 @@ def test_a_body_a_revert_emptied_takes_one_look_at_the_trash_each_time_it_is_rea
 
     assert answer["ok"] is True and answer["trashed"] == 0, answer
     asked = [path.split("?")[0] for path in _gets(daemon)]
-    body = [f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children"]
-    # The page for its rights; the body to tell what the revert before left, and the look; the
-    # body again, read before a write, and its own: the first says nothing of a read after it.
-    assert asked == [f"/v1/pages/{P1}", *body, f"/v1/pages/{P1}", *body, f"/v1/pages/{P1}"]
+    listing = f"/v1/blocks/{P1}/children"
+    body = [f"/v1/blocks/{P1}", listing, f"/v1/pages/{P1}", listing]
+    # The page for its rights; the body to tell what the revert before left, with the look and
+    # the listing after it; the body again, read before a write, and its own: the first says
+    # nothing of a read after it.
+    assert asked == [f"/v1/pages/{P1}", *body, *body]
 
 
 @CUT_SHORT

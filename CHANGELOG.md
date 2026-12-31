@@ -165,20 +165,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
   word of them, or that the anchor matches no block. One request more for a page with no blocks,
-  and none for any other.
+  two with an `anchor`, and none for any other.
 - A `revert` that goes on from one stopped part-way, where the body is empty without the blocks of
   the write, is refused `body_not_kept`, nothing sent, on a page under a page or a database in the
   trash, whose body Notion gives empty. Before, the empty body was taken for the one the revert
   before had left: the `revert` of an `append_body` to an empty page answered `ok`, and the write
   was marked as reverted with its blocks still on the page, so a `revert` after the page was back
-  was refused too. One request more where the body is empty, and none for any other.
+  was refused too. Two requests more where the body is empty, and none for any other.
 - A write of a body, `apply_template_destructive` and any `revert` that goes by the body of the
   page are refused `body_not_kept`, naming what to restore, where that body is empty only because
   a page or a database above is in the trash. Before, it was taken for an empty body: the request
   went to Notion, which refused it with its 400, or the refusal was `version_conflict`, for an edit
   nobody made. The answer to a write whose body is hidden so once it landed has no `warning` of
   such an edit, and the `revert` of a `delete_blocks` stopped there part-way goes on once the page
-  is back. One request more where the body is empty, and none for any other.
+  is back. A page back from the trash by the time it is looked at has its body listed again: the
+  `revert` of a `create_page` could send a page with someone's text to the trash. Two requests more
+  where the body is empty, and none for any other; what a write counts for its requests holds them.
+- An `append_body`, a `replace_body` or a `revert` that writes in several requests, and whose page,
+  or a page or a database above it, goes to the trash between two of them, says what to restore, and
+  its own `revert` goes on once that is back. Before, it could say that another block stood in the
+  place of one it had made, and the `revert` was refused.
+- The `revert` of an `append_body`, a `replace_body` or a `delete_blocks` whose body could not be
+  read after it says that, and how to undo the write by hand. Before, it said that the body had
+  changed, though nobody had edited it. The code is `version_conflict`, as before.
 - `create_page` whose answer was lost no longer names `body` in `not_as_asked` where the page it
   finds is under a database in the trash: its body is not known then, and not another than asked.
 - `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under

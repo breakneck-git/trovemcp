@@ -130,6 +130,7 @@ from trove.sync import body_read, write, write_area
 from trove.sync.write_journal import (
     UNKNOWN,
     VERSION_UNKNOWN,
+    CutByTrash,
     EarlierLevel,
     Failed,
     Journal,
@@ -1169,8 +1170,7 @@ def read_paced(
     began, before = time.monotonic(), client.lost_s()
     live = read_before(conn, client, journal, page_id, expected, erased_by=erased_by)
     lost = client.lost_s() - before
-    # An empty body took the look at the trash too (`body_read.whole`).
-    price = write_protocol.call_seconds(body_read.reads(live)[0] + (not live))
+    price = write_protocol.call_seconds(body_read.reads(live)[0])
     return live, Pace(arrived, time.monotonic() - began - lost, price, lost)
 
 
@@ -1335,6 +1335,10 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     trash not known (`_either`), kept in `after_json` when it is at neither or not
     read. Else its version is `unknown`: a revert at it would erase someone's edit.
     `known`: the children that read is given, by block (`body_read.Reader`).
+    The body of a write the trash stopped (`CutByTrash`) cannot be read while the page is
+    there: all that landed is known, and the version is that of `left`, reckoned, so a revert
+    goes on once the page is back. Where Notion keeps a text or an address of it in another
+    form that version is not met, and the revert is refused, nothing erased.
     A body changed by someone else (`BodyChanged`) is not read: its version is
     `unknown` when not given, and the next step is to read it, not a revert. Nor is
     the body of a page whose place stopped the write with nothing landed: there is
@@ -1349,6 +1353,8 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     after = version or (
         VERSION_UNKNOWN if changed or away
         else _read_after(conn, client, page_id, left, known=known)[0])
+    if after == VERSION_UNKNOWN and left is not None and isinstance(exc, CutByTrash):
+        after = body.render(left).version
     if versions:
         # Kept also where the body is at one of them: at the second, the block that
         # trash was sent for is in the trash, and the revert again passes over it
@@ -1989,7 +1995,9 @@ class Writer:
         there must be the block of `sent`, the blocks of the request, at that place:
         BodyChanged for another, a page of its own say, put or moved there since, which
         would take the children for its own. Of two blocks sent alike, one in the place
-        of the other is not told apart."""
+        of the other is not told apart. A parent listed with no children is looked at in
+        the trash (`body_read.Reader.page_of`): `CutByTrash` with the page or one above it
+        there."""
         if path in known:
             return known[path]
         *above, at = path  # a block of the first level is known from the answer
@@ -1997,11 +2005,10 @@ class Writer:
         ours = sent
         for i in above:
             ours = ours[i]["children"]
-        listed = read(partial(self._client.block_children, start_cursor=None), parent)
+        listed, _more = body_read.Reader(self._client).page_of(self.page, parent, None)
         # A block as listed comes without its children.
         known.update({(*above, j): child["id"]
-                      for j, (mine, child) in enumerate(zip(ours, listed.get("results") or [],
-                                                            strict=False))
+                      for j, (mine, child) in enumerate(zip(ours, listed, strict=False))
                       if body.alike([{**mine, "children": []}], [{**child, "children": []}])})
         if path not in known:
             raise BodyChanged(f"the block written at place {at + 1} in block {parent} is not "

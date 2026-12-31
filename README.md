@@ -2454,8 +2454,8 @@ page, the body is read once more. Where it is not the body the write left — so
 Notion keeps the text in another form — the write has landed, but its answer has
 `body_version` null and a `warning` (null and no `warning` where that body could
 not be read), and its `revert` is refused
-`version_conflict`, so that it does not erase the edit: read the body before
-writing again. A page in the body renamed meanwhile, by an `update_page` through Trove
+`version_conflict`, so that it does not erase the edit, and says how to undo the write by
+hand: read the body before writing again. A page in the body renamed meanwhile, by an `update_page` through Trove
 too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
 to do by hand. The `revert` of a `replace_body` or a
