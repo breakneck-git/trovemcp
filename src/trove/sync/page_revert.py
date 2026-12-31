@@ -154,6 +154,39 @@ class PageReverts:
                         write_id, exc_info=True)
             return None
 
+    def _body_by_hand(self, row: sqlite3.Row) -> str:
+        """How what the write of a body `row` did is undone by hand, where the body it left is
+        not known."""
+        progress = after_of(row)
+        if "trashed_ids" in progress:
+            return _delete_by_hand(progress["trashed_ids"])
+        if "made" not in progress:
+            began = self._reverts.began(row)
+            if self._reverts.lost_start(row, began) is not None:
+                return f"{self._reverts.no_start(row)}; read_body, and {BRING_BACK}"
+            return self._before_by_hand(row, began)
+        if progress.get("made_whole", row["state"] == "done"):
+            return (f'read_body with_ids, then delete_blocks the blocks "made" in {ROW_AFTER} '
+                    "names that nobody has edited since")
+        # `made` is not all it made, or (an older row) not only that
+        return "read_body and remove what it wrote by hand"
+
+    def _before_by_hand(self, row: sqlite3.Row, began: sqlite3.Row) -> str:
+        """How the body before the write `row`, which the row `began` holds (`Reverts.began`),
+        is put back by hand with any edit made since kept: the one text of every refusal that
+        may meet such an edit. Blocks taken out go back alone: the others stand, and the text
+        may not carry all of them."""
+        if not isinstance(before_of(began), str):
+            return f"{lost_before(began['id'])}; read_body, and {BRING_BACK}"
+        before = "'before'"
+        held = f"{before} of write {began['id']} (tool {LIST_WRITES})"
+        if self._reverts.took_out(row, after_of(row)):
+            return (f"read_body, then append_body, where they stood, those blocks of write "
+                    f"{row['reverts']} that the body holds no more: {held} has them")
+        return (f"read_body, then replace_body with {held}, any edit of the body carried over "
+                "into it; where replace_body refuses that, "
+                f"{body_write.in_pieces(before, edited=True)}")
+
     # -- revert --------------------------------------------------------------
 
     def revert(self, journal: Journal, profile: Profile, request: dict,
@@ -217,7 +250,7 @@ class PageReverts:
                 "invalid_value",
                 f"write {write_id} is partly written"
                 + (", stopped as the body was not as it had read it" if changed else "")
-                + f": {_body_by_hand(row, self._reverts.began(row))}",
+                + f": {self._body_by_hand(row)}",
             )
         # A body partly written, with the body it left known, is reverted as a
         # done row is: the version check keeps it safe.
@@ -325,7 +358,7 @@ class PageReverts:
                     "version_conflict",
                     f"the body after write {write_id} was not read, or someone edited it before "
                     "it was: a revert cannot tell an edit in it from the write; nothing was "
-                    f"written: {_body_by_hand(row, self._reverts.began(row))}")
+                    f"written: {self._body_by_hand(row)}")
             made: list[str] | None = progress.get("made")
             # A revert of a part of its revert wrote the body anew: the blocks it
             # made are others now, and it goes back by the body before it, below.
@@ -382,12 +415,12 @@ class PageReverts:
                 # version the last write to restore some of them left.
                 left, version, _gone = self._reverts.left_by_reverts(
                     write_id, page_id, trashed, row["version_after"],
-                    lambda left: f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(left)}",
-                    since=since, in_body=False, siblings=siblings)
+                    _delete_by_hand, since=since, in_body=False,
+                    siblings=siblings)
                 left = body_revert.as_they_stood(left, siblings)
                 return body_revert.undelete(self._conn, self._client, journal, page_id, left,
                                            siblings, version, progress.get("reads"),
-                                           dry_run=dry_run, since=since)
+                                           edited=_delete_by_hand(left), dry_run=dry_run, since=since)
             if reverse == "update_block":
                 # The block's markdown before, at the version the update left.
                 text = before_of(row)
@@ -442,12 +475,7 @@ class PageReverts:
                         else _whole_among_others(write_id, by)
                 if lost_start is not None:
                     # The body is still to write, and no row holds it.
-                    raise Refused(
-                        "invalid_value",
-                        f"write {write_id} is one of the reverts that took write "
-                        f"{row['reverts']} out in parts, and the journal row of the first is "
-                        f"past writes_keep_days: the body write {row['reverts']} left is no "
-                        f"longer kept; {then}")
+                    raise Refused("invalid_value", f"{self._reverts.no_start(row)}; {then}")
                 # The markdown before, at the version the write left (an append
                 # journaled before its blocks were kept by id too), or the one a
                 # revert broken off while it wrote that body back left.
@@ -475,7 +503,7 @@ class PageReverts:
                         # Nor is this one said where another is, a look at the blocks a
                         # revert may have put back.
                         edited=None if unkept or unsure is not None
-                        else _before_by_hand(began),
+                        else self._before_by_hand(row, began),
                         row_out=began["version_before"] if self._reverts.took_a_row(row, progress)
                         else None)
                 except body_write.NoText:  # The blocks before it stand no more as they were.
@@ -736,29 +764,9 @@ def _admit_restore(write_id: int, own: list[str] | None,
                       f"does; {exc.message}; nothing was written: {out}") from None
 
 
-def _body_by_hand(row: sqlite3.Row, began: sqlite3.Row) -> str:
-    """How what a write of a body did is undone by hand, where the body it left is not known:
-    `row` the write, `began` the row that holds the body before it (`Reverts.began`)."""
-    progress = after_of(row)
-    if "trashed_ids" in progress:
-        return (f"read_body, then {_DELETE_FROM_HISTORY}: "
-                f"{', '.join(progress['trashed_ids'])}")
-    if "made" not in progress:
-        return _before_by_hand(began)
-    if progress.get("made_whole", row["state"] == "done"):
-        return (f'read_body with_ids, then delete_blocks the blocks "made" in {ROW_AFTER} '
-                "names that nobody has edited since")
-    # `made` is not all it made, or (an older row) not only that
-    return "read_body and remove what it wrote by hand"
-
-
-def _before_by_hand(began: sqlite3.Row) -> str:
-    """How the body before a write, which the row `began` holds, is put back by hand with any
-    edit made since kept: the one text of every refusal that may meet such an edit."""
-    if not isinstance(before_of(began), str):
-        return f"{lost_before(began['id'])}; read_body, and {BRING_BACK}"
-    return (f"read_body, then replace_body with 'before' of write {began['id']} (tool "
-            f"{LIST_WRITES}), any edit of the body carried over into it")
+def _delete_by_hand(blocks: list[str]) -> str:
+    """How `blocks` a delete_blocks sent to the trash are brought back by hand."""
+    return f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(blocks)}"
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:

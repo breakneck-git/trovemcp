@@ -276,22 +276,18 @@ def test_a_revert_refused_for_the_block_as_it_is_now_says_nothing_of_the_text_be
     assert daemon.sent() == []
 
 
-@pytest.mark.parametrize("code", ["body_too_large", "version_conflict"])
-def test_a_revert_refused_by_another_code_says_nothing_of_the_text_before(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, code: str
+def test_a_revert_that_does_not_fit_the_call_says_nothing_of_the_text_before(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     old = block("paragraph", "old")
     _put(fake, P1, [old])
     done = _update(daemon, old["id"], "new")
-    if code == "body_too_large":
-        monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 0.1)
-    else:
-        fake._children[P1].append(block("paragraph", "theirs"))
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", 0.1)
     daemon.mark = len(fake.requests)
 
     back = daemon.revert(done["write_id"])
 
-    assert back["ok"] is False and back["code"] == code, back
+    assert back["ok"] is False and back["code"] == "body_too_large", back
     assert "'before' of write" not in back["error"], back
     assert daemon.sent() == []
 

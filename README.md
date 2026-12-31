@@ -2446,11 +2446,17 @@ calls (`version_conflict`) are named in the refusal: `read_body`, then `delete_b
 those nobody edited. A `revert` broken off while it wrote the body before back leaves a
 part of it at the end of the page, or all of it where only the read of it back failed;
 where the body was edited after that (`version_conflict`), the refusal says which and
-names the same way by hand, what was left trashed with the blocks that stood before. Where
-the body was edited since and nothing was left so, by blocks or by a part, the refusal of a
-`revert` that puts a body back names the write whose `before` holds it: `read_body`, then
-`replace_body` with that, the edit carried over into it. A body one call does not read comes
-back only from the page history in Notion.
+names the same way by hand, what was left trashed with the blocks that stood before, none that
+was edited or added since. Where the body was edited since and nothing was left so, by blocks
+or by a part, the refusal of a `revert` that puts a body back names the write whose `before`
+holds it: `read_body`, then `replace_body` with that, the edit carried over into it, or, where
+`replace_body` refuses it (a long body, a block markdown does not carry), the same way in
+pieces, the edit left where it stands: above the body put back. Of blocks an `append_body` made
+and a `revert` took out it names that write, to append them again; of a block, the write whose
+`before` holds its text, for `update_block`; of a `delete_blocks`, the blocks still in the
+trash, which only the page history in Notion brings back then. Where all that was changed is
+where a numbered list starts or what it is counted in, it says to set the list back for the call
+instead. A body one call does not read comes back only from the page history in Notion.
 
 After an `append_body`, a `replace_body`, or a `delete_blocks` that
 took the last children of a block, or the original of a synced block whose copy stays on the

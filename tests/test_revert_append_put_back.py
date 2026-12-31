@@ -172,10 +172,11 @@ _BARE = ("the body has changed since it was read: read it again with read_body a
          "write against its body_version; nothing was written")
 
 
-def _bare_and_by_hand(undone: dict) -> str:
+def _bare_and_by_hand(done: dict, undone: dict) -> str:
     """The conflict of a revert of `undone` with no other revert of it to name."""
-    return (f"version_conflict: {_BARE}: read_body, then replace_body with 'before' of write "
-            f"{undone['write_id']} (tool list_writes), any edit of the body carried over into it")
+    return (f"version_conflict: {_BARE}: read_body, then append_body, where they stood, those "
+            f"blocks of write {done['write_id']} that the body holds no more: 'before' of write "
+            f"{undone['write_id']} (tool list_writes) has them")
 
 
 def test_a_revert_whose_put_back_is_unknown_is_named_by_the_conflict_of_the_one_it_reverts(
@@ -200,14 +201,14 @@ def test_a_revert_whose_put_back_is_unknown_is_named_by_the_conflict_of_the_one_
 def test_a_body_changed_by_someone_else_is_the_conflict_it_was(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    _done, undone, _ids = _undone(
+    done, undone, _ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
     _put(fake, P1, [block("paragraph", "one"), block("paragraph", "edited")])
 
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == _bare_and_by_hand(undone), answer
+    assert answer["error"] == _bare_and_by_hand(done, undone), answer
 
 
 def test_a_revert_whose_put_back_is_done_is_the_one_that_reverted_it(
@@ -234,7 +235,7 @@ def _lost(daemon: Daemon, fake: FakeNotion, undone: dict) -> dict:
 
 
 def test_a_put_back_that_failed_is_not_named(daemon: Daemon, fake: FakeNotion) -> None:
-    _done, undone, _ids = _undone(
+    done, undone, _ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
     fake.fail(rf"^/v1/blocks/{P1}/children$", 400, 1, method="PATCH", code="validation_error")
     failed = daemon.revert(undone["write_id"])
@@ -244,7 +245,7 @@ def test_a_put_back_that_failed_is_not_named(daemon: Daemon, fake: FakeNotion) -
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == _bare_and_by_hand(undone), answer
+    assert answer["error"] == _bare_and_by_hand(done, undone), answer
 
 
 def test_a_put_back_unknown_before_a_revert_of_a_later_one_is_not_named(
@@ -271,13 +272,13 @@ def test_a_put_back_unknown_before_a_revert_of_a_later_one_is_not_named(
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == _bare_and_by_hand(undone), answer
+    assert answer["error"] == _bare_and_by_hand(done, undone), answer
 
 
 def test_an_unknown_revert_that_kept_no_blocks_it_made_is_not_named(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    _done, undone, _ids = _undone(
+    done, undone, _ids = _undone(
         daemon, fake, [block("paragraph", "one"), block("paragraph", "two")], "end")
     lost = _lost(daemon, fake, undone)
     with daemon.conn:  # a row of a revert that keeps no blocks it was to put back
@@ -287,7 +288,7 @@ def test_an_unknown_revert_that_kept_no_blocks_it_made_is_not_named(
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == _bare_and_by_hand(undone), answer
+    assert answer["error"] == _bare_and_by_hand(done, undone), answer
 
 
 # -- the row of the append past [sync] writes_keep_days ---------------------------------

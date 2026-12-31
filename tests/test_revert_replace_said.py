@@ -343,9 +343,9 @@ def _by_hand_with_the_edit(daemon: Daemon, fake: FakeNotion, write_id: int, hold
     answer = daemon.revert(write_id)
 
     assert answer["code"] == code, answer
-    assert answer["error"].endswith(
-        f"read_body, then replace_body with 'before' of write {holds} (tool list_writes), any "
-        "edit of the body carried over into it"), answer
+    assert (f"read_body, then replace_body with 'before' of write {holds} (tool list_writes), any "
+            "edit of the body carried over into it; where replace_body refuses that, append_body "
+            "'before' at the end") in answer["error"], answer
     assert [r for r in fake.requests[mark:] if r[0] != "GET"] == []
     before = json.loads(_row(daemon, holds)["before_json"])
     put = _replace(daemon, f"{before}\ntheirs\n")

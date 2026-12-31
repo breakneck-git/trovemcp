@@ -219,7 +219,10 @@ def _update_open(
     parse: Callable[[str], body.Parsed],
 ) -> dict:
     waited = since.spent(client)
-    live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
+    with or_by_hand(None if back_of is None else (
+            f"read_body, then update_block block {block_id} with 'before' of write {back_of} "
+            f"(tool {LIST_WRITES}), any edit of it carried over into it")):
+        live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
     writer.pace = pace
     target, parent = _target(live, page_id, block_id)
     _updatable(target)
@@ -705,7 +708,7 @@ def _fewer(blocks: list[dict[str, Any]]) -> str:
     return _NO_PIECE
 
 
-def by_hand(write_id: int) -> str:
+def by_hand(write_id: int, *, edited: bool = False) -> str:
     """How the body before a write is put back by hand, where its revert does not
     do it: the one text of every refusal that leaves it to the caller.
 
@@ -713,12 +716,17 @@ def by_hand(write_id: int) -> str:
     it and after it, in its one call (`after_read`), pass that call, or a block is more
     than one request carries. The text says so, and what is left then (`FROM_HISTORY`).
     Where that is, and why, `append_body` alone tells, by its refusal (`_less`)."""
-    where = f"the body before is in 'before' of write {write_id} (tool {LIST_WRITES})"
-    names = "read_body with_ids names them"
-    ends = f"where {_REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}"
-    return (f"{where}: append_body it at the end, in pieces if it is long, then "
-            f"delete_blocks the blocks that stood before it ({names}), in several calls "
-            f"if there are many; {ends}")
+    return (f"the body before is in 'before' of write {write_id} (tool {LIST_WRITES}): "
+            f"{in_pieces('it', edited=edited)}")
+
+
+def in_pieces(what: str, *, edited: bool) -> str:
+    """The way of `by_hand` with the text `what`. `edited`: someone edited the body since, and
+    what they did stays where it stands: it is in none of that text."""
+    return (f"append_body {what} at the end, in pieces if it is long, then delete_blocks the "
+            "blocks that stood before it (read_body with_ids names them), "
+            f"{'none edited or added since, ' if edited else ''}in several calls if there are "
+            f"many; where {_REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
 
 
 def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spent) -> str:
@@ -764,6 +772,19 @@ def or_else(way: str | Callable[[], str]) -> Iterator[None]:
             raise
         said = way if isinstance(way, str) else way()
         raise type(exc)(exc.code, f"{exc.message}: {said}") from None
+
+
+@contextmanager
+def or_by_hand(way: str | None) -> Iterator[None]:
+    """A body edited since the write, met by the read inside, says after its reason the `way`
+    by hand that keeps the edit (None: there is none to say here), but where it says one of
+    its own (`BodyChanged.says_way`)."""
+    try:
+        yield
+    except BodyChanged as exc:
+        if way is None or exc.says_way:
+            raise
+        raise BodyChanged(f"{exc.message}: {way}") from None
 
 
 @contextmanager
@@ -1192,8 +1213,9 @@ class BodyChanged(Failed):
     someone else's edit is in it, or a request of the write itself landed late. The body after such a write is not read for
     its row (`ended`): a revert would take the edit for what the write left."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, says_way: bool = False) -> None:
         super().__init__("version_conflict", message)
+        self.says_way = says_way
 
 
 class OutOfTime(Failed):
@@ -1225,12 +1247,13 @@ def _at_version(conn: sqlite3.Connection, page_id: str, now: body.Body, expected
     if now.version != expected:
         copy_behind(conn, page_id, now.version)
         why = f"the body has changed since it was read: {_READ_AGAIN}"
-        if now.uncounted == expected:
+        counted = now.uncounted == expected
+        if counted:
             why = ("but for where a numbered list starts or what it is counted in, the body is "
                    "as it was: that was set since, or it was read by 0.3.2 or older, which did "
                    f"not hold it; {_READ_AGAIN}, or set the list to start at 1 in numbers in "
                    "Notion, call again, and set it back")
-        raise BodyChanged(why + ("" if told else "; nothing was written"))
+        raise BodyChanged(why + ("" if told else "; nothing was written"), says_way=counted)
 
 
 @contextmanager

@@ -204,6 +204,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by the body before it, refused `version_conflict` because someone edited the body since, names the
   write whose `before` holds that body, and how to put it back by hand with the edit kept. Before,
   it said only to read the body again.
+- So does the `revert` of a `delete_blocks`, which names the blocks left to bring back from the page
+  history in Notion, and that of an `update_block`, which names the write whose `before` holds the
+  text of the block. Before, both said only to read the body again.
+- The way by hand of a `revert` broken off while it wrote the body before back, the body edited
+  since, leaves the edited blocks out of those to trash. Before, it had the edit trashed with them.
+- The `revert` of a later call of a `revert` made in several no longer says that the first is past
+  `writes_keep_days` where it is not: of one reverted since, it names the first call. Where the
+  first is, and the body the later one left is not known, it says so. Before, it named the later
+  row, which holds a body the first had changed.
 - The `revert` of a `revert` that was stopped at its second call or a later one, the body it left not
   known, names the row of the first call as the one that holds the body to put back by hand. Before,
   it named the row of the stopped call, which holds the body with a part of that work in it.
