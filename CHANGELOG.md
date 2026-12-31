@@ -459,6 +459,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A write that changes the icon of a database or of its collection, or the `revert` of one, whose
   answer was lost, tells a custom emoji by its id. Before, one renamed at that moment, or given
   another picture, left the write `outcome_unknown`.
+- The `revert` of a write to the icon or the cover of a database, or to the icon of its collection,
+  is refused `version_conflict`, its `dry_run` too, where Notion hosts the image the write left and
+  the one there now: nothing tells whether it is the same one. Before, an image someone uploaded
+  since was written over.
 - A write over an icon or a cover uploaded in Notion of a database, or over such an icon of its
   collection, whose answer was lost, is `outcome_unknown` where someone uploaded another image at
   that moment. Before, the answer said that the write did not land, though it had.

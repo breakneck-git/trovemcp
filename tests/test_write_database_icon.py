@@ -344,19 +344,71 @@ def test_an_uploaded_cover_nobody_changed_does_not_stop_a_revert(
     assert (held["icon"], held["cover"]) == (EMOJI, hosted("a"))
 
 
-def test_a_cover_notion_took_over_from_its_link_does_not_stop_the_revert_of_the_write(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The write left a cover Notion hosts; read again, that one has another link."""
-    held = fake.database(DB_MAIN)
-    held.update(icon=EMOJI, cover=COVER)
+def _took_over(d: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, where: str
+               ) -> tuple[dict, str, dict]:
+    """A write of the icon or the cover `where` tells, the image of which Notion keeps as one of
+    its own: what holds it, its key, and the answer to the write."""
+    whose, key = where.split()
+    held = fake.source(DS_MAIN) if whose == "collection" else fake.database(DB_MAIN)
+    held[key] = OTHER
     with monkeypatch.context() as took:
-        took.setattr(fake, "_icon", lambda _sent: hosted("a"))
-        done = update(daemon, cover="https://example.com/new.png")
-    assert done["ok"] is True and held["cover"] == hosted("a"), done
-    held["cover"] = hosted("a", sig=2)
+        took.setattr(fake, "_icon", lambda _sent: hosted("ours"))
+        done = (schema_call(d, [{"op": "set_icon", "icon": "🌱"}]) if whose == "collection"
+                else update(d, title="Ours",
+                            **{key: "🌱" if key == "icon" else "https://example.com/new.png"}))
+    assert done["ok"] is True and held[key] == hosted("ours"), done
+    return held, key, done
+
+
+WHERE = pytest.mark.parametrize("where", ["database icon", "database cover", "collection icon"])
+
+
+@WHERE
+@pytest.mark.parametrize("now", [hosted("ours", sig=2), hosted("theirs")], ids=["same", "another"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_image_of_a_write_that_notion_took_over_from_its_link_stops_its_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, where: str, now: dict,
+    dry_run: bool
+) -> None:
+    """The row keeps no link of an image Notion hosts: one a person uploaded since is not told
+    from the one the write left."""
+    held, key, done = _took_over(daemon, fake, monkeypatch, where)
+    held[key] = now
+    sent = len(fake.patches())
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"], dry_run=dry_run)
+
+    assert answer["code"] == "version_conflict", answer
+    assert f"cannot tell whether the {key} changed since the write" in answer["error"], answer
+    assert "nothing was written; undo by hand" in answer["error"], answer
+    assert held[key] == now and len(fake.patches()) == sent
+
+
+@pytest.mark.parametrize(("since", "says"), [
+    ({"title": words("Theirs")}, "the database changed after the write: title;"),
+    ({"cover": OTHER}, "the database changed after the write: cover;"),
+], ids=["another field", "the cover"])
+def test_a_field_seen_to_be_changed_is_named_before_an_image_that_does_not_tell(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, since: dict, says: str
+) -> None:
+    held, _key, done = _took_over(daemon, fake, monkeypatch, "database cover")
+    held.update(since)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer["code"] == "version_conflict" and says in answer["error"], answer
+
+
+def test_an_uploaded_icon_of_a_collection_the_write_did_not_change_does_not_stop_its_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    held = fake.source(DS_MAIN)
+    held["icon"] = hosted("a")
+    done = schema_call(daemon, [{"op": "set_title", "title": "Ours"}])
+    assert done["ok"] is True, done
+    held["icon"] = hosted("b")
 
     answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
 
     assert answer["ok"] is True, answer
-    assert held["cover"] == COVER
+    assert held["icon"] == hosted("b")

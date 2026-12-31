@@ -80,7 +80,13 @@ from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
 from trove.sync.body_write import in_time, warned
-from trove.sync.page_values import LOOKS, hosted_text, look_told, look_untold
+from trove.sync.page_values import (
+    LOOKS,
+    hosted_text,
+    look_told,
+    look_untold,
+    look_untold_text,
+)
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
@@ -1232,8 +1238,11 @@ def _view_made(row: sqlite3.Row) -> dict[str, Any]:
     return {key: made.get(key) for key in _VIEW_MADE}
 
 
+_BY_HAND = "undo by hand"
+
+
 def _unchanged(what: str, expect: Mapping[str, Any] | None,
-               holds: Callable[[str, Any], bool], instead: str = "undo by hand") -> None:
+               holds: Callable[[str, Any], bool], instead: str = _BY_HAND) -> None:
     """`version_conflict` where `what` no longer holds each field the write being
     reverted left (`expect`), with what to do `instead`; nothing to compare for another
     write."""
@@ -1273,13 +1282,16 @@ def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,
     """`_unchanged` of a database or a data source read as `held`: its fields
     compare as an answer shows them, an icon by what tells it from another, a text by
     its words and what it mentions: the answer to a write names a person, a read of a
-    database may not."""
+    database may not. An icon or a cover Notion hosts, then and now, does not tell, for the
+    row keeps no link of it: refused in the words of a page."""
     def same(key: str, value: Any) -> bool:
         if key in ("title", "description"):
             return same_text(_unmarked(value), _unmarked(held.get(key)))
         return _database_same(key, held.get(key), value)
 
     _unchanged(what, expect, same)
+    if expect and (untold := _untold(expect, expect, held)):
+        raise Refused("version_conflict", look_untold_text(untold, _BY_HAND))
 
 
 def _unmarked(rich: Any) -> list[dict[str, Any]]:
