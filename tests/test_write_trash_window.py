@@ -499,8 +499,7 @@ def test_a_write_whose_revert_moved_the_page_names_that_revert(
 
 
 @pytest.mark.parametrize("before", [
-    "{}", None, '{"in_trash": null}', '{"in_trash": 0}', '{"in_trash": 1}', '{"in_trash": "false"}',
-    '{"in_trash": tr', "[]", '{"in_trash": true, "x": "\\ud800"}', "[" * 200_000],
+    "{}", None, '{"in_trash": tr', "[]", '{"in_trash": true, "x": "\\ud800"}', "[" * 200_000],
     ids=lambda text: (text or "none")[:30])
 @pytest.mark.parametrize("op", ["trash_page", "restore_page"])
 def test_a_row_that_does_not_say_where_the_page_was_is_reverted(
@@ -517,6 +516,27 @@ def test_a_row_that_does_not_say_where_the_page_was_is_reverted(
 
     assert undone["ok"] is True, undone
     assert fake.page(page["id"])["in_trash"] is (op == "restore_page")
+
+
+@pytest.mark.parametrize("held", ["null", "0", "1", '"false"'])
+@pytest.mark.parametrize("op", ["trash_page", "restore_page"])
+def test_a_row_that_holds_no_flag_there_is_refused(
+        daemon: Daemon, fake: FakeNotion, op: str, held: str) -> None:  # noqa: F811
+    """A write keeps true or false: what stands there instead is not taken for either."""
+    page = made(daemon)
+    done = trash(daemon, page)
+    if op == "restore_page":
+        done = daemon.call(op=op, profile="keeper", page_id=page["id"])
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (f'{{"in_trash": {held}}}', done["write_id"]))
+    daemon.mark = len(fake.requests)
+
+    refused = daemon.call(op="revert", profile="keeper", write_id=done["write_id"])
+
+    assert refused.get("code") == "invalid_value" and "'in_trash'" in refused["error"], refused
+    assert daemon.sent() == []
+    assert fake.page(page["id"])["in_trash"] is (op == "trash_page")
 
 
 def test_the_row_of_trash_page_holds_the_page_as_the_last_look_found_it(
