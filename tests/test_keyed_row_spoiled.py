@@ -230,6 +230,75 @@ def test_the_comment_of_another_request_with_the_key_is_found_by_a_row_that_is_w
     assert _posts(fake) == posts
 
 
+BODIES: list[dict[str, Any]] = [{}, {"body": "a line"}, {"body": " \n"}]
+
+
+def _wide(daemon: Daemon, name: str = "One", **more: Any) -> dict[str, Any]:
+    """`_page` by a profile with the rights on both collections."""
+    return create(daemon, "wide", properties={"Name": name}, idempotency_key=KEY, **more)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["call", "dry run"])
+@pytest.mark.parametrize("body", BODIES, ids=json.dumps)
+@pytest.mark.parametrize("parent", [{"collection": "other_db"}, {"page_id": P1}, {}, None],
+                         ids=json.dumps)
+def test_a_page_is_not_looked_for_where_its_create_was_not_asked_to_make_it(
+    daemon: Daemon, fake: FakeNotion, parent: Any, body: dict[str, Any], dry_run: bool
+) -> None:
+    """The collection of the row tells, whatever body was asked."""
+    write_id = _landed(daemon, fake, lambda d: _wide(d, **body), "^/v1/pages$")
+    asked = json.loads(daemon.writes()[0]["after_json"])["asked"]
+    _spoil(daemon, write_id, "asked", {**asked, "parent": parent})
+    (before,), posts = daemon.writes(), _posts(fake)
+
+    answer = _wide(daemon, "Two", dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    said = answer["error"]
+    assert "'asked'" in said and f"write {write_id}" in said and "nothing was written" in said, said
+    assert "a new idempotency_key" in said and "other_db" not in said and P1 not in said, said
+    left, refused = daemon.writes()
+    assert left == before and (refused["state"], refused["idempotency_key"]) == ("refused", None)
+    assert _posts(fake) == posts
+
+
+@pytest.mark.parametrize("sets", [
+    {"properties": {"Name": "Else"}}, {"icon": "\U0001f331"}, {"template": "default"},
+    {"template": P1}], ids=json.dumps)
+def test_what_else_the_row_says_was_asked_has_no_second_page_made(
+    daemon: Daemon, fake: FakeNotion, sets: dict[str, Any]
+) -> None:
+    """The page is looked for by its creator and its time, not by what it holds."""
+    write_id = _landed(daemon, fake, _wide, "^/v1/pages$")
+    asked = json.loads(daemon.writes()[0]["after_json"])["asked"]
+    _spoil(daemon, write_id, "asked", {**asked, **sets})
+    posts = _posts(fake)
+
+    shown = _wide(daemon, "Two", dry_run=True)
+    answer = _wide(daemon, "Two")
+
+    assert shown["ok"] is True and "looks for the page" in shown["warning"], shown
+    assert (answer["ok"], answer["write_id"], answer["input_differed"]) \
+        == (True, write_id, True), answer
+    assert _posts(fake) == posts
+
+
+@pytest.mark.parametrize("body", BODIES, ids=json.dumps)
+def test_the_page_of_another_request_with_the_key_is_found_by_a_row_that_is_whole(
+    daemon: Daemon, fake: FakeNotion, body: dict[str, Any]
+) -> None:
+    write_id = _landed(daemon, fake, lambda d: _wide(d, **body), "^/v1/pages$")
+    posts = _posts(fake)
+
+    shown = _wide(daemon, "Two", dry_run=True)
+    answer = _wide(daemon, "Two")
+
+    assert shown["ok"] is True and "looks for the page" in shown["warning"], shown
+    assert (answer["write_id"], answer["created"], answer["input_differed"]) \
+        == (write_id, False, True), answer
+    assert _posts(fake) == posts
+
+
 @pytest.mark.parametrize("dry_run", [False, True], ids=["call", "dry run"])
 @pytest.mark.parametrize(("ended", "words", "value"), [
     *((_done, "One", value) for value in (None, "", WORDS)),
@@ -307,7 +376,8 @@ def test_a_row_that_says_its_request_did_not_go_and_no_more_is_sent_again_at_onc
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["call", "dry run"])
 @pytest.mark.parametrize(("key", "value"), [
-    ("people", {"a": NUMBER}), ("body_plain", NUMBER), ("held", NUMBER)])
+    ("people", {"a": NUMBER}), ("body_plain", NUMBER), ("held", NUMBER),
+    ("asked", {"parent": {"collection": "other_db"}, "properties": {}, "icon": None})])
 def test_a_profile_without_the_rights_is_told_that_first(
     daemon: Daemon, fake: FakeNotion, key: str, value: Any, dry_run: bool
 ) -> None:

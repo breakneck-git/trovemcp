@@ -340,10 +340,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its `dry_run` too. The refusal names the row and the key in it, not what stood there, and the
   row stays as it was. An id has to have the form of one. Another request with the key looks for
   the comment the first one asked for: what the row holds of that has to give the hash of the
-  request, which is kept beside it. Before, a second comment was made where the first was there
-  and the row held another discussion or none of the block; so was a second page or comment where
-  it held a number for the flag that says that no request went. The rest was `internal_error`, or
-  went as the row held it into the answer or into a request to Notion.
+  request, which is kept beside it. One with the key of a `create_page` looks for the page in the
+  collection the row is of, and what the row says was asked has to name that one too. Before, a
+  second comment was made where the first was there and the row held another discussion or none of
+  the block; so was a second page where it held another collection, and a second page or comment
+  where it held a number for the flag that says that no request went. The rest was
+  `internal_error`, or went as the row held it into the answer or into a request to Notion.
 - The `dry_run` of a `create_page` with the `idempotency_key` of an earlier write that asked for
   something else is refused where what that one asked is refused now, `forbidden` where the
   profile has no right to its collection, as the call is. Before, it showed the request.

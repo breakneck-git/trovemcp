@@ -480,8 +480,13 @@ class PageCreates:
         """The create of `earlier` as it `asked`, for another request with its key, and what else
         its row keeps (`_kept`): looked at past the rights of this call on the collection that
         one asked for, so that a profile without them is told of these alone."""
+        # The row names the collection asked in its own column too, in every version. Looked for
+        # in another, the page made is not found, and a second one is made.
+        place = {"collection": earlier["collection"]}
         with _as_it_asked(earlier):
-            form = self._form(None, profile, asked, parse=body_blocks.parsed)
+            form = self._form(None, profile, {**asked, "parent": place}, parse=body_blocks.parsed)
+        if asked.get("parent") != place:
+            raise spoiled_by_key(spoiled("'asked'", "after", earlier["id"]), "page")
         kept = _kept(earlier)
         with _as_it_asked(earlier):
             return self._valued(profile, form, kept.get("people")), kept
