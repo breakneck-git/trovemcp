@@ -251,11 +251,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing was put back and the answer was `ok`, or, where what it says cannot be read, it was
   `internal_error`. So it is where what the row holds of a property from before the write cannot
   be read; before, `internal_error`. And so where the row does not say in which group of a status
-  an option was that is in one now: before, where the row held no groups at all, the answer was
-  `ok` with the option left in that group, and where it held them, Notion refused the write with
-  its 400. The refusal for an `update_schema_destructive` whose row does not say what it changed
-  says so; before, it said that the write deleted a property or changed its type, whatever it
-  did. The refusals name what the row holds as `list_writes` does, `before` and `after`.
+  an option was that is in one now: before, where the row had no key `groups`, the answer was
+  `ok` with the option left in that group, and where it had one, `null` or an empty list too,
+  Notion refused the write with its 400. The refusal for an `update_schema_destructive` whose
+  row does not say what it changed says so; before, it said that the write deleted a property or
+  changed its type, whatever it did. The refusals name what the row holds as `list_writes` does,
+  `before` and `after`.
 - A `group` of an option of a status that is `null`, empty or no text is refused `invalid_value`
   before anything is sent, by `update_schema`, `update_schema_destructive` and `create_database`:
   Notion takes only the name of a group. Leave `group` out, and an option the status has stays in

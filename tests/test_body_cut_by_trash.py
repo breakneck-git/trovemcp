@@ -290,6 +290,38 @@ def test_a_body_not_given_of_a_page_out_of_the_trash_is_asked_for_once_more(
     assert asked.count(f"/v1/pages/{P1}") == 1 and (status == 500 or len(asked) == 4), asked
 
 
+def test_a_body_not_given_is_its_refusal_with_no_request_left_to_ask_once_more(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Not said to be too large: nothing of it was read."""
+    _tree(fake)
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, times=1, method="GET", code="object_not_found")
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 3)
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and "HTTP 404" in answer["error"], answer
+
+
+def test_the_rest_of_a_body_listed_empty_once_asked_again_is_not_taken_for_its_end(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The page is out of the trash when looked at, and one above it goes there before the
+    second hundred of its blocks is asked for once more."""
+    _family(fake)
+    _put(fake, CHILD, [block("paragraph", f"p{n}") for n in range(130)])
+    fake.fail(rf"^/v1/blocks/{CHILD}/children", 404, times=1, method="GET", after=1,
+              code="object_not_found")
+    _at_listing(fake, CHILD, lambda: fake.trash(TOP), after=1)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="read_body", page_id=CHILD)
+
+    assert answer["code"] == "notion_error" and "HTTP 404" in answer["error"], answer
+    assert "markdown" not in answer
+    assert fake.page(TOP)["in_trash"] is True and f"/v1/pages/{CHILD}" in _gets(daemon)
+
+
 @pytest.mark.parametrize("status", [403, 500])
 def test_a_look_at_the_trash_that_fails_refuses_the_read(
     daemon: Daemon, fake: FakeNotion, status: int  # noqa: F811
@@ -813,6 +845,23 @@ def test_the_sync_does_not_keep_a_body_cut_by_the_trash(
     worker.drain(60, threading.Event())
     assert stored(conn, n)["error"] is None and page_id(n) not in queued(conn)
     assert stored(conn, n)["markdown"] == WHOLE
+
+
+def test_the_sync_does_not_take_a_body_not_given_for_too_large_with_no_request_left(
+    conn, sync_fake, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    n, _item, _by = _kept(conn, sync_fake, clock, "the page")
+    worker = worker_for(conn, sync_fake, clock)
+    monkeypatch.setattr(body_read, "TREE_GETS_MAX", 2)
+    sync_fake.fail(rf"^/v1/blocks/{page_id(n)}/children", 404, times=1, method="GET",
+                   code="object_not_found")
+
+    worker.drain(60, threading.Event())
+
+    kept = stored(conn, n)
+    assert (kept["markdown"], kept["too_large"]) == (WHOLE, None)
+    assert "HTTP 404" in queued(conn)[page_id(n)]["last_error"]
 
 
 def _asked_of(fake: FakeNotion, mark: int) -> list[str]:

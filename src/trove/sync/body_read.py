@@ -231,12 +231,14 @@ class Reader:
         was said to have children or past the first page of one, may be that of a page in the
         trash: where the page `page_id` is, or one above it, `CutByTrash`; where none is,
         it is asked again, for the page may have been back before it was looked at, and what
-        it holds then is what it holds. The first page of the page's own listing is not
-        looked into, unless something was put on the page (`holds`): most empty bodies are
-        empty (`read_body_asked`, `Worker._emptied`).
+        it holds then is what it holds: a page that went to the trash again in between is not
+        told, for that would take a request more for each block with no children. The first
+        page of the page's own listing is not looked into, unless something was put on the
+        page (`holds`): most empty bodies are empty (`read_body_asked`, `Worker._emptied`).
         The page's own listing not found (`GONE`) is looked into the same way: it is of the
         page in the trash itself, or of one deleted for good or not shared: its failure stands
-        then, and where the look at the trash fails."""
+        then, and where the look at the trash fails, no request is left to ask again, or what
+        should go on past the first page of the listing is empty when asked again."""
         ask = partial(self.page, block_id, cursor)
         try:
             found = yield from self.step(ask)
@@ -248,6 +250,14 @@ class Reader:
                                                  gone_is_trash=False)
             except (Failed, OutOfGets):
                 raise exc from None
+            if trashed is None:
+                try:
+                    found = yield from self.step(ask)
+                except OutOfGets:
+                    raise exc from None
+                if cursor is not None and found == ([], None):
+                    raise
+                return found
         else:
             if found != ([], None) or page_id is None \
                     or (block_id == page_id and cursor is None and not holds):
