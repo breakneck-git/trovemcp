@@ -82,7 +82,12 @@ def test_a_block_changed_as_the_answer_to_the_trash_of_another_is_lost_is_not_tr
 
     assert answer["ok"] is False and answer["code"] == "partial_write", answer
     assert f"block {going[1]} " in answer["error"], answer
-    assert answer["error"].endswith("read the body before writing it again"), answer
+    # A revert says what the next one will: how to trash by hand those it left.
+    whose = what.split()[-1].removesuffix("_body")
+    assert answer["error"].endswith(
+        f"themselves or a block inside them, of the {whose}'s blocks not yet trashed: "
+        f"{', '.join(going[1:])}" if what.startswith("revert")
+        else "read the body before writing it again"), answer
     assert fake.deletes()[before:] == going[:1] and going[0] in fake._trashed_blocks
     if change == "edited":
         assert _said(_held(fake, going[1])) == EDITED

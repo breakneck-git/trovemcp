@@ -125,7 +125,8 @@ def test_the_revert_of_an_append_after_one_unknown_meets_a_body_changed_since(
     # And how they are trashed by hand, as every refusal that names them says it.
     assert answer["error"].endswith(
         "to trash by hand what the revert left: read_body, then delete_blocks, with its "
-        "body_version, those nobody edited since of the append's blocks not yet trashed: "
+        "body_version, those nobody edited since, themselves or a block inside them, of the "
+        "append's blocks not yet trashed: "
         + ", ".join(made[1:])), answer
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []  # nothing sent
 
@@ -147,7 +148,8 @@ def test_the_revert_of_a_replace_after_one_unknown_meets_a_body_changed_since(
 
     assert answer.get("code") == "version_conflict", answer
     assert answer["error"].endswith(
-        "those nobody edited since of the replace's blocks not yet trashed: "
+        "those nobody edited since, themselves or a block inside them, of the replace's "
+        "blocks not yet trashed: "
         + ", ".join(new[1:])), answer
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []  # nothing sent
 

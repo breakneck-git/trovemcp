@@ -174,7 +174,11 @@ def _assert_revert_stopped(daemon: Daemon, fake: FakeNotion, write_id: int, answ
     """Stopped on a change, its row keeps what is left; a revert again sends nothing."""
     assert answer["code"] == ("partial_write" if trashed else "version_conflict"), answer
     assert "nothing was written" not in answer["error"], answer
-    assert answer["error"].endswith("read the body before writing it again"), answer
+    # What the next revert will say.
+    assert answer["error"].endswith(
+        "to trash by hand what the revert left: read_body, then delete_blocks, with its "
+        "body_version, those nobody edited since, themselves or a block inside them, of the "
+        f"append's blocks not yet trashed: {', '.join(b['id'] for b in left)}"), answer
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == (
         "revert", "failed", "version_conflict"), row

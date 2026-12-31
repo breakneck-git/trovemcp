@@ -284,8 +284,9 @@ def _left_to_trash(answer: dict, whose: str, left: list[str]) -> None:
     hand."""
     assert answer["code"] == "version_conflict", answer
     assert answer["error"].endswith(
-        "read_body, then delete_blocks, with its body_version, those nobody edited since "
-        f"of the {whose}'s blocks not yet trashed: {', '.join(left)}"), answer
+        "read_body, then delete_blocks, with its body_version, those nobody edited since, "
+        f"themselves or a block inside them, of the {whose}'s blocks not yet trashed: "
+        f"{', '.join(left)}"), answer
 
 
 def test_a_block_left_gone_from_the_body_leaves_the_rest_to_delete_blocks(

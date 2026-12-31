@@ -212,6 +212,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a `replace_body` or an `update_block` that meets such an edit only as it sends its
   first request again, after Notion asked to wait, names the same way. Before, it said only to read
   the body again.
+- So does the `revert` of an `append_body` or a `replace_body` that meets an edit as it sends the
+  trash of a block again: it says how to trash by hand the blocks it left, in the words the next
+  `revert` would. Before, it named them and said only to read the body. Those words leave a block
+  with an edit in a block inside it out of those to trash. Before, they did not say so.
 - The way by hand to put a body back in pieces, wherever a refused `revert` names it, leaves out of
   the blocks to trash those that someone edited, themselves or a block inside them, or added since,
   and has the part of that body a `revert` broken off wrote trashed. Before, it named every block

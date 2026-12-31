@@ -23,22 +23,22 @@ THEIRS = "but none that someone edited, itself or a block inside it, or added si
 EDITS = ["changed", "added", "inside"]
 
 
-def _edit(fake: FakeNotion, what: str) -> str | None:
-    """Someone's edit of the body, `what` it is: the id of the block of the top level that holds
-    it (None: no edit)."""
+def _edit(fake: FakeNotion, what: str, first: int = 0) -> str | None:
+    """Someone's edit of the body, `what` it is, at the first of the blocks that stand from the
+    place `first` on: the id of the block of the top level that holds it (None: no edit)."""
     if what == "none":
         return None
     now = list(fake._children[P1])
     theirs = block("paragraph", "theirs")
-    at = 0
+    at = first
     if what == "changed":
-        now[0] = {**now[0], "paragraph": theirs["paragraph"]}
+        now[at] = {**now[at], "paragraph": theirs["paragraph"]}
     elif what == "added":
-        at = 1
+        at += 1
         now.insert(at, theirs)
     else:
-        now[0] = {**now[0], "has_children": True}
-        fake.put_children(now[0]["id"], [theirs])
+        now[at] = {**now[at], "has_children": True}
+        fake.put_children(now[at]["id"], [theirs])
     fake.put_children(P1, now)
     return str(now[at]["id"])
 
@@ -279,6 +279,66 @@ def test_the_start_of_a_list_set_beside_a_part_left_before_is_told_the_one_way_t
     del listed["list_start_index"]
     assert daemon.revert(write_id)["ok"] is True
     _back_once(daemon, fake, before, "none")
+
+
+# -- the blocks a revert has still to trash ----------------------------------------------
+
+
+TO_TRASH = "to trash by hand what the revert left: "
+
+
+def _trash_by_hand(daemon: Daemon, said: str, touched: str | None) -> list[str]:
+    """What `said` says of the blocks left to trash, done to the letter: all it names go, but
+    one that holds the edit (`touched`) where the words leave it. The blocks it names."""
+    way, named = said.split(TO_TRASH)[1].split(": ")
+    assert way.startswith("read_body, then delete_blocks, with its body_version, "), said
+    ids = named.split(", ")
+    gone = [i for i in ids if i != touched] \
+        if "those nobody edited since, themselves or a block inside them, of" in way else ids
+    _write(daemon, "delete_blocks", block_ids=gone)
+    return ids
+
+
+@pytest.mark.parametrize("taken", [0, 1], ids=["before the first trash", "after it"])
+@pytest.mark.parametrize("what", EDITS)
+@pytest.mark.parametrize("wrote", ["append", "replace", "replace stopped before its trashes"])
+def test_an_edit_met_as_a_trash_of_a_revert_is_sent_again_is_told_as_the_next_tells_it(
+    daemon: Daemon, fake: FakeNotion, wrote: str, what: str, taken: int
+) -> None:
+    """Of the blocks of the write, those someone edited stay, and all others go."""
+    _put(fake, P1, [block("paragraph", "a"), block("paragraph", "b")])
+    new, before = "new 0\n\nnew 1\n\nnew 2\n", ["a", "b"]
+    if wrote == "append":
+        write_id = _write(daemon, "append_body", markdown=new)["write_id"]
+        made, at = fake.block_ids(P1)[2:], 2
+    elif wrote != "replace":
+        write_id, stood, made, _ = _stopped_before_the_trash(daemon, fake, old=2, new=3)
+        at, before = len(stood), ["old 0", "old 1"]
+    else:
+        write_id = _replace(daemon, new)["write_id"]
+        made, at = fake.block_ids(P1), 0
+    theirs: list[str] = []
+    fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE", after=taken,
+              then=lambda: theirs.append(str(_edit(fake, what, at))))
+
+    answer = daemon.revert(write_id)
+
+    if what == "added" and (taken or wrote == "replace"):
+        # Part of the revert landed, and none of the blocks it has to trash holds the edit.
+        assert answer["ok"] is True, answer
+    else:
+        assert answer["ok"] is False, answer
+        said = answer["error"]
+        way = said[said.index(TO_TRASH):]
+        usual = _refused(daemon, fake, write_id)
+        assert usual[usual.index(TO_TRASH):] == way
+        assert _trash_by_hand(daemon, said, theirs[0]) == made[taken:]
+    now = daemon.read_ok()["markdown"].split("\n\n")
+    assert [part.strip() for part in now if "new" not in part and "theirs" not in part] \
+        == before, now
+    # What stands of the write is the block someone put theirs in.
+    assert len(fake.block_ids(P1)) == 3 and "theirs" in "".join(now), now
+    assert "".join(now).count("new") == (what == "inside"), now
 
 
 # -- the body before is lost -------------------------------------------------------------

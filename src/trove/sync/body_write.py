@@ -1323,16 +1323,20 @@ def carried_out(
     blocks: list[dict[str, Any]], anchor: dict | None, writer: Writer, *,
     kept: list[dict[str, Any]] | None = None,
     left: Callable[[], list[dict[str, Any]]] | None = None,
-    trashes: bool = False,
+    trashes: bool = False, edited: Callable[[], str] | None = None,
 ) -> dict:
     """`kept`: the body read before, of a write that only trashes. `left`: the body
     any other leaves, by what of it landed, asked once it ended (`_read_after`).
+    `edited`: the way by hand of a write an edit someone made ended (`Writer.edited`),
+    asked once it did.
     `trashes`: the write is one that trashes the blocks before it (a replace),
     and says how many, though the body had none."""
     try:
         writer.append(page_id, blocks, anchor, writer.tree)
         writer.trash_old()
     except (Failed, Unknown) as exc:
+        if edited is not None and isinstance(exc, BodyChanged):
+            writer.edited = edited()
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc),
@@ -1658,7 +1662,7 @@ class Writer:
         self.copied: bool | None = None
         # That revert: the row that holds the body before (`body_revert.unreplace`).
         self.began: int | None = None
-        # That revert, ended by an edit someone made: the way by hand that keeps it.
+        # A revert, ended by an edit someone made: the way by hand that keeps it.
         self.edited: str | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
@@ -1793,8 +1797,11 @@ class Writer:
         will: the way by hand. One Notion does not take (`taken` false, `_taken`) goes
         back neither by a revert again nor by an append_body; one it may not (None) is told
         both ways. With nothing of it sent that
-        may have landed its row holds back no revert: the body `edited` since is told the way
-        its next revert will tell, any other is someone else's to read."""
+        may have landed its row holds back no revert.
+
+        The body `edited` since is told the way the next revert of the same write will tell,
+        by one that only had blocks to trash too, whatever of them it trashed; any other is
+        someone else's to read."""
         if self.copied is False:
             if taken is False:
                 return ("Notion does not take the body before, and a revert again would be "
@@ -1810,8 +1817,8 @@ class Writer:
             if self.landed or lost:
                 assert self.began is not None
                 return by_hand(self.began)
-            if self.edited is not None:
-                return self.edited
+        if self.edited is not None:
+            return self.edited
         if not known or (self.mode == "delete" and not (
                 self.trashed and revertible(self.old[:self.trashed], self.siblings))):
             return "read the body before writing it again"

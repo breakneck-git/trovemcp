@@ -218,8 +218,8 @@ def left_by_hand(whose: str, left: list[str]) -> str:
         return (f"the revert left none of the {whose}'s blocks to trash: nothing is to "
                 "trash by hand")
     return ("to trash by hand what the revert left: read_body, then delete_blocks, with its "
-            f"body_version, those nobody edited since of the {whose}'s blocks not yet "
-            f"trashed: {', '.join(left)}")
+            f"body_version, those nobody edited since, themselves or a block inside them, of "
+            f"the {whose}'s blocks not yet trashed: {', '.join(left)}")
 
 
 def left_at_the_end(write_id: int, by: int, whole: bool) -> str:
@@ -534,10 +534,12 @@ def _trash_taken(
 ) -> dict:
     """The blocks a revert took for this call (`writer.old`) to the trash, while
     the call has time for each, out of the body `kept`, which stands at
-    `expected`; the answer of the revert, with those it left."""
+    `expected`; the answer of the revert, with those it left. An edit someone made, met as a
+    request is sent again, is told the way the next revert will tell (`left_by_hand`)."""
     writer.until = since.at + write_protocol.CALL_SECONDS_MAX
     with body_kept(conn, client, page_id, expected, writer, kept):
-        return carried_out(conn, client, journal, page_id, [], None, writer, kept=kept)
+        return carried_out(conn, client, journal, page_id, [], None, writer, kept=kept,
+                           edited=lambda: left_by_hand(writer.whose, writer.left()))
 
 
 def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: Spent,
