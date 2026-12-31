@@ -125,6 +125,10 @@ from trove.tool_names import LIST_WRITES
 from trove.version import canonical_json
 from trove.write_base import Refused
 
+# Of the blocks of a write, those to take out of the body by hand: an edit in a block goes with
+# the block that holds it, at any depth. The one wording of every way that says which to take
+# (`Reverts.in_pieces` says which to leave).
+UNEDITED = "those nobody edited since, themselves or a block inside them, of"
 # What a refusal says of a revert that keeps no version of the body it left.
 NOT_KNOWN = "the body it left is not known"
 
@@ -225,8 +229,7 @@ def left_by_hand(whose: str, left: list[str]) -> str:
         return (f"the revert left none of the {whose}'s blocks to trash: nothing is to "
                 "trash by hand")
     return ("to trash by hand what the revert left: read_body, then delete_blocks, with its "
-            f"body_version, those nobody edited since, themselves or a block inside them, of "
-            f"the {whose}'s blocks not yet trashed: {', '.join(left)}")
+            f"body_version, {UNEDITED} the {whose}'s blocks not yet trashed: {', '.join(left)}")
 
 
 def left_at_the_end(write_id: int, by: int, whole: bool) -> str:

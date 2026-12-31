@@ -305,15 +305,16 @@ def _carried_over(write_id: int) -> str:
             "any edit of the body carried over into it")
 
 
-MADE = ('read_body with_ids, then delete_blocks the blocks "made" in the row\'s `after` '
-        "names that nobody has edited since")
+UNEDITED = "those nobody edited since, themselves or a block inside them, of the blocks "
+MADE = f'read_body with_ids, then delete_blocks {UNEDITED}"made" in the row\'s `after` names'
+BY_HAND = f"read_body and remove by hand {UNEDITED}it wrote"
 
 
 @pytest.mark.parametrize(("kept", "said"), [
     ({}, MADE),
     # Which blocks it made is not known whole, or may name those beside them.
-    ({"made_whole": False}, "read_body and remove what it wrote by hand"),
-    ({"made_whole": None}, "read_body and remove what it wrote by hand"),
+    ({"made_whole": False}, BY_HAND),
+    ({"made_whole": None}, BY_HAND),
     # A row of before the ids were kept.
     ({"made": None, "made_whole": None}, None),
 ])
@@ -341,6 +342,40 @@ def test_the_refused_revert_of_an_append_says_which_blocks_to_delete(
             done = _call(daemon, "delete_blocks", block_ids=made[at:at + 33])
             assert done["ok"] is True and not done["left"], done
         assert daemon.read_ok()["markdown"] == "old\n\nEDITED\n"
+
+
+@pytest.mark.parametrize("told", ["whole", "in part"])
+def test_a_block_someone_put_inside_one_of_an_append_stays_by_the_way_the_refusal_names(
+    daemon: Daemon, fake: FakeNotion, told: str
+) -> None:
+    """The block of the append it is in reads as it was written, and would take it along."""
+    _put(fake, P1, [block("paragraph", "old")])
+    fake.fail(f"/v1/blocks/{P1}/children$", 400, 1, method="PATCH", after=1)
+
+    def inside() -> None:
+        holds = fake._children[P1][1]
+        holds["has_children"] = True
+        fake.put_children(holds["id"], [block("paragraph", "EDITED")])
+
+    _before_the_read_after(fake, inside)
+    answer = _call_after_mark(daemon, fake, "append_body", markdown=LONG)
+    row = daemon.writes()[-1]
+    after = json.loads(row["after_json"])
+    if told == "in part":
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                                (json.dumps({**after, "made_whole": False}), row["id"]))
+
+    back = _assert_left_alone(daemon, fake, answer)
+
+    assert (MADE if told == "whole" else BY_HAND) in back["error"], back
+    gone = [i for i in after["made"] if not fake._children.get(i)]
+    assert len(gone) == len(after["made"]) - 1
+    for at in range(0, len(gone), 33):
+        done = _call(daemon, "delete_blocks", block_ids=gone[at:at + 33])
+        assert done["ok"] is True and not done["left"], done
+    now = daemon.read_ok()["markdown"]
+    assert now.startswith("old\n\np0\n") and now.count("EDITED") == 1 and "p1" not in now, now
 
 
 def test_a_delete_and_its_revert_whose_body_after_was_edited_each_say_how_to_undo_them(

@@ -227,6 +227,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   those blocks, and says so where the journal no longer holds it.
   Before, it named every block that stood before the body put back, and an edit was trashed with
   them.
+- The refused `revert` of an `append_body` whose body after is not known, telling which of its blocks
+  to trash by hand, leaves out one with an edit in a block inside it. Before, only a block edited
+  itself was left out, or none was spoken of, and what someone had put inside one went with it.
 - The `revert` of an `append_body` or a `replace_body` whose own `revert`, stopped part-way, was
   reverted in turn names the writes to revert first, in their order, each until `left` is empty;
   after them it goes on. The code is `invalid_value`. Before, it was refused `version_conflict`: it

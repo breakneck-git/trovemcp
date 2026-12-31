@@ -29,7 +29,7 @@ from trove.sync import (
 from trove.sync.attach_field import Row
 from trove.sync.attach_repeat import Earlier, kept_by
 from trove.sync.attach_revert import TAKE_BY_HAND, TAKE_OFF, TAKE_OUT
-from trove.sync.body_revert import NOT_KNOWN, Reverts, moved_blocks
+from trove.sync.body_revert import NOT_KNOWN, UNEDITED, Reverts, moved_blocks
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, flagged_gone, names_by_id
@@ -72,6 +72,8 @@ _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
 # Where a delete_blocks has no revert, or its revert no way on, for the blocks
 # it sent to the trash: the one wording of every refusal that says so.
 _DELETE_FROM_HISTORY = "bring back from the page history in Notion what is left of the delete"
+# How what a write of a body wrote is undone where its row does not tell its blocks from others.
+_REMOVE_BY_HAND = f"read_body and remove by hand {UNEDITED} the blocks it wrote"
 # What undoes each operation.
 REVERSE: Mapping[str, str] = {
     "update_page": "update_page", "trash_page": "restore_page", "restore_page": "trash_page",
@@ -166,10 +168,10 @@ class PageReverts:
                 return f"{self._reverts.no_start(row)}; read_body, and {BRING_BACK}"
             return self._before_by_hand(row, began)
         if progress.get("made_whole", row["state"] == "done"):
-            return (f'read_body with_ids, then delete_blocks the blocks "made" in {ROW_AFTER} '
-                    "names that nobody has edited since")
+            return (f'read_body with_ids, then delete_blocks {UNEDITED} the blocks "made" in '
+                    f"{ROW_AFTER} names")
         # `made` is not all it made, or (an older row) not only that
-        return "read_body and remove what it wrote by hand"
+        return _REMOVE_BY_HAND
 
     def _before_by_hand(self, row: sqlite3.Row, began: sqlite3.Row) -> str:
         """How the body before the write `row`, which the row `began` holds (`Reverts.began`),
@@ -373,8 +375,8 @@ class PageReverts:
                         "invalid_value",
                         f"write {write_id} failed part way, and its journal cannot tell the "
                         "blocks it made from those beside them: its blocks are not sent to "
-                        "the trash, which could take away blocks it did not write; read_body "
-                        "and remove what it wrote by hand",
+                        "the trash, which could take away blocks it did not write; "
+                        f"{_REMOVE_BY_HAND}",
                     )
                 # Only the blocks the append made and no revert of it trashed yet, at
                 # the version the last write to take some of them left.
