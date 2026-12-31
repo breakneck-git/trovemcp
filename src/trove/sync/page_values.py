@@ -380,10 +380,13 @@ def unread_text(names: list[str]) -> str:
 
 
 def untold_text(names: list[str], then: str) -> str:
-    """The words of a revert refused for lists that do not tell of an edit (`Left.untold`)."""
+    """The words of a revert refused for lists that do not tell of an edit (`Left.untold`).
+    The way out, `then`, asks for the version of the row, and a row whose list was read otherwise
+    than Notion gives it now is at another one until a full pass has read the page again."""
     return ("cannot tell whether the page changed since the write: a list of 25 or more, or a "
             "text of 25 mentions or more, was not read whole after the write, or is not now: "
-            f"{', '.join(sorted(names))}; {then}")
+            f"{', '.join(sorted(names))}; {then}; where that is refused too, call it after the "
+            "next full pass of trove-sync (full_interval_s), with the version query gives then")
 
 
 def unchanged(before: Any, now: Any) -> bool:

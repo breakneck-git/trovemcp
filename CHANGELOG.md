@@ -198,8 +198,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   made in it goes to the trash with the page, with no word.
 - The same `revert` where Notion gave such a list after the write and refuses to give it now is
   refused `version_conflict` too, with `trash_page` as the way. Before, it failed with
-  `notion_error`, however often it was called; it does so now only where Notion is busy or down. An
-  edit seen in another field is named whether the list can be read or not.
+  `notion_error`, however often it was called. It still does where what stopped the list is not a
+  refusal of that page: Notion is busy or down, does not accept the token, or answers with a list
+  Trove cannot read, and then for as long as that lasts. An edit seen in another field is named
+  whether the list can be read or not.
+- That refusal, and the one for a list Notion did not give after the write, say when `trash_page`
+  with `expected_version` works. Where Notion gave the list at one of the two and not at the other,
+  that call may be refused too until a full pass of the sync has read the page again
+  (`full_interval_s`): call it after that, with the version `query` gives then.
 - An `update_page`, or the `revert` of one, of a page that is in the trash in Notion, which the sync
   has not seen yet, is refused `invalid_value`, "is in the trash: restore it first", with nothing
   sent, and so is its `dry_run`. Before, the request was sent and Notion's own error came back, and

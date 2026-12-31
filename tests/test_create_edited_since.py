@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, Daemon, page_id, read_at_most, text
+from daemon import DS_MAIN, MAIN, Daemon, page_id, read_at_most, text
 from fake_notion import FakeNotion
 from test_body import block
 from test_revert_properties import STAGES
@@ -29,6 +29,8 @@ from test_write_create import (  # noqa: F401 - `daemon` is a fixture
     put_others,
 )
 
+from trove import db
+from trove.sync import passes
 from trove.sync.body_write import version_after
 
 BODY = "One **bold**, `code` and a [link](https://example.com).\n\n- two\n  - three\n\n1. four\n"
@@ -481,6 +483,28 @@ def test_a_list_notion_refuses_to_give_at_the_revert_is_named_with_the_way_out(
     assert "not read whole" in told and f": {name}; " in told, told
 
 
+@pytest.mark.parametrize("name", LISTS)
+def test_the_refusal_for_a_list_not_given_says_when_the_way_out_works(
+    daemon: Daemon, fake: FakeNotion, name: str  # noqa: F811
+) -> None:
+    """The version `query` shows is of the list whole until a full pass meets the refusal too."""
+    fake.cut_long_lists()
+    answer = create(daemon, "keeper", properties={"Name": "Made", name: MEMBERS}, body=BODY)
+    _unread(fake, name, 404)
+
+    def way_out() -> dict:
+        return daemon.call(op="trash_page", profile="keeper", page_id=answer["id"],
+                           expected_version=daemon.version(answer["id"]))
+
+    told = _stays(daemon, fake, answer)
+
+    assert told.endswith("; where that is refused too, call it after the next full pass of "
+                         "trove-sync (full_interval_s), with the version query gives then"), told
+    assert way_out()["code"] == "notion_error" and not fake.page(answer["id"])["in_trash"]
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    assert way_out()["ok"] is True and fake.page(answer["id"])["in_trash"]
+
+
 def test_a_list_not_read_after_the_create_is_not_told_by_another_try(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
@@ -512,12 +536,12 @@ def test_an_edit_beside_a_list_that_cannot_be_read_at_the_revert_is_named(
 
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["now", "a row of 0.4.0"])
-@pytest.mark.parametrize("status", [429, 502])
+@pytest.mark.parametrize("status", [401, 408, 409, 429, 502])
 def test_a_long_list_read_at_the_second_try_is_the_one_made(
     daemon: Daemon, fake: FakeNotion, status: int, earlier: bool  # noqa: F811
 ) -> None:
-    """One the client asks for again by itself; and one the first revert could not read as
-    Notion was busy or down, which is a failure to call again after."""
+    """One the client asks for again by itself; and one the first revert could not read for a
+    cause that is not the page's, which is a failure to call again after."""
     fake.cut_long_lists()
     _unread(fake, "Owner", 502, times=1)
     answer = create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)

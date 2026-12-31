@@ -824,15 +824,18 @@ def test_a_long_list_nobody_edited_since_a_restore_goes_to_the_trash_with_the_pa
     assert fake.page(page["id"])["in_trash"]
 
 
+@pytest.mark.parametrize("earlier", [False, True], ids=["now", "a row of 0.4.0"])
 @pytest.mark.parametrize("name", LONG)
 @pytest.mark.parametrize("by", BROUGHT_BACK)
 def test_a_list_longer_than_trove_reads_does_not_stop_the_revert_of_a_restore(
         daemon: Daemon, fake: FakeNotion,  # noqa: F811
-        monkeypatch: pytest.MonkeyPatch, by: str, name: str) -> None:
+        monkeypatch: pytest.MonkeyPatch, by: str, name: str, earlier: bool) -> None:
     read_at_most(daemon, monkeypatch, 1)
     page, gone = made_long(daemon, fake, 130, name)
     back = bring_back(daemon, page, gone, by)
     assert back["ok"] is True, back
+    if earlier:
+        as_of_040(daemon, fake, page["id"], back["write_id"])
     # An edit of such a list is not seen.
     add_members(fake, page, name, range(900, 901))
 

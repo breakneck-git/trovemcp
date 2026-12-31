@@ -24,6 +24,7 @@ from trove.notion import (
     NotionUnavailable,
     RateLimited,
     next_cursor,
+    refused_for_the_page,
 )
 from trove.settings import Settings, Source, bare
 from trove.sources import is_pages, known
@@ -68,7 +69,8 @@ def complete(
     would meet it again, which a failure's does not (`write.unchanged`). After a
     429 that outlasted the retries the page's remaining cut fields are not read
     at all: they keep their slices and go into the second value too. `refused_to`: filled with
-    the ids of the fields Notion refused to give (a 4xx), as it may at another try too.
+    the ids of the fields Notion refused to give of this page (`refused_for_the_page`), as it
+    may at another try too.
     """
     props: dict[str, Any] = {prop["id"]: dict(prop) for prop in page["properties"].values()}
     incomplete: dict[str, dict[str, int]] = {}
@@ -84,7 +86,7 @@ def complete(
             values = _read_all(client, page["id"], pid, kind, limit)
         except (_OverLimit, *_FAILURES) as exc:
             rate_limited = isinstance(exc, RateLimited)
-            if refused_to is not None and isinstance(exc, NotionHTTPError):
+            if refused_to is not None and refused_for_the_page(exc):
                 refused_to.add(pid)
             incomplete[pid] = {"known": len(prop.get(kind) or [])}
             if isinstance(exc, _OverLimit):

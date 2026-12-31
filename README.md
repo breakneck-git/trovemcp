@@ -2251,12 +2251,17 @@ page made from a template, or a body that could not be read after the write), su
 a revert is refused: use `trash_page`. So is one of a page with a relation or a
 people list of 25 or more, or a text with 25 page or user mentions, that Notion did
 not give whole after the write, or refuses to give at the revert: whether someone
-edited it is not known, and the refusal names it. A list Notion gave after the write
-and cannot give at the revert for being busy or down fails the revert with
-`notion_error`: call it again. A list longer than `relation_page_limit` lets Trove read
-both after the write and at the revert does not stop it: Trove does not see an edit of
-such a list, and the edit goes to the trash with the page. One that Trove read after the
-write and that has grown past that limit since is an edit, and stops the revert.
+edited it is not known, and the refusal names it. `trash_page` with `expected_version`
+trashes such a page. Where Notion gave the list at one of the two and not at the
+other, that call may be refused too until a full pass of the sync has read the page
+again (`full_interval_s`): call it after that, with the version `query` gives then. A
+list Notion gave after the write and does not give at the revert, with no refusal of
+that page (it is busy or down, does not accept the token, or answers with a list Trove
+cannot read), fails the revert with `notion_error`: call it again once that has
+passed. A list longer than `relation_page_limit` lets Trove read both after the write
+and at the revert does not stop it: Trove does not see an edit of such a list, and the
+edit goes to the trash with the page. One that Trove read after the write and that has
+grown past that limit since is an edit, and stops the revert.
 
 The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
 while the collection it shows, the name, the type, the filter, the sorts, the quick filters
