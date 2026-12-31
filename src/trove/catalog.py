@@ -530,7 +530,7 @@ class Catalog:
             pages = []
             if source:
                 pages = conn.execute(
-                    "SELECT id, props_json, version, last_edited_time, created_time, "
+                    "SELECT id, props_json, last_edited_time, created_time, "
                     "incomplete_json, icon_json, parent_json, fetched_at FROM pages "
                     "WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
                     (source[0]["id"],),
@@ -1380,7 +1380,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
             # A trashed page is stored with gone_at and is not read here.
             in_trash=False,
             # The one a write checks, its lists whole (`stored_version`).
-            version=stored_version(props, page["incomplete_json"], page["version"]),
+            version=stored_version(props, page["incomplete_json"]),
         )
         try:
             item = _flatten(props, meta, names, unsupported)

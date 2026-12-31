@@ -456,8 +456,7 @@ class PageCreates:
             shown, version = page_values.shown(page_id, page, form.names,
                                                self._page_writes.version(page))
         else:
-            version = stored_version(json.loads(row["props_json"]), row["incomplete_json"],
-                                     row["version"])
+            version = stored_version(json.loads(row["props_json"]), row["incomplete_json"])
             meta = PageMeta(
                 id=page_id, url=page_url(page_id), created_time=row["created_time"],
                 last_edited_time=row["last_edited_time"], in_trash=row["gone_at"] is not None,

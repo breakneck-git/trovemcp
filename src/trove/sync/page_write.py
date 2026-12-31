@@ -144,8 +144,7 @@ class PageWrites:
                 unread=page_values.held_unread(stored, names))
 
         beside = page_values.Beside(stored_props, page_values.held_cut(stored),
-                                    stored_version(stored_props, stored["incomplete_json"],
-                                                   stored["version"]))
+                                    stored_version(stored_props, stored["incomplete_json"]))
         if left is not None:
             expected = left.held_to(read, expected, schema)
         page_values.at_version(page, read, expected, lambda: conflict(read), Refused, beside)

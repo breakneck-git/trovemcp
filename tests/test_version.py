@@ -315,15 +315,23 @@ def test_stored_version_of_a_text_of_more_mentions_than_a_page_shows_is_whole() 
     cut["rt"]["rich_text"] = cut["rt"]["rich_text"][:25]
     column = page_version(cut)
 
-    assert stored_version(whole, None, column) == page_version(whole, {}) != column
+    assert stored_version(whole, None) == page_version(whole, {}) != column
 
 
-def test_stored_version_of_a_page_with_no_long_list_is_its_column() -> None:
+def test_stored_version_of_a_page_with_no_list_cut_is_that_of_the_page_as_listed() -> None:
     props = {"rel": {"id": "rel", "type": "relation", "relation": [{"id": A}]}}
 
-    assert stored_version(props, None, page_version(props)) == page_version(props, {})
-    assert stored_version(props, json.dumps({"rel": {"known": 1}}), "column") == \
-        page_version(props, {"rel": {"known": 1}})
+    assert stored_version(props, None) == page_version(props)
+
+
+def test_stored_version_of_a_list_not_read_whole_is_that_of_any_slice_of_it() -> None:
+    def held(*ids: str) -> dict:
+        return {"rel": {"id": "rel", "type": "relation", "relation": [{"id": i} for i in ids]}}
+
+    cut = json.dumps({"rel": {"known": 1}})
+
+    assert stored_version(held(A), cut) == stored_version(held(), cut) != \
+        stored_version(held(A), None)
 
 
 def test_a_text_that_could_not_be_read_whole_hashes_as_a_slice_of_any_members() -> None:

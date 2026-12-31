@@ -213,9 +213,9 @@ class Daemon:
         """The version a caller reads for the page, as `query` shows it: its lists of
         25 or more whole (`stored_version`), not the sync's column."""
         row = self.conn.execute(
-            "SELECT props_json, incomplete_json, version FROM pages WHERE id = ?", (pid,)
+            "SELECT props_json, incomplete_json FROM pages WHERE id = ?", (pid,)
         ).fetchone()
-        return stored_version(json.loads(row[0]), row[1], row[2])
+        return stored_version(json.loads(row[0]), row[1])
 
     def column(self, pid: str) -> str:
         """The sync's `version` column of the page: the page as listed, its long

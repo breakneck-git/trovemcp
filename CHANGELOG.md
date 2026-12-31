@@ -441,6 +441,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `append_body` or a `replace_body` whose body could not be read after it, one that failed part
   way too, has a `revert`: it reads the body, and goes on where that is the body the write left.
   Before, it was refused though nobody edited the page. A write made by an older version still is.
+- A page with a relation of more than 25 links, some of them to pages in the trash, so that fewer
+  than 25 show, or none, is written with the `version` that `query` gives. Before, `update_page`
+  of any property, its `dry_run` and `trash_page` were refused `version_conflict` each time,
+  though nobody edited the page, and a full pass did not help. Nothing has to be synced again.
 - The `revert` of an `update_page` that wrote the icon is refused `version_conflict`, its `dry_run`
   too, where someone changed the icon since. Before, only an icon Notion hosts stopped it, and
   any other was written over, which the `dry_run` did not say. A custom emoji is told by its id:

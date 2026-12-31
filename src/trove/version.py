@@ -12,7 +12,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from trove.flatten import CAP, READ_ONLY_TYPES, capped, file_url, hosted
+from trove.flatten import READ_ONLY_TYPES, capped, file_url, hosted
 
 CAPPED = {"capped": True}
 
@@ -118,7 +118,7 @@ def page_version(
     """sha256 hex of the writable properties, keyed by property id.
 
     `incomplete`: None for the properties as a page object gives them, where a
-    relation or people list of 25 or more may be a slice and hashes as CAPPED. A
+    relation or people list that may be a slice (`capped`) hashes as CAPPED. A
     mapping for properties read whole (`relations.complete`): every such list is
     hashed in full, but those it names, which could not be read whole (CAPPED, a
     text cut at its mentions too).
@@ -146,24 +146,15 @@ def normalize_whole(
     return sorted(x.get("id") for x in (prop.get(kind) or []) if x.get("id"))
 
 
-def stored_version(props: Mapping[str, Mapping[str, Any]], incomplete_json: str | None,
-                   column: str) -> str:
+def stored_version(props: Mapping[str, Mapping[str, Any]], incomplete_json: str | None) -> str:
     """The version of a page as Trove holds it: its `props_json`, read whole, and
-    its `incomplete_json`; what `query` and the other reads show. `column` is the
-    row's `version`, the sync's mark of the page as listed: on a page with no value
-    a page object cuts (`_long`) it is the same, and is taken as it is."""
-    if not incomplete_json and not any(_long(prop) for prop in props.values()):
-        return column
+    its `incomplete_json`; what `query` and the other reads show and a write checks.
+
+    Never the row's `version`, the sync's mark of the page as listed, where a list a
+    page object cuts is CAPPED. The row does not tell such a list: Notion counts the
+    links to pages in the trash before it leaves them out, so a relation it cut may
+    hold fewer than 25 read whole, or none."""
     return page_version(props, json.loads(incomplete_json) if incomplete_json else {})
-
-
-def _long(prop: Mapping[str, Any]) -> bool:
-    """Whether a property held whole comes cut in a page object (`capped`), where
-    the column hashed its slice: a relation by its length, the rest as `capped`
-    tells (people by theirs, text by its mentions)."""
-    if prop.get("type") == "relation":
-        return len(prop.get("relation") or []) >= CAP
-    return capped(prop)
 
 
 def schema_hash(properties: Mapping[str, Any]) -> str:

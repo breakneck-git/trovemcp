@@ -1976,7 +1976,7 @@ class FakeNotion:
         limit, reason = self._limits.get(ds_id, (len(rows), None))
         cut = _incomplete(reason) if len(rows) > limit else None
         rows = rows[:limit]
-        rows = [self._answer(row) for row in rows]
+        rows = [self._answer(row, queried=True) for row in rows]
         return self._without_cursor(
             self._paginate(
                 rows,
@@ -2051,9 +2051,11 @@ class FakeNotion:
             else self._answer(p) for p in rows
         ]
 
-    def _answer(self, page: dict) -> dict:
+    def _answer(self, page: dict, *, queried: bool = False) -> dict:
         """A page as an answer carries it: cut long lists under `cut_long_lists`, the
-        database of a row under `name_databases`."""
+        database of a row under `name_databases`. Seen live: a relation cut in a query of
+        a data source (`queried`) is its first 26 links without those to the trash, no more
+        than 25 of them; in a page read by id, its first 25 without those."""
         parent = page.get("parent") or {}  # none under `drop_key`
         if self._databases_named and parent.get("type") == "data_source_id":
             of_source = self._sources[parent["data_source_id"]]["parent"]
@@ -2064,10 +2066,11 @@ class FakeNotion:
                 props[name] = self._shown(prop)
                 continue
             kind = prop.get("type")
-            if kind in ("relation", "people") and len(prop.get(kind) or []) > 25:
+            if kind == "relation" and len(prop.get(kind) or []) > 25:
+                taken = {**prop, kind: prop[kind][:26 if queried else 25]}
+                prop = {**taken, kind: self._without_trashed(taken)[kind][:25], "has_more": True}
+            if kind == "people" and len(prop.get(kind) or []) > 25:
                 prop = {**prop, kind: prop[kind][:25]}
-                if kind == "relation":
-                    prop["has_more"] = True
             if kind in ("title", "rich_text"):
                 at = [n for n, x in enumerate(prop.get(kind) or []) if _referring(x)]
                 if len(at) > 25:
