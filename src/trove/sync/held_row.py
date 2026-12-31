@@ -16,7 +16,6 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
-from trove import db
 from trove.profiles import TRASH_LEVEL
 from trove.settings import is_id
 from trove.sync.attach_revert import TAKE_OFF
@@ -36,6 +35,7 @@ from trove.sync.write_journal import (
     after_of,
     before_of,
     broke_once_sent,
+    chain_of,
     past_keep,
 )
 from trove.sync.writes_admin import DATABASE_FIELDS, VIEW_CLEARED
@@ -144,20 +144,6 @@ _MOVED_NONE: Mapping[str, Any] = {"written": 0, "trashed": 0, "trashed_ids": [],
 _GOES_ON_BY = {*_BLOCKS, "namesakes"}
 _SAYS_NONE = (canonical_json({}), canonical_json({UNSENT: True}))
 
-# The row, those it undoes up to the write, and every revert below that one: what a revert goes
-# by is in no other.
-_CHAIN = """
-WITH RECURSIVE undone(id) AS (
-    SELECT ?
-    UNION SELECT one.reverts FROM writes AS one JOIN undone ON one.id = undone.id
-    WHERE one.op = 'revert' AND one.reverts IS NOT NULL),
-chain(id) AS (
-    SELECT id FROM undone
-    UNION SELECT one.id FROM writes AS one JOIN chain ON one.reverts = chain.id
-    WHERE one.op = 'revert')
-SELECT * FROM writes WHERE id IN (SELECT id FROM chain) ORDER BY id
-"""
-
 
 def _wrote_nothing(row: sqlite3.Row) -> bool:
     """Whether Notion took nothing of the write, as its row says: it was refused or only shown, or
@@ -190,7 +176,7 @@ def check(conn: sqlite3.Connection, asked: sqlite3.Row,
     One past the keep of the journal has no revert, and is told so whatever is left in it."""
     if _wrote_nothing(asked):
         return
-    for row in db.rows_read(conn, _CHAIN, (asked["id"],)):
+    for row in chain_of(conn, asked["id"]):
         if not _gone_by(row, asked) or past_keep(row) or (holds := _HOLDS.get(done(row))) is None:
             continue
         before, after = before_of(row), after_of(row)

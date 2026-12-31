@@ -220,7 +220,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that was changed is where a numbered list starts, it says only how to set that back for the call.
 - The way by hand to put a body back in pieces, wherever a refused `revert` names it, leaves out of
   the blocks to trash those that someone edited, themselves or a block inside them, or added since
-  the write that is undone, and has the part of that body a `revert` broken off wrote trashed.
+  the write it names, and has what a `revert` wrote trashed. That write is the last that left the
+  body with no edit in it, where the `revert` of a `revert` wrote the blocks anew too.
   Before, it named every block that stood before the body put back, and an edit was trashed with
   them.
 - The `revert` of a later call of a `revert` made in several no longer says that the first is past

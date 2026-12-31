@@ -632,6 +632,27 @@ def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     return _said(row["after_json"])
 
 
+# The row, those it undoes up to the write, and every revert below that one: what a revert goes
+# by is in no other.
+_CHAIN = """
+WITH RECURSIVE undone(id) AS (
+    SELECT ?
+    UNION SELECT one.reverts FROM writes AS one JOIN undone ON one.id = undone.id
+    WHERE one.op = 'revert' AND one.reverts IS NOT NULL),
+chain(id) AS (
+    SELECT id FROM undone
+    UNION SELECT one.id FROM writes AS one JOIN chain ON one.reverts = chain.id
+    WHERE one.op = 'revert')
+SELECT * FROM writes WHERE id IN (SELECT id FROM chain) ORDER BY id
+"""
+
+
+def chain_of(conn: sqlite3.Connection, write_id: int) -> list[sqlite3.Row]:
+    """The rows of the write `write_id` is, or in the end undoes, and of every revert below
+    that write, the first made first."""
+    return db.rows_read(conn, _CHAIN, (write_id,))
+
+
 def _said(held: str | None) -> dict[str, Any]:
     """The `before_json` or the `after_json` of any row, one spoiled too: {} where it is no
     JSON or no object."""

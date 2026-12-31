@@ -137,8 +137,10 @@ from trove.sync.write_journal import (
     LookBroke,
     NotLanded,
     Unknown,
+    after_of,
     as_failures,
     before_repeat,
+    chain_of,
     failure,
     found_changed,
     landed_then_failed,
@@ -711,10 +713,10 @@ def _fewer(blocks: list[dict[str, Any]]) -> str:
     return _NO_PIECE
 
 
-def by_hand(began: int, undone: int | None) -> str:
-    """How the body before the write `undone` is put back by hand, where its revert does not
-    do it: the one text of every refusal that leaves it to the caller. `began`: the row that
-    holds that body, another where `undone` is itself a later call of a revert
+def by_hand(conn: sqlite3.Connection, began: int) -> str:
+    """How the body before a write is put back by hand, where its revert does not do it: the
+    one text of every refusal that leaves it to the caller. `began`: the row that holds that
+    body, the write's own, or, of a revert made in several calls, that of the first of them
     (`body_revert.Reverts.began`).
 
     The way ends where `append_body` takes no piece: where the reads of the body before
@@ -722,21 +724,36 @@ def by_hand(began: int, undone: int | None) -> str:
     than one request carries. The text says so, and what is left then (`FROM_HISTORY`).
     Where that is, and why, `append_body` alone tells, by its refusal (`_less`)."""
     return (f"the body before is in 'before' of write {began} (tool {LIST_WRITES}): "
-            f"{in_pieces('it', undone)}")
+            f"{in_pieces(conn, 'it', began)}")
 
 
-def in_pieces(what: str, undone: int | None) -> str:
-    """The way of `by_hand` with the text `what`. Someone may have edited the body since the
-    write `undone`, or may before the way is taken, whatever the caller knows of it: what they
-    did is in none of that text, and stays where it stands. The write is named: its own blocks
-    are to go, and are added since the body before. A part of the text that a revert broken off
-    wrote is added since the write too, and is no one's edit: left, it would stand there
-    twice."""
+def in_pieces(conn: sqlite3.Connection, what: str, began: int) -> str:
+    """The way of `by_hand` with the text `what`, from the row `began`. Someone may have edited
+    the body since, or may before the way is taken, whatever the caller knows of it: what they
+    did is in none of that text, and stays where it stands. The write to count from is named
+    (`_all_ours_at`): what stands since before it is to go. What a revert broken off after it
+    wrote is no one's edit either: left, it would stand there twice."""
     return (f"append_body {what} at the end, in pieces if it is long, then delete_blocks the "
-            "blocks that stood before it (read_body with_ids names them), any part of it that a "
-            "revert broken off wrote among them, but none that someone edited, itself or a block "
-            f"inside it, or added since write {undone}, in several calls if there are many; where "
+            "blocks that stood before it (read_body with_ids names them), any that a revert wrote "
+            "among them, but none that someone edited, itself or a block inside it, or added since "
+            f"write {_all_ours_at(conn, began)}, in several calls if there are many; where "
             f"{_REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
+
+
+def _all_ours_at(conn: sqlite3.Connection, began: int) -> int:
+    """Of the chain of the row `began`, a write and every revert below it, the last that wrote
+    blocks and left the body its own; the write itself where none did. Each goes on only from a
+    body one of them left, so what is added after that one and by none of them is someone
+    else's, and all that stood by then is not. The write reverted is not enough: a revert of its
+    revert writes its blocks anew, long after it.
+
+    One that failed is not it, though it knows the version it left: it may have ended at the
+    edit, which stood in the body by then (`_reckoned`). Nor is one that only sent blocks to the
+    trash: it added none, and reads no body after, so an edit made under it is not seen."""
+    chain = chain_of(conn, began)
+    return max((row["id"] for row in chain
+                if row["state"] == "done" and row["version_after"] not in (None, VERSION_UNKNOWN)
+                and after_of(row).get("written") != 0), default=chain[0]["id"])
 
 
 def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spent) -> str:
@@ -770,22 +787,29 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spen
     return _NO_PIECE
 
 
+# What a refusal says to do instead: a text, or what gives it, asked for only once the refusal
+# is to say it (`by_hand` reads the journal for it).
+Way = str | Callable[[], str]
+
+
+def _told(way: Way) -> str:
+    return way if isinstance(way, str) else way()
+
+
 @contextmanager
-def or_else(way: str | Callable[[], str]) -> Iterator[None]:
+def or_else(way: Way) -> Iterator[None]:
     """A `body_too_large` raised inside says after its reason the `way` to what
-    the call does not do (asked for only then, where it is not a text): one call
-    holding no more is no end of the road."""
+    the call does not do: one call holding no more is no end of the road."""
     try:
         yield
     except Refused as exc:
         if exc.code != "body_too_large":
             raise
-        said = way if isinstance(way, str) else way()
-        raise type(exc)(exc.code, f"{exc.message}: {said}") from None
+        raise type(exc)(exc.code, f"{exc.message}: {_told(way)}") from None
 
 
 @contextmanager
-def or_by_hand(way: str | None) -> Iterator[None]:
+def or_by_hand(way: Way | None) -> Iterator[None]:
     """A body edited since the write, met by the read inside, says after its reason the `way`
     by hand that keeps the edit (None: there is none to say here), but where it says one of
     its own (`BodyChanged.beside`)."""
@@ -900,7 +924,7 @@ def after_read(
     request: dict, blocks: list[dict[str, Any]], position: Any, expected: str,
     writer: Writer, live: list[dict[str, Any]], *, replace: bool,
     admit: Callable[[str], None] | None, waited: Spent, pace: Pace,
-    way: str | None = None,
+    way: Way | None = None,
 ) -> dict:
     """The write of `blocks` to the body `live`, read at `expected` (`read_paced`).
     `waited`: how long after the call came that read began; `pace`: how it went.
@@ -1205,14 +1229,14 @@ def read_paced(
     return live, Pace(arrived, time.monotonic() - began - lost, price, lost)
 
 
-def carries_all(before: body.Body, op: str, way: str) -> None:
+def carries_all(before: body.Body, op: str, way: Way) -> None:
     """Refused when the markdown of the body `before` is not all of it: it is the
     journal's and the revert's. `op` takes the body away; `way`: what to do instead."""
     if not before.lossless:
         first = "" if before.lost is None else (
             f", the first such is block {before.lost[0]}, of type {before.lost[1]}")
         raise Refused("invalid_value", "the body holds what markdown does not carry "
-                      f"({body.NOT_CARRIED}){first}: {op} would take it away; {way}")
+                      f"({body.NOT_CARRIED}){first}: {op} would take it away; {_told(way)}")
 
 
 _READ_AGAIN = "read it again with read_body and write against its body_version"
@@ -1227,10 +1251,10 @@ class BodyChanged(Failed):
         super().__init__("version_conflict", message)
         self._says_way = says_way
 
-    def beside(self, way: str | None) -> str | None:
+    def beside(self, way: Way | None) -> str | None:
         """The `way` by hand to say after this, None where it says one of its own: a refusal
         names one way."""
-        return None if self._says_way else way
+        return None if self._says_way or way is None else _told(way)
 
 
 class OutOfTime(Failed):
@@ -1343,20 +1367,19 @@ def carried_out(
     blocks: list[dict[str, Any]], anchor: dict | None, writer: Writer, *,
     kept: list[dict[str, Any]] | None = None,
     left: Callable[[], list[dict[str, Any]]] | None = None,
-    trashes: bool = False, edited: Callable[[], str] | None = None,
+    trashes: bool = False, edited: Way | None = None,
 ) -> dict:
     """`kept`: the body read before, of a write that only trashes. `left`: the body
     any other leaves, by what of it landed, asked once it ended (`_read_after`).
-    `edited`: the way by hand of a write an edit someone made ended (`Writer.edited`),
-    asked once it did.
+    `edited`: the way by hand of a write an edit someone made ended (`Writer.edited`).
     `trashes`: the write is one that trashes the blocks before it (a replace),
     and says how many, though the body had none."""
     try:
         writer.append(page_id, blocks, anchor, writer.tree)
         writer.trash_old()
     except (Failed, Unknown) as exc:
-        if edited is not None and isinstance(exc, BodyChanged):
-            writer.edited = exc.beside(edited())
+        if isinstance(exc, BodyChanged):
+            writer.edited = exc.beside(edited)
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       version=_reckoned(kept, writer, exc),
@@ -1680,8 +1703,8 @@ class Writer:
         # The revert that writes the body before back first (`body_revert.unreplace`):
         # whether that body stands written whole and read back; None for any other.
         self.copied: bool | None = None
-        # That revert: the row that holds the body before (`body_revert.unreplace`).
-        self.began: int | None = None
+        # That revert: the way by hand it leaves to the caller (`by_hand`).
+        self.way: Way | None = None
         # A revert, ended by an edit someone made: the way by hand that keeps it.
         self.edited: str | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
@@ -1831,12 +1854,12 @@ class Writer:
                          "anew: what of it stands written goes to the trash with the blocks "
                          "before it")
                 if taken is None:
-                    assert self.began is not None
-                    again += f"; if Notion refuses it so again, {by_hand(self.began, journal.reverts)}"
+                    assert self.way is not None
+                    again += f"; if Notion refuses it so again, {_told(self.way)}"
                 return again
             if self.landed or lost:
-                assert self.began is not None
-                return by_hand(self.began, journal.reverts)
+                assert self.way is not None
+                return _told(self.way)
         if self.edited is not None:
             return self.edited
         if not known or (self.mode == "delete" and not (

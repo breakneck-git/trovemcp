@@ -7,6 +7,7 @@ the edit came before the revert, among its requests or after it. Notion is the f
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 
 import pytest
@@ -21,7 +22,7 @@ from test_revert_replace_in_place import _replace, _row, _stopped_before_the_tra
 
 from trove import write_protocol
 
-OWN_PART = "any part of it that a revert broken off wrote among them, "
+A_REVERT_S = "any that a revert wrote among them, "
 THEIRS = "but none that someone edited, itself or a block inside it, or added since write {}, "
 EDITS = ["changed", "added", "inside"]
 
@@ -59,7 +60,7 @@ def _walk(daemon: Daemon, fake: FakeNotion, said: str, write_id: int, theirs: st
     gone = stood
     if THEIRS.format(write_id) in way:
         gone = [i for i in stood if i != theirs]
-        if OWN_PART not in way:  # Added since too, by the words, and left to stand.
+        if A_REVERT_S not in way:  # Added since too, by the words, and left to stand.
             gone = [i for i in gone if i in stood[:3]]
     for at in range(0, len(gone), 60):
         _write(daemon, "delete_blocks", block_ids=gone[at:at + 60])
@@ -125,6 +126,193 @@ def test_a_part_of_the_body_before_beside_an_edit_goes_and_the_edit_stays(
     assert "replace_body" not in said, said
     _walk(daemon, fake, said, write_id, theirs)
     _back_once(daemon, fake, before, what)
+
+
+class _Wrote:
+    """Which write put each block on the page, by a look after each."""
+
+    def __init__(self, daemon: Daemon, fake: FakeNotion) -> None:
+        self.daemon, self.fake = daemon, fake
+        self.by: dict[str, int] = {}
+        self.stood: dict[int, set[str]] = {}
+
+    def after(self, answer: dict) -> int:
+        write_id = int(answer["write_id"])
+        self.stood[write_id] = set(self.fake.block_ids(P1))
+        for block_id in self.stood[write_id]:
+            self.by.setdefault(block_id, write_id)
+        return write_id
+
+    def walk(self, said: str, began: int, theirs: str) -> None:
+        """What `said` says of the body before, which the row `began` holds, done to the letter:
+        of what stands, all that stood once the write it counts from ended goes, and all that a
+        revert wrote where the words say so."""
+        assert f"'before' of write {began} (tool list_writes)" in said, said
+        since = re.search(r"or added since write (\d+), in several calls", said)
+        assert since is not None, said
+        gone = [i for i in self.fake.block_ids(P1) if i in self.stood[int(since[1])]
+                or A_REVERT_S in said and i != theirs and self.by.get(i, 0) > min(self.stood)]
+        text = _before(self.daemon, began).split("\n\n")
+        for at in range(0, len(text), 60):
+            _write(self.daemon, "append_body", markdown="\n\n".join(text[at:at + 60]) + "\n")
+        for at in range(0, len(gone), 60):
+            _write(self.daemon, "delete_blocks", block_ids=gone[at:at + 60])
+
+
+NEW = "new 0\n\nnew 1\n\nnew 2\n\nnew 3\n"
+
+
+def _broken_revert(daemon: Daemon, fake: FakeNotion, wrote: _Wrote, op: str,
+                   broken: str, new: str = NEW) -> tuple[int, int, str]:
+    """A write of a body (`new`) and its revert broken off among the requests `broken`: their rows, and
+    the body before the write."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    before = daemon.read_ok()["markdown"]
+    write_id = wrote.after(_write(daemon, op, markdown=new))
+    path, method, landed = {"trashes": ("^/v1/blocks/[^/]+$", "DELETE", 2),
+                            "appends": (APPENDS, "PATCH", 1)}[broken]
+    fake.fail(path, 400, 1, method=method, after=landed, code="validation_error")
+    first = daemon.revert(write_id)
+    assert first["code"] == "partial_write", first
+    return write_id, wrote.after(first), before
+
+
+@pytest.mark.parametrize(("op", "broken", "then"), [
+    ("append_body", "trashes", "done"), ("replace_body", "trashes", "done"),
+    ("replace_body", "appends", "done"), ("replace_body", "appends", "broken off"),
+    ("replace_body", "appends", "left unknown")])
+def test_what_a_revert_of_a_revert_wrote_anew_is_no_edit_of_someone(
+    daemon: Daemon, fake: FakeNotion, op: str, broken: str, then: str
+) -> None:
+    """The blocks of the write stand twice over: those it wrote, and those written anew."""
+    wrote = _Wrote(daemon, fake)
+    write_id, by, before = _broken_revert(daemon, fake, wrote, op, broken)
+    if then == "broken off":
+        fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", code="validation_error")
+    elif then == "left unknown":
+        fake.fail(APPENDS, 502, 1, method="PATCH", applied=True)
+    anew = daemon.revert(by)
+    assert anew["ok"] is (then == "done"), anew
+    left_at = _row(daemon, wrote.after(anew))["version_after"]
+    assert left_at is not None and (left_at == "unknown") is (then == "left unknown"), left_at
+    theirs = _edit(fake, "added")
+    assert theirs is not None
+
+    wrote.walk(_refused(daemon, fake, write_id), write_id, theirs)
+
+    now = daemon.read_ok()["markdown"]
+    assert now == f"theirs\n\n{before}", now
+
+
+@pytest.mark.parametrize("asked", ["the first", "the last"])
+def test_what_a_later_revert_of_the_write_wrote_is_no_edit_of_someone(
+    daemon: Daemon, fake: FakeNotion, asked: str
+) -> None:
+    """The revert broken off is reverted after the write was reverted again: the body before
+    the write, written by the later one, is to go."""
+    wrote = _Wrote(daemon, fake)
+    write_id, first, _body = _broken_revert(daemon, fake, wrote, "replace_body", "appends")
+    last = daemon.revert(write_id)
+    assert last["ok"] is True and last["left"] == [], last
+    wrote.after(last)
+    theirs = _edit(fake, "added")
+    assert theirs is not None
+
+    said = _refused(daemon, fake, first if asked == "the first" else last["write_id"])
+
+    wrote.walk(said, first, theirs)
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{NEW}"
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["a part of it stands", "not known"])
+def test_the_way_of_a_later_call_of_a_revert_is_by_the_body_the_first_found(
+    daemon: Daemon, fake: FakeNotion, known: bool
+) -> None:
+    """The write reverted in two calls, and the revert of the second broken off: the row of the
+    second holds a body the first had moved."""
+    wrote = _Wrote(daemon, fake)
+    long = "\n\n".join(f"new {n}" for n in range(102)) + "\n"
+    write_id, first, _body = _broken_revert(daemon, fake, wrote, "replace_body", "trashes", long)
+    second = daemon.revert(write_id)
+    assert second["ok"] is True and second["left"] == [], second
+    wrote.after(second)
+    fake.fail(APPENDS, 400, 1, method="PATCH", after=1, code="validation_error",
+              then=(lambda: None) if known
+              else lambda: fake.fail("/children$", 400, 1, method="GET"))
+    part = daemon.revert(second["write_id"])
+    assert part["code"] == "partial_write", part
+    wrote.after(part)
+    theirs = _edit(fake, "added")
+    assert theirs is not None
+
+    said = _refused(daemon, fake, second["write_id"],
+                    "version_conflict" if known else "invalid_value")
+
+    assert f"write {part['write_id']}, " in said, said
+    assert ("left a part of the body before at the end of the page" in said) is known, said
+    wrote.walk(said, first, theirs)
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{long}"
+
+
+@pytest.mark.parametrize("ended_as", ["failed", "done"])
+@pytest.mark.parametrize("write", ["done", "broken off"])
+def test_an_edit_that_ended_a_revert_is_added_since_the_write_named(
+    daemon: Daemon, fake: FakeNotion, write: str, ended_as: str
+) -> None:
+    """The revert knows the version it left, that of a body without the edit it ended at. One
+    of an older process that read the edit after its last request is done, that body not known."""
+    _put(fake, P1, [block("paragraph", "old 0"), block("paragraph", "old 1")])
+    wrote = _Wrote(daemon, fake)
+    if write == "broken off":
+        fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=1,
+                  code="validation_error")
+    replaced = _replace(daemon, NEW)
+    assert replaced["ok"] is (write == "done"), replaced
+    write_id = wrote.after(replaced)
+    stood = daemon.read_ok()["markdown"]
+    theirs: list[str] = []
+
+    def someone() -> None:
+        _edit(fake, "changed")
+        theirs.append(str(_edit(fake, "added")))
+
+    fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE", after=1, then=someone)
+    ended = daemon.revert(write_id)
+    assert ended["code"] == "partial_write", ended
+    by = wrote.after(ended)
+    assert _row(daemon, by)["version_after"] not in (None, "unknown")
+    if ended_as == "done":
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET state = 'done', version_after = 'unknown' "
+                                "WHERE id = ?", (by,))
+
+    wrote.walk(_refused(daemon, fake, by), by, theirs[0])
+
+    now = daemon.read_ok()["markdown"]
+    assert now.count("theirs") >= 1 and now.endswith(f"\n\n{stood}"), now
+    assert now.count("new 0") == 1 and now.count("old 0") == 0, now
+
+
+def test_an_edit_a_revert_that_only_trashed_did_not_see_is_added_since_the_write_named(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The last call of the revert reads no body after its trashes, among which it was made."""
+    wrote = _Wrote(daemon, fake)
+    write_id, first, _body = _broken_revert(daemon, fake, wrote, "replace_body", "trashes")
+    theirs: list[str] = []
+
+    def someone() -> None:
+        if not theirs:
+            theirs.append(str(_edit(fake, "added", 50)))
+
+    fake.slow("DELETE", someone)
+    last = daemon.revert(write_id)
+    assert last["ok"] is True and last["left"] == [] and theirs, last
+    wrote.after(last)
+
+    wrote.walk(_refused(daemon, fake, last["write_id"]), first, theirs[0])
+
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{NEW}"
 
 
 # -- the block of an update_block --------------------------------------------------------

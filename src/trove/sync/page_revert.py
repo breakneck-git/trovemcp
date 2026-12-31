@@ -185,7 +185,7 @@ class PageReverts:
                     f"{row['reverts']} that the body holds no more: {held} has them")
         return (f"read_body, then replace_body with {held}, any edit of the body carried over "
                 "into it; where replace_body refuses that, "
-                f"{body_write.in_pieces(before, row['id'])}")
+                f"{body_write.in_pieces(self._conn, before, began['id'])}")
 
     # -- revert --------------------------------------------------------------
 
@@ -506,7 +506,7 @@ class PageReverts:
                         # revert may have put back.
                         edited=None if unsure is not None
                         else body_write.FROM_HISTORY if unkept
-                        else self._before_by_hand(row, began),
+                        else partial(self._before_by_hand, row, began),
                         row_out=began["version_before"] if self._reverts.took_a_row(row, progress)
                         else None)
                 except body_write.NoText:  # The blocks before it stand no more as they were.

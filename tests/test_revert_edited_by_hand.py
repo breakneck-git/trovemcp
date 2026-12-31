@@ -138,8 +138,8 @@ def _in_pieces(said: str, write_id: int) -> None:
     assert (f"read_body, then replace_body with 'before' of write {write_id} (tool list_writes), "
             "any edit of the body carried over into it; where replace_body refuses that, "
             "append_body 'before' at the end, in pieces if it is long, then delete_blocks the "
-            "blocks that stood before it (read_body with_ids names them), any part of it that a "
-            "revert broken off wrote among them, but none that someone edited, itself or a block "
+            "blocks that stood before it (read_body with_ids names them), any that a revert "
+            "wrote among them, but none that someone edited, itself or a block "
             f"inside it, or added since write {write_id}, in several calls if there are many; "
             "where append_body refuses even the smallest piece") in said, said
 
