@@ -268,7 +268,7 @@ def test_a_page_out_of_the_trash_by_the_last_429_is_told_as_it_is(
     after = json.loads(row["after_json"])
     assert set(after.pop("fields")) >= {"enam", "eamt"}
     # An answer was lost: whose the body read since is, the row does not say.
-    assert after == {"in_trash": False, "body_version": "unknown"}
+    assert after == {"in_trash": False, "body_version": "unknown", "icon": None, "cover": None}
     assert row["version_after"] == answer["version"] == daemon.version(P2)
     (reverted_by,) = [w["reverted_by"] for w in daemon.writes() if w["id"] == trashed]
     assert reverted_by == (row["id"] if op == "revert" else None)

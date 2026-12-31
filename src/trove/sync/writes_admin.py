@@ -79,6 +79,7 @@ from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
 from trove.sync.body_write import warned
+from trove.sync.page_values import look_told
 from trove.sync.write_journal import (
     VERSION_UNKNOWN,
     Failed,
@@ -1269,7 +1270,7 @@ def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,
         if key in ("title", "description"):
             return same_text(_unmarked(value), _unmarked(held.get(key)))
         now, left = _database_flat(key, held.get(key)), _database_flat(key, value)
-        return now == left or (key == "icon" and _icon_told(now) == _icon_told(left))
+        return now == left or (key == "icon" and look_told(now) == look_told(left))
 
     _unchanged(what, expect, same)
 
@@ -1280,17 +1281,6 @@ def _unmarked(rich: Any) -> list[dict[str, Any]]:
              **({"text": {"content": (part.get("text") or {}).get("content") or ""}}
                 if part.get("type", "text") == "text" else {})}
             for part in rich or []]
-
-
-def _icon_told(icon: Any) -> Any:
-    """What tells an icon from another: the id or the link in it, with its type. The
-    answer to a write may give it other fields than a read does."""
-    if not isinstance(icon, dict):
-        return icon
-    kind = icon.get("type")
-    held = icon.get(kind) if isinstance(kind, str) else None
-    told = (held.get("id") or held.get("url")) if isinstance(held, dict) else None
-    return (kind, told) if told else icon
 
 
 def _database_back(key: str, raw: Any) -> Any:

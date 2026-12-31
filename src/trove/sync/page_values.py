@@ -53,6 +53,8 @@ from trove.write_values import (
 
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 KEEP = object()
+# What of a page no version of it tells, its trash flag aside, by the keys of Notion's answer.
+LOOKS = ("icon", "cover")
 # The way out of a version_conflict when no other is named.
 READ_AGAIN = "read it again"
 
@@ -160,11 +162,14 @@ class Left:
     """The page as the write being reverted left it: `fields`, those its row keeps
     (`fields_of`), None for a row of an older version. `trash`: the revert sends the page to
     the trash, and what came to it since with it. `made`: the write made the page, and sent
-    no list longer than Trove reads: a request reads as many as a write sends."""
+    no list longer than Trove reads: a request reads as many as a write sends. `icon`, `cover`:
+    those its row keeps (`looks_of`), `KEEP` where it keeps none."""
 
     fields: Mapping[str, str] | None
     trash: bool = False
     made: bool = False
+    icon: Any = KEEP
+    cover: Any = KEEP
 
     def came(self, read: Read) -> dict[str, Any]:
         """The properties of the page as `read` that came to it since."""
@@ -198,6 +203,17 @@ class Left:
             return set(read[1]) if self.made else unread_in(read[1])
         return {pid for pid, now in fields_of(read).items()
                 if UNREAD in (now, was := self.fields.get(pid)) or was == _CUT != now}
+
+    def looks(self, page: dict) -> tuple[list[str], list[str]]:
+        """Which of the icon and the cover stop a revert that sends `page` to the trash
+        (`_as_left`): those changed since the write, and those that do not tell, a file Notion
+        hosts then and now."""
+        changed: list[str] = []
+        untold: list[str] = []
+        for key, left in zip(LOOKS, (self.icon, self.cover), strict=True):
+            if self.trash and not _as_left(page, key, left):
+                (untold if hosted(left) and hosted(page.get(key)) else changed).append(key)
+        return changed, untold
 
     def held_to(self, read: Read, expected: str, schema: Mapping[str, Any]) -> str:
         """The version the revert holds the page to, the page as `read` now: `expected`, the
@@ -389,6 +405,13 @@ def untold_text(names: list[str], then: str) -> str:
             "next full pass of trove-sync (full_interval_s), with the version query gives then")
 
 
+def look_untold_text(names: list[str], then: str) -> str:
+    """The words of a revert refused for an icon or a cover that does not tell (`Left.looks`)."""
+    return (f"cannot tell whether the {' and the '.join(names)} changed since the write: a file "
+            "Notion hosts comes under another link each time it is read; nothing was written; "
+            f"{then}")
+
+
 def unchanged(before: Any, now: Any) -> bool:
     """Whether a property as read now holds what it held `before` a write, by what a
     person edits. A list of 25 or more, read whole on both sides, by its members: the
@@ -403,28 +426,46 @@ def unchanged(before: Any, now: Any) -> bool:
     return bool(normalize_writable(before) == normalize_writable(now))
 
 
+def look_told(look: Any) -> Any:
+    """What tells an icon or a cover from another, the one rule of both: an emoji with its
+    variation selector or without; else the id or the link in it, with its type, for Notion
+    gives a custom emoji its name and link of now; a file it hosts without its signed link
+    (`strip_file`)."""
+    look = strip_file(look)
+    kind = look.get("type") if isinstance(look, dict) else None
+    held = look.get(kind) if isinstance(kind, str) else None
+    if kind == "emoji":
+        return kind, unicodedata.normalize("NFC", held or "").replace("\ufe0f", "")
+    told = (held.get("id") or held.get("url")) if isinstance(held, dict) else None
+    return (kind, told) if told else look
+
+
+def looks_of(page: dict) -> dict[str, Any]:
+    """The icon and the cover of `page` as the row of a write keeps them."""
+    return {key: strip_file(page.get(key)) for key in LOOKS}
+
+
 def icon_as(page: dict, icon: Any) -> bool:
-    """Whether the page's icon is `icon`, as asked: the one rule of an icon, a file's
-    signed link left out (`strip_file`), an emoji with its variation selector or
-    without."""
-    return _one_emoji(strip_file(page.get("icon"))) == _one_emoji(strip_file(icon))
+    """Whether the page's icon is `icon`, as asked or as it was (`look_told`)."""
+    return bool(look_told(page.get("icon")) == look_told(icon))
+
+
+def _as_left(page: dict, key: str, left: Any) -> bool:
+    """Whether the icon or the cover of `page`, by `key`, is `left`, the one a write left
+    (`KEEP`: its row keeps none). One Notion hosts never is: no write puts one there, and
+    nothing Trove keeps tells it from another."""
+    return left is KEEP or (not hosted(page.get(key))
+                            and bool(look_told(page.get(key)) == look_told(left)))
 
 
 def icon_as_left(page: dict, left: Any, write_id: int | None) -> None:
     """`version_conflict` where the page's icon is not `left`, the one write `write_id` being
     reverted put there (`KEEP`: it wrote none): someone changed it since. So is one Notion
     hosts, whatever `left` says: no write puts one there, and no link puts it back."""
-    if left is not KEEP and (hosted(page.get("icon")) or not icon_as(page, left)):
+    if not _as_left(page, "icon", left):
         raise Refused("version_conflict", f"the icon was changed after write {write_id}, and the "
                       "revert does not write over it; nothing was written; undo the write by "
                       "hand")
-
-
-def _one_emoji(icon: Any) -> Any:
-    if not isinstance(icon, dict) or icon.get("type") != "emoji":
-        return icon
-    emoji = unicodedata.normalize("NFC", icon.get("emoji") or "").replace("\ufe0f", "")
-    return {**icon, "emoji": emoji}
 
 
 def found_as(planned: Planned, prop: dict | None) -> bool:

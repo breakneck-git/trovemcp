@@ -208,6 +208,23 @@ def test_a_stopped_icon_that_landed_is_told_by_the_icon(
     _may_have_landed(d, write_id, _refused_revert(d, write_id))
 
 
+def test_a_stopped_icon_over_a_custom_emoji_renamed_since_did_not_land(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    """A custom emoji is told by its id: renamed since, it is the icon from before still."""
+    d = started[-1]
+    emoji = "00000000-0000-4000-8000-0000e0000001"
+    before = fake.custom_emoji(emoji, name="flower", url="https://example.com/a.png")
+    fake.page(P1)["icon"] = before
+    write_id = _stopped(d, d.call(profile="editor", page_id=P1,
+                                  expected_version=d.version(P1), icon="\U0001F98A"))
+    fake.page(P1)["icon"] = before
+    fake.custom_emoji(emoji, name="bloom", url="https://example.com/b.png")
+    d = _restart(started, short_dir, fake)
+
+    _did_not_land(d, write_id, _refused_revert(d, write_id))
+
+
 def test_a_write_stopped_before_it_kept_its_version_did_not_land(
     started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:

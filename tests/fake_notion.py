@@ -177,6 +177,7 @@ class FakeNotion:
         self._made_props = 0
         # The templates of each data source, as GET .../templates lists them.
         self._templates: dict[str, list[dict]] = {}
+        self._custom_emojis: dict[str, dict] = {}
         self._pages: dict[str, dict] = {}
         # Blocks that are not pages, by id: only their parent is kept.
         self._blocks: dict[str, dict] = {}
@@ -459,6 +460,24 @@ class FakeNotion:
         """Add a block that is not a page (a column, a toggle…) under `parent`."""
         self._blocks[block_id] = {"object": "block", "id": block_id, "type": "toggle",
                                   "parent": parent, "in_trash": False, "has_children": True}
+
+    def custom_emoji(self, emoji_id: str, **told: str) -> dict:
+        """The icon that is the custom emoji `emoji_id` of the workspace, its name and link as
+        `told`: a page that has it shows them from now on."""
+        held = self._custom_emojis.setdefault(emoji_id, {"id": emoji_id})
+        held.update(told)
+        for page in self._pages.values():
+            page["icon"] = self._icon(page.get("icon"))
+        return self._icon({"type": "custom_emoji", "custom_emoji": held})
+
+    def _icon(self, icon: Any) -> Any:
+        """An icon as Notion keeps it: a custom emoji is told by its id, whatever else is
+        sent with it, and shown with the name and the link it has."""
+        if not isinstance(icon, dict) or icon.get("type") != "custom_emoji":
+            return icon
+        sent = icon["custom_emoji"]
+        return {"type": "custom_emoji",
+                "custom_emoji": {**sent, **self._custom_emojis.get(sent["id"], {})}}
 
     def put_templates(self, ds_id: str, templates: list[dict]) -> None:
         """The templates of a data source: each {id, name, is_default}, in order."""
@@ -911,7 +930,7 @@ class FakeNotion:
                 prop["has_more"] = False
                 moved.append((prop["id"], before, [x["id"] for x in prop["relation"]]))
         if "icon" in body:
-            page["icon"] = body["icon"]
+            page["icon"] = self._icon(body["icon"])
         if "template" in body:
             # Notion merges the template in after it answers: the body is as it was.
             self._check_template(body["template"], [])

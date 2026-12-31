@@ -443,7 +443,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it was refused though nobody edited the page. A write made by an older version still is.
 - The `revert` of an `update_page` that wrote the icon is refused `version_conflict`, its `dry_run`
   too, where someone changed the icon since. Before, only an icon Notion hosts stopped it, and
-  any other was written over, which the `dry_run` did not say.
+  any other was written over, which the `dry_run` did not say. A custom emoji is told by its id:
+  one renamed since, or with another picture, is no change.
+- The `revert` of a `create_page` or a `restore_page` is refused `version_conflict`, its `dry_run`
+  too, where someone put, changed or took off the icon or the cover of the page since, or where one
+  of them is a file Notion hosts, which does not tell. Before, the page went to the trash with that
+  edit, and nothing said so. A `create_page` that takes up a page it made earlier names an icon or a
+  cover put there meanwhile in `not_as_asked`. A write made by an older version is reverted as
+  before.
 - The `revert` of an `update_page` or a `trash_page` goes on where a property was added to the
   collection since, or left it, and that of a `create_page` or a `restore_page` where one was added
   and is empty. Before, each was refused `version_conflict` though nobody edited the page. The

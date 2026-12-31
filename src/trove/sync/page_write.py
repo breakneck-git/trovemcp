@@ -270,7 +270,7 @@ class PageWrites:
             short = [p for p in planned if p.pid not in cut]
             sent = page_values.icon_landed(seen, body) and all(
                 there(p, properties.get(p.pid)) for p in short)
-            as_before = ("icon" not in body or strip_file(seen.get("icon")) == icon_before) \
+            as_before = ("icon" not in body or page_values.icon_as(seen, icon_before)) \
                 and all(page_values.unchanged(before[p.pid], properties.get(p.pid)) for p in short)
             if cut and (sent or as_before):
                 whole, unread, over = self.lists(seen, planned)
@@ -313,10 +313,9 @@ class PageWrites:
             now_held = by_id(seen["properties"])
             files_as_held(now_held)
             if not page_values.icon_landed(seen, body):
-                now = strip_file(seen.get("icon"))
-                if lost and now != icon_before:
+                if lost and not page_values.icon_as(seen, icon_before):
                     raise Failed("version_conflict", page_values.conflict(["icon"]))
-                icon_before = now
+                icon_before = now = strip_file(seen.get("icon"))
                 journal.update(before_json=canonical_json(page_values.record(before, now)))
             name_above(seen)
 
@@ -469,16 +468,18 @@ class PageWrites:
         out a version_conflict names. `reverts`: the write a revert undoes and the properties
         its row holds as the page after it, by id; a field changed since that the row
         does not hold is told by the write, not named, unless `left` tells it: the
-        properties that write left, by which the page is held to a version as in `carry_out`.
+        properties that write left, by which the page is held to a version as in `carry_out`,
+        and the icon and the cover, which no version tells, at each look (`Left.looks`).
 
         The PATCH carries no condition (Notion takes none), so an edit made past
         the daemon after the last look goes with the page. The look is taken again
         before each time the PATCH is sent again, at its place alone with no version
         asked: the pause after a 429 is as long as Notion asks. A page brought back
-        keeps the version of its body in the row, for a revert that trashes it to
-        check: `unknown` once an answer was lost, or where the page was edited between the
-        answer and the read of its body, and that revert is refused. So is one that would trash
-        a page with a list not read whole after the write or now (`page_values.Left.untold`)."""
+        keeps the version of its body, its icon and its cover in the row, for a revert that
+        trashes it to check: the body `unknown` once an answer was lost, or where the page was
+        edited between the answer and the read of its body, and that revert is refused. So is
+        one that would trash a page with a list not read whole after the write or now
+        (`page_values.Left.untold`)."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = names_by_id(schema)
         refused_to: set[str] = set()
@@ -502,10 +503,14 @@ class PageWrites:
                 raise Failed("notion_error", page_values.unread_text(told))  # another try may tell
             raise Refused("version_conflict", page_values.untold_text(told, then))
         moved = moved or expected is not None and page_values.moved(page, read, expected)
+
+        def looks_stop(seen: dict) -> bool:
+            return left is not None and any(left.looks(seen))
+
         # Before the body is read: the page is read again after it, below after its body, else
         # by the look those reads make due (`write_place.Above`).
         above = self._places.above(journal, arrived)
-        if not (dry_run or moved):
+        if not (dry_run or moved or looks_stop(page)):
             above.at(parent_of(page))
 
         # What goes to the trash with the page, for the answer. The version of a body holds
@@ -526,7 +531,7 @@ class PageWrites:
         # All that is read from here to the PATCH is of one look, the page after its body.
         since = None if body_since is None else self._client.pauses()
         edited = body_since is not None and body_edited(body_since)
-        if body_since is not None and not (moved or edited):
+        if body_since is not None and not (moved or edited or looks_stop(page)):
             # The page was read before its body: a move, or a field changed, while
             # the body was read is seen only by reading the page again. The page alone: an
             # edit of the body while those above it were read would not be seen.
@@ -556,10 +561,13 @@ class PageWrites:
                     other = f"a field the row of write {since} does not hold"
                     changed = [f"{', '.join(cut)} (cut in the page, so not compared) or {other}"
                                if cut else other]
-            return page_values.conflict(changed + ["body"] * edited, then,
+            looks, untold = ([], []) if left is None else left.looks(page)
+            if untold and not (moved or edited or looks):
+                return page_values.look_untold_text(untold, then)
+            return page_values.conflict(changed + looks + ["body"] * edited, then,
                                         page_values.held_unread(stored, names) if moved else ())
 
-        if moved or edited:
+        if moved or edited or looks_stop(page):
             raise Refused("version_conflict", conflict(read, moved, edited))
         was = flagged_gone(page)
         body = {"in_trash": trash}
@@ -600,6 +608,8 @@ class PageWrites:
                 page if seen is None and body_since is not None else seen,
                 lambda now: conflict(now, True, False),
                 body=None if body_since is None else body_still)
+            if looks_stop(page):
+                raise Failed("version_conflict", conflict(read, False, False))
             if not lost:
                 was, checked, version = flagged_gone(page), read, page_values.version_of(read)
                 keep_before()
@@ -634,6 +644,7 @@ class PageWrites:
             after: dict[str, Any] = {"in_trash": flagged_gone(patched),
                                      "fields": page_values.fields_of(taken)}
             if not trash:
+                after |= page_values.looks_of(page if answer_lost else patched)
                 after["body_version"] = VERSION_UNKNOWN \
                     if answer_lost else body_write.version_after(self._conn, self._client, patched)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)

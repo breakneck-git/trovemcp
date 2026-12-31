@@ -15,7 +15,7 @@ from functools import partial
 from typing import Any
 
 from trove import body, write_protocol
-from trove.flatten import flatten_value, hosted, strip_file
+from trove.flatten import flatten_value, hosted
 from trove.notion import REQUEST_S, NotionClient
 from trove.profiles import OP_LEVEL, TRASH_LEVEL, Profile, trash_level
 from trove.settings import Source, bare
@@ -620,7 +620,7 @@ class PageReverts:
         if u.done in ("trash_page", "restore_page"):
             moved_in_or_out(u.row, u.done == "trash_page", f"page {u.page_id}")
         u.journal.open("pending")
-        # A page goes to the trash only as the write left it, fields and body;
+        # A page goes to the trash only as the write left it, fields, icon, cover and body;
         # one comes back from it as the write left its fields.
         trash = u.reverse == "trash_page"
         return self._page_writes.flip(
@@ -631,7 +631,9 @@ class PageReverts:
             reverts=(write_id, u.progress.get("properties") or {}),
             then=_trash_all_the_same(u.page_id) if trash
             else "to bring it back all the same, restore_page it",
-            left=page_values.Left(u.progress.get("fields"), trash, u.done == "create_page"))
+            left=page_values.Left(u.progress.get("fields"), trash, u.done == "create_page",
+                                  *(u.progress.get(key, page_values.KEEP)
+                                    for key in page_values.LOOKS)))
 
     def _file_unknown(self, row: sqlite3.Row) -> None:
         """Refused where the row, its outcome not known, is of an attach_file or of the revert
@@ -883,4 +885,4 @@ def _holds_before(row: sqlite3.Row, done: str, page: dict) -> bool:
         return isinstance(before, dict) and before.get("in_trash") == flagged_gone(page)
     record = page_values.read_record(row)
     icon = page_values.KEEP if record is None else record[1]
-    return icon is page_values.KEEP or strip_file(page.get("icon")) == icon
+    return icon is page_values.KEEP or page_values.icon_as(page, icon)

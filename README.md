@@ -2047,7 +2047,8 @@ repeat of the request, though the name is another's by then. A comment resolved 
 meantime is not listed by Notion, so it is not found.
 
 The one page or comment found is then held to what was asked: a page's fields, its
-icon, and the type and plain text of each block of its body; a comment's plain
+icon, no icon and no cover where none was asked (but for a page made from a
+template), and the type and plain text of each block of its body; a comment's plain
 text. One that holds all of it is taken as before. One that does not may still be
 the one made — a person may have edited it since — and is taken too, its answer
 naming what differs (`not_as_asked`, say `["Name", "body"]`, or `["text"]`); a
@@ -2299,7 +2300,12 @@ left](#what-a-revert-does)); but Notion takes no condition on a write: an edit m
 in Notion at the same moment, after the daemon's last look, to a field the call
 writes is written over. The body, the cover and comments are not compared, nor is
 the icon, except that an `update_page` that writes it does not replace one Notion
-hosts, and the `revert` of one is refused where the icon is not the one it left. A relation or people list of 25 or more, or a
+hosts, and the `revert` of one is refused where the icon is not the one it left. The
+`revert` of a `create_page` or a `restore_page`, which sends the page to the trash,
+compares the body, the icon and the cover with those the write left: it is refused
+`version_conflict`, with `trash_page` as the way, where someone changed one since, and
+where the icon or the cover is a file Notion hosts, which does not tell. A custom emoji
+is compared by its id, not by its name or link. A relation or people list of 25 or more, or a
 title or text with 25 page or user mentions (Notion gives no more in a page), that
 cannot be read whole at that look stops only a write that sends it (`notion_error`):
 a write of other fields goes on, the list held as cut on both sides, if the call
@@ -2610,7 +2616,7 @@ others: call it with `dry_run` first.
 | The write | Its revert | Level |
 |---|---|---|
 | `update_page` | puts back the values and the icon, formatting included; a relation keeps its links to pages in the trash, as told below; refused where the answer has `not_as_asked` | `write` |
-| `create_page`, `restore_page` | sends the page to the trash | `delete` |
+| `create_page`, `restore_page` | sends the page to the trash; refused where its fields, body, icon or cover are not those the write left | `delete` |
 | `trash_page` | brings the page back | `delete` |
 | `append_body` | sends the blocks it made to the trash | `write`, and more for blocks that hold a page or a database |
 | `replace_body` | puts back the body before | the same |

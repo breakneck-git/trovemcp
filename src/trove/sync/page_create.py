@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 from trove import body as body_blocks
 from trove import db, sources, write_protocol
 from trove.api_limits import check_size
-from trove.flatten import PageMeta, flatten_page, page_url, strip_file
+from trove.flatten import PageMeta, flatten_page, page_url
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -602,8 +602,9 @@ class PageCreates:
                        rest=write_protocol.call_seconds(2 * body_read.reads(create.tree)[0]))
 
     def _filled_since(self, create: _Create, page: dict) -> list[str]:
-        """The names of the fields `create` did not set that `page`, read since, has filled in:
-        by a person, for the page was made with them empty. None of a page a template fills.
+        """The names of the fields `create` did not set that `page`, read since, has filled in,
+        and of the icon and the cover where it asked for none: by a person, for the page was
+        made with them empty. None of a page a template fills.
         The schema is read again where the one held lacks a status of the page: it alone tells
         the option Notion gives by itself."""
         if create.template is not None:
@@ -615,7 +616,9 @@ class PageCreates:
         asked = {p.pid for p in create.planned}
         return page_values.named(
             (pid for pid in page_values.filled(props, schema) if pid not in asked),
-            names_by_id(schema), page)
+            names_by_id(schema), page) + [
+                key for key in page_values.LOOKS if page.get(key) is not None
+                and (key != "icon" or create.icon is None)]
 
     def _open_before(self, journal: Journal, create: _Create, page: dict) -> int | None:
         """Another create of the collection without an outcome that may have made
@@ -708,8 +711,7 @@ class PageCreates:
             after: dict[str, Any] = {"properties": {p.pid: live.get(p.pid)
                                                     for p in create.planned},
                                      "fields": page_values.fields_of(read)}
-            if create.icon is not None:
-                after["icon"] = strip_file(page.get("icon"))
+            after |= page_values.looks_of(page)
             if create.body:
                 after["body"] = len(create.body)
             if create.template is not None:
