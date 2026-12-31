@@ -202,12 +202,18 @@ class _Reading:
         self.collection = collection
         self.reader = reader
         self.began = began
-        self.steps = reader.steps(item[0])
-        next(self.steps)  # to just before the first request: none is sent
         # A request of the tree got no answer: the steps send it again.
         self.cut = False
+        # The page was looked for in the trash, listed empty, and is out of it.
+        self.looked = False
+        self.start()
         # The seconds its requests took of the time of the bodies (`Worker._took`).
         self.took = 0.0
+
+    def start(self) -> None:
+        """The read from its first listing on."""
+        self.steps = self.reader.steps(self.item[0])
+        next(self.steps)  # to just before the first request: none is sent
 
 
 class _Unserved(NamedTuple):
@@ -609,9 +615,17 @@ class Worker:
             tree = self._walk(reading, stretch, gets, stop)
             if tree is None:
                 return None
-            rendered = body.render(tree)
-            trashed = self._in_trash(reading) if self._emptied(reading, rendered.markdown) \
-                else None
+            rendered, trashed = body.render(tree), None
+            if not reading.looked and self._emptied(reading, rendered.markdown):
+                trashed = self._in_trash(reading)
+                if trashed is None and not tree:
+                    # By the rule of `body_read.whole`, but request by request.
+                    reading.looked = True
+                    reading.start()
+                    tree = self._walk(reading, stretch, gets, stop)
+                    if tree is None:
+                        return None
+                    rendered = body.render(tree)
         except Refused as exc:
             if exc.code != "body_too_large":
                 self._unexpected(reading, exc)

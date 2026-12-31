@@ -172,9 +172,8 @@ def test_a_page_that_goes_to_the_trash_as_its_body_before_is_written_is_told_the
     daemon: Daemon, fake: FakeNotion, landed: int, above: bool
 ) -> None:
     """Notion refuses the edit of the page, not what the body before holds: with nothing
-    written the revert goes again once the page is back. With a part written the body is read
-    for what it holds now, and Notion does not list that of a page in the trash: the way is by
-    hand, from the row that holds the body before."""
+    written the revert goes again once the page is back. So it does with a part written: Notion
+    does not list the body of a page in the trash, and what it holds is reckoned from that part."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
     done = _replace(daemon, "new\n")
     sent = []
@@ -201,16 +200,49 @@ def test_a_page_that_goes_to_the_trash_as_its_body_before_is_written_is_told_the
     assert f"{100 * landed} of 102 blocks were written" in stopped["error"], stopped
     assert "would be refused so too" not in stopped["error"], stopped
     trashed(False)
-    if landed:
-        assert f"the body before is in 'before' of write {done['write_id']}" in stopped["error"]
-        mark = len(fake.requests)
-        again = daemon.revert(done["write_id"])
-        assert again["ok"] is False, again
-        assert f"'before' of write {done['write_id']}" in again["error"], again
-        assert [r for r in fake.requests[mark:] if r[0] != "GET"] == []
-        return
+    assert f"revert write {done['write_id']} again" in stopped["error"], stopped
     assert "page history" not in stopped["error"], stopped
     assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
+    assert daemon.read_ok()["markdown"] == "\n\n".join(f"old {n}" for n in range(102)) + "\n"
+
+
+@pytest.mark.parametrize("at", ["the start", "the end"])
+@pytest.mark.parametrize("when", ["before the trash", "once it is back"])
+def test_an_edit_made_round_the_trash_that_stopped_a_revert_is_not_erased(
+    daemon: Daemon, fake: FakeNotion, when: str, at: str
+) -> None:
+    """The version of the body is reckoned from the part written: a body with a person's block
+    in it is at another, and the revert goes on over neither."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    done = _replace(daemon, "new\n")
+    sent = []
+
+    def edit() -> None:
+        theirs, held = [block("paragraph", "theirs")], fake._children[P1]
+        fake.put_children(P1, [*theirs, *held] if at == "the start" else [*held, *theirs])
+
+    def trash() -> None:
+        sent.append(1)
+        if len(sent) == 2:
+            if when == "before the trash":
+                edit()
+            fake.database(database_of(DS_MAIN)).update(in_trash=True)
+
+    fake.slow("PATCH", trash)
+    stopped = daemon.revert(done["write_id"])
+    fake.slow("PATCH", lambda: None)
+    assert "100 of 102 blocks were written" in stopped["error"], stopped
+    fake.database(database_of(DS_MAIN)).update(in_trash=False)
+    if when == "once it is back":
+        edit()
+    stood, mark = daemon.read_ok()["markdown"], len(fake.requests)
+    assert "theirs" in stood
+
+    again = daemon.revert(done["write_id"])
+
+    assert again["code"] == "version_conflict", again
+    assert [r for r in fake.requests[mark:] if r[0] != "GET"] == []
+    assert daemon.read_ok()["markdown"] == stood
 
 
 def test_a_refusal_that_does_not_name_what_the_body_holds_says_to_revert_again(

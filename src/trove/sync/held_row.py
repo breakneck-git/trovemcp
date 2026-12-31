@@ -138,6 +138,10 @@ _HOLDS: Mapping[str, _Holds] = {
     TAKE_OFF: _Holds({}, {"namesakes": _is_texts}),
 }
 
+# The states of a row whose write ended before a request of it: it has nothing to undo, and is
+# told so whatever the rows it was to undo hold.
+_WROTE_NOTHING = ("refused", "dry_run")
+
 # The row, those it undoes up to the write, and every revert below that one: what a revert goes
 # by is in no other.
 _CHAIN = """
@@ -158,6 +162,8 @@ def check(conn: sqlite3.Connection, asked: sqlite3.Row,
     """`invalid_value` where the row `asked` to be reverted, or another of its chain, holds a
     value of no form its write keeps, or lacks a key it always does. `done`: what a row did.
     One past the keep of the journal has no revert, and is told so whatever is left in it."""
+    if asked["state"] in _WROTE_NOTHING:
+        return
     for row in db.rows_read(conn, _CHAIN, (asked["id"],)):
         if (holds := _HOLDS.get(done(row))) is None or past_keep(row):
             continue

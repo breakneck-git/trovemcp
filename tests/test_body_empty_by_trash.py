@@ -380,6 +380,89 @@ def test_a_revert_stopped_as_the_trash_hides_the_block_it_made_goes_on_once_it_i
     assert daemon.read_ok() == before
 
 
+def _trash_before_the_second(fake: FakeNotion, method: str) -> None:
+    """The database goes to the trash between a read and the second such request."""
+    sent: list[int] = []
+
+    def trash() -> None:
+        sent.append(1)
+        if len(sent) == 2:
+            _trash_above(fake)
+
+    fake.slow(method, trash)
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_write_notion_refuses_for_the_trash_is_undone_once_the_page_is_back(
+    daemon: Daemon, fake: FakeNotion, op: str, edited: bool  # noqa: F811
+) -> None:
+    """In the trash since the look, the page takes no more of the write: Notion refuses the
+    next request itself. An edit made once the page is back stops the revert."""
+    _in_a_database(fake, _two())
+    stood = fake.block_ids(P1)
+    version = _version(daemon)
+    _trash_before_the_second(fake, "PATCH")
+
+    answer = _write(daemon, op, version, markdown=DEEP)
+
+    fake.slow("PATCH", lambda: None)
+    assert answer["code"] == "partial_write", answer
+    assert "with an archived ancestor" in answer["error"], answer
+    _back(fake)
+    assert daemon.writes()[-1]["version_after"] == _version(daemon)
+    if edited:
+        fake.put_children(P1, [block("paragraph", "theirs"), *fake._children[P1]])
+        daemon.mark = len(fake.requests)
+        refused = daemon.revert(answer["write_id"], profile="wide")
+        assert refused["code"] == "version_conflict", refused
+        assert daemon.sent() == []
+        return
+    undone = daemon.revert(answer["write_id"], profile="wide")
+    assert undone["ok"] is True and not undone["left"], undone
+    assert fake.block_ids(P1) == stood and _version(daemon) == version
+
+
+def test_an_edit_read_after_a_write_notion_refused_for_the_trash_is_told_to_be_looked_at(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The page is back, and edited, by the time the body is read after the write."""
+    _in_a_database(fake, _two())
+    version = _version(daemon)
+    _trash_before_the_second(fake, "PATCH")
+
+    def back() -> None:
+        if fake.database(DATABASE)["in_trash"]:
+            _back(fake)
+            fake.put_children(P1, [block("paragraph", "theirs"), *fake._children[P1]])
+
+    fake.slow("GET", back)
+
+    answer = _write(daemon, "append_body", version, markdown=DEEP)
+
+    assert answer["code"] == "partial_write", answer
+    assert daemon.writes()[-1]["version_after"] == "unknown"
+    assert answer["error"].endswith("read the body before writing it again"), answer
+
+
+def test_a_replace_refused_for_the_trash_as_it_trashes_the_old_is_undone_too(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _in_a_database(fake, _two())
+    before = daemon.read_ok()["markdown"]
+    _trash_before_the_second(fake, "DELETE")
+
+    answer = _write(daemon, "replace_body", _version(daemon), markdown="new\n")
+
+    fake.slow("DELETE", lambda: None)
+    assert answer["code"] == "partial_write", answer
+    _back(fake)
+    assert daemon.writes()[-1]["version_after"] == _version(daemon)
+    undone = daemon.revert(answer["write_id"], profile="wide")
+    assert undone["ok"] is True, undone
+    assert daemon.read_ok()["markdown"] == before
+
+
 def test_an_edit_made_since_a_write_was_stopped_by_the_trash_is_not_undone_with_it(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:

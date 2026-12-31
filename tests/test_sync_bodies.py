@@ -4103,7 +4103,8 @@ def test_a_body_written_through_the_daemon_in_a_round_is_the_next_one_read(
     read = _on_the_first_read(monkeypatch, written)
     worker.drain(60, threading.Event())
 
-    assert read == [page_id(n) for n in (1, 4, 2, 3)]
+    # An empty body is listed twice, one after the other.
+    assert read == [page_id(n) for n in (1, 1, 4, 4, 2, 2, 3, 3)]
     assert queued(conn) == {}
 
 
@@ -4446,7 +4447,8 @@ def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_colle
     fake.put_page(DS_B, loan(3))
     run_once(runner_for(conn, fake, clock, settings_for(LOANS, NOTICES, enabled=False)), clock)
     # 250 blocks: three requests; one with a child: two; an empty one read for the
-    # first time: one, and its page read by id, whether it is under the trash: two.
+    # first time: one, its page read by id, whether it is under the trash, and, out of it, the
+    # body once more: three.
     put_body(fake, page_id(1), [block("paragraph", f"1.{i}") for i in range(250)])
     put_body(fake, page_id(2), [block("bulleted_list_item", "a",
                                       children=[block("paragraph", "b")])])
@@ -4458,9 +4460,9 @@ def test_the_requests_spent_on_bodies_are_counted_in_the_hours_row_of_each_colle
     assert body_runs(conn)["loans"][1:3] == (2, 0)
     after(worker, clock, 10, stop)  # the rest of body 1, then bodies 2 and 3
 
-    assert len(body_gets(fake, mark)) == 6
+    assert len(body_gets(fake, mark)) == 7
     hour = write.hour_of(db.stamp(clock()))
-    assert body_runs(conn) == {"loans": (hour, 5, 2, 1), "notices": (hour, 2, 1, 1)}
+    assert body_runs(conn) == {"loans": (hour, 5, 2, 1), "notices": (hour, 3, 1, 1)}
 
 
 def test_a_round_that_sends_no_request_writes_no_row_of_bodies(conn, fake) -> None:

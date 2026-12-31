@@ -706,6 +706,44 @@ def test_a_row_that_undoes_itself_has_no_revert(daemon: Daemon) -> None:
     _refused(daemon, back, f"write {back} (revert) has no revert")
 
 
+@pytest.mark.parametrize("shape", ["a later one", "each other"])
+def test_reverts_that_undo_one_another_have_no_revert(daemon: Daemon, shape: str) -> None:
+    """Nor such rows: the one undone comes before."""
+    first = _done(_named(daemon))
+    back = _done(daemon.revert(first, PROFILE))
+    again = _done(daemon.revert(back, PROFILE))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET reverts = ? WHERE id = ?", (again, back))
+        if shape == "a later one":
+            daemon.conn.execute("UPDATE writes SET reverts = ? WHERE id = ?", (first, again))
+        daemon.conn.execute("UPDATE writes SET reverted_by = NULL")
+
+    _refused(daemon, back, f"write {back} (revert) has no revert")
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(("wrote", "column", "path"), [
+    (_moved, "before", "parent"), (_named, "before", "title"), (_viewed, "before", "name"),
+    (_appended, "after", "made"), (_attached, "after", "block_id")])
+def test_a_refused_revert_of_a_spoiled_row_has_nothing_to_revert_itself(
+    daemon: Daemon, wrote: Write, column: str, path: str, dry_run: bool
+) -> None:
+    """It wrote nothing: it is told what one of a row that is whole is, and sends nobody to
+    look at what it wrote."""
+    write_id = _done(wrote(daemon))
+    _spoil(daemon, write_id, column, path, 5)
+    refused = daemon.revert(write_id, PROFILE)["write_id"]
+    daemon.mark = len(daemon.fake.requests)
+
+    answer = daemon.revert(refused, PROFILE, dry_run=dry_run)
+
+    assert answer["code"] == "invalid_value", answer
+    assert answer["error"].endswith(
+        f"write {refused} is refused: it did not land as far as the daemon saw, or was undone "
+        "since; nothing to revert")
+    assert daemon.sent() == []
+
+
 # -- the rights to what it wrote come first ------------------------------------------
 
 
@@ -848,6 +886,21 @@ def test_the_right_to_undo_a_move_is_asked_where_the_page_is_now(
     assert daemon.revert(write_id, "owner")["code"] == "version_conflict"
     _spoil(daemon, write_id, "before", "parent", 5)
     assert daemon.revert(write_id, "owner")["code"] == "invalid_value"
+
+
+def test_the_row_of_a_refusal_names_the_move_of_a_page_trove_holds_no_more(
+    daemon: Daemon
+) -> None:
+    """Of a row that is whole and of one that is spoiled alike."""
+    write_id = _done(_moved(daemon))
+    with daemon.conn:
+        daemon.conn.execute("PRAGMA foreign_keys = OFF")
+        daemon.conn.execute("DELETE FROM pages WHERE id = ?", (P2,))
+
+    whole, spoiled = _as_whole_and_spoiled(
+        daemon, write_id, write_id, PROFILE, False, "before", "parent")
+    assert (whole["code"], whole["reverts"]) == ("unknown_collection", write_id)
+    assert spoiled == whole
 
 
 @pytest.mark.parametrize(("wrote", "column", "key"), [

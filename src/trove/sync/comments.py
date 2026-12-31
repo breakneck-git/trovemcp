@@ -473,8 +473,8 @@ def _stand(client: NotionClient, reader: body_read.Reader, page_id: str, stack: 
     """The page of the listing level `depth` of `stack` stands in, the cursor
     after it, and the index of the first block in it not behind. A block moved
     down the listing is followed, the level's cursor with it; one no longer under
-    its parent is refused. A page with no blocks at all is looked for in the trash
-    (`body_read.check_empty`): under one in it, those it has are not listed."""
+    its parent is refused. A page with no blocks at all is looked for in the trash and listed
+    again, by the rule of `body_read.whole`: under one in it, those it has are not listed."""
     while True:
         at = stack[depth - 1]
         parent = page_id if depth == 1 else str(stack[depth - 2].block)
@@ -483,6 +483,7 @@ def _stand(client: NotionClient, reader: body_read.Reader, page_id: str, stack: 
             held[depth] = (key, *reader.page_of(page_id, parent, at.cursor))
             if held[depth] == ((page_id, None), [], None):
                 body_read.check_empty(client, reader, page_id)
+                held[depth] = (key, *reader.page_of(page_id, parent, at.cursor))
         _, blocks, following = held[depth]
         if at.block is None:
             return blocks, following, 0

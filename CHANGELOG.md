@@ -164,8 +164,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `list_comments` of a page under a page or a database in the trash is refused `body_not_kept`,
   naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
-  word of them, or that the anchor matches no block. One request more for a page with no blocks,
-  two with an `anchor`, and none for any other.
+  word of them, or that the anchor matches no block. A page back from the trash by the time it is
+  looked at has its blocks listed again. Two requests more for a page with no blocks, and none for
+  any other.
+- The sync no longer keeps an empty body of a page that was under a page or a database in the
+  trash when its body was read, and out of it by the time it was looked for there: the text was
+  gone from `read_body` and from the search until the body was read again, up to a week later. The
+  body is listed again: one request more where a body is read empty that was not so before, and
+  none for any other.
 - A `revert` that goes on from one stopped part-way, where the body is empty without the blocks of
   the write, is refused `body_not_kept`, nothing sent, on a page under a page or a database in the
   trash, whose body Notion gives empty. Before, the empty body was taken for the one the revert
@@ -185,6 +191,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or a page or a database above it, goes to the trash between two of them, says what to restore, and
   its own `revert` goes on once that is back. Before, it could say that another block stood in the
   place of one it had made, and the `revert` was refused.
+- A write of a body, or a `revert` of one, that Notion refused part-way with its 400 for a page in
+  the trash, can be undone or gone on with once the page is back. So the `revert` of a
+  `replace_body` that had written a part of the body before back is called again and writes it
+  whole; before, it was refused, and the way on was by hand. Where someone edited the body since the
+  part was written, before the page went to the trash or once it is back, it is refused
+  `version_conflict` and nothing is written over.
 - The `revert` of an `append_body`, a `replace_body` or a `delete_blocks` whose body could not be
   read after it says that, and how to undo the write by hand. Before, it said that the body had
   changed, though nobody had edited it. The code is `version_conflict`, as before.
@@ -300,8 +312,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filters or configuration were spoiled: before, what the row held went to Notion as it was. So is
   that of a `trash_database` or `restore_database` whose flag was spoiled: before, one with 0, 1 or
   `null` there was reverted.
-  What is deeper in a value, such as the address of a link or the id in a mention, is not checked:
-  Notion refuses the whole request where the form of that is wrong, and nothing is written.
+  What is deeper in a value, such as the address of a file, an icon or a cover, or the id in a
+  mention, is not checked: Notion refuses the whole request where the form of that is wrong, and
+  nothing is written. The address of a link in a text is refused where it is no text.
+  The `revert` of a `revert` that was refused so, or only shown by a `dry_run`, says that there is
+  nothing to revert.
   A profile with no right to what the write changed is told `forbidden`, as for a row that is
   whole.
 - The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the

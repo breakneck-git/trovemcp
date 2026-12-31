@@ -544,7 +544,8 @@ they have. The bodies get a stretch after every pass, however long the pass took
 one `incremental_interval_s` worth of `rpm` requests, sent at `[sync] rps`. So a pass
 can start late by that long and one request more: with `rpm` 60, an interval of 60 s and
 `rps` 3, by 20 s. Later still when a body read empty has its page and the pages and
-databases above it checked for the trash (up to 16 requests). A 429 on a body request
+databases above it checked for the trash (up to 16 requests), and, out of it, is asked for
+once more. A 429 on a body request
 slows the sync as one on a pass does: the interval grows, once for a pass and the bodies
 read after it, and the next pass begins no sooner than Notion asked (a wait of up to
 300 s is kept). So a 429 late in a pause makes it longer, by one such wait at most. When

@@ -571,10 +571,10 @@ class PageReverts:
         reverse = REVERSE.get(done)
         if reverse is None or not page_id:
             return  # nobody has a revert of it
-        source, _stored = self._places.stored(page_id, gone_too=True)
-        journal.note(collection=source.name)
         if reverse == "move_page":
             journal.reverts = row["id"]
+        source, _stored = self._places.stored(page_id, gone_too=True)
+        journal.note(collection=source.name)
         look = self._places.at_place if reverse == "move_page" else self._places.allow_held
         try:
             look(profile, REVERSE_LEVEL[reverse], source=source, page_id=page_id)

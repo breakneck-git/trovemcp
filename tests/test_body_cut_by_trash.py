@@ -1030,7 +1030,23 @@ def test_the_comments_of_an_empty_page_take_one_look_at_the_trash(
     assert answer["ok"] is True and len(answer["comments"]) == 1, answer
     assert answer.get("next") is None
     assert [path.split("?")[0] for path in _gets(daemon)] == [
-        "/v1/comments", f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children", f"/v1/pages/{P1}"]
+        "/v1/comments", f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children", f"/v1/pages/{P1}",
+        f"/v1/blocks/{P1}/children"]
+
+
+def test_the_comments_of_a_page_the_trash_hid_for_a_moment_are_all_given(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Back before it is looked at, the page is listed again."""
+    fake.set_parent(P1, _row_of(DS_MAIN))
+    item, _inside, last = _tree(fake)
+    _commented(fake, item, last)
+    asked = daemon.call(op="list_comments", page_id=P1)
+    assert asked["ok"] is True and asked["comments"], asked
+    _at_listing(fake, P1, lambda: _trash_above(fake))
+    _at_look(fake, P1, lambda: fake.database(DATABASE).update(in_trash=False))
+
+    assert daemon.call(op="list_comments", page_id=P1) == asked
 
 
 @pytest.mark.parametrize("asked", [{}, {"anchor": "last"}], ids=["all", "of a block"])
@@ -1076,11 +1092,11 @@ def test_the_comments_of_a_block_and_the_body_it_is_found_in_are_held_to_one_lim
     assert len(_gets(daemon)) == whole - 1
 
 
-def test_the_comments_of_an_empty_page_go_on_from_a_call_that_ended_at_the_look(
+def test_the_comments_of_an_empty_page_go_on_from_a_call_that_ended_before_it_was_listed_again(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     _put(fake, P1, [])
-    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 3)
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", 4)
 
     first = daemon.call(op="list_comments", page_id=P1)
 
@@ -1155,6 +1171,100 @@ def test_the_sync_does_not_keep_a_body_cut_by_the_trash(
     worker.drain(60, threading.Event())
     assert stored(conn, n)["error"] is None and page_id(n) not in queued(conn)
     assert stored(conn, n)["markdown"] == WHOLE
+
+
+def _hidden_for_a_moment(fake: FakeNotion, n: int, gone: str) -> None:
+    """`gone` goes to the trash as the body of the page is listed for the first time, and is
+    back as the page is read by its id."""
+    hidden: list[bool] = []
+
+    def passes() -> None:
+        path = fake.requests[-1][1].split("?")[0]
+        if not hidden and path == f"/v1/blocks/{page_id(n)}/children":
+            hidden.append(True)
+            _flip(fake, gone)
+        elif hidden == [True] and path == f"/v1/pages/{page_id(n)}":
+            hidden.append(False)
+            _flip(fake, gone, back=True)
+
+    fake.slow("GET", passes)
+
+
+@pytest.mark.parametrize("gone", ["the page", "the page above", "its database"])
+def test_the_sync_keeps_the_body_the_trash_hid_for_a_moment(
+    conn, sync_fake, gone: str  # noqa: F811
+) -> None:
+    """Out of the trash when it is looked at, the page was in it when it was listed: its body
+    is listed again, and is not taken for an empty one."""
+    clock = FakeClock(T0, stop_after=1)
+    n, _item, _by = _kept(conn, sync_fake, clock, gone)
+    worker = worker_for(conn, sync_fake, clock)
+    before = stored(conn, n)
+    _hidden_for_a_moment(sync_fake, n, gone)
+
+    worker.drain(60, threading.Event())
+
+    after = stored(conn, n)
+    assert (after["markdown"], after["error"]) == (WHOLE, None)
+    assert after["synced_at"] > before["synced_at"] and page_id(n) not in queued(conn)
+
+
+def test_a_body_listed_again_is_read_on_in_the_next_round(
+    conn, sync_fake  # noqa: F811
+) -> None:
+    """The second listing is told to wait: nothing is kept for the body meanwhile, and the
+    next round asks for that listing alone, not for the look again."""
+    clock = FakeClock(T0, stop_after=1)
+    n, item, _by = _kept(conn, sync_fake, clock, "its database")
+    worker = worker_for(conn, sync_fake, clock)
+    _hidden_for_a_moment(sync_fake, n, "its database")
+    listing = f"/v1/blocks/{page_id(n)}/children"
+    sync_fake.fail(f"^{listing}", 429, times=1, method="GET", after=1, retry_after="1")
+
+    worker.drain(60, threading.Event())
+    assert stored(conn, n)["markdown"] == WHOLE and queued(conn)[page_id(n)]["attempts"] == 0
+    clock.advance(60)
+    mark = len(sync_fake.requests)
+    worker.drain(60, threading.Event())
+
+    assert _asked_of(sync_fake, mark) == [listing, f"/v1/blocks/{item['id']}/children"]
+    assert stored(conn, n)["markdown"] == WHOLE and page_id(n) not in queued(conn)
+
+
+def test_an_emptied_body_listed_again_in_the_next_round_is_not_looked_for_again(
+    conn, sync_fake  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    n, _item, _by = _kept(conn, sync_fake, clock, "the page")
+    worker = worker_for(conn, sync_fake, clock)
+    put_body(sync_fake, page_id(n), [])
+    listing = f"/v1/blocks/{page_id(n)}/children"
+    sync_fake.fail(f"^{listing}", 429, times=1, method="GET", after=1, retry_after="1")
+
+    worker.drain(60, threading.Event())
+    assert stored(conn, n)["markdown"] == WHOLE
+    clock.advance(60)
+    mark = len(sync_fake.requests)
+    worker.drain(60, threading.Event())
+
+    assert _asked_of(sync_fake, mark) == [listing]
+    assert stored(conn, n)["markdown"] == "" and page_id(n) not in queued(conn)
+
+
+def test_an_emptied_body_is_listed_again_after_one_look(
+    conn, sync_fake  # noqa: F811
+) -> None:
+    clock = FakeClock(T0, stop_after=1)
+    n, _item, _by = _kept(conn, sync_fake, clock, "the page")
+    worker = worker_for(conn, sync_fake, clock)
+    put_body(sync_fake, page_id(n), [])
+    mark = len(sync_fake.requests)
+
+    worker.drain(60, threading.Event())
+
+    listing = f"/v1/blocks/{page_id(n)}/children"
+    assert _asked_of(sync_fake, mark) == [listing, f"/v1/pages/{page_id(n)}", listing]
+    assert stored(conn, n)["markdown"] == "" and page_id(n) not in queued(conn)
 
 
 def test_the_sync_does_not_take_a_body_not_given_for_too_large_with_no_request_left(

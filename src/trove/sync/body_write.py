@@ -1335,7 +1335,7 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     trash not known (`_either`), kept in `after_json` when it is at neither or not
     read. Else its version is `unknown`: a revert at it would erase someone's edit.
     `known`: the children that read is given, by block (`body_read.Reader`).
-    The body of a write the trash stopped (`CutByTrash`) cannot be read while the page is
+    The body of a write the trash stopped (`_by_trash`) cannot be read while the page is
     there: all that landed is known, and the version is that of `left`, reckoned, so a revert
     goes on once the page is back. Where Notion keeps a text or an address of it in another
     form that version is not met, and the revert is refused, nothing erased.
@@ -1350,10 +1350,10 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     broke = isinstance(exc, LookBroke)
     changed = isinstance(exc, BodyChanged) or broke
     away = found_changed(exc) and not writer.landed
-    after = version or (
-        VERSION_UNKNOWN if changed or away
-        else _read_after(conn, client, page_id, left, known=known)[0])
-    if after == VERSION_UNKNOWN and left is not None and isinstance(exc, CutByTrash):
+    after, own = (version, True) if version else (VERSION_UNKNOWN, False)
+    if not (version or changed or away):
+        after, own = _read_after(conn, client, page_id, left, known=known)
+    if after == VERSION_UNKNOWN and own and left is not None and _by_trash(exc):
         after = body.render(left).version
     if versions:
         # Kept also where the body is at one of them: at the second, the block that
@@ -1388,6 +1388,14 @@ _OF_BLOCKS = re.compile(r"\bbody\.children\b|Nested block depth exceeded|Invalid
 _OF_THE_TRASH = re.compile(r"Can't edit (block that is archived|page on block with an archived)")
 
 
+def _by_trash(exc: Failed | Unknown) -> bool:
+    """Whether the trash stopped the write: a read of it found the page there, or one above
+    it, or Notion refused a request for that, and nothing of that request landed."""
+    return isinstance(exc, CutByTrash) or (
+        isinstance(exc, Failed) and exc.status == 400
+        and _OF_THE_TRASH.search(exc.kept) is not None)
+
+
 def _taken(exc: Failed | Unknown) -> bool | None:
     """Whether Notion may take the blocks the request holds when they are sent again: not
     where it refused them. None where its refusal, a 400 in other words, may be of them or
@@ -1396,7 +1404,7 @@ def _taken(exc: Failed | Unknown) -> bool | None:
         return True
     if exc.status == 413 or _OF_BLOCKS.search(exc.kept):
         return False
-    return True if _OF_THE_TRASH.search(exc.kept) else None
+    return True if _by_trash(exc) else None
 
 
 def _closed(journal: Journal, *, reason: str, message: str, landed: bool, unknown: bool,
