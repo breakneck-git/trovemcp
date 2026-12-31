@@ -130,6 +130,10 @@ class _Found(NamedTuple):
     body_told: bool = True
 
 
+# `_body_plain` of a create that asks none.
+_NO_BODY = body_blocks.plain_text_of([])
+
+
 def _body_plain(create: _Create) -> str | None:
     """The body asked, as a page found is held to it (`body.plain_text_of`); None
     where a template fills it after Notion answers."""
@@ -662,8 +666,11 @@ class PageCreates:
         page_id = page["id"]
         # The id and how the page was held, in one UPDATE: a retry that takes the page
         # by its id answers as this call would have (`_known`).
-        journal.update(target_id=page_id, after_json=self._kept_with(journal, held={
-            "not_as_asked": list(found.not_as_asked), "body_told": found.body_told}))
+        kept = self._kept_with(journal, held={
+            "not_as_asked": list(found.not_as_asked), "body_told": found.body_told})
+        journal.update(target_id=page_id, after_json=kept)
+        # Of a create of what the row keeps (`differed`), whether a body was asked is there.
+        filled = bool(create.body) or json.loads(kept).get("body_plain", _NO_BODY) != _NO_BODY
         with journal.failed_once_sent():
             schema = self._page_writes.learn(create.source, create.schema, create.planned, page)
             written = self._page_writes.write_through(create.source, schema, page, fetched_at, None)
@@ -681,7 +688,8 @@ class PageCreates:
             # Notion fills a template's body after it answers: no version to keep.
             after["body_version"] = VERSION_UNKNOWN if create.template is not None \
                 or found.not_as_asked or not found.body_told \
-                else body_write.version_after(self._conn, self._client, page_id)
+                else body_write.version_after(self._conn, self._client, page_id,
+                                              look_if_empty=filled)
             if found.not_as_asked:
                 after["not_as_asked"] = list(found.not_as_asked)
             made = page_values.to_make(create.planned)

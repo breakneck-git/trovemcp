@@ -47,9 +47,10 @@ from test_sync_bodies import (
     worker_for,
 )
 from test_sync_bodies import fake as sync_fake  # noqa: F401
+from test_write_create import age
 from test_write_place_repeat import _going_on
 
-from trove import body_held, db
+from trove import body, body_held, db
 from trove.settings import BodySettings, SyncSettings
 from trove.sync import bodies, body_queue, body_read
 
@@ -765,6 +766,82 @@ def test_a_page_made_whose_body_is_cut_by_the_trash_has_no_version_known(
 
     assert answer["ok"] is True, answer
     assert json.loads(daemon.writes()[-1]["after_json"])["body_version"] == "unknown", answer
+
+
+EMPTY = body.render([]).version
+
+
+def _emptied(fake: FakeNotion, how: str) -> None:
+    """The body of the page made last is empty now: the trash above hides it, or someone took
+    its text away."""
+    if how == "in the trash":
+        _trash_above(fake)
+    else:
+        *_, made = fake.children
+        fake.put_children(made, [])
+
+
+@pytest.mark.parametrize(("above", "version"), [("in the trash", "unknown"), ("out of it", EMPTY)])
+def test_a_page_made_whose_body_the_trash_hides_is_not_kept_as_one_with_an_empty_body(
+    daemon: Daemon, fake: FakeNotion, above: str, version: str  # noqa: F811
+) -> None:
+    """Its database goes to the trash before the first read of the body: Notion gives none."""
+    _at_listing(fake, "[^/]+", lambda: _emptied(fake, above))
+
+    answer = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                         properties={"Name": "Deep"}, body="Hello")
+
+    assert answer["ok"] is True, answer
+    assert json.loads(daemon.writes()[-1]["after_json"])["body_version"] == version, answer
+
+
+def test_a_page_made_with_no_body_takes_no_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                         properties={"Name": "Bare"})
+
+    assert json.loads(daemon.writes()[-1]["after_json"])["body_version"] == EMPTY, answer
+    assert "/children" in _gets(daemon)[-1], _gets(daemon)
+
+
+def test_a_page_found_by_another_request_with_its_key_is_not_kept_with_an_empty_body_either(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The row keeps no markdown of the body asked, only what a page found is held to."""
+    asked: dict[str, Any] = {"op": "create_page", "profile": "wide", "idempotency_key": "k-1",
+                             "parent": {"collection": "example_db"}, "body": "Hello"}
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(f"^/v1/data_sources/{DS_MAIN}/query$", 500, times=3)
+    first = daemon.call(**asked, properties={"Name": "Mine"})
+    assert first["code"] == "outcome_unknown", first
+    (made,) = fake.children
+    age(daemon, first["write_id"], 61)
+    _at_listing(fake, "[^/]+", lambda: _trash_above(fake), after=1)
+
+    answer = daemon.call(**asked, properties={"Name": "Other"})
+
+    assert answer["ok"] is True, answer
+    assert (answer["id"], answer.get("not_as_asked")) == (made, None)
+    (row,) = (row for row in daemon.writes() if row["id"] == first["write_id"])
+    assert json.loads(row["after_json"])["body_version"] == "unknown", row
+
+
+@pytest.mark.parametrize(("above", "version"), [("in the trash", "unknown"), ("out of it", EMPTY)])
+def test_a_page_restored_whose_body_the_trash_hides_is_not_kept_as_one_with_an_empty_body(
+    daemon: Daemon, fake: FakeNotion, above: str, version: str  # noqa: F811
+) -> None:
+    _put(fake, P1, _blocks())
+    assert daemon.call(op="trash_page", profile="wide", page_id=P1)["ok"] is True
+    _at_listing(fake, P1, lambda: _trash_above(fake) if above == "in the trash"
+                else fake.put_children(P1, []))
+
+    answer = daemon.call(op="restore_page", profile="wide", page_id=P1)
+
+    assert answer["ok"] is True, answer
+    assert json.loads(daemon.writes()[-1]["after_json"])["body_version"] == version, answer
 
 
 @pytest.mark.parametrize("above", ["in the trash", "out of it"])

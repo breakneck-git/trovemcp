@@ -272,6 +272,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   undid, or of another revert of it. Before, it was `internal_error`, or what the row held went
   to Notion as it was: a text without its words was put back empty. So is a key in the row of an
   `update_database` that it does not write, and the colour or the description of an option.
+  So is the `revert` of a write of a body, or of a `move_page`, `create_page`, `trash_page` or
+  `restore_page`, where a list of blocks, a count, a flag, a place or a version in its row was
+  spoiled: before, it was `internal_error`, or went on by what the row held.
+- The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the
+  body was edited when the database or a page above went to the trash right after the write:
+  Notion gives the body empty then, and the write kept it as an empty one.
 - A `group` of an option of a status that is `null`, empty or no text is refused `invalid_value`
   before anything is sent, by `update_schema`, `update_schema_destructive` and `create_database`:
   Notion takes only the name of a group. Leave `group` out, and an option the status has stays in

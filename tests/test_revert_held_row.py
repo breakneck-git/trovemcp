@@ -24,10 +24,15 @@ from daemon import (
     _p,
     main_page,
     person_page,
+    reopen,
     text,
 )
 from fake_notion import PERSON_ID, FakeNotion, database_of
-from test_write_admin import admin_daemon, stored_hash  # noqa: F401 - a fixture
+from test_body import block
+from test_read_body import _put
+from test_revert_taken_up import _stopped_at
+from test_write_admin import PROFILES_4, admin_daemon, stored_hash  # noqa: F401 - a fixture
+from test_write_place_repeat import _going_on
 
 GONE = "<gone>"
 PROFILE = "owner_and_people"
@@ -139,6 +144,58 @@ def _relation(daemon: Daemon) -> dict[str, Any]:
                             "config": now["properties"]["Owner"]["relation"]})
 
 
+def _body(daemon: Daemon, op: str, page: str = P1, **more: Any) -> dict[str, Any]:
+    """A write of the body of a page of five blocks, one of them with two of its own."""
+    _put(daemon.fake, page, [
+        block("bulleted_list_item", "item", children=[
+            block("paragraph", "in 1"), block("paragraph", "in 2")]),
+        *(block("paragraph", f"p{n}") for n in range(4))])
+    if op == "delete_blocks":
+        item, *_rest, one, two = daemon.fake.block_ids(page)
+        more["block_ids"] = [one, two, daemon.fake.block_ids(item)[-1]]
+    if op == "update_block":
+        more["block_id"] = daemon.fake.block_ids(page)[1]
+    return daemon.call(op=op, profile=PROFILE, page_id=page,
+                       expected_body_version=daemon.read_ok(page)["body_version"], **more)
+
+
+def _appended(daemon: Daemon) -> dict[str, Any]:
+    return _body(daemon, "append_body", markdown="x\n\ny\n\nz\n")
+
+
+def _replaced(daemon: Daemon) -> dict[str, Any]:
+    return _body(daemon, "replace_body", markdown="x\n\ny\n\nz\n")
+
+
+def _deleted(daemon: Daemon) -> dict[str, Any]:
+    return _body(daemon, "delete_blocks")
+
+
+def _updated(daemon: Daemon) -> dict[str, Any]:
+    return _body(daemon, "update_block", markdown="new")
+
+
+def _moved(daemon: Daemon) -> dict[str, Any]:
+    daemon.profiles_path.write_text(PROFILES_4.replace(
+        '"example_db", "example_people"', '"example_db", "example_people", "other_db"'))
+    return daemon.call(op="move_page", profile=PROFILE, page_id=P2,
+                       parent={"collection": "other_db"})
+
+
+def _created(daemon: Daemon) -> dict[str, Any]:
+    return daemon.call(op="create_page", profile=PROFILE, parent={"collection": "example_db"},
+                       properties={"Name": "Mine", "Amount": 3}, body="Hello")
+
+
+def _trashed(daemon: Daemon) -> dict[str, Any]:
+    return daemon.call(op="trash_page", profile=PROFILE, page_id=P1)
+
+
+def _restored(daemon: Daemon) -> dict[str, Any]:
+    _done(_trashed(daemon))
+    return daemon.call(op="restore_page", profile=PROFILE, page_id=P1)
+
+
 Write = Callable[[Daemon], dict[str, Any]]
 
 
@@ -238,6 +295,39 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_database, "before", "is_inline", 5, "is_inline"),
     (_database, "before", "in_trash", True, "in_trash"),
     (_database, "before", "parent", {"type": "workspace"}, "parent"),
+    # What a write of a body made, trashed and left.
+    (_appended, "after", "made", 5, "made"),
+    (_appended, "after", "made", None, "made"),
+    (_appended, "after", "made.1", {}, "made"),
+    (_appended, "after", "made_whole", "x", "made_whole"),
+    (_appended, "after", "written", True, "written"),
+    (_replaced, "after", "of", "x", "of"),
+    (_replaced, "after", "trashed", None, "trashed"),
+    (_replaced, "after", "of_old", ["x"], "of_old"),
+    (_deleted, "after", "trashed_ids", 5, "trashed_ids"),
+    (_deleted, "after", "trashed_ids.0", None, "trashed_ids"),
+    (_deleted, "after", "own", "x", "own"),
+    (_deleted, "after", "own", [None], "own"),
+    (_deleted, "after", "own", ["x"], "own"),
+    (_deleted, "after", "siblings", ["x"], "siblings"),
+    (_deleted, "after", f"siblings.{P1}", None, f"siblings.{P1}"),
+    (_deleted, "after", f"siblings.{P1}.0", 5, f"siblings.{P1}"),
+    (_deleted, "after", "reads", {"x": "y"}, "reads.x"),
+    (_deleted, "after", "unsent", "x", "unsent"),
+    # A place, a version, a flag of the trash.
+    (_moved, "before", "parent", "x", "parent"),
+    (_moved, "before", "parent.type", ["x"], "parent"),
+    (_moved, "before", "parent.data_source_id", 5, "parent"),
+    (_moved, "after", "parent", {"type": []}, "parent"),
+    (_moved, "after", "parent.type", GONE, "parent"),
+    (_moved, "after", "parent.data_source_id", GONE, "parent"),
+    (_created, "after", "body_version", 5, "body_version"),
+    (_created, "after", "properties", "x", "properties"),
+    (_created, "after", "properties.eamt.number", "x", "properties.eamt"),
+    (_trashed, "before", "in_trash", None, "in_trash"),
+    (_trashed, "before", "in_trash", 0, "in_trash"),
+    (_restored, "before", "in_trash", "x", "in_trash"),
+    (_restored, "after", "body_version", None, "body_version"),
 ])
 def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
     daemon: Daemon, wrote: Write, column: str, path: str, bad: Any, key: str
@@ -247,6 +337,29 @@ def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
 
     _refused(daemon, write_id, f"write {write_id} cannot be reverted", f"`{column}`",
              repr(key), "nothing was written", "by hand")
+
+
+@pytest.mark.parametrize("state", ["unknown", "pending"])
+@pytest.mark.parametrize(("path", "bad"), [
+    ("left", 5), ("left", None), ("left.0", {}), ("left", GONE), ("versions", 5),
+    ("versions.1", None), ("copied", "x")])
+def test_a_spoiled_row_of_a_revert_that_broke_off_is_refused_by_its_own_number(
+    daemon: Daemon, state: str, path: str, bad: Any
+) -> None:
+    """The body before was written back, and a block that stood goes to the trash with no
+    answer: the next revert goes by what the first left. `pending`: the daemon died there."""
+    write_id = _done(_replaced(daemon))
+    _stopped_at(daemon, daemon.fake, "DELETE", daemon.fake.block_ids(P1)[1], True)
+    broke = daemon.revert(write_id, PROFILE)["write_id"]
+    _going_on(daemon, daemon.fake)
+    if state == "pending":
+        reopen(daemon, broke)
+    (row,) = (row for row in daemon.writes() if row["id"] == broke)
+    assert (row["state"], json.loads(row["after_json"])["copied"]) == (state, True)
+    _spoil(daemon, broke, "after", path, bad)
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", f"row of write {broke}",
+             repr(path.split(".")[0]), "`after`", "by hand")
 
 
 @pytest.mark.parametrize("icon", [LINK, CUSTOM, BUILT_IN, {"type": "emoji", "emoji": "🐳"}],
@@ -262,6 +375,14 @@ def test_a_row_that_holds_what_notion_gives_goes_back(
         again = daemon.revert(_done(back), PROFILE)
         assert daemon.revert(_done(again), PROFILE)["ok"] is True, wrote
     assert database["icon"] == fake.source(DS_MAIN)["icon"] == fake.page(P1)["icon"] == icon
+
+
+@pytest.mark.parametrize("wrote", [_appended, _replaced, _deleted, _updated, _moved, _created,
+                                   _trashed, _restored])
+def test_a_row_of_a_body_or_of_a_page_that_holds_what_a_write_keeps_goes_back(
+    daemon: Daemon, wrote: Write
+) -> None:
+    assert daemon.revert(_done(wrote(daemon)), PROFILE)["ok"] is True
 
 
 def test_a_page_with_nothing_in_its_fields_is_put_back_to_that(

@@ -1558,25 +1558,31 @@ def _either(kept: list[dict[str, Any]] | None, writer: Writer) -> list[str] | No
     return [v for v in (_reckoned(kept, writer), _reckoned(kept, writer, more=1)) if v]
 
 
-def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> str:
+def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str, *,
+                  look_if_empty: bool) -> str:
     """The version of the page's body read after a write, for its row; `unknown`
     when it cannot be read (`_read_after`)."""
-    return _read_after(conn, client, page_id, None)[0]
+    return _read_after(conn, client, page_id, None, look_if_empty=look_if_empty)[0]
 
 
 def _read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                 left: list[dict[str, Any]] | None,
                 back: dict[str, list[str]] | None = None, *,
-                known: Mapping[str, list[dict]] | None = None) -> tuple[str, bool]:
+                known: Mapping[str, list[dict]] | None = None,
+                look_if_empty: bool = False) -> tuple[str, bool]:
     """The version of the page's body read after a write, and whether that body is
     the one the write `left` (True with none given), the blocks `back` besides, each at
     the end of its parent (`at_the_end`), what is in them not known: the version of
     another is `unknown`. So is that of a body that cannot be read, of which nothing more is
     known. A bug of ours in the read is logged, not raised: the write already landed,
     and its answer is still the client's. A stop is raised. `known`: the children the
-    read is given, by block (`body_read.Reader`)."""
+    read is given, by block (`body_read.Reader`). `look_if_empty`: a body read empty while the
+    page or one above it is in the trash is one that cannot be read (`body_read.check_empty`)."""
     try:
-        now = body_read.tree(conn, client, page_id, body_read.Reader(client, known=known))
+        reader = body_read.Reader(client, known=known)
+        now = body_read.tree(conn, client, page_id, reader)
+        if look_if_empty and not now:
+            body_read.check_empty(client, reader, page_id)
         back = back or {}
         ours = {bare(block_id) for under in back.values() for block_id in under}
         if left is not None and not (at_the_end(now, page_id, back)

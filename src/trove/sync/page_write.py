@@ -512,8 +512,8 @@ class PageWrites:
             }
             after: dict[str, Any] = {"in_trash": flagged_gone(patched)}
             if not trash:
-                after["body_version"] = body_write.version_after(self._conn, self._client,
-                                                                  page_id)
+                after["body_version"] = body_write.version_after(
+                    self._conn, self._client, page_id, look_if_empty=True)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
 
