@@ -721,27 +721,88 @@ def test_reverts_that_undo_one_another_have_no_revert(daemon: Daemon, shape: str
     _refused(daemon, back, f"write {back} (revert) has no revert")
 
 
+def _ended_with_nothing_written(daemon: Daemon, write_id: int, state: str,
+                                spoil: Callable[[], None]) -> int:
+    """A revert of the write that wrote nothing: the row of the write `spoil`ed before one that
+    is refused for it, and after any other."""
+    if state == "refused":
+        spoil()
+    if state == "failed":
+        for method in ("PATCH", "POST", "DELETE"):
+            daemon.fake.fail("", 403, times=9, method=method)
+    ended = daemon.revert(write_id, PROFILE, dry_run=state == "dry_run")["write_id"]
+    daemon.fake.clear_failures()
+    if state != "refused":
+        spoil()
+    (row,) = (r for r in daemon.writes() if r["id"] == ended)
+    assert row["state"] == state, row
+    return int(ended)
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("state", ["refused", "failed", "dry_run"])
 @pytest.mark.parametrize(("wrote", "column", "path"), [
     (_moved, "before", "parent"), (_named, "before", "title"), (_viewed, "before", "name"),
     (_appended, "after", "made"), (_attached, "after", "block_id")])
-def test_a_refused_revert_of_a_spoiled_row_has_nothing_to_revert_itself(
-    daemon: Daemon, wrote: Write, column: str, path: str, dry_run: bool
+def test_a_revert_that_wrote_nothing_has_nothing_to_revert_whatever_the_row_of_the_write_holds(
+    daemon: Daemon, wrote: Write, column: str, path: str, state: str, dry_run: bool
 ) -> None:
-    """It wrote nothing: it is told what one of a row that is whole is, and sends nobody to
-    look at what it wrote."""
+    """It is told what one of a row that is whole is, and sends nobody to look at what it
+    wrote."""
     write_id = _done(wrote(daemon))
-    _spoil(daemon, write_id, column, path, 5)
-    refused = daemon.revert(write_id, PROFILE)["write_id"]
+    ended = _ended_with_nothing_written(
+        daemon, write_id, state, lambda: _spoil(daemon, write_id, column, path, 5))
     daemon.mark = len(daemon.fake.requests)
 
-    answer = daemon.revert(refused, PROFILE, dry_run=dry_run)
+    answer = daemon.revert(ended, PROFILE, dry_run=dry_run)
 
     assert answer["code"] == "invalid_value", answer
     assert answer["error"].endswith(
-        f"write {refused} is refused: it did not land as far as the daemon saw, or was undone "
+        f"write {ended} is {state}: it did not land as far as the daemon saw, or was undone "
         "since; nothing to revert")
     assert daemon.sent() == []
+
+
+@pytest.mark.parametrize(("path", "bad"), [("left", 5), ("trashed", None)])
+def test_the_row_of_a_refused_revert_the_next_one_goes_on_from_is_held_to_its_form(
+    daemon: Daemon, path: str, bad: Any
+) -> None:
+    """Notion refused its first request: it wrote nothing, but the next revert goes by the blocks
+    it had left and the version of the body in its row."""
+    write_id = _done(_appended(daemon))
+    ended = _ended_with_nothing_written(daemon, write_id, "failed", lambda: None)
+    _spoil(daemon, ended, "after", path, bad)
+
+    _refused(daemon, write_id, f"{path!r} in `after` of the journal row of write {ended} is not")
+
+
+def _broken_off(daemon: Daemon, write_id: int, state: str, reason: str) -> None:
+    """The row as a daemon that broke or stopped in the middle of the write leaves it."""
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = ?, reason = ?, version_after = NULL "
+                            "WHERE id = ?", (state, reason, write_id))
+
+
+def test_the_row_of_a_revert_that_may_have_landed_is_held_to_its_form(daemon: Daemon) -> None:
+    """It trashed no block as far as it says, but its daemon broke once a request went."""
+    write_id = _done(_appended(daemon))
+    ended = _ended_with_nothing_written(daemon, write_id, "failed", lambda: None)
+    _broken_off(daemon, ended, "failed", "after the write landed: RuntimeError")
+    _spoil(daemon, ended, "after", "left", 5)
+
+    _refused(daemon, write_id, f"'left' in `after` of the journal row of write {ended} is not")
+
+
+def test_a_write_the_daemon_stopped_in_is_held_to_what_it_kept_before(daemon: Daemon) -> None:
+    """Its row has no `after` yet: whether it landed is told by what the page held before it."""
+    write_id = _done(_texts(daemon))
+    _spoil(daemon, write_id, "before", "properties.enam.title", 5)
+    _broken_off(daemon, write_id, "unknown", "daemon_stopped")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = NULL WHERE id = ?", (write_id,))
+
+    _refused(daemon, write_id,
+             f"'properties' in `before` of the journal row of write {write_id} is not")
 
 
 # -- the rights to what it wrote come first ------------------------------------------

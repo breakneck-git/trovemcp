@@ -29,8 +29,15 @@ from trove.sync.row_form import (
     missing,
     spoiled,
 )
-from trove.sync.write_journal import UNSENT, after_of, before_of, past_keep
+from trove.sync.write_journal import (
+    UNSENT,
+    after_of,
+    before_of,
+    broke_once_sent,
+    past_keep,
+)
 from trove.sync.writes_admin import DATABASE_FIELDS, VIEW_CLEARED
+from trove.version import canonical_json
 from trove.write_base import Refused
 from trove.write_values import is_image, is_rich, is_value
 
@@ -122,9 +129,12 @@ _HOLDS: Mapping[str, _Holds] = {
     TAKE_OFF: _Holds({}, {"namesakes": is_texts}),
 }
 
-# The states of a row whose write ended before a request of it: it has nothing to undo, and is
-# told so whatever the rows it was to undo hold.
-_WROTE_NOTHING = ("refused", "dry_run")
+# What a write of a body says it moved, where it moved nothing.
+_MOVED_NONE: Mapping[str, Any] = {"written": 0, "trashed": 0, "trashed_ids": [], "restored_ids": []}
+# What a revert that goes on from another, not done, takes from its `after_json`; and what is said
+# there of these where nothing is to go on from.
+_GOES_ON_BY = {*_BLOCKS, "namesakes"}
+_SAYS_NONE = (canonical_json({}), canonical_json({UNSENT: True}))
 
 # The row, those it undoes up to the write, and every revert below that one: what a revert goes
 # by is in no other.
@@ -141,15 +151,39 @@ SELECT * FROM writes WHERE id IN (SELECT id FROM chain) ORDER BY id
 """
 
 
+def _wrote_nothing(row: sqlite3.Row) -> bool:
+    """Whether Notion took nothing of the write, as its row says: it was refused or only shown, or
+    failed with no request landed and no block moved. It has nothing to undo, and is told so
+    whatever the rows it was to undo hold."""
+    if row["state"] in ("refused", "dry_run"):
+        return True
+    after = after_of(row)
+    return row["state"] == "failed" and not broke_once_sent(row) and all(
+        canonical_json(after.get(key, none)) == canonical_json(none)
+        for key, none in _MOVED_NONE.items())
+
+
+def _gone_by(row: sqlite3.Row, asked: sqlite3.Row) -> bool:
+    """Whether the revert of `asked` may go by what `row` of its chain holds. By its own it does,
+    and by one done. Another tells it only where to go on from: nothing where it left no version of
+    a body and says no more of it than that no request went (`_GOES_ON_BY`), or wrote nothing.
+    Each call that failed leaves one more such row: told by the row alone, so that they cost the
+    next call no read."""
+    if row["id"] == asked["id"] or row["state"] == "done" or row["version_after"] is not None:
+        return True
+    says = {key: held for key, held in after_of(row).items() if key in _GOES_ON_BY}
+    return canonical_json(says) not in _SAYS_NONE and not _wrote_nothing(row)
+
+
 def check(conn: sqlite3.Connection, asked: sqlite3.Row,
           done: Callable[[sqlite3.Row], str]) -> None:
     """`invalid_value` where the row `asked` to be reverted, or another of its chain, holds a
     value of no form its write keeps, or lacks a key it always does. `done`: what a row did.
     One past the keep of the journal has no revert, and is told so whatever is left in it."""
-    if asked["state"] in _WROTE_NOTHING:
+    if _wrote_nothing(asked):
         return
     for row in db.rows_read(conn, _CHAIN, (asked["id"],)):
-        if (holds := _HOLDS.get(done(row))) is None or past_keep(row):
+        if not _gone_by(row, asked) or past_keep(row) or (holds := _HOLDS.get(done(row))) is None:
             continue
         before, after = before_of(row), after_of(row)
         for column, held, forms, alone in (

@@ -444,7 +444,8 @@ def whole(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     """`tree`, for a caller that goes by it where it is empty: a body read so is looked at in
     the trash (`check_empty`), and where the page is out of it, listed again, for it may have
     been back before it was looked at (as `Reader.listed` of a block): what it holds then is
-    the body. Two requests, counted by `reads`. The one rule of every read whose emptiness
+    the body. A page that went to the trash again in between is not told from an empty one, and
+    the revert of a create_page sends it there, with what someone wrote in it. Two requests, counted by `reads`. The one rule of every read whose emptiness
     decides what a call does or says: of a write before it, before a request of it is sent
     again and after it, of a revert, of a page found, of a comment."""
     reader = reader or Reader(client)

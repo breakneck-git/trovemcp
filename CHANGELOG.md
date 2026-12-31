@@ -170,8 +170,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sync no longer keeps an empty body of a page that was under a page or a database in the
   trash when its body was read, and out of it by the time it was looked for there: the text was
   gone from `read_body` and from the search until the body was read again, up to a week later. The
-  body is listed again: one request more where a body is read empty that was not so before, and
-  none for any other.
+  body is listed again: one request more where a body is read empty, that of an empty page whose
+  property was edited too, and none where the sync has an empty copy of the page as it is now.
 - A `revert` that goes on from one stopped part-way, where the body is empty without the blocks of
   the write, is refused `body_not_kept`, nothing sent, on a page under a page or a database in the
   trash, whose body Notion gives empty. Before, the empty body was taken for the one the revert
@@ -188,8 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `revert` of a `create_page` could send a page with someone's text to the trash. Two requests more
   where the body is empty, and none for any other; what a write counts for its requests holds them.
 - An `append_body`, a `replace_body` or a `revert` that writes in several requests, and whose page,
-  or a page or a database above it, goes to the trash between two of them, says what to restore, and
-  its own `revert` goes on once that is back. Before, it could say that another block stood in the
+  or a page or a database above it, goes to the trash between two of them, says what to restore
+  where a look of Trove found it there, and its own `revert` goes on once that is back. Before, it could say that another block stood in the
   place of one it had made, and the `revert` was refused.
 - A write of a body, or a `revert` of one, that Notion refused part-way with its 400 for a page in
   the trash, can be undone or gone on with once the page is back. So the `revert` of a
@@ -315,8 +315,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   What is deeper in a value, such as the address of a file, an icon or a cover, or the id in a
   mention, is not checked: Notion refuses the whole request where the form of that is wrong, and
   nothing is written. The address of a link in a text is refused where it is no text.
-  The `revert` of a `revert` that was refused so, or only shown by a `dry_run`, says that there is
-  nothing to revert.
+  The `revert` of a `revert` that was refused so, only shown by a `dry_run`, or failed before
+  Notion took anything of it, says that there is nothing to revert.
   A profile with no right to what the write changed is told `forbidden`, as for a row that is
   whole.
 - A `create_page` or an `add_comment` with the `idempotency_key` of a write whose journal row was
