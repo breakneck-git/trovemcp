@@ -185,6 +185,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trash_page` with `expected_version` as the way; `not_as_asked` in the answer names such a
   list, and after a lost answer or such a stop a field a person filled in too. A field that an
   automation of the database fills in a new page is then named the same, and the `revert` refused.
+- The `revert` of a `create_page`, of a `restore_page`, or of the `revert` of a `trash_page`, no
+  longer sends the page to the trash where Notion did not give, after the write, the rest of a
+  relation or a people list of 25 or more, or of a text with 25 page or user mentions. Before,
+  where it did not give it at the `revert` either, the page was taken for unchanged, and what a
+  person had added to the list went to the trash with no word. Now the `revert` is refused
+  `version_conflict`, on a page nobody edited too, and names `trash_page` with `expected_version`
+  as the way. A list longer than `relation_page_limit` lets Trove read stops no `revert` of a
+  `restore_page`, as before.
 - The `revert` of an `update_page`, or of the `revert` of one, no longer writes over an edit a
   person made in a property the write set, between the write and the read of the page after it.
   Before, the edit was taken for what the write had left, `diff` in the answer gave it as written,

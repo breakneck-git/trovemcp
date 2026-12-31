@@ -373,6 +373,49 @@ def test_a_list_that_could_not_be_read_whole_after_the_write_is_not_named(
     assert answer["ok"] is True and "not_as_asked" not in answer, answer
 
 
+@BY
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_a_list_no_reading_gave_whole_since_the_write_is_not_written_over(
+    daemon: Daemon, fake: FakeNotion, by: str, status: int  # noqa: F811
+) -> None:
+    """The page reads the same after the write and at its revert, for neither read the list. A
+    list read whole by then is not the one the row marks."""
+    fake.cut_long_lists()
+    answer = _written(daemon, fake, by, "Owner", OURS, lambda: fake.fail(
+        "/properties/eown", status, times=500, method="GET"))
+    assert "not_as_asked" not in answer, answer
+    _props(fake)["Owner"]["relation"].append({"id": THEIRS})
+    daemon.mark = len(fake.requests)
+
+    unread = daemon.revert(answer["write_id"])
+    fake.clear_failures()
+    read = daemon.revert(answer["write_id"])
+
+    assert unread["code"] == "notion_error" and "Owner" in unread["error"], unread
+    assert read["code"] == "version_conflict" and "Owner" in read["error"], read
+    assert daemon.sent() == []
+    assert [x["id"] for x in _props(fake)["Owner"]["relation"]] == [*OURS, THEIRS]
+
+
+@BY
+def test_the_revert_of_another_field_leaves_a_list_that_cannot_be_read_as_it_is(
+    daemon: Daemon, fake: FakeNotion, by: str  # noqa: F811
+) -> None:
+    """It sends the field it wrote alone, so the edit it could not see stays."""
+    fake.cut_long_lists()
+    _props(fake)["Owner"]["relation"] = [{"id": i} for i in OURS]
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    answer = _written(daemon, fake, by, "Amount", 5, lambda: fake.fail(
+        "/properties/eown", 404, times=500, method="GET"))
+    _props(fake)["Owner"]["relation"].append({"id": THEIRS})
+
+    back = daemon.revert(answer["write_id"])
+
+    assert back["ok"] is True, back
+    assert _props(fake)["Amount"]["number"] != 5
+    assert [x["id"] for x in _props(fake)["Owner"]["relation"]] == [*OURS, THEIRS]
+
+
 # -- a relation to a page in the trash --
 
 

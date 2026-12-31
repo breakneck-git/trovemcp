@@ -2057,8 +2057,9 @@ another's: the call is refused `ambiguous_retry`, nothing is made, and a new key
 makes it. `not_as_asked` also names a field of the page that the call did not set and that
 is filled in by then, whenever the page was made: that alone does not make it another's.
 Where Notion's answer came, it names a relation or a people list of 25 or more alone: the
-answer holds 25 of it, and a person may have edited it before Trove read the rest. A relation
-that lacks only pages in the trash is as asked, and not named.
+answer holds 25 of it, and a person may have edited it before Trove read the rest. One whose rest
+Notion did not give is not named, for what it holds is not known, and the `revert` of the page
+is refused. A relation that lacks only pages in the trash is as asked, and not named.
 A value that an automation of the Notion database, not a person, gave the new page cannot
 be told from an edit: after a lost answer, or where `trove-sync` stopped before the write
 was done, the revert of that page is refused too, with the same way. Two installs that
@@ -2246,8 +2247,9 @@ reverse — the values before an update, formatting included, if the page has
 not changed since; a restore for a trash, if its fields have not changed in
 the trash; a trash for a create or a restore, if neither the page's fields nor
 its body have changed since. Where the journal has no version of that body (a
-page made from a template, or a body that could not be read after the write),
-such a revert is refused: use `trash_page`.
+page made from a template, or a body that could not be read after the write), or
+a list of 25 or more could not be read whole after the write, such a revert is
+refused: use `trash_page`.
 
 The `revert` of a `create_view` deletes the view, which nothing brings back. So it does only
 while the collection it shows, the name, the type, the filter, the sorts, the quick filters
@@ -2510,8 +2512,11 @@ is the one the page was made with, and is refused if anybody edited it since. Th
 `delete_blocks` is refused, for `revertible` is false. The body of a page that `restore_page`
 brought back is not known to Trove: where it could not be read, or Notion's answer to the request
 that brought the page back was lost, the `revert` is refused `version_conflict`, even where nobody
-edited the page: `trash_page` with `expected_version` trashes it. After a lost answer, `page` in the
-answer of `restore_page` may already hold an edit made since, while its `version` is of the page
+edited the page: `trash_page` with `expected_version` trashes it. So is the `revert` of a
+`create_page` or a `restore_page` after which Notion did not give the rest of a relation or a
+people list of 25 or more, or of a text with 25 page or user mentions: whether anybody edited it
+since is not known. After a lost answer, `page` in the answer of `restore_page` may
+already hold an edit made since, while its `version` is of the page
 before that edit: a write by that `version` is refused. With the answer there, the page is read once
 more after its body, and where someone edited it meanwhile, or it could not be read, that `revert`
 is refused so too. A block deleted in those seconds, and an edit made in the same minute by the

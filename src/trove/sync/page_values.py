@@ -219,6 +219,14 @@ def over_limit(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
     return {pid for pid, why in incomplete.items() if "limit" in why}
 
 
+def unread_in(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
+    """The ids of the lists a reading failed on: not those longer than Trove reads
+    (`over_limit`), which is no failure. What such a list held is not known, and a version
+    marks it alike whatever it holds: two readings that both failed on it do not tell that
+    nobody edited it in between."""
+    return set(incomplete) - over_limit(incomplete)
+
+
 @dataclass(frozen=True)
 class Beside:
     """The page as Trove holds it, for a write that checks it against the version a
@@ -235,7 +243,7 @@ class Beside:
         read another version than the row's, which cannot be told. Each such list
         is taken as cut on both sides; a write that sends one is refused by
         `check_cut`, which needs it whole."""
-        unread = set(read[1]) - over_limit(read[1])
+        unread = unread_in(read[1])
         if self.version != expected:
             return None
         held = page_version(self.props, {**self.cut, **{pid: read[1][pid] for pid in unread}})
@@ -263,9 +271,9 @@ def moved(page: dict, read: Read, expected: str, beside: Beside | None = None) -
 def not_read(fields: Iterable[tuple[str | None, str]],
              incomplete: Mapping[str, Mapping[str, int]]) -> list[str]:
     """The names of `fields` (id, name) that could not be read whole, by
-    `incomplete`: not one longer than Trove reads (`over_limit`), which is no failure."""
-    over = over_limit(incomplete)
-    return [name for pid, name in fields if pid in incomplete and pid not in over]
+    `incomplete` (`unread_in`)."""
+    unread = unread_in(incomplete)
+    return [name for pid, name in fields if pid in unread]
 
 
 def at_version(page: dict, read: Read, expected: str, conflict: Callable[[], str],
@@ -400,7 +408,7 @@ def otherwise(planned: Iterable[Planned], read: Read, gone: Callable[[str], bool
     in the relation (seen live): one of these that a person took out in between is not told, for
     that needs one more request."""
     whole, incomplete = read
-    unread = set(incomplete) - (over := over_limit(incomplete))
+    unread, over = unread_in(incomplete), over_limit(incomplete)
     names, hidden = [], {}
     for p in planned:
         if p.pid in unread or p.pid not in over and found_as(p, whole.get(p.pid)):

@@ -430,8 +430,9 @@ class PageWrites:
         before each time the PATCH is sent again, at its place alone with no version
         asked: the pause after a 429 is as long as Notion asks. A page brought back
         keeps the version of its body in the row, for a revert that trashes it to
-        check: `unknown` once an answer was lost, or where the page was edited between the
-        answer and the read of its body, and that revert is refused."""
+        check: `unknown` once an answer was lost, where a list could not be read whole
+        (`page_values.unread_in`), or where the page was edited between the answer and the
+        read of its body, and that revert is refused."""
         schema = json.loads(stored["schema_json"] or "{}")
         names = names_by_id(schema)
         read = self.read_whole(page)
@@ -578,8 +579,9 @@ class PageWrites:
             after: dict[str, Any] = {"in_trash": flagged_gone(patched),
                                      "fields": page_values.fields_of(taken)}
             if not trash:
-                after["body_version"] = VERSION_UNKNOWN if answer_lost else \
-                    body_write.version_after(self._conn, self._client, patched)
+                after["body_version"] = VERSION_UNKNOWN \
+                    if answer_lost or page_values.unread_in(taken[1]) \
+                    else body_write.version_after(self._conn, self._client, patched)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
 

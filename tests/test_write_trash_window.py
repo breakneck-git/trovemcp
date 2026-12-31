@@ -10,9 +10,10 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
-from daemon import DS_OTHER, Daemon
+from daemon import DS_OTHER, Daemon, page_id
 from fake_notion import BOT_ID, PERSON_ID, FakeNotion
 from test_write_create import create, daemon  # noqa: F401
 
@@ -689,3 +690,47 @@ def test_the_read_of_the_page_after_its_body_is_within_the_reads_of_one_call(
     assert fake.requests[-1][1].split("?")[0] == f"/v1/blocks/{page['id']}/children"
     assert sent(fake, page["id"], mark)[-1] == "PATCH"
     assert body_kept(daemon, back["write_id"]) == "unknown"
+
+
+# -- a relation of 25 or more, whose rest is read after the page --
+
+
+def made_long(d: Daemon, fake: FakeNotion, count: int) -> tuple[dict, dict]:
+    """A page with `count` members in its relation, and the write that trashed it."""
+    fake.cut_long_lists()
+    page = made(d)
+    owner = fake.page(page["id"])["properties"]["Owner"]
+    owner["relation"] = [{"id": page_id(200 + n)} for n in range(count)]
+    return page, trash(d, page)
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_list_no_reading_gave_whole_since_a_restore_is_not_taken_for_unchanged(
+        daemon: Daemon, fake: FakeNotion, by: str, status: int) -> None:  # noqa: F811
+    """The page reads the same at the restore and at its revert, for neither read the list."""
+    page, gone = made_long(daemon, fake, 30)
+    fake.slow("PATCH", lambda: fake.fail("/properties/eown", status, times=500, method="GET"))
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+    fake.page(page["id"])["properties"]["Owner"]["relation"].append({"id": page_id(900)})
+
+    assert_left_live(daemon, fake, page, back["write_id"])
+    assert body_kept(daemon, back["write_id"]) == "unknown"
+
+
+@pytest.mark.parametrize("by", BROUGHT_BACK)
+def test_a_list_longer_than_trove_reads_does_not_stop_the_revert_of_a_restore(
+        daemon: Daemon, fake: FakeNotion,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch, by: str) -> None:
+    settings = daemon.settings
+    monkeypatch.setattr(daemon.service._page_writes, "_settings", replace(
+        settings, sync=replace(settings.sync, relation_page_limit=1)))
+    page, gone = made_long(daemon, fake, 130)
+    back = bring_back(daemon, page, gone, by)
+    assert back["ok"] is True, back
+
+    undone = daemon.call(op="revert", profile="keeper", write_id=back["write_id"])
+
+    assert undone["ok"] is True, undone
+    assert fake.page(page["id"])["in_trash"]

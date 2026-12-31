@@ -1,9 +1,10 @@
 """A page a create_page made that a person edited before its row was done: between the POST and
-the read of the body after it, or of the rest of a list its page shows cut to 25, while a lost answer was looked for, or before a retry with the
-key took the page by the id its row learnt. The row does not take that edit for what the
-write left, so its revert does not send the edit to the trash with the page: it is refused
-`version_conflict`, naming `trash_page`. A page nobody edited goes to the trash, though Notion
-fills some fields of a new page by itself, and keeps a body in a form of its own.
+the read of the body after it, or of the rest of a list its page shows cut to 25, while a lost
+answer was looked for, or before a retry with the key took the page by the id its row learnt.
+The row does not take that edit for what the write left, so its revert does not send the edit to
+the trash with the page: it is refused `version_conflict`, naming `trash_page`. So it is where
+such a list could not be read whole. A page nobody edited goes to the trash, though Notion fills
+some fields of a new page by itself, and keeps a body in a form of its own.
 
 Notion is the fake on 127.0.0.1; every id and text is invented.
 """
@@ -94,9 +95,11 @@ def _known(d: Daemon, fake: FakeNotion, *, otherwise: tuple[str, ...] = (),
     with d.conn:
         d.conn.execute(
             "UPDATE writes SET state = 'pending', finished_at = NULL, after_json = ? WHERE id = ?",
-            (json.dumps({"asked": {"parent": {"collection": "example_db"}, "icon": request.get("icon"),
+            (json.dumps({"asked": {"parent": {"collection": "example_db"},
+                                   "icon": request.get("icon"),
                                    "properties": request["properties"]},
-                         "body_plain": "", "held": {"not_as_asked": list(otherwise), "body_told": True}}),
+                         "body_plain": "",
+                         "held": {"not_as_asked": list(otherwise), "body_told": True}}),
              made["write_id"]))
     return int(made["write_id"])
 
@@ -283,6 +286,9 @@ LISTS: dict[str, tuple[str, Callable[[str], dict]]] = {
 }
 
 
+PIDS = {"Owner": "eown", "Who": "ewho"}
+
+
 def _add_one(fake: FakeNotion, name: str) -> None:
     kind, member = LISTS[name]
     prop = _made(fake)["properties"][name]
@@ -291,8 +297,7 @@ def _add_one(fake: FakeNotion, name: str) -> None:
 
 def _before_the_rest(fake: FakeNotion, name: str, nth: int, then: Callable[[], object]) -> None:
     """`then` right before the `nth` read of the whole list `name` of the page made."""
-    pid = {"Owner": "eown", "Who": "ewho"}[name]
-    _once(fake, f"/properties/{pid}", then, nth=nth)
+    _once(fake, f"/properties/{PIDS[name]}", then, nth=nth)
 
 
 @pytest.mark.parametrize(("name", "how", "nth"), [
@@ -349,20 +354,55 @@ def test_a_long_list_nobody_edited_is_as_asked(
     _goes(daemon, fake, create(daemon, "keeper", idempotency_key="k1", **asked))
 
 
-def test_a_long_list_that_could_not_be_read_whole_is_not_named(
+def _unread(fake: FakeNotion, name: str, status: int, times: int = 500) -> None:
+    """Notion refuses the next `times` reads of the rest of the list."""
+    fake.fail(f"/properties/{PIDS[name]}", status, times=times, method="GET")
+
+
+@pytest.mark.parametrize("times", [1, 500], ids=["read later", "never read"])
+@pytest.mark.parametrize("status", [400, 403, 404])
+@pytest.mark.parametrize("name", LISTS)
+def test_a_long_list_that_could_not_be_read_whole_is_not_taken_for_the_one_made(
+    daemon: Daemon, fake: FakeNotion, name: str, status: int, times: int  # noqa: F811
+) -> None:
+    """Whether it was edited is not known, so nothing is said of it, and the page stays: also
+    where the revert cannot read it either, and finds the page the same."""
+    fake.cut_long_lists()
+    _unread(fake, name, status, times)
+
+    answer = create(daemon, "keeper", properties={"Name": "Made", name: MEMBERS}, body=BODY)
+
+    assert "not_as_asked" not in answer, answer
+    assert _after(daemon, answer["write_id"])["body_version"] == "unknown"
+    _add_one(fake, name)
+    assert NOT_KNOWN in _stays(daemon, fake, answer)
+
+
+def test_a_long_list_read_at_the_second_try_is_the_one_made(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
-    """Whether it was edited is not known: nothing is said of it, and the page stays."""
+    """One the client asks for again by itself; and one the first revert could not read,
+    which is a failure to call again after."""
     fake.cut_long_lists()
-    fake.fail("/properties/eown", 404, times=1, method="GET")
-
+    _unread(fake, "Owner", 502, times=1)
     answer = create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)
+    _unread(fake, "Owner", 404, times=1)
 
-    assert answer["ok"] is True and "not_as_asked" not in answer, answer
-    _add_one(fake, "Owner")
-    refused = daemon.revert(answer["write_id"], profile="keeper")
-    assert refused["code"] == "version_conflict", refused
+    failed = daemon.revert(answer["write_id"], profile="keeper")
+
+    assert failed["code"] == "notion_error" and "Owner" in failed["error"], failed
     assert not fake.page(answer["id"])["in_trash"]
+    _goes(daemon, fake, answer)
+
+
+def test_the_rest_of_a_long_list_is_asked_for_once(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    fake.cut_long_lists()
+
+    create(daemon, "keeper", properties={"Name": "Made", "Owner": MEMBERS}, body=BODY)
+
+    assert len([path for _method, path, *_ in fake.requests if "/properties/eown" in path]) == 1
 
 
 def test_a_list_grown_past_what_trove_reads_is_named(
