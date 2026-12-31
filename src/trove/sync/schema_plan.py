@@ -28,9 +28,11 @@ from trove.write_base import (
 )
 from trove.write_values import (
     OPTIONS_MAX,
+    each,
     emoji_icon,
     only,
     restore,
+    text_or_none,
 )
 
 # The keys of a relation's config: its target and its mode, nothing else.
@@ -609,16 +611,16 @@ def _is_change(change: Any) -> bool:
     if takes is None or ("property" in takes and not isinstance(change.get("property"), str)):
         return False
     options = change.get("options")
-    return options is None or (
-        isinstance(options, list) and all(isinstance(o, str) for o in options))
+    return options is None or each(options, lambda one: isinstance(one, str))
 
 
 def held_properties(held: Mapping[str, Any]) -> dict[str, dict]:
     """The properties a row of a schema change holds by id, from before it or from after,
     that can be read: each an object with a name and a type, the options and the groups of one
-    that has them, where they are said, a list of them, each with an id and a name, the options
-    of a group, where they are said, a list of ids, and the mode of a relation, where it is
-    said, a text. A spoiled one is not held."""
+    that has them, where they are said, a list of them, each with an id and a name, its colour
+    and its description, where they are said, a text, the options of a group, where they are
+    said, a list of ids, and the mode of a relation, where it is said, a text, with an object
+    for what it holds of each. A spoiled one is not held."""
     props = held.get("properties")
     return {pid: prop for pid, prop in props.items() if _is_property(prop)} \
         if isinstance(props, dict) else {}
@@ -629,18 +631,22 @@ def _is_property(prop: Any) -> bool:
         return False
     config = prop.get(prop["type"])
     if prop["type"] == "relation" and isinstance(config, dict):
-        return isinstance(config.get("type"), str | None)
+        return text_or_none(config.get("type")) and all(
+            isinstance(config.get(mode), dict | None)
+            for mode in ("single_property", "dual_property"))
     if prop["type"] not in OPTION_KINDS or config is None:
         return True
     return isinstance(config, dict) and all(
-        _none_or_each(config.get(key), lambda one: _named_by(one, "id", "name"))
-        for key in ("options", "groups")
-    ) and all(_none_or_each(group.get("option_ids"), lambda one: isinstance(one, str))
-              for group in config.get("groups") or [])
+        listed is None or each(listed, _is_choice)
+        for listed in (config.get("options"), config.get("groups"))
+    ) and all(ids is None or each(ids, lambda one: isinstance(one, str))
+              for ids in (group.get("option_ids") for group in config.get("groups") or []))
 
 
-def _none_or_each(listed: Any, whole: Callable[[Any], bool]) -> bool:
-    return listed is None or (isinstance(listed, list) and all(map(whole, listed)))
+def _is_choice(held: Any) -> bool:
+    """Whether `held` is an option, or a group of a status."""
+    return _named_by(held, "id", "name") and all(
+        text_or_none(held.get(key)) for key in ("color", "description"))
 
 
 def _named_by(held: Any, *keys: str) -> bool:

@@ -116,7 +116,7 @@ from trove.write_values import (
 )
 
 # What update_database writes: a move (`parent`) is not among them.
-_DATABASE_FIELDS = ("title", "description", "icon", "cover", "is_inline", "is_locked")
+DATABASE_FIELDS = ("title", "description", "icon", "cover", "is_inline", "is_locked")
 # What update_database would empty by `clear` (the MCP server drops null
 # arguments): Notion empties neither, so naming one is refused `api_unsupported`.
 _DATABASE_CLEARED = ("icon", "cover")
@@ -139,7 +139,7 @@ KEYS: Mapping[str, frozenset[str]] = {
         COMMON_KEYS | {"collection", "changes", "expected_schema_hash"}
     ),
     "update_database": frozenset(
-        COMMON_KEYS | {"collection", "clear"} | set(_DATABASE_FIELDS)
+        COMMON_KEYS | {"collection", "clear"} | set(DATABASE_FIELDS)
     ),
     "create_database": frozenset(COMMON_KEYS | {"parent", "title", "properties"}),
     "trash_database": frozenset(COMMON_KEYS | {"collection"}),
@@ -1166,7 +1166,7 @@ def _database_body(request: dict) -> dict[str, Any]:
     if not body:
         raise Refused(
             "invalid_value",
-            "nothing to write: give " + ", ".join(_DATABASE_FIELDS),
+            "nothing to write: give " + ", ".join(DATABASE_FIELDS),
         )
     return body
 
@@ -1373,7 +1373,7 @@ def _database_holds(key: str, now: Any, sent: Any) -> bool:
 def _database_shown(database: dict) -> dict[str, Any]:
     return {"id": database.get("id"), "url": database.get("url"), **{
         key: _database_flat(key, database.get(key))
-        for key in (*_DATABASE_FIELDS, "in_trash")
+        for key in (*DATABASE_FIELDS, "in_trash")
     }}
 
 

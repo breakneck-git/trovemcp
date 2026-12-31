@@ -257,6 +257,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row does not say what it changed says so; before, it said that the write deleted a property or
   changed its type, whatever it did. The refusals name what the row holds as `list_writes` does,
   `before` and `after`.
+- The `revert` of an `update_page`, `update_database` or `update_schema`, or of a revert of one,
+  is refused `invalid_value` before anything is sent where a title, a description, an icon, a
+  cover, a flag or the value of a property in its journal row was spoiled in the file of the
+  database. The refusal names the row and the key; the row may be that of the write a revert
+  undid, or of another revert of it. Before, it was `internal_error`, or what the row held went
+  to Notion as it was: a text without its words was put back empty. So is a key in the row of an
+  `update_database` that it does not write, and the colour or the description of an option.
 - A `group` of an option of a status that is `null`, empty or no text is refused `invalid_value`
   before anything is sent, by `update_schema`, `update_schema_destructive` and `create_database`:
   Notion takes only the name of a group. Leave `group` out, and an option the status has stays in

@@ -21,6 +21,7 @@ from trove.sync import (
     attach_revert,
     body_revert,
     body_write,
+    held_row,
     page_values,
     write_place,
     writes_admin,
@@ -171,6 +172,7 @@ class PageReverts:
                           "was written: look at what it wrote and put it back by hand")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
+        held_row.check(self._conn, row, self._done_op)
         if row["op"] == "revert" and row["state"] in ("failed", UNKNOWN) \
                 and row["reverts"] is not None and self._done_op(row) == "delete_blocks":
             # A revert of a delete_blocks that stopped part way: the delete's

@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -195,6 +195,122 @@ def restore(pid: str, name: str, raw: Mapping[str, Any]) -> Planned:
     else:
         raise Refused("unsupported_type", f"{name} is of type {kind}: not written by Trove")
     return Planned(pid=pid, name=name, kind=kind, api=api, flat=flatten_value(raw))
+
+
+# -- the form of a raw value a row of the journal holds ---------------------------------------
+#
+# What `restore` reads of it, and the compare with the page after: a value of another form was
+# spoiled in the database, for Notion gives none so.
+
+
+def each(held: Any, whole: Callable[[Any], bool]) -> bool:
+    """Whether `held` is a list with every one of it `whole`."""
+    return isinstance(held, list) and all(map(whole, held))
+
+
+def text_or_none(held: Any) -> bool:
+    return isinstance(held, str | None)
+
+
+def _object_or_none(held: Any) -> bool:
+    return held is None or isinstance(held, dict)
+
+
+def is_rich(held: Any) -> bool:
+    """Whether `held` is a rich text as a read gives it, or as a write sent it: that one has no
+    `plain_text`."""
+    return each(held, _is_rich_item)
+
+
+def _is_rich_item(item: Any) -> bool:
+    if (not isinstance(item, dict) or not isinstance(kind := item.get("type"), str)
+            or not isinstance(item.get("plain_text", ""), str)
+            or not _object_or_none(item.get("annotations"))):
+        return False
+    said = item.get(kind)
+    if kind == "text":
+        return isinstance(said, dict) and isinstance(said.get("content"), str) \
+            and _is_link(said.get("link"))
+    if kind == "mention":
+        return isinstance(said, dict) and isinstance(of := said.get("type"), str) \
+            and _object_or_none(said.get(of))
+    return True
+
+
+def _is_link(link: Any) -> bool:
+    return link is None or (isinstance(link, dict) and isinstance(link.get("url"), str))
+
+
+def is_file(held: Any) -> bool:
+    """Whether `held` is a file object, an icon and a cover too: by its type, where it has one,
+    a link or a file is an object."""
+    if not isinstance(held, dict) or not text_or_none(kind := held.get("type")):
+        return False
+    return _object_or_none(held.get(kind)) if kind in ("external", "file", "file_upload") else True
+
+
+def is_image(held: Any) -> bool:
+    """Whether `held` is an icon or a cover, None where there was none."""
+    return held is None or is_file(held)
+
+
+def _is_option(held: Any) -> bool:
+    return isinstance(held, dict) and all(text_or_none(held.get(k)) for k in ("id", "name")) \
+        and bool(held.get("id") or held.get("name"))
+
+
+def _is_named_file(held: Any) -> bool:
+    return is_file(held) and text_or_none(held.get("name"))
+
+
+def _is_ref(held: Any) -> bool:
+    return isinstance(held, dict) and isinstance(held.get("id"), str) and bool(held["id"])
+
+
+def _is_date(held: Any) -> bool:
+    return isinstance(held, dict) and isinstance(held.get("start"), str) \
+        and all(text_or_none(held.get(key)) for key in DATE_KEYS)
+
+
+def _is_number(held: Any) -> bool:
+    return isinstance(held, int | float) and not isinstance(held, bool)
+
+
+def _is_place(held: Any) -> bool:
+    return isinstance(held, dict) and all(_is_number(held.get(key)) for key in PLACE_LIMITS) \
+        and all(text_or_none(held.get(key)) for key in PLACE_STRINGS)
+
+
+def _is_verification(held: Any) -> bool:
+    return isinstance(held, dict) and isinstance(held.get("state"), str) \
+        and (held.get("date") is None or _is_date(held["date"]))
+
+
+# The form of the value of each type `restore` puts back, and those of them that hold None
+# where the page has none: a list is an empty one then.
+_FORMS: Mapping[str, Callable[[Any], bool]] = {
+    "title": is_rich, "rich_text": is_rich,
+    "number": _is_number, "checkbox": lambda held: isinstance(held, bool),
+    **dict.fromkeys(LINES, text_or_none),
+    "select": _is_option, "status": _is_option,
+    "multi_select": lambda held: each(held, _is_option),
+    "date": _is_date, "place": _is_place, "verification": _is_verification,
+    "files": lambda held: each(held, _is_named_file),
+    "relation": lambda held: each(held, _is_ref), "people": lambda held: each(held, _is_ref),
+}
+_MAY_BE_NONE = frozenset({"number", "select", "status", "date", "place", "verification"})
+
+
+def is_value(held: Any) -> bool:
+    """Whether `held` is a raw property object with a value of its type. Of a type `restore`
+    does not put back, which it refuses by its name, the value is not looked at."""
+    if not isinstance(held, dict) or not isinstance(kind := held.get("type"), str):
+        return False
+    if (form := _FORMS.get(kind)) is None:
+        return True
+    if kind not in held:
+        return False
+    return form(held[kind]) or (held[kind] is None and kind in _MAY_BE_NONE)
 
 
 def _link(element: Mapping[str, Any]) -> dict[str, Any] | Kept:
