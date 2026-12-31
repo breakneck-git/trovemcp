@@ -30,7 +30,7 @@ from trove.notion import (
     advised,
 )
 from trove.profiles import PAGE_PREFIX, Profile
-from trove.settings import canonical_or_same, is_id
+from trove.settings import bare, canonical_or_same, is_id
 from trove.sync import body_queue, write
 from trove.sync.rewrite import rewrite, spoiled_write
 from trove.sync.row_form import Form, is_flag, missing, spoiled
@@ -271,16 +271,18 @@ def made_since(conn: sqlite3.Connection, row_id: int | None, listed: Iterable[di
                since: datetime, *, op: str, named: str) -> list[dict]:
     """Of the pages, comments or blocks `listed`, those the lost request of the row `row_id`
     may have made: by the token's user `me`, no sooner than `since`, and named by no other
-    row of `op` as the one it made. `named`: what a row names it by, an SQL expression
-    written in the code."""
-    return [
-        one for one in listed
-        if (one.get("created_by") or {}).get("id") == me
-        and datetime.fromisoformat(one["created_time"]) >= since
-        and not conn.execute(
-            f"SELECT 1 FROM writes WHERE op = ? AND id != ? AND {named} = ?",
-            (op, row_id, one["id"])).fetchone()
-    ]
+    row of `op` as the one it made, however the row spells the id. `named`: what a row names it
+    by, an SQL expression written in the code. The rows are read once all is listed: a write may
+    end while it is."""
+    made = [one for one in listed
+            if (one.get("created_by") or {}).get("id") == me
+            and datetime.fromisoformat(one["created_time"]) >= since]
+    if not made:
+        return []
+    theirs = {bare(held) for (held,) in db.rows_read(
+        conn, f"SELECT {named} FROM writes WHERE op = ? AND id != ?", (op, row_id))
+        if isinstance(held, str)}
+    return [one for one in made if bare(one["id"]) not in theirs]
 
 
 def held_to_asked(found: dict, not_as_asked: list[str], lost_at: datetime | None,

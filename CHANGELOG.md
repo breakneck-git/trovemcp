@@ -373,12 +373,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and puts no second file there, where what it goes by in the row is not there or not of the form a
   write keeps: `invalid_value` where that write was done, `outcome_unknown` where its outcome is
   not known. The id of the block or of the upload in capitals or with no dashes is the same id, for
-  the `revert` of that write too. A row whose values all have the right form is gone by as it
-  stands, so a second file may still be put there: for example where it holds the id of another
-  block, or says that no request went. Before, it was an internal error, or went on by what the
-  row held: a second file was put there where the id of the block was another text, or where that
-  of the upload was `null` or not there. A file in a property that may be of another write left
-  without an outcome, whose row does not say which files were there before it, is
+  the `revert` of that write too, and for the look for another file whose answer was lost: before,
+  the block of the first might be answered as that of the other. So is the id of the comment in the
+  row of an `add_comment`, for the look for another. A row whose values all have the right form is
+  gone by as it stands, so a second file may still be put there: for example where it holds the id
+  of another block, or says that no request went. Before, it was an internal error, or went on by
+  what the row held: a second file was put there where the id of the block was another text, or
+  where that of the upload was `null` or not there. A file in a property that may be of another
+  write left without an outcome, whose row does not say which files were there before it, is
   `outcome_unknown` naming that write.
 - The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the
   body was edited when the database or a page above went to the trash right after the write:

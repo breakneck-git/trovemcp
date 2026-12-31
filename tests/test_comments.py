@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+from collections.abc import Callable
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -255,10 +256,17 @@ def test_a_retry_that_cannot_read_the_comments_makes_none_and_the_next_finds_the
     assert _comment_posts(fake) == 1
 
 
+@pytest.mark.parametrize("spelled", [str, str.upper, lambda held: held.replace("-", "")],
+                         ids=["as Notion spells it", "in capitals", "with no dashes"])
 def test_the_look_passes_over_a_comment_another_write_made_and_one_of_another_author(
-    daemon: Daemon, fake: FakeNotion
+    daemon: Daemon, fake: FakeNotion, spelled: Callable[[str], str]
 ) -> None:
-    _comment(daemon, "an earlier note")
+    earlier = _comment(daemon, "an earlier note")
+    kept = json.loads(_rows(daemon)[0]["after_json"])
+    assert kept["comment_id"] == earlier["comment_id"]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?", (
+            json.dumps({**kept, "comment_id": spelled(kept["comment_id"])}), earlier["write_id"]))
     # Made in Notion by a person, not through the daemon: no row of the journal
     # passes over it, only its author does.
     fake._create_comment({"parent": {"page_id": P1}, "rich_text": [

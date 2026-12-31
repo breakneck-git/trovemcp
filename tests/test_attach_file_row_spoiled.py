@@ -9,18 +9,19 @@ call that it does not bear on. The calls go by the socket of the daemon, Notion 
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from typing import Any
 
 import pytest
-from daemon import Daemon
+from daemon import P1, Daemon
 from fake_notion import FakeNotion
-from test_attach_file import folder, sender  # noqa: F401 - fixtures
+from test_attach_file import PDF, folder, sender  # noqa: F401 - fixtures
 from test_revert_attach_file import SPELLED, _spelled
 from test_spoiled_journal import PLACE, PLACES, Place
 
-from trove import db
+from trove import db, write_protocol
 from trove.sync.write_journal import landed_then_failed, trim_past_keep
 
 GONE = "<gone>"
@@ -29,6 +30,7 @@ WORDS = "spoiled-words"
 NUMBER = 987654
 NO_TEXT = [NUMBER, [WORDS], {"a": WORDS}, None]
 NO_ID = [*NO_TEXT, WORDS, ""]
+CORRECTED = PDF + b"corrected\n"
 
 
 def _spoil(daemon: Daemon, write_id: int, key: str, value: Any) -> dict[str, Any]:
@@ -107,6 +109,36 @@ def test_a_file_whose_row_spells_the_id_of_its_upload_otherwise_is_there_once(
     assert (answer["ok"], answer.get("created")) == (True, not landed), answer
     assert answer["write_id"] == row["id"] and not asked and len(place.held(fake)) == 1
     assert json.loads(daemon.writes()[0]["after_json"])["upload_id"] == kept["upload_id"]
+
+
+@SPELLED
+@pytest.mark.parametrize("stands", [True, False], ids=["ours is there", "ours was taken out"])
+def test_the_block_of_another_file_is_not_ours_however_its_row_spells_its_id(
+    daemon: Daemon, fake: FakeNotion, sender: Any, stands: bool,  # noqa: F811
+    other: Callable[[str], str]
+) -> None:
+    """Other bytes under the same name, put there within the minute Notion's times are cut to."""
+    place = PLACES["body"]
+    first = sender(size=len(CORRECTED), sha256=hashlib.sha256(CORRECTED).hexdigest())
+    assert first.heard() == write_protocol.GO
+    first.send(CORRECTED)
+    theirs = first.heard()
+    assert theirs["ok"] is True, theirs
+    _spelled(daemon, theirs["write_id"], "block_id", other)
+    row = place.lost(daemon, fake, sender, landed=True)
+    ours = place.held(fake)[1]
+    if not stands:
+        fake.put_children(P1, [b for b in fake._children[P1] if b["id"] != ours])
+    held = place.held(fake)
+
+    answer, asked = place.put(daemon, sender)
+
+    if stands:
+        assert (answer["ok"], answer.get("block_id")) == (True, ours), answer
+    else:
+        assert (answer["ok"], answer["code"]) == (False, "outcome_unknown"), answer
+        assert "it may have been moved or deleted" in answer["error"], answer
+    assert answer["write_id"] == row["id"] and not asked and place.held(fake) == held
 
 
 @_cases([*((name, "upload_id", [*NO_ID, GONE]) for name in PLACES),
