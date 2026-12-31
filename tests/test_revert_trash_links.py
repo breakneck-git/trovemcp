@@ -1,0 +1,359 @@
+"""The revert of a write of a relation that lacks pages in the trash: Notion keeps the link to
+such a page and does not show it, so whether it still stands is told by the page alone. Each is
+asked for before anything is sent: one in the trash yet goes back with the list, one out of it
+that the relation does not show was taken out since, and one Notion does not find would have the
+whole write refused.
+
+Notion is the fake on 127.0.0.1; every id and value is invented.
+"""
+
+from __future__ import annotations
+
+import pytest
+from daemon import DS_PEOPLE, MAIN, P1, Daemon, page_id
+from fake_notion import FakeNotion
+from test_update_edited_since import (
+    LOST,
+    OURS,
+    SIZE,
+    _again,
+    _asked_of,
+    _held,
+    _loses,
+    _once_written,
+    _props,
+    _start,
+    _update,
+)
+from test_write_create import daemon  # noqa: F401 - a fixture
+
+from trove import db, write_protocol
+from trove.notion import REQUEST_S
+from trove.sync import passes
+from trove.write_values import RELATION_MAX
+
+PAGE = f"^/v1/pages/{P1}$"
+DEPTH = pytest.mark.parametrize("depth", ["revert", "revert of a revert"])
+
+
+def _taken_out(fake: FakeNotion, *pages: str) -> None:
+    """Each page out of the trash, and then out of the relation: Notion shows what it did."""
+    for one in pages:
+        fake.restore(one)
+    held = _props(fake)["Owner"]
+    held["relation"] = [x for x in held["relation"] if x["id"] not in pages]
+
+
+def _to_revert(d: Daemon, fake: FakeNotion, ids: list[str], depth: str) -> tuple[int, list[str]]:
+    """A write whose relation keeps a link to `ids[1]`, in the trash, and what the relation
+    holds once it is reverted."""
+    *before, _added = ids
+    _start(d, fake, ids, before)
+    answer, back = _update(d, Owner=ids), before
+    if depth != "revert":
+        answer, back = d.revert(answer["write_id"]), ids
+    assert answer["ok"] is True and ids[1] in answer["warning"], answer
+    d.mark = len(fake.requests)
+    return answer["write_id"], back
+
+
+def _sent_ids(answer: dict) -> list[str]:
+    (value,) = answer["notion_request"]["body"]["properties"].values()
+    return [x["id"] for x in value["relation"]]
+
+
+@SIZE
+@DEPTH
+def test_a_page_in_the_trash_yet_is_asked_for_once_and_goes_back_with_the_list(
+    daemon: Daemon, fake: FakeNotion, ids: list[str], depth: str  # noqa: F811
+) -> None:
+    write, back = _to_revert(daemon, fake, ids, depth)
+
+    dry = daemon.revert(write, dry_run=True)
+
+    assert dry["ok"] is True and set(_sent_ids(dry)) == set(back), dry
+    assert _asked_of(daemon, ids[1]) == 1 and daemon.sent() == []
+    done = daemon.revert(write)
+    assert done["ok"] is True and set(_held(fake)) == set(back), done
+    assert "taken out of the relation" not in done["warning"]
+
+
+@SIZE
+@DEPTH
+def test_a_page_restored_and_taken_out_of_the_relation_since_is_not_put_back(
+    daemon: Daemon, fake: FakeNotion, ids: list[str], depth: str  # noqa: F811
+) -> None:
+    write, back = _to_revert(daemon, fake, ids, depth)
+    _taken_out(fake, ids[1])
+
+    dry = daemon.revert(write, dry_run=True)
+    done = daemon.revert(write)
+
+    left = set(back) - {ids[1]}
+    assert dry["ok"] is True and set(_sent_ids(dry)) == left, dry
+    assert done["ok"] is True and set(_held(fake)) == left, done
+    for told in (dry, done):
+        assert "Owner" in told["warning"] and ids[1] in told["warning"]
+        assert "taken out of the relation" in told["warning"]
+        assert "someone" not in told["warning"] and "person" not in told["warning"]
+    again = daemon.revert(done["write_id"])
+    assert again["ok"] is True and ids[1] not in _held(fake) and "warning" not in again, again
+
+
+@DEPTH
+@pytest.mark.parametrize("dry", [True, False])
+def test_a_page_notion_does_not_find_stops_the_revert_before_anything_is_sent(
+    daemon: Daemon, fake: FakeNotion, depth: str, dry: bool  # noqa: F811
+) -> None:
+    ids = OURS[:3]
+    write, back = _to_revert(daemon, fake, ids, depth)
+    fake.fail(f"^/v1/pages/{ids[1]}$", 404, times=1, method="GET", code="object_not_found")
+
+    refused = daemon.revert(write, dry_run=dry)
+
+    assert refused.get("code") == "invalid_value" and daemon.sent() == [], refused
+    for word in ("Owner", ids[1], "deleted for good", "closed to the integration",
+                 "revert again", f"update_page page_id={P1}", f"write {write}", "is lost"):
+        assert word in refused["error"], refused
+    # Opened to the integration, it goes back.
+    done = daemon.revert(write)
+    assert done["ok"] is True and set(_held(fake)) == set(back), done
+
+
+def test_past_a_page_deleted_for_good_the_values_before_are_written_by_hand(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = OURS[:4]
+    write, _back = _to_revert(daemon, fake, ids, "revert")
+    fake.delete(ids[1])
+    assert daemon.revert(write).get("code") == "invalid_value"
+    assert daemon.sent() == []
+
+    answer = _update(daemon, Owner=[ids[0], ids[2]])
+
+    assert answer["ok"] is True and _held(fake) == [ids[0], ids[2]], answer
+
+
+@DEPTH
+@pytest.mark.parametrize("dry", [True, False])
+@pytest.mark.parametrize("status", [403, 429, 500, 503])
+def test_a_page_not_told_of_stops_the_revert_until_it_is(
+    daemon: Daemon, fake: FakeNotion, depth: str, status: int, dry: bool  # noqa: F811
+) -> None:
+    ids = OURS[:3]
+    write, back = _to_revert(daemon, fake, ids, depth)
+    fake.fail(f"^/v1/pages/{ids[1]}$", status, times=99, method="GET", retry_after="30")
+
+    failed = daemon.revert(write, dry_run=dry)
+
+    assert failed.get("code") == "notion_error" and daemon.sent() == [], failed
+    for word in ("Owner", ids[1], "nothing was written", "revert again"):
+        assert word in failed["error"], failed
+    if status == 429:
+        assert _asked_of(daemon, ids[1]) == 1
+    fake.clear_failures()
+    done = daemon.revert(write)
+    assert done["ok"] is True and set(_held(fake)) == set(back), done
+
+
+@pytest.mark.parametrize("left", [-1, 5])
+def test_a_page_is_asked_for_only_while_the_call_has_time_to_write(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    left: float
+) -> None:
+    ids = OURS[:3]
+    write, back = _to_revert(daemon, fake, ids, "revert")
+    monkeypatch.setattr(write_protocol, "ANSWER_TIMEOUT_S",
+                        write_protocol.ANSWER_MARGIN_S + 3 * REQUEST_S + left)
+
+    answer = daemon.revert(write)
+
+    if left > 0:
+        assert answer["ok"] is True and set(_held(fake)) == set(back), answer
+        return
+    assert answer.get("code") == "notion_error" and "time" in answer["error"], answer
+    assert _asked_of(daemon, ids[1]) == 0 and daemon.sent() == []
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["first", "last"])
+def test_each_of_two_pages_goes_by_what_notion_says_of_it(
+    daemon: Daemon, fake: FakeNotion, turned: bool  # noqa: F811
+) -> None:
+    ids = OURS[:4]
+    _start(daemon, fake, ids, ids[:3])
+    fake.trash(ids[2])
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    answer = _update(daemon, Owner=ids)
+    assert all(i in answer["warning"] for i in ids[1:3]), answer
+    stays, other = (ids[2], ids[1]) if turned else (ids[1], ids[2])
+
+    fake.fail(f"^/v1/pages/{other}$", 404, times=1, method="GET", code="object_not_found")
+    daemon.mark = len(fake.requests)
+    refused = daemon.revert(answer["write_id"])
+    assert refused.get("code") == "invalid_value" and daemon.sent() == [], refused
+    assert other in refused["error"] and stays not in refused["error"]
+
+    _taken_out(fake, other)
+    done = daemon.revert(answer["write_id"])
+    assert done["ok"] is True and set(_held(fake)) == {ids[0], stays}, done
+    assert stays in done["warning"] and other in done["warning"]
+
+
+@pytest.mark.parametrize("turned", [False, True], ids=["first", "last"])
+def test_a_page_not_found_stops_the_revert_beside_one_taken_out(
+    daemon: Daemon, fake: FakeNotion, turned: bool  # noqa: F811
+) -> None:
+    ids = OURS[:4]
+    _start(daemon, fake, ids, ids[:3])
+    fake.trash(ids[2])
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    answer = _update(daemon, Owner=ids)
+    out, unfound = (ids[2], ids[1]) if turned else (ids[1], ids[2])
+    _taken_out(fake, out)
+    fake.fail(f"^/v1/pages/{unfound}$", 404, times=1, method="GET", code="object_not_found")
+    daemon.mark = len(fake.requests)
+
+    refused = daemon.revert(answer["write_id"])
+
+    assert refused.get("code") == "invalid_value" and daemon.sent() == [], refused
+    assert unfound in refused["error"] and out not in refused["error"]
+
+
+def test_a_page_taken_out_does_not_count_to_the_most_a_relation_takes(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = [page_id(200 + i) for i in range(RELATION_MAX + 1)]
+    _start(daemon, fake, ids, [ids[0], *ids[2:]])
+    answer = _update(daemon, Owner=ids[:2])
+    assert daemon.revert(answer["write_id"]).get("code") == "invalid_value"
+    _taken_out(fake, ids[1])
+
+    done = daemon.revert(answer["write_id"])
+
+    assert done["ok"] is True and set(_held(fake)) == {ids[0], *ids[2:]}, done
+
+
+def test_exactly_the_most_a_relation_takes_goes_back_with_the_page_in_the_trash(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = [page_id(200 + i) for i in range(RELATION_MAX)]
+    _start(daemon, fake, ids, [ids[0], *ids[2:]])
+    answer = _update(daemon, Owner=[i.replace("-", "") for i in ids[:2]])
+
+    done = daemon.revert(answer["write_id"])
+
+    assert done["ok"] is True and set(_held(fake)) == set(ids), done
+    assert len(_held(fake)) == RELATION_MAX
+
+
+def test_a_page_the_list_before_names_is_not_asked_for(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """It went to the trash as the write landed."""
+    ids = OURS[:3]
+    _start(daemon, fake, ids, ids)
+    fake.restore(ids[1])
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    ran = _once_written(fake, lambda: fake.trash(ids[1]))
+    answer = _update(daemon, Owner=ids[:2])
+    assert ran and ids[1] in answer["warning"], answer
+    daemon.mark = len(fake.requests)
+
+    dry = daemon.revert(answer["write_id"], dry_run=True)
+
+    assert dry["ok"] is True and _sent_ids(dry) == ids, dry
+    assert _asked_of(daemon, ids[1]) == 0
+
+
+@LOST
+def test_two_relations_keep_each_its_pages_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, lost: bool  # noqa: F811
+) -> None:
+    ids = OURS[:6]
+    a, x, y, b, z, c = ids
+    _start(daemon, fake, ids, [a, x])
+    fake.trash(y)
+    fake.trash(z)
+    _props(fake)["Also"] = {"id": "eals", "type": "relation", "relation": [{"id": z}],
+                            "has_more": False}
+    _again(daemon, fake, Also={"id": "eals", "name": "Also", "type": "relation", "relation": {
+        "data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}})
+    _loses(fake, lost)
+    answer = _update(daemon, Owner=[a, x, y, b], Also=[z, c])
+
+    for owner, also in (({a, x, y}, {z}), ({a, b, x, y}, {c, z}), ({a, x, y}, {z})):
+        fake.clear_failures()
+        _loses(fake, lost)
+        answer = daemon.revert(answer["write_id"])
+        assert answer["ok"] is True, answer
+        assert set(_held(fake)) == owner
+        assert {r["id"] for r in _props(fake)["Also"]["relation"]} == also
+        assert all(i in answer["warning"] for i in (x, y, z))
+
+
+# -- a write whose answer was lost, and whose page does not tell whether it landed --
+
+
+@pytest.mark.parametrize("applied", [True, False])
+@pytest.mark.parametrize("status", [404, 429, 500])
+def test_a_write_lost_twice_is_not_known_where_the_page_it_lacks_is_not_told_of(
+    daemon: Daemon, fake: FakeNotion, status: int, applied: bool  # noqa: F811
+) -> None:
+    ids = OURS[:2]
+    _start(daemon, fake, ids, ids[:1])
+    fake.fail(PAGE, 502, times=2, method="PATCH", applied=applied)
+    fake.fail(f"^/v1/pages/{ids[1]}$", status, times=99, method="GET", retry_after="30")
+
+    answer = _update(daemon, Owner=ids)
+
+    assert answer.get("code") == "outcome_unknown" and ids[1] in answer["error"], answer
+    assert "did not land" not in answer["error"] and "someone" not in answer["error"]
+
+
+@pytest.mark.parametrize("untold", [1, 2])
+def test_one_page_not_told_of_beside_one_in_the_trash_leaves_a_lost_write_not_known(
+    daemon: Daemon, fake: FakeNotion, untold: int  # noqa: F811
+) -> None:
+    ids = OURS[:4]
+    _start(daemon, fake, ids, ids[:1])
+    fake.trash(ids[2])
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    fake.fail(PAGE, 502, times=1, method="PATCH", applied=True)
+    fake.fail(f"^/v1/pages/{ids[untold]}$", 500, times=99, method="GET")
+
+    answer = _update(daemon, Owner=ids)
+
+    assert answer.get("code") == "outcome_unknown", answer
+    assert ids[untold] in answer["error"] and ids[3 - untold] not in answer["error"], answer
+    assert "is not known" in answer["error"] and len(daemon.sent()) == 1
+
+
+def test_a_write_lost_twice_is_not_known_though_a_page_after_the_one_not_told_of_is_there(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The second page, out of the trash, says that the write did not land: the first is asked
+    for before it, and not told of."""
+    ids = OURS[:3]
+    _start(daemon, fake, ids, ids[:1])
+    fake.fail(PAGE, 502, times=2, method="PATCH", applied=False)
+    fake.fail(f"^/v1/pages/{ids[1]}$", 500, times=99, method="GET")
+
+    answer = _update(daemon, Owner=ids)
+
+    assert answer.get("code") == "outcome_unknown" and ids[1] in answer["error"], answer
+    assert "did not land" not in answer["error"], answer
+
+
+def test_a_write_refused_429_and_then_lost_is_sent_once_more(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """Only a lost answer makes the next look the last."""
+    ids = OURS[:2]
+    _start(daemon, fake, ids, ids[:1])
+    fake.fail(PAGE, 429, times=1, method="PATCH", retry_after="0")
+    fake.fail(PAGE, 502, times=1, method="PATCH", applied=True)
+
+    answer = _update(daemon, Owner=ids)
+
+    assert answer["ok"] is True and ids[1] in answer["warning"], answer
+    assert _held(fake) == ids

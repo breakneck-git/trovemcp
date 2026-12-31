@@ -248,7 +248,8 @@ def test_trashed_b_not_upserted_gone_untouched(fake, conn, how) -> None:
     for n in (1, 2):
         fake.put_page(DS_OTHER, b_page(n, [page_id(1)], edited=B_EDIT))
         if how == "404":
-            fake.delete(b_id(n))
+            # In the relation as A was read, and not found by its id after.
+            fake.fail(rf"/pages/{b_id(n)}$", 404, times=1, code="object_not_found")
         elif how == "403":
             fake.fail(rf"/pages/{b_id(n)}$", 403, times=1, code="restricted_resource")
         elif how == "database in the trash":

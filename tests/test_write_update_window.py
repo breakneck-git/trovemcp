@@ -12,7 +12,19 @@ import threading
 from collections.abc import Callable
 
 import pytest
-from daemon import DS_MAIN, DS_OTHER, MAIN, NOW, P1, P4, Daemon, main_page, page_id
+from daemon import (
+    DS_MAIN,
+    DS_OTHER,
+    DS_PEOPLE,
+    MAIN,
+    NOW,
+    P1,
+    P4,
+    Daemon,
+    main_page,
+    page_id,
+    person_page,
+)
 from fake_notion import PROPERTY_PAGE_SIZE, FakeNotion
 from test_write_create import daemon  # noqa: F401
 from test_write_files import HOSTED_IMAGE
@@ -129,10 +141,13 @@ def test_a_cut_list_that_landed_though_its_answer_was_lost_is_not_an_edit(
 
 
 def crowd(d: Daemon, fake: FakeNotion, ids: list[str] = MANY) -> None:
-    """P4 with an Owner of 30, or of `ids`, which its page shows cut to 25."""
+    """P4 with an Owner of 30, or of `ids`, which its page shows cut to 25. The pages a
+    write is to add are there, out of the trash."""
     fake.cut_long_lists()
     fake.put_page(DS_MAIN, main_page(4, link=ids))
     passes.full_pass(d.conn, d.client, d.settings, MAIN, NOW)
+    for one in OURS:
+        fake.put_page(DS_PEOPLE, {**person_page(0, []), "id": one})
 
 
 def owner(fake: FakeNotion) -> list[str]:

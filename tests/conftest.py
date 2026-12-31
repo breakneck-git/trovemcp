@@ -36,7 +36,7 @@ from daemon import (
     person_page,
     text,
 )
-from db_fixtures import NOW_DT, SyncDb, build, settings_for, settings_toml
+from db_fixtures import NOW_DT, SyncDb, build, page_id, settings_for, settings_toml
 from fake_notion import FakeNotion
 from support import sqlite3_programs
 
@@ -105,6 +105,7 @@ def fake() -> Iterator[FakeNotion]:
             "id": O21, "last_edited_time": EDITED,
             "properties": {"Name": {"id": "onam", "type": "title", "title": text("Other")}},
         })
+        fake.elsewhere(page_id(n) for n in range(100, 6000))
         yield fake
 
 

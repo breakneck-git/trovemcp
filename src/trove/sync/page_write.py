@@ -206,8 +206,25 @@ class PageWrites:
         name_above(page)
         icon_before = strip_file(page.get("icon"))
 
-        gone = partial(self._places.gone, arrived=arrived, rest=0.0)
         sent_again = False
+
+        def in_trash(pages: list[str]) -> bool:
+            """Whether all of `pages`, which the relation lacks after a lost answer, are in the
+            trash. Unknown where Notion does not say of one: the write may have landed."""
+            for one in pages:
+                try:
+                    trashed = self._places.trashed(one, arrived=arrived, rest=0.0)
+                    why = "Notion finds no such page"
+                except Failed as exc:
+                    trashed, why = None, exc.message
+                if trashed is None:
+                    raise Unknown("the answer to the write was lost; the relation does not show "
+                                  f"{one}, as it does not a page in the trash, and whether that "
+                                  f"one is there is not known ({why}), so the page does not tell "
+                                  "whether the write landed")
+                if not trashed:
+                    return False
+            return True
 
         def holds(seen: dict) -> tuple[bool, bool]:
             """Whether the page holds all that was sent, and whether it holds all that
@@ -243,7 +260,7 @@ class PageWrites:
                 as_before = as_before and not over and all(
                     page_values.unchanged(before[p.pid], whole[p.pid]) for p in lists)
             if sent and hidden:
-                sent = (sent_again or not as_before) and all(map(gone, hidden))
+                sent = (sent_again or not as_before) and in_trash(hidden)
                 if sent and as_before:
                     raise Unknown("the answer to the write was lost; the page shows what "
                                   "it showed before, and what was added is in the trash "

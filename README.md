@@ -2310,8 +2310,9 @@ ends of a text.
 A list written to a relation takes the place of all it held. Notion shows no page in the trash
 there, and neither does `query`, so a list made from what `query` shows leaves such a page out:
 its link is lost for good, the page is not in the relation once it is restored, and no `revert`
-brings the link back. Trove does not look for such links before a write. Those a write sets itself
-are known: `warning` in the answer names them, and the `revert` of the write keeps them.
+brings the link back. Trove does not look for such links before a write. Those an `update_page`,
+or the `revert` of one, sets itself are known: `warning` in the answer names them, and the `revert`
+of that write asks Notion about each ([What a revert does](#what-a-revert-does)).
 
 `update_page`, `add_comment`, `apply_template`, `apply_template_destructive`,
 `move_page`, `trash_page`, `restore_page` and the `revert` of a write of a page look at
@@ -2594,7 +2595,7 @@ others: call it with `dry_run` first.
 
 | The write | Its revert | Level |
 |---|---|---|
-| `update_page` | puts back the values and the icon, formatting included; a relation keeps its links to the pages in the trash that `warning` named, those the write itself added too, for Trove cannot tell which were there before, and is refused where that makes more than 100 pages; refused where the answer has `not_as_asked` | `write` |
+| `update_page` | puts back the values and the icon, formatting included; a relation keeps its links to pages in the trash, as told below; refused where the answer has `not_as_asked` | `write` |
 | `create_page`, `restore_page` | sends the page to the trash | `delete` |
 | `trash_page` | brings the page back | `delete` |
 | `append_body` | sends the blocks it made to the trash | `write`, and more for blocks that hold a page or a database |
@@ -2614,6 +2615,24 @@ others: call it with `dry_run` first.
 write too, and can be reverted, but for that of a `create_view`, a `delete_blocks` or an
 `attach_file`. A write that was to put a page or a database in the trash, or to take it out,
 and found it so already changed nothing: its `revert` is refused, a revert's own too.
+
+**Links to pages in the trash.** The `revert` of an `update_page`, or of the `revert` of one, asks
+Notion about each page that `warning` named in the answer to the write, before it writes anything,
+one request a page:
+
+- It is in the trash still: its link goes back with the list, one the write itself added too, for
+  Trove cannot tell which were there before. Where that makes more than 100 pages, the `revert` is
+  refused.
+- It is out of the trash, and the relation does not show it: someone took it out of the relation
+  since. It is not put back, and `warning` names it.
+- Notion finds no such page: it was deleted for good, or closed to the integration. Notion would
+  refuse the whole write, so the `revert` is refused `invalid_value`. Open the page to the
+  integration and revert again, or put the values back with `update_page`, without that link.
+- Notion does not tell, or the call has no time left to ask: `notion_error`, with nothing written.
+  Revert again.
+
+A page that was restored, taken out of the relation and put in the trash again, alone or with its
+database, cannot be told from one that never left the trash: its link comes back.
 
 **What goes to the trash along with a page.** The pages and databases inside it go too, as they
 are now, with what people wrote in them since. A linked view of a database that stands elsewhere

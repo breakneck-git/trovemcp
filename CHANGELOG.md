@@ -208,11 +208,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of an `update_page`, or of the `revert` of one, no longer takes out of a relation
   its link to a page in the trash that the write had set. Notion keeps the link and does not show
   it, so the `revert` wrote the list before without it, and the page was not in the relation once
-  it was restored. Now `warning` in the answer names such pages, and the `revert` keeps them,
-  those the write itself added too; it is refused where they make a list of more than 100. A write
-  whose answer was lost is known for one that landed where the relation lacks only these; before,
-  it was `outcome_unknown`. Where all it added is in the trash the page does not tell, and the
-  list is sent once more.
+  it was restored. Now `warning` in the answer names such pages, and the `revert` asks Notion about
+  each before it writes. One still in the trash keeps its link, one the write itself added too; the
+  `revert` is refused where they make a list of more than 100. One restored and taken out of the
+  relation since is not put back, and `warning` names it. Where Notion finds no such page the
+  `revert` is refused `invalid_value`, and where it does not tell it fails with `notion_error`;
+  nothing is written. A write made by an earlier version is reverted as before, without such links.
+- An `update_page` whose answer was lost is known for one that landed where all the relation lacks
+  is in the trash; before, it was `outcome_unknown`. Where all it added is in the trash the page
+  does not tell, and the list is sent once more. Where Notion does not say whether such a page is
+  in the trash, the write is `outcome_unknown`.
 - The end of a date range whose offset is not that of its start is kept as the moment asked for.
   Notion keeps one offset for both, that of the start, with the hours of the end as sent: an end
   of `11:00-05:00` after a start at `+02:00` became `11:00+02:00`, seven hours early, with no

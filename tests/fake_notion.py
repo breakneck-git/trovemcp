@@ -20,7 +20,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -204,6 +204,9 @@ class FakeNotion:
         self._databases_named = False
         self._stale: dict[str, tuple[dict, int]] = {}
         self._hidden: set[str] = set()
+        # Pages a relation may name, and no test reads (`elsewhere`).
+        self._elsewhere: set[str] = set()
+        self._deleted: set[str] = set()
         # Data sources search does not return (search gives no complete inventory).
         self._unsearchable: set[str] = set()
         # Search answers with partial data sources: id and properties only,
@@ -502,6 +505,11 @@ class FakeNotion:
         """Answer every property item listing without the results key at all."""
         self._resultless = True
 
+    def elsewhere(self, page_ids: Iterable[str]) -> None:
+        """Pages of the workspace that a relation may name, in no database here: reading one is
+        a 404 all the same, for nothing of it is told."""
+        self._elsewhere.update(page_ids)
+
     def trash(self, page_id: str) -> None:
         """The page stays readable by id but leaves every query."""
         self._pages[page_id]["in_trash"] = True
@@ -533,8 +541,11 @@ class FakeNotion:
         del self._pages[page_id][key]
 
     def delete(self, page_id: str) -> None:
-        """The page is gone: reading it by id is a 404."""
+        """The page is gone: reading it by id is a 404, and so is a write of a relation that
+        names it. A relation that held it is taken not to show it: not seen live."""
         del self._pages[page_id]
+        self._elsewhere.discard(page_id)
+        self._deleted.add(page_id)
 
     def fail(
         self,
@@ -870,6 +881,7 @@ class FakeNotion:
         page = self._pages[page_id]
         if "in_trash" not in body:
             _editable(page)
+        self._links_known(body)
         ds_id = page["parent"].get("data_source_id")
         schema = (self._sources.get(ds_id) or {}).get("properties") or {}
         moved: list[tuple[str, list[str], list[str]]] = []
@@ -920,6 +932,19 @@ class FakeNotion:
         for pid, before, after in moved:
             self._move_other_side(ds_id, pid, page_id, before, after)
         return page
+
+    def _links_known(self, body: dict) -> None:
+        """Seen live: a relation that names an id that is no page Notion knows, a database or a
+        block too, refuses the whole request, and what the page held stays. One in the trash is
+        a page."""
+        for value in (body.get("properties") or {}).values():
+            ids = value.get("relation") if isinstance(value, dict) else None
+            for one in ids if isinstance(ids, list) else []:
+                gone = str(uuid.UUID(one["id"]))
+                if gone not in self._pages and gone not in self._elsewhere:
+                    raise _Rejected(404, "object_not_found",
+                                    f"Could not find page with ID: {gone}. Make sure the relevant "
+                                    "pages and databases are shared with your integration.")
 
     def _move_page(self, page_id: str, body: Any) -> dict:
         """POST /v1/pages/{id}/move: a page under another page or into another data
@@ -2048,7 +2073,8 @@ class FakeNotion:
         stays in the relation, though a read of it says `in_trash`."""
         held = prop.get("relation") if prop.get("type") == "relation" else None
         there = [x for x in held or []
-                 if not self._pages.get(x.get("id"), {}).get("in_trash")]
+                 if not self._pages.get(x.get("id"), {}).get("in_trash")
+                 and x.get("id") not in self._deleted]
         return prop if len(there) == len(held or []) else {**prop, "relation": there}
 
     def _whole_items(self, page_id: str, prop_id: str) -> list[dict] | None:

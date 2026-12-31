@@ -42,6 +42,7 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     allow,
+    as_failures,
     before_repeat,
     failure,
     in_trash,
@@ -455,13 +456,18 @@ class Places:
                     rest: float = write_protocol.CALL_SECONDS_MAX) -> dict | None:
         """What `get` gives of `oid`, asked for as `page_above` says; None where it is not.
         `rest`: the seconds of what the call may ask of Notion after it."""
-        if write_protocol.past_answer(time.monotonic() - arrived, REQUEST_S + rest, 1.0):
-            return None
         try:
-            with self._client.raising_429(repeat_s=0):
-                return get(oid)
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
+            return self._ask_once(get, oid, arrived, rest)
+        except Failed:
             return None
+
+    def _ask_once(self, get: Callable[[str], dict], oid: str, arrived: float,
+                  rest: float) -> dict:
+        """`_asked_once`, which says why it was not told (`failure`)."""
+        if write_protocol.past_answer(time.monotonic() - arrived, REQUEST_S + rest, 1.0):
+            raise Failed("notion_error", "the call has no time left to ask Notion")
+        with as_failures(), self._client.raising_429(repeat_s=0):
+            return get(oid)
 
     def _parent_held(self, page_id: str) -> str | None:
         """The parent Trove holds the page under (`pages.parent_json`)."""
@@ -688,10 +694,23 @@ class Places:
 
     def gone(self, page_id: str, *, arrived: float, rest: float) -> bool:
         """Whether Notion says that a page is in the trash: a row of Trove marked gone may be
-        of one that only left what the sync reads. False where it is not told (`_asked_once`):
-        the write it is asked after is done, and goes on without it."""
-        page = self._asked_once(self._client.get_page, page_id, arrived, rest)
-        return page is not None and flagged_gone(page)
+        of one that only left what the sync reads. False where it is not told: the write it is
+        asked after is done, and goes on without it."""
+        try:
+            return self.trashed(page_id, arrived=arrived, rest=rest) is True
+        except Failed:
+            return False
+
+    def trashed(self, page_id: str, *, arrived: float, rest: float) -> bool | None:
+        """`gone`, for a caller that tells its answers apart: whether the page is in the trash,
+        None where Notion finds no such page (deleted for good, or closed to the integration:
+        it says the same of both). `Failed` where it is not told, asked as `_ask_once` asks."""
+        try:
+            return flagged_gone(self._ask_once(self._client.get_page, page_id, arrived, rest))
+        except Failed as exc:
+            if exc.status == 404:
+                return None
+            raise
 
     def _as_row(self, page: dict) -> dict:
         """The page as read, a row of a database named by the data source Trove
