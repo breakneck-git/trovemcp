@@ -1120,6 +1120,11 @@ class Spent:
         return said + (", and to parse the markdown" if self.parsed >= _TOLD_S else "")
 
 
+def _usual(client: NotionClient, gets: int) -> float:
+    """What so many reads take at their price, or at `[sync] rps` where that is longer."""
+    return max(write_protocol.call_seconds(gets), gets * client.interval_s)
+
+
 @dataclass
 class Came:
     """A call at the moment its turn came, or a part of it as it began (`now`)."""
@@ -1135,6 +1140,29 @@ class Came:
     found: Found | None = None
     looked: dict[str, dict[str, Any]] = field(default_factory=dict)
     looking: float = 0.0  # the seconds those blocks took to read
+    # The reads a write takes again once it landed (`reading`): their price, and how many
+    # times it they took.
+    after: float = 0.0
+    slowed: float = 1.0
+
+    def too_late(self, client: NotionClient, pause_s: float) -> bool:
+        """`write_protocol.too_late` of this call, a write sent after `pause_s` more seconds."""
+        lost = self.turn - self.at - self.parsed + client.lost_s() - self.lost_s
+        return write_protocol.too_late(
+            time.monotonic() - self.at + pause_s, lost + pause_s,
+            _usual(client, client.asked() - self.asked) + self.parsed,
+            self.after, self.slowed)
+
+    @contextmanager
+    def reading(self, client: NotionClient) -> Iterator[None]:
+        """The lists of the page read inside are read again after the write, and the page with
+        them, at the pace they are read now: the last read so counts."""
+        began, asked, lost_s = time.monotonic(), client.asked(), client.lost_s()
+        yield
+        price = _usual(client, client.asked() - asked)
+        took = time.monotonic() - began - (client.lost_s() - lost_s)
+        self.after = price + _usual(client, 1)
+        self.slowed = took / price if price else 1.0
 
     def spent(self, client: NotionClient) -> Spent:
         now, asked = time.monotonic(), client.asked() - self.asked

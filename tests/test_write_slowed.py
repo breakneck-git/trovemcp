@@ -293,8 +293,7 @@ def test_a_pause_before_the_read_of_the_body_does_not_make_a_slow_read_fast(
 
 
 @pytest.mark.parametrize(("many", "pause", "landed"), [(60, 5, True), (100, 5, False),
-                                                       (0, 148, True), (0, 149, False),
-                                                       (0, 170, False)])
+                                                       (0, 148, True), (0, 149, False)])
 def test_an_edit_is_sent_again_only_where_it_ends_within_the_wait(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     many: int, pause: int, landed: bool,
@@ -316,6 +315,26 @@ def test_an_edit_is_sent_again_only_where_it_ends_within_the_wait(
         assert answer.get("code") == "busy", answer
         assert answer["error"].endswith("nothing was written: call again"), answer
         assert daemon.writes()[-1]["state"] == "failed"
+
+
+def test_an_edit_does_not_wait_out_a_pause_that_leaves_no_time_for_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused at once, not `busy` once the pause is over: the turn is free for the next."""
+    line, version = _body(daemon, fake, 0)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, 170, path=rf"/blocks/{line}$", method="PATCH")
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert answer.get("code") == "notion_error", answer
+    assert answer["error"].endswith("this call wrote nothing: make it again"), answer
+    assert clock.now < 10
+    assert len(fake.block_updates()) == 1  # the one the 429 answered
+    assert fake._children[P1][0]["paragraph"]["rich_text"][0]["plain_text"] == "line"
+    assert daemon.writes()[-1]["state"] == "failed"
+    again = _update(daemon, line, "edited", expected_body_version=version)
+    assert again["ok"] is True, again
 
 
 def test_an_edit_is_not_sent_again_where_at_the_pace_of_its_read_it_would_end_too_late(

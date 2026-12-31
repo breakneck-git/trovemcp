@@ -543,6 +543,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not known (`body_version` null, or `db_fresh` false). A long list of the page, the page on the
   other side of a relation and the schema a write changed are then left to a later pass. Before,
   the caller was told that the outcome of a write that was done is not known.
+- A write is not sent where Notion asks for a wait so long, or a request hung so long, that its
+  answer would come after the 180 s it is waited for, and the same call made again has the time:
+  it is refused `notion_error` at once, with nothing written, and says to call again. Before, the
+  wait was waited out, other writes were kept waiting with it, and the write landed after the
+  caller was told that its outcome is not known. An edit of a body was refused `busy` once such a
+  wait was over; it is `notion_error` now, at once. README, *Refusal codes*, says where an answer
+  may still come later.
 - Where the `revert` of a `delete_blocks` sends to the page history for blocks it did not read in
   the trash, it says to see first that none of them stands on another page now. Before, it did not:
   a block someone had moved there, brought back, stood in both places.

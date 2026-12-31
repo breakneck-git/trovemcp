@@ -33,12 +33,12 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.message import Message
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import quote, urlencode, urlsplit
 
 from trove import db
@@ -143,6 +143,10 @@ class SourceInTrash(NotionHTTPError):
 
 # How the reason of a NotionUnavailable begins for a write no byte of which went.
 NOT_SENT = "not sent: "
+# Why a request of a call is not sent, or not sent again, while there is time for a call made
+# again (`NotionClient.answered_by`).
+TOO_LATE = ("the answer to this call would come after it is no longer waited for; this call "
+            "wrote nothing: make it again")
 
 
 class NotionUnavailable(TroveError):
@@ -174,12 +178,14 @@ class WriteUncertain(TroveError):
 
 class RateLimited(TroveError):
     """Notion answered 429 on every attempt: the only one, for a write with no look
-    declared (`NotionClient.before_repeat`) and under `NotionClient.raising_429`."""
+    declared (`NotionClient.before_repeat`) and under `NotionClient.raising_429`; and one
+    after which the wait would be too long for the call (`why`, `TOO_LATE`)."""
 
     PREFIX = "Notion is rate limiting; "
 
-    def __init__(self, retry_after_s: float) -> None:
-        super().__init__(f"{self.PREFIX}it asked to wait {retry_after_s:g} s")
+    def __init__(self, retry_after_s: float, why: str | None = None) -> None:
+        super().__init__(f"{self.PREFIX}it asked to wait {retry_after_s:g} s"
+                         + ("" if why is None else f", and {why}"))
         self.retry_after_s = retry_after_s
 
 
@@ -581,6 +587,16 @@ def _retry_after(raw: str | None, attempt: int) -> float:
     return seconds
 
 
+class Deadline(Protocol):
+    """How long a call has to be answered (`NotionClient.answered_by`)."""
+
+    def too_late(self, client: NotionClient, pause_s: float) -> bool:
+        """Whether a write sent once `pause_s` more seconds went would be answered too late."""
+
+    def reading(self, client: NotionClient) -> AbstractContextManager[None]:
+        """Reads a write takes again once it landed: what they take is reckoned with."""
+
+
 class WriteTurn:
     """A turn to change pages in Notion: of a client's two (`NotionClient.body_turn`,
     `NotionClient.write_turn`), one. It is taken by a write through the daemon, for the
@@ -676,7 +692,7 @@ class NotionClient:
         self._token_env = token_env
         self._version = version
         self._base_url = base_url.rstrip("/")
-        self._interval_s = 1.0 / rps
+        self.interval_s = 1.0 / rps  # from one request to the next, at the least
         self._attempts = max_retries
         self._stop = stop
         if sleep is None:
@@ -1036,6 +1052,29 @@ class NotionClient:
             self._mine.repeat_until = until
 
     @contextmanager
+    def answered_by(self, deadline: Deadline) -> Iterator[None]:
+        """What this thread sends inside is held to the `deadline` of its call, until the first
+        write of it lands or its answer is lost: that one is not left half way. Till then a
+        pause that ends too late is not waited out, of a read too, RateLimited or
+        NotionUnavailable raised at once, and a write is not sent too late, looked at right
+        before it goes, past every look (`before_repeat`): NotionUnavailable, `NOT_SENT`."""
+        before = self.deadline()
+        self._mine.deadline = deadline
+        try:
+            yield
+        finally:
+            self._mine.deadline = before
+
+    def deadline(self) -> Deadline | None:
+        """The deadline of the call this thread carries out, while nothing of it was
+        written (`answered_by`)."""
+        return getattr(self._mine, "deadline", None)
+
+    def _too_late(self, pause_s: float = 0.0) -> bool:
+        deadline = self.deadline()
+        return deadline is not None and deadline.too_late(self, pause_s)
+
+    @contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
                       since: int | None = None,
                       last: Callable[[], object] | None = None) -> Iterator[None]:
@@ -1333,17 +1372,24 @@ class NotionClient:
         self._mine.asked = self.asked() + 1
         for attempt in range(attempts):
             self._mine.sent = None
+            if write and self._too_late():
+                raise NotionUnavailable(NOT_SENT + TOO_LATE)
             try:
                 with self._told_of() if write else nullcontext():
                     answer = self._send(method, path, body, attempt, write)
                 if write:
-                    self._mine.last = None
+                    self._mine.last = self._mine.deadline = None
                 return answer
             except WriteUncertain:
-                self._mine.last = None
+                self._mine.last = self._mine.deadline = None
                 self._mine.pauses = self.pauses() + 1
                 raise
             except _Retry as retry:
+                if self._too_late(retry.pause_s):
+                    if retry.limited:
+                        raise RateLimited(retry.pause_s, TOO_LATE) from None
+                    raise NotionUnavailable(f"{retry.reason}; {TOO_LATE}", retry.reached,
+                                            retry.status) from None
                 if attempt + 1 == attempts or (
                     retry.limited and getattr(self._mine, "raising_429", False)
                 ) or self._clock() + retry.pause_s >= getattr(
@@ -1369,7 +1415,7 @@ class NotionClient:
     def _throttle(self) -> None:
         """Wait until the previous request is at least one interval behind."""
         if self._last_sent is not None:
-            wait = self._last_sent + self._interval_s - self._clock()
+            wait = self._last_sent + self.interval_s - self._clock()
             if wait > 0:
                 self._sleep(wait)
         self._last_sent = self._clock()

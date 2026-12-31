@@ -1907,7 +1907,7 @@ the files put in another order, with the files Notion hosts left there.
 | `idempotency_mismatch` | the `idempotency_key` was already used for another request |
 | `internal_error` | Trove itself failed before anything was written |
 | `invalid_value` | an argument or a value cannot be taken as given |
-| `notion_error` | Notion refused the request or did not give a usable answer |
+| `notion_error` | Notion refused the request, did not give a usable answer, or asked for a wait too long for the call |
 | `outcome_unknown` | the write was sent and may have landed; look before you repeat it |
 | `outside_window` | the page is older than what its collection keeps |
 | `partial_write` | a part of the write landed |
@@ -1959,6 +1959,12 @@ The server waits up to 180 s for the daemon's answer to a call, and an edit of a
 can take most of that while other calls write too. A client that itself waits less for a
 tool loses the answer of such an edit, though the edit goes on: look at `list_writes` then,
 before calling again.
+Where Notion asks for a wait after which that answer would come too late, or a request that
+hung left no time for the write, the call is refused `notion_error` at once: it wrote nothing,
+call again. Once a part of the write landed, or may have, it goes on to its end. While Notion is
+slow throughout, 2 s to a read, the answer about a page whose long lists take 30 requests may
+still come after the 180 s, the write done, and a write to one whose lists take 80 is refused so
+each time.
 `sync_down` says that the call wrote nothing: the daemon cannot be reached, or is stopping. A
 read whose answer is lost, or that failed in the daemon, is `sync_down` too: nothing was
 read. So is a dry run whose answer is lost: nothing was written. A file on its way to Notion as

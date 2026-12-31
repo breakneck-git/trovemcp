@@ -418,11 +418,14 @@ class PageWrites:
     def read_whole(self, page: dict, refused_to: set[str] | None = None) -> page_values.Read:
         """The page's properties by id, each relation and people list of 25 or more
         read whole (`relations.complete`, `refused_to` as there), and those that could not be,
-        by id."""
+        by id. Before a write, what it takes is what the read after the write will
+        (`Deadline.reading`)."""
+        deadline = self._client.deadline()
         try:
-            whole, incomplete = relations.complete(
-                self._client, page, self._settings.sync.relation_page_limit, refused_to
-            )
+            with nullcontext() if deadline is None else deadline.reading(self._client):
+                whole, incomplete = relations.complete(
+                    self._client, page, self._settings.sync.relation_page_limit, refused_to
+                )
         except Stopped as exc:
             raise failure(exc) from None
         return whole, incomplete or {}
