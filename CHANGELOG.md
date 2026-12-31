@@ -357,6 +357,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `restore_page`, where a list of blocks, the id of what they stood in, a count, a flag, a place
   or a version in its row was spoiled: before, it was `internal_error`, or went on by what the row
   held.
+  So is that of a write of a body where the rows of the reverts below it name one another in a
+  ring, and the refusal names the way by hand to the body before: before, it was `internal_error`.
   So is the `revert` of an `attach_file` whose row lost the block or the property the file is in:
   before, it was `internal_error`. So is that of an `update_view` whose name, filter, sorts, quick
   filters or configuration were spoiled: before, what the row held went to Notion as it was. So is

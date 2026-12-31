@@ -49,7 +49,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from functools import partial
 from typing import Any, NamedTuple
 
-from trove import db, write_protocol
+from trove import write_protocol
 from trove.notion import (
     UPLOAD_S,
     NotionClient,
@@ -90,6 +90,7 @@ from trove.sync.write_journal import (
     once_sent,
     outcome_unknown,
     read,
+    row_of,
 )
 from trove.sync.write_place import Places
 from trove.sync.write_socket import Receive
@@ -463,7 +464,9 @@ class Attachments:
     def _became(self, journal: Journal, asked: Asked,
                 arrived: float) -> There | Waiting | Lapsed | Unclear:
         """What became of the upload of the row the call writes in, by that row as it is now."""
-        (row,) = db.rows_read(self._conn, "SELECT * FROM writes WHERE id = ?", (journal.id,))
+        assert journal.id is not None  # the row the call itself wrote
+        row = row_of(self._conn, journal.id)
+        assert row is not None
         return self._earlier.settled(row, asked, arrived)
 
     def _there(self, journal: Journal, to: InBody | InField, found: There) -> dict:
