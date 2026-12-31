@@ -19,12 +19,20 @@ from typing import Any, NamedTuple
 from trove import db
 from trove.profiles import TRASH_LEVEL
 from trove.sync.attach_revert import TAKE_OFF
+from trove.sync.row_form import (
+    Form,
+    is_count,
+    is_flag,
+    is_place,
+    is_text,
+    is_texts,
+    missing,
+    spoiled,
+)
 from trove.sync.write_journal import UNSENT, after_of, before_of, past_keep
 from trove.sync.writes_admin import DATABASE_FIELDS, VIEW_CLEARED
 from trove.write_base import Refused
 from trove.write_values import is_image, is_rich, is_value
-
-Form = Callable[[Any], bool]
 
 
 class _ById(NamedTuple):
@@ -51,37 +59,13 @@ class _Holds(NamedTuple):
     needs: tuple[_Needs, ...] = ()
 
 
-def _is_flag(held: Any) -> bool:
-    return isinstance(held, bool)
-
-
-def _is_text(held: Any) -> bool:
-    return isinstance(held, str)
-
-
-def _is_count(held: Any) -> bool:
-    return isinstance(held, int) and not isinstance(held, bool)
-
-
-def _is_texts(held: Any) -> bool:
-    return isinstance(held, list) and all(map(_is_text, held))
-
-
 def _are_kinds(held: Any) -> bool:
     """The types of the pages and databases a delete_blocks found in its blocks."""
-    return _is_texts(held) and all(kind in TRASH_LEVEL for kind in held)
-
-
-def _is_place(held: Any) -> bool:
-    """A parent as Notion names one, its id under the name of its type; {} where it named none."""
-    if not isinstance(held, dict):
-        return False
-    kind = held.get("type")
-    return not held or kind == "workspace" or (_is_text(kind) and _is_text(held.get(kind)))
+    return is_texts(held) and all(kind in TRASH_LEVEL for kind in held)
 
 
 def _is_view_name(held: Any) -> bool:
-    return _is_text(held) and held != ""
+    return is_text(held) and held != ""
 
 
 def _is_null_or(kind: type) -> Form:
@@ -91,7 +75,7 @@ def _is_null_or(kind: type) -> Form:
 def _is_file_put(row: sqlite3.Row) -> bool:
     """Whether the row is of an attach_file that ended done, and says of which file: any other
     has the refusals of its own revert (`attach_repeat.kept_by`), and its place once it is done."""
-    return row["state"] == "done" and _is_text(after_of(row).get("name"))
+    return row["state"] == "done" and is_text(after_of(row).get("name"))
 
 
 # None: the page had no such property, or has none since.
@@ -99,24 +83,24 @@ _VALUES = _ById(lambda held: held is None or is_value(held))
 _PAGE: Mapping[str, Form | _ById] = {"properties": _VALUES, "icon": is_image}
 _FIELDS: Mapping[str, Form] = {
     "title": is_rich, "description": is_rich, "icon": is_image, "cover": is_image,
-    "is_inline": _is_flag, "is_locked": _is_flag}
+    "is_inline": is_flag, "is_locked": is_flag}
 _SOURCE = {key: _FIELDS[key] for key in ("title", "icon")}
 _DATABASE = {key: _FIELDS[key] for key in DATABASE_FIELDS}
 # Of any write of blocks, and of the revert of one: what it made, wrote, trashed and left.
 _BLOCKS: Mapping[str, Form | _ById] = {
-    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids", "versions"), _is_texts),
-    **dict.fromkeys(("written", "of", "trashed", "of_old"), _is_count),
-    **dict.fromkeys(("made_whole", "copied", UNSENT), _is_flag),
-    "own": _are_kinds, "siblings": _ById(_is_texts), "reads": _ById(_is_count)}
+    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids", "versions"), is_texts),
+    **dict.fromkeys(("written", "of", "trashed", "of_old"), is_count),
+    **dict.fromkeys(("made_whole", "copied", UNSENT), is_flag),
+    "own": _are_kinds, "siblings": _ById(is_texts), "reads": _ById(is_count)}
 # A revert that wrote the body before back (`copied`) says which blocks it had still to trash.
 _BODY = _Holds({}, _BLOCKS, needs=(
     _Needs(lambda row: after_of(row).get("copied") is True, ("left",)),))
-_PLACE = {"parent": _is_place}
-_TRASHED = {"in_trash": _is_flag}
+_PLACE = {"parent": is_place}
+_TRASHED = {"in_trash": is_flag}
 # `path_hash` is not in every row that is done: Notion may give no link of the file.
 _FILE = _Holds({}, {
-    **dict.fromkeys(("block_id", "property", "path_hash", "upload_id"), _is_text),
-    "namesakes": _is_texts}, needs=(_Needs(_is_file_put, ("block_id", "property")),))
+    **dict.fromkeys(("block_id", "property", "path_hash", "upload_id"), is_text),
+    "namesakes": is_texts}, needs=(_Needs(_is_file_put, ("block_id", "property")),))
 _VIEW = {"name": _is_view_name,
          **{key: _is_null_or(kind) for key, kind in VIEW_CLEARED.items()}}
 _HOLDS: Mapping[str, _Holds] = {
@@ -124,9 +108,9 @@ _HOLDS: Mapping[str, _Holds] = {
     "replace_body": _BODY,
     "delete_blocks": _BODY,
     "move_page": _Holds(_PLACE, _PLACE),
-    "create_page": _Holds({}, {"body_version": _is_text, "properties": _VALUES}),
+    "create_page": _Holds({}, {"body_version": is_text, "properties": _VALUES}),
     "trash_page": _Holds(_TRASHED, {}),
-    "restore_page": _Holds(_TRASHED, {"body_version": _is_text}),
+    "restore_page": _Holds(_TRASHED, {"body_version": is_text}),
     "update_page": _Holds(_PAGE, _PAGE),
     "update_page_destructive": _Holds(_PAGE, _PAGE),
     "update_schema": _Holds(_SOURCE, _SOURCE),
@@ -135,7 +119,7 @@ _HOLDS: Mapping[str, _Holds] = {
     "restore_database": _Holds(_TRASHED, {}),
     "update_view": _Holds(_VIEW, {}, alone=True),
     "attach_file": _FILE,
-    TAKE_OFF: _Holds({}, {"namesakes": _is_texts}),
+    TAKE_OFF: _Holds({}, {"namesakes": is_texts}),
 }
 
 # The states of a row whose write ended before a request of it: it has nothing to undo, and is
@@ -172,24 +156,22 @@ def check(conn: sqlite3.Connection, asked: sqlite3.Row,
                 ("before", before if isinstance(before, dict) else {}, holds.before, holds.alone),
                 ("after", after, holds.after, False)):
             if (what := _spoiled(held, forms, alone=alone)) is not None:
-                raise _refused(asked, row, column, what, "is not what a write keeps there")
+                raise _refused(asked, spoiled(what, column, row["id"]))
         if holds.alone and row["state"] == "done" and isinstance(before, dict) \
                 and (lost := after.keys() - before.keys()):
             key = min(lost)
-            raise _refused(asked, row, "before", repr(key) if key in holds.before else "a key",
-                           "is missing, and a write keeps it there")
+            raise _refused(asked, missing(
+                repr(key) if key in holds.before else "a key", "before", row["id"]))
         for needs in holds.needs:
             if needs.where(row) and not any(key in after for key in needs.one_of):
-                raise _refused(asked, row, "after", repr(needs.one_of[0]),
-                               "is missing, and a write keeps it there")
+                raise _refused(asked, missing(repr(needs.one_of[0]), "after", row["id"]))
 
 
-def _refused(asked: sqlite3.Row, row: sqlite3.Row, column: str, what: str, how: str) -> Refused:
+def _refused(asked: sqlite3.Row, why: str) -> Refused:
     return Refused(
         "invalid_value",
-        f"write {asked['id']} cannot be reverted: {what} in `{column}` of the journal row of "
-        f"write {row['id']} {how}; nothing was written: look at what write {asked['id']} wrote "
-        "and put it back by hand")
+        f"write {asked['id']} cannot be reverted: {why}; nothing was written: look at what write "
+        f"{asked['id']} wrote and put it back by hand")
 
 
 def _spoiled(held: Mapping[str, Any], forms: Mapping[str, Form | _ById], *,

@@ -319,6 +319,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing to revert.
   A profile with no right to what the write changed is told `forbidden`, as for a row that is
   whole.
+- A `create_page` or an `add_comment` with the `idempotency_key` of a write whose journal row was
+  spoiled in the file of the database is refused `invalid_value` before anything is written, in
+  its `dry_run` too. The refusal names the row and the key in it, not what stood there, and the
+  row stays as it was. Before, a number in the flag that says that no request went had a second
+  page or comment made where the first was there; the rest was `internal_error`, went into the
+  answer as the row held it, or, for the block of a comment, into the request to Notion.
 - The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the
   body was edited when the database or a page above went to the trash right after the write:
   Notion gives the body empty then, and the write kept it as an empty one.

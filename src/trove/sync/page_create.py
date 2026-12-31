@@ -9,6 +9,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
@@ -40,6 +41,7 @@ from trove.sync import (
 )
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, names_by_id, props_as_read
+from trove.sync.row_form import is_flag, is_text_or_none, is_texts
 from trove.sync.write_journal import (
     LIST_DELAY,
     SENT_ONCE,
@@ -56,6 +58,7 @@ from trove.sync.write_journal import (
     dry_run_keyed,
     failure,
     held_to_asked,
+    kept_by_key,
     key_checked,
     key_mismatch,
     keyed_before,
@@ -142,11 +145,33 @@ def _body_plain(create: _Create) -> str | None:
     return body_blocks.plain_text_of(create.tree)
 
 
+def _is_object(held: Any) -> bool:
+    return isinstance(held, dict)
+
+
+def _are_ids(held: Any) -> bool:
+    return _is_object(held) and is_texts(list(held.values()))
+
+
+def _is_held(held: Any) -> bool:
+    """How a page found was held to what was asked (`PageCreates._taken`)."""
+    return _is_object(held) and is_texts(held.get("not_as_asked")) \
+        and is_flag(held.get("body_told"))
+
+
+def _kept(earlier: sqlite3.Row) -> Mapping[str, Any]:
+    """What the open row of a create keeps beside what it asked, for a call with its key;
+    refused where that is spoiled (`kept_by_key`), so before the row is taken up."""
+    for key, form in (("people", _are_ids), ("body_plain", is_text_or_none), ("held", _is_held)):
+        kept_by_key(earlier, key, form, "page")
+    return after_of(earlier)
+
+
 def _people_found(earlier: sqlite3.Row, form: _Form) -> Mapping[str, str] | None:
     """The ids the create of `earlier` found for the people it names, where `form` is the
     same request: it names them still, whoever bears the names now."""
     same = earlier["request_hash"] == form.request_hash()
-    return after_of(earlier).get("people") if same else None
+    return _kept(earlier).get("people") if same else None
 
 
 def _told(earlier: sqlite3.Row, form: _Form) -> Sequence[str]:
@@ -154,17 +179,30 @@ def _told(earlier: sqlite3.Row, form: _Form) -> Sequence[str]:
     request, asks, as its call told it: a property may bear another name since. By the
     request itself where the row does not keep it: one of a version before, one past its
     keep, and one found for another request (`_take_made`)."""
-    told = after_of(earlier).get("told")
+    told = kept_by_key(earlier, "told", is_texts, "page")
     return form.changed if told is None else told
 
 
 def _kept_request(earlier: sqlite3.Row) -> dict:
     """What the create of `earlier` asked, for another request with its key to look for it
     by. A row that keeps none is refused."""
-    asked = after_of(earlier).get("asked")
-    if not isinstance(asked, dict):
+    asked = kept_by_key(earlier, "asked", _is_object, "page")
+    if asked is None:
         raise key_mismatch(earlier, "page")
     return asked
+
+
+@contextmanager
+def _as_it_asked(earlier: sqlite3.Row) -> Iterator[None]:
+    """What the create of `earlier` asked, read anew: a refusal of it names that write."""
+    try:
+        yield
+    except Refused as exc:
+        raise Refused(
+            exc.code,
+            f"write {earlier['id']}, which holds this idempotency_key, asked what "
+            f"is refused now: {exc.message}",
+        ) from None
 
 
 class PageCreates:
@@ -207,13 +245,24 @@ class PageCreates:
                  earlier: sqlite3.Row | None) -> tuple[dict, Sequence[str]]:
         """What `create` would do, `earlier` the row that holds its key (`dry_run_keyed`),
         and what is told with it, as `_create_again` gives it."""
-        people = None if earlier is None else _people_found(earlier, form)
-        # Of a row that is done, the one answer that reads no values (`shown`).
-        changed = () if earlier is None else _told(earlier, form)
+        changed: Sequence[str] = ()
+
+        def done() -> dict:
+            """Of a row that is done: the one answer that reads no values."""
+            nonlocal changed
+            assert earlier is not None
+            changed = _told(earlier, form)
+            return self._made_before(earlier, form)
+
+        def other() -> None:
+            assert earlier is not None
+            _kept_request(earlier)
+            _kept(earlier)
 
         def shown() -> dict:
             nonlocal changed
-            create = self._valued(profile, form, people)
+            create = self._valued(profile, form,
+                                  None if earlier is None else _people_found(earlier, form))
             changed = create.changed
             self._places.of_collection(create.source, create.template)
             return journal.dry_run(
@@ -223,8 +272,7 @@ class PageCreates:
 
         answer = shown() if earlier is None else dry_run_keyed(
             journal, earlier, form.request_hash(), op="create_page", made="page",
-            done=lambda: self._made_before(earlier, form),
-            other=lambda: _kept_request(earlier), shown=shown,
+            done=done, other=other, shown=shown,
             made_id=earlier["target_id"] or None)
         return answer, changed
 
@@ -398,18 +446,13 @@ class PageCreates:
         text. The write was left without an outcome (`by_itself` answers for any other):
         it is looked for as it asked, once Notion lists a page that fresh: found, it
         answers that page; none, it did not land, and the key goes to the new request."""
-        kept, asked = after_of(earlier), _kept_request(earlier)
+        asked = _kept_request(earlier)
         other_listed(journal, earlier, "page")
-        try:
-            before = self._valued(profile, self._form(None, profile, asked,
-                                                      parse=body_blocks.parsed),
-                                  kept.get("people"))
-        except Refused as exc:
-            raise Refused(
-                exc.code,
-                f"write {earlier['id']}, which holds this idempotency_key, asked what "
-                f"is refused now: {exc.message}",
-            ) from None
+        with _as_it_asked(earlier):
+            form = self._form(None, profile, asked, parse=body_blocks.parsed)
+        kept = _kept(earlier)  # past the rights on the collection it asked for
+        with _as_it_asked(earlier):
+            before = self._valued(profile, form, kept.get("people"))
         journal.take(earlier)
         lost = f"write {earlier['id']} was left without an outcome"
         if earlier["target_id"]:
@@ -437,15 +480,15 @@ class PageCreates:
                 f"write {earlier['id']} made page {earlier['target_id']}, which could "
                 f"not be read now ({exc.message})"
             ) from None
-        held = after_of(earlier).get("held")
-        if not isinstance(held, dict):
+        held = after_of(earlier).get("held")  # of its form (`_kept`)
+        if held is None:
             return _Found(page, fetched_at, (), body_told=False)
-        return _Found(page, fetched_at,
-                      tuple(held.get("not_as_asked") or ()), held.get("body_told") is True)
+        return _Found(page, fetched_at, tuple(held["not_as_asked"]), held["body_told"])
 
     def _made_before(self, earlier: sqlite3.Row, form: _Form) -> dict:
         """The answer to a key whose write is done: the page as Trove holds it, no
         request to Notion."""
+        not_as_asked = kept_by_key(earlier, "not_as_asked", is_texts, "page")
         page_id = earlier["target_id"]
         row = self._conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         if row is None:
@@ -462,7 +505,6 @@ class PageCreates:
             )
             shown = flatten_page(page_values.readable(json.loads(row["props_json"])), meta,
                                  dict(form.names))
-        not_as_asked = after_of(earlier).get("not_as_asked")
         return {"ok": True, "write_id": earlier["id"], "id": page_id, "url": page_url(page_id),
                 "parent": form.parent, "created": False, "page": shown, "version": version,
                 "diff": {}, "db_fresh": row is not None,

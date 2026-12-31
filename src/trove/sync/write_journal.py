@@ -33,6 +33,7 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import canonical_or_same, is_id
 from trove.sync import body_queue, write
 from trove.sync.rewrite import rewrite, spoiled_write
+from trove.sync.row_form import Form, is_flag, spoiled
 from trove.version import canonical_json, object_of, read_json
 from trove.write_base import (
     ABOVE,
@@ -320,8 +321,25 @@ def refuse_unread_time(earlier: sqlite3.Row, made: str) -> None:
             "invalid_value",
             f"write {earlier['id']}, which holds this idempotency_key, was left without an "
             f"outcome, and when it was sent cannot be read in its journal row, so the {made} it "
-            f"may have made cannot be looked for; nothing was written: see whether the {made} is "
-            "there, and only where it is not, make it with a new idempotency_key")
+            f"may have made cannot be looked for; {_with_a_new_key(made)}")
+
+
+def _with_a_new_key(made: str) -> str:
+    """The way on by hand from a key whose row does not tell what its write made."""
+    return (f"nothing was written: see whether the {made} is there, and only where it is not, make "
+            "it with a new idempotency_key")
+
+
+def kept_by_key(earlier: sqlite3.Row, key: str, form: Form, made: str) -> Any:
+    """What the `after_json` of `earlier`, the row of an idempotency key, holds under `key`, None
+    where it has no such key; refused where that is of no `form`, what its write keeps there: gone
+    by, it would break the call, go to Notion or be answered as it is, or have a second `made`
+    sent. To be asked before the row is taken up (`Journal.take`): a refusal after would end it."""
+    after = after_of(earlier)
+    if key in after and not form(after[key]):
+        raise Refused("invalid_value", f"{spoiled(repr(key), 'after', earlier['id'])}, and that "
+                      f"write holds this idempotency_key; {_with_a_new_key(made)}")
+    return after.get(key)
 
 
 def listing_wait(earlier: sqlite3.Row) -> float:
@@ -393,6 +411,7 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
                                   if k not in ("ok", "write_id")})
     if earlier["request_hash"] != request_hash:
         other()
+    kept_by_key(earlier, UNSENT, is_flag, made)
     if _ended_unsent(earlier):
         return shown()
     if made_id is None or earlier["request_hash"] != request_hash:
@@ -416,13 +435,14 @@ def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, ma
     nothing, and is sent at once; one that learnt the id of what it made (`made_id`)
     answers that (`known`, where the write reads it back); otherwise what its lost request
     may have made is looked for (`look`), and sent again only when none is there once
-    Notion lists one that fresh; refused where when it was sent cannot be read
-    (`refuse_unread_time`), the row left as it is."""
+    Notion lists one that fresh; refused where when it was sent, or whether it was, cannot be
+    read (`refuse_unread_time`, `kept_by_key`), the row left as it is."""
     answered = by_itself(earlier, request_hash, made=made, done=done)
     if answered is not None:
         return answered
     if earlier["request_hash"] != request_hash:
         return other()
+    kept_by_key(earlier, UNSENT, is_flag, made)
     if made_id is None and not _ended_unsent(earlier):
         refuse_unread_time(earlier, made)
     journal.take(earlier)
@@ -896,7 +916,7 @@ class Journal:
             again = self._conn.execute(
                 "UPDATE writes SET state = 'pending', reason = NULL, finished_at = ?, "
                 "after_json = json_remove(after_json, ?) WHERE id = ? AND state = 'failed' "
-                "AND json_extract(after_json, ?)",
+                "AND json_type(after_json, ?) = 'true'",
                 (db.utc_now(), f"$.{UNSENT}", self.id, f"$.{UNSENT}"),
             ).rowcount
         if again:
@@ -1089,9 +1109,9 @@ def _spelled(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sent_none(row: sqlite3.Row) -> bool:
-    """Whether a row says that no request of it went (`UNSENT`)."""
-    after = after_of(row)
-    return isinstance(after, dict) and bool(after.get(UNSENT))
+    """Whether a row says that no request of it went (`UNSENT`): what is not true there says
+    nothing of it, and one may have."""
+    return after_of(row).get(UNSENT) is True
 
 
 def _ended_unsent(row: sqlite3.Row) -> bool:

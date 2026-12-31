@@ -41,7 +41,7 @@ import base64
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
@@ -62,6 +62,7 @@ from trove.notion import (
 from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
 from trove.sync.body_write import warned
+from trove.sync.row_form import Form, is_text, is_text_or_none, is_texts
 from trove.sync.write_journal import (
     SENT_ONCE,
     WITHOUT_OUTCOME,
@@ -74,6 +75,7 @@ from trove.sync.write_journal import (
     dry_run_keyed,
     failure,
     held_to_asked,
+    kept_by_key,
     key_checked,
     key_mismatch,
     keyed_before,
@@ -251,13 +253,27 @@ class _Post(NamedTuple):
                 **({"input_differed": True} if differed else {}), **noted}
 
 
+def _kept(earlier: sqlite3.Row, forms: Mapping[str, Form]) -> dict[str, Any]:
+    """What the row of a key holds of the keys of `forms`, each held to its form
+    (`kept_by_key`)."""
+    after = after_of(earlier)
+    return {key: kept_by_key(earlier, key, form, "comment")
+            for key, form in forms.items() if key in after}
+
+
+# What the row of a comment made says of it, for the answer to its key.
+_MADE: Mapping[str, Form] = {"comment_id": is_text, "discussion_id": is_text_or_none,
+                             "block_id": is_text, "not_as_asked": is_texts}
+# And what an open one says of the comment asked (`_Post.asked`).
+_ASKED: Mapping[str, Form] = {"discussion_id": is_text_or_none, "text": is_text,
+                              "block_id": is_text, "anchor": is_text}
+
+
 def _done(earlier: sqlite3.Row) -> dict:
     """The answer to the key of a comment made, from the journal; where its row does not name
     the comment, it says so."""
-    after = after_of(earlier)
-    kept = ("comment_id", "discussion_id", "block_id", "not_as_asked")
-    return {"ok": True, "write_id": earlier["id"],
-            **{k: after[k] for k in kept if k in after}, "created": False,
+    after = _kept(earlier, _MADE)
+    return {"ok": True, "write_id": earlier["id"], **after, "created": False,
             **({} if "comment_id" in after else {"warning": (
                 f"write {earlier['id']} made the comment, but its journal row does not say which "
                 "one it is, for what it held could not be read: look for it with "
@@ -268,12 +284,11 @@ def _done(earlier: sqlite3.Row) -> dict:
 def _kept_request(earlier: sqlite3.Row, page_id: str) -> dict:
     """What the write of `earlier` asked (`_Post.asked`), for another request with its key,
     on `page_id`, to look for it by. A row that keeps no request, or one on another page,
-    whose rights this call did not weigh, is refused."""
-    asked = after_of(earlier)
-    if "discussion_id" not in asked or not isinstance(asked.get("text"), str) \
+    whose rights this call did not weigh, is refused, and then one spoiled (`_kept`)."""
+    if not {"discussion_id", "text"} <= after_of(earlier).keys() \
             or earlier["target_id"] != page_id:
         raise key_mismatch(earlier, "comment")
-    return asked
+    return _kept(earlier, _ASKED)
 
 
 def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
