@@ -1787,6 +1787,33 @@ def test_a_page_back_before_the_look_at_the_trash_shows_the_lost_file(
     assert answer["write_id"] == row["id"]
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_page_gone_under_the_trash_as_its_list_is_asked_for_once_more_is_not_told_as_empty(
+    daemon: Daemon, fake: FakeNotion, sender: Any, dry_run: bool  # noqa: F811
+) -> None:
+    """The list is not found, the page is out of the trash when looked at, and its database goes
+    there before the list is asked for again: the empty one does not say the file is gone, and
+    a second one is not advised."""
+    fake.set_parent(P1, {"type": "data_source_id", "data_source_id": DS_MAIN,
+                         "database_id": database_of(DS_MAIN)})
+    row = _lost(daemon, fake, sender)
+    fake.fail(f"^/v1/blocks/{P1}/children", 404, 1, method="GET", code="object_not_found")
+    fake.fail(f"^/v1/blocks/{P1}/children", 429, 1, method="GET", retry_after="1",
+              then=lambda: _in_trash_or_back(fake, "its database"))
+
+    answer, asked = _again(daemon, sender, **({"dry_run": True} if dry_run else {}))
+
+    assert (answer["code"], asked) == ("outcome_unknown", False), answer
+    assert fake.database(database_of(DS_MAIN))["in_trash"] is True
+    assert "could not be read" in answer["error"] and "HTTP 404" in answer["error"], answer
+    assert "another name" not in answer["error"] and "moved" not in answer["error"], answer
+    assert daemon.sent() == []
+    _in_trash_or_back(fake, "its database", back=True)
+    answer, asked = _again(daemon, sender)
+    assert (answer.get("ok"), answer.get("created"), asked) == (True, False, False), answer
+    assert answer["write_id"] == row["id"] and len(fake.block_ids(P1)) == 1
+
+
 def test_a_lost_file_deleted_from_a_page_with_nothing_else_is_told_as_moved_or_deleted(
     daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
 ) -> None:

@@ -237,8 +237,8 @@ class Reader:
         page (`holds`): most empty bodies are empty (`read_body_asked`, `Worker._emptied`).
         The page's own listing not found (`GONE`) is looked into the same way: it is of the
         page in the trash itself, or of one deleted for good or not shared: its failure stands
-        then, and where the look at the trash fails, no request is left to ask again, or what
-        should go on past the first page of the listing is empty when asked again."""
+        then, and where the look at the trash fails, no request is left to ask again, or the
+        listing is empty when asked again, past its first page or of a page that `holds`."""
         ask = partial(self.page, block_id, cursor)
         try:
             found = yield from self.step(ask)
@@ -255,7 +255,7 @@ class Reader:
                     found = yield from self.step(ask)
                 except OutOfGets:
                     raise exc from None
-                if cursor is not None and found == ([], None):
+                if found == ([], None) and (cursor is not None or holds):
                     raise
                 return found
         else:
