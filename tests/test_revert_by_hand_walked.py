@@ -22,7 +22,7 @@ from test_revert_replace_broken_off import APPENDS
 from test_revert_replace_in_place import _replace, _row, _stopped_before_the_trash
 
 from trove import write_protocol
-from trove.sync.write_journal import Journal
+from trove.sync.write_journal import LANDED_THEN_FAILED, Journal
 
 BUT_THEIRS = (
     "but none that someone else edited, itself or a block inside it, or added once write {} "
@@ -70,12 +70,11 @@ def _walk(daemon: Daemon, fake: FakeNotion, said: str, row: int, wrote: str) -> 
     body at the end, in pieces, then all that stood before it to the trash but what someone else
     edited or added since the first write of the page began. What a caller goes by who knows what
     that write `wrote` is `said` alone: a block is no one else's where its text, and that of each
-    block inside it, is of that, or in 'before' of that write or of one named for it."""
+    block inside it, is of that, or in 'before' of a write named for it."""
     since = daemon.writes()[0]["id"]
     assert f"'before' of write {row} (tool list_writes)" in said, said
     assert BUT_THEIRS.format(since) in said, said
-    ours = {text.strip() for held in [wrote, *(_before(daemon, n) for n in
-                                               {since, *_told_by(said)})]
+    ours = {text.strip() for held in [wrote, *(_before(daemon, n) for n in _told_by(said))]
             for text in held.split("\n\n")}
 
     def no_one_elses(held: dict) -> bool:
@@ -518,6 +517,83 @@ def test_what_only_a_revert_past_the_keep_wrote_is_said_to_be_held_no_longer(
     said = _refused(daemon, fake, last["write_id"])
 
     assert _told_by(said) == [] and "the journal no longer holds their text; " in said, said
+
+
+@pytest.mark.parametrize(("ended", "trimmed"), [
+    ("dry_run", "now"), ("refused", "now"), ("failed", "now"),
+    ("dry_run", "by 0.4.0"), ("refused", "by 0.4.0")])
+def test_a_revert_past_the_keep_that_sent_nothing_is_not_said_to_have_written(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, ended: str, trimmed: str
+) -> None:
+    """No text of it is missing from the journal: there never was any. The revert that did it
+    wrote none either, for the replace had sent none of the old blocks to the trash. The trim of
+    0.4.0 left no word that nothing was sent."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", code="validation_error")
+    write_id = _replace(daemon, NEW)["write_id"]
+    with monkeypatch.context() as short:
+        if ended == "refused":
+            short.setattr(write_protocol, "CALL_SECONDS_MAX", 0)
+        elif ended == "failed":
+            fake.fail("^/v1/blocks/", 404, 1, method="GET", code="object_not_found")
+        idle = daemon.revert(write_id, dry_run=ended == "dry_run")
+    row = _row(daemon, idle["write_id"])
+    assert (row["state"], row["after_json"]) == (ended, '{"unsent":true}'), idle
+    done = daemon.revert(write_id)
+    assert done["ok"] is True and done["written"] == 0, done
+    _past_keep(daemon, idle["write_id"])
+    if trimmed == "by 0.4.0":
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, "
+                                "'$.unsent') WHERE id = ?", (idle["write_id"],))
+    _edit(fake, "added")
+
+    said = _refused(daemon, fake, done["write_id"])
+
+    assert OF_A_REVERT.search(said) and "a revert wrote" not in said, said
+
+
+def test_what_a_revert_wrote_as_its_daemon_broke_is_told_by_its_text(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its row says that a request landed, and counts none."""
+    write_id, by, _body = _broken_revert(daemon, fake, "replace_body", "trashes", old=3)
+    before = _before(daemon, by)
+    anew = daemon.revert(by)
+    assert anew["ok"] is True and anew["written"], anew
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'failed', reason = ?, after_json = ? WHERE id = ?",
+            (f"{LANDED_THEN_FAILED}: SystemExit", json.dumps({"written": 0, "of": 5}),
+             anew["write_id"]))
+        daemon.conn.execute("UPDATE writes SET reverted_by = NULL WHERE id = ?", (by,))
+    _edit(fake, "added")
+
+    said = _refused(daemon, fake, by)
+
+    assert _told_by(said) == [write_id, by], said
+    _walk(daemon, fake, said, by, NEW)
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{before}"
+
+
+def test_a_revert_of_a_write_whose_row_went_meanwhile_is_not_told_by_its_text(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """No row says what the revert wrote back then: only its own body before is spoken of."""
+    write_id, _before_it = _long_replaced(daemon, fake, NEW)
+    by = daemon.revert(write_id)["write_id"]
+    daemon.conn.execute("PRAGMA foreign_keys = OFF")
+    _edit(fake, "added")
+
+    def gone() -> None:
+        with daemon.conn:
+            daemon.conn.execute("DELETE FROM writes WHERE id = ?", (write_id,))
+
+    fake.slow("GET", gone)
+
+    said = _refused(daemon, fake, by)
+
+    assert "a revert wrote" not in said and f"added once write {by} began" in said, said
 
 
 # -- the block of an update_block --------------------------------------------------------

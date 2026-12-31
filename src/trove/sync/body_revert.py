@@ -61,7 +61,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import Any, overload
 
-from trove import body, write_protocol
+from trove import body, db, write_protocol
 from trove.notion import NotionClient
 from trove.settings import bare
 from trove.sync import body_read, body_write
@@ -121,6 +121,7 @@ from trove.sync.write_journal import (
     past_keep,
     row_of,
     says_unsent,
+    version_held,
 )
 from trove.tool_names import LIST_WRITES
 from trove.version import canonical_json
@@ -656,16 +657,29 @@ def _moved(row: sqlite3.Row, progress: Any) -> bool:
 
 def _may_have_written(row: sqlite3.Row) -> bool:
     """Whether the write `row` is a revert that wrote a block, or may have. Its row says how many
-    landed, `written`, but for a request whose answer was lost. With no such count, that of a
-    call under way or of one whose daemon stopped says only that no request went (`UNSENT`);
-    one past the keep says nothing at all."""
-    if row["op"] != "revert" or says_unsent(row):
+    landed, `written`, but for a request whose answer was lost, and for one its daemon broke
+    after (`broke_once_sent`). With no such count, that of a call under way or of one whose
+    daemon stopped says only that no request went (`UNSENT`); so does one past the keep, or it
+    says nothing at all."""
+    if row["op"] != "revert" or row["state"] in ("refused", "dry_run") or says_unsent(row):
         return False
     progress = after_of(row)
-    if past_keep(row) or progress.get("written"):
+    if past_keep(row) or progress.get("written") or broke_once_sent(row):
         return True
     return row["state"] == UNKNOWN or "written" not in progress and (
         row["state"] == "pending" or row["reason"] == STOPPED)
+
+
+def _gone(kept: dict[str, Any], version: str, left: list[str]) -> int:
+    """How many of the first of `left`, the blocks the revert whose row keeps `kept` left to
+    trash, may be in the trash already with the body at `version` (`_to_trash`): one where the
+    answer to its last trash was lost and the body is as with that trash landed, the second of
+    the `versions` it keeps; none otherwise. Any of them for a row journaled before `left` was
+    kept: `left` is all the append made, of which what it trashed is no longer in the body."""
+    if "left" not in kept:
+        return len(left)
+    versions = kept.get("versions") or []
+    return int(len(versions) == 2 and version == versions[1])
 
 
 class Reverts:
@@ -677,10 +691,11 @@ class Reverts:
         self._conn = conn
         self._client = client
 
-    def _taken_up(self, write_id: int, by: int, page_id: str, made: list[str], version: str,
-                  left: list[str], siblings: dict[str, list[str]] | None, *,
+    def _taken_up(self, write_id: int, by: int, kept: dict[str, Any], page_id: str,
+                  made: list[str], version: str, left: list[str],
+                  siblings: dict[str, list[str]] | None, *,
                   in_body: bool, whose: str = "append") -> tuple[list[str], str] | None:
-        """Where revert `by` of write `write_id` left its body unread
+        """Where revert `by` of write `write_id`, whose row keeps `kept`, left its body unread
         (`unknown`), the body as read now, if that revert can have left it: what
         of the write is still to carry back and its version. The revert of an
         append, by the versions its row keeps (`versions`); of a delete_blocks
@@ -689,10 +704,7 @@ class Reverts:
         neither can have left is `version_conflict`; one Notion does not read,
         `Failed`; nothing is sent either way."""
         if in_body:
-            row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?",
-                                     (by,)).fetchone()
-            progress = after_of(row)
-            versions = progress.get("versions") if isinstance(progress, dict) else None
+            versions = kept.get("versions")
             if not versions:
                 return None
             now = unappended_at(self._conn, self._client, page_id, versions)
@@ -821,15 +833,15 @@ class Reverts:
         (`_close_stopped`)."""
         # The version of the body before the write: where its blocks are of the
         # body, a revert stopped that left none of them left that body.
-        before = None if not in_body else lost_start or self._conn.execute(
-            "SELECT version_before FROM writes WHERE id = ?",
-            (write_id if began is None else began,)).fetchone()["version_before"]
+        before = None if not in_body else lost_start or self._row(
+            write_id if began is None else began)["version_before"]
         in_the_body = self._close_those_stopped(write_id, page_id, made, version, before,
                                                 since=since, in_body=in_body)
         last = self.last_revert(write_id, made is not None)
         if last is None:
             return made, version, 0
-        left, after, by = last[1].get("left"), last[0]["version_after"], last[0]["id"]
+        left, by = last[1].get("left"), last[0]["id"]
+        after = version_held(last[0]["version_after"])
         if last[1].get("copied") is False:
             if after not in (None, VERSION_UNKNOWN):
                 assert made is None  # only the revert of a replace writes a body back
@@ -852,10 +864,10 @@ class Reverts:
             left = made
         if after == VERSION_UNKNOWN:
             with since.reads_body(self._client):
-                taken = self._taken_up(write_id, by, page_id, made or [], version, left,
-                                       siblings, in_body=in_body, whose=whose)
+                taken = self._taken_up(write_id, by, last[1], page_id, made or [], version,
+                                       left, siblings, in_body=in_body, whose=whose)
             if taken is not None:
-                return (*taken, self._gone(by, taken[1], left))
+                return (*taken, _gone(last[1], taken[1], left))
         if after is None or after == VERSION_UNKNOWN:
             # Closed for a daemon stopped, here or at a call before: the one `unknown`
             # left here. `_taken_up` has answered for a row with versions of its
@@ -871,7 +883,7 @@ class Reverts:
                    if stopped_at else
                    f"and {NOT_KNOWN}: {by_hand(left)}"),
             )
-        return left, after, self._gone(by, after, left)
+        return left, after, _gone(last[1], after, left)
 
     def left_of_a_body(self, row: sqlite3.Row, began: sqlite3.Row, page_id: str, whose: str, *,
                        since: Came) -> tuple[list[str] | None, str, int]:
@@ -979,7 +991,8 @@ class Reverts:
         last = self._in_force(write_id)
         if last is not None:
             row, kept = last
-            if not _moved(row, kept) or row["version_after"] in (None, VERSION_UNKNOWN):
+            left_at = version_held(row["version_after"])
+            if not _moved(row, kept) or left_at in (None, VERSION_UNKNOWN):
                 return [write_id, None]
             return [*self._first(row["id"], page_id, since=since), row["id"]]
         anew = self._since_reverted(write_id)
@@ -1013,11 +1026,11 @@ class Reverts:
         `_close_stopped`). Of those that may have moved the body, by row, the blocks each had
         left that are in the body as just read; None, that body not read."""
         in_the_body: dict[int, list[str] | None] = {}
-        for row in self._conn.execute(
-            "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
+        for row in db.rows_read(
+            self._conn, "SELECT id, after_json, version_after FROM writes WHERE op = 'revert' "
             f"AND reverts = ? AND (state = 'pending' OR (state = '{UNKNOWN}' AND reason = ?)) "
             "ORDER BY id", (write_id, STOPPED)
-        ).fetchall():
+        ):
             own = after_of(row)
             if isinstance(own, dict) and own.get(UNSENT):
                 # It sent no request: it moved nothing, whatever the body reads now.
@@ -1106,9 +1119,7 @@ class Reverts:
             return False, there
         all_gone = blocks is None or (bool(blocks) and there == [])
         if before is not None and all_gone and now == before:
-            own = self._conn.execute(
-                "SELECT after_json, before_json, version_before FROM writes WHERE id = ?",
-                (row_id,)).fetchone()
+            own = self._row(row_id)
             progress = after_of(own)
             if not isinstance(progress, dict):
                 progress = {}
@@ -1156,21 +1167,6 @@ class Reverts:
                     "nothing of them is left to trash")
         return said + by_hand(there)
 
-    def _gone(self, by: int, version: str, left: list[str]) -> int:
-        """How many of the first of `left`, the blocks revert `by` left to trash,
-        may be in the trash already with the body at `version`
-        (`_to_trash`): one where the answer to its last trash was lost
-        and the body is as with that trash landed, the second of the `versions`
-        its row keeps; none otherwise. Any of them for a row journaled before
-        `left` was kept: `left` is all the append made, of which what it trashed
-        is no longer in the body."""
-        row = self._conn.execute("SELECT after_json FROM writes WHERE id = ?", (by,)).fetchone()
-        progress = after_of(row)
-        if "left" not in progress:
-            return len(left)
-        versions = progress.get("versions") or []
-        return int(len(versions) == 2 and version == versions[1])
-
     def last_revert(self, write_id: int, unkept: bool, *,
                      below: int | None = None) -> tuple[sqlite3.Row, dict[str, Any]] | None:
         """The last revert of write `write_id` (below row `below`) that may have
@@ -1198,8 +1194,8 @@ class Reverts:
         written and no block trashed, it moved nothing, and is passed over: so
         is one that sent no request (`UNSENT`), which has neither `left` nor a
         version after."""
-        for row in self._conn.execute(
-            "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
+        for row in db.rows_read(
+            self._conn, "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id < ? "
             f"AND state IN ('done', 'failed', '{UNKNOWN}') AND id > ? ORDER BY id DESC",
             (write_id, below if below is not None else 2**63 - 1,
              self._since_reverted(write_id, below)),
@@ -1222,10 +1218,11 @@ class Reverts:
         own calls before it are of its chain still, reverted since or not; 0: none):
         that put the body back as the write left it, and no revert of the write
         before it counts for one after."""
-        return int(self._conn.execute(
-            "SELECT COALESCE(MAX(reverted_by), 0) FROM writes WHERE op = 'revert' "
+        (last,), = db.rows_read(
+            self._conn, "SELECT COALESCE(MAX(reverted_by), 0) FROM writes WHERE op = 'revert' "
             "AND reverts = ? AND reverted_by < ?",
-            (write_id, 2**63 - 1 if below is None else below)).fetchone()[0])
+            (write_id, 2**63 - 1 if below is None else below))
+        return int(last)
 
     def began(self, row: sqlite3.Row) -> sqlite3.Row:
         """The row whose `before_json` and `version_before` are the body before
@@ -1247,7 +1244,8 @@ class Reverts:
         (`lost_start`): the one wording."""
         undone = row["reverts"]
         # Of all of them: past the keep a row no longer says whether it moved the body.
-        trimmed = any(past_keep(earlier) for earlier in self._conn.execute(
+        trimmed = any(past_keep(earlier) for earlier in db.rows_read(
+            self._conn,
             "SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND id > ? AND id < ? "
             f"AND state IN ('done', 'failed', '{UNKNOWN}')",
             (undone, self._since_reverted(undone, row["id"]), row["id"])))
@@ -1264,8 +1262,7 @@ class Reverts:
         than the write left, which a row keeps past the keep."""
         if row["op"] != "revert" or row["reverts"] is None:
             return None
-        undone = self._conn.execute(
-            "SELECT version_after FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+        undone = row_of(self._conn, row["reverts"])
         if undone is None or began["version_before"] == undone["version_after"]:
             return None
         return undone["version_after"] or VERSION_UNKNOWN
@@ -1337,9 +1334,7 @@ class Reverts:
             return isinstance(kept, dict) and "made" in kept
         if undone["op"] != "revert":
             return bool(undone["op"] == "append_body")
-        taken = self._conn.execute(
-            "SELECT reverts FROM writes WHERE op = 'revert' AND id = ?",
-            (undone["reverts"],)).fetchone()
+        taken = None if undone["reverts"] is None else row_of(self._conn, undone["reverts"])
         return taken is not None and taken["reverts"] is not None \
             and self._made_by(taken["reverts"])
 
@@ -1348,8 +1343,8 @@ class Reverts:
         out (`took_a_row`, journaled as an append: `made`) and whose outcome is
         not known (`unknown`), since the last revert of it that was itself
         reverted: it may have moved the body. None with no such revert."""
-        for row in self._conn.execute(
-            "SELECT id, after_json FROM writes WHERE op = 'revert' AND reverts = ? "
+        for row in db.rows_read(
+            self._conn, "SELECT id, after_json FROM writes WHERE op = 'revert' AND reverts = ? "
             f"AND state = '{UNKNOWN}' AND id > ? ORDER BY id DESC",
             (write_id, self._since_reverted(write_id)),
         ):
@@ -1368,8 +1363,7 @@ class Reverts:
         revert goes on by its blocks."""
         if not self.took_out(row, progress):
             return False
-        undone = self._conn.execute(
-            "SELECT reverted_by FROM writes WHERE id = ?", (row["reverts"],)).fetchone()
+        undone = row_of(self._conn, row["reverts"])
         return undone is not None and undone["reverted_by"] == row["id"]
 
     def took_out(self, row: sqlite3.Row, progress: dict[str, Any]) -> bool:
@@ -1392,8 +1386,8 @@ class Reverts:
         return any(
             broke_once_sent(row) or row["reason"] == STOPPED
             or moved_blocks(after_of(row))
-            for row in self._conn.execute(
-                "WITH RECURSIVE undone(id) AS ("
+            for row in db.rows_read(
+                self._conn, "WITH RECURSIVE undone(id) AS ("
                 "SELECT id FROM writes WHERE op = 'revert' AND reverts = ? "
                 "AND reverted_by IS NOT NULL "
                 "UNION SELECT again.id FROM writes AS again "

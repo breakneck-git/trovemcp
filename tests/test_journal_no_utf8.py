@@ -9,6 +9,7 @@ the daemon, Notion is the fake on 127.0.0.1. Every id, name and value is invente
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,10 @@ import test_attach_file_repeat as in_body
 from daemon import DS_MAIN, MAIN, P1, PROFILES, Daemon
 from fake_notion import FakeNotion
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
+from test_body import block
+from test_read_body import _put
+from test_revert_by_hand_walked import NEW, _edit
+from test_revert_edited_by_hand import _write
 
 from trove import db
 from trove.catalog import Catalog
@@ -452,3 +457,105 @@ def test_a_time_that_cannot_be_read_stops_no_retry_that_goes_without_it(
     _spoil(daemon, made["write_id"], column)
     sent = _create(daemon)
     assert sent["ok"] is True and sent["page"]["id"] != made["page"]["id"], sent
+
+
+# -- the reverts of a write of a body ----------------------------------------------------
+
+BLOCK = "^/v1/blocks/[^/]+$"
+
+
+def _body_reverted(d: Daemon, fake: FakeNotion, op: str, chain: str) -> int:
+    """A write of a body and its reverts, ended as `chain` says, and someone's block added
+    after them: the row to revert next."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    write_id = int(_write(d, op, markdown=NEW)["write_id"])
+
+    def broken(row: int) -> int:
+        fake.fail(BLOCK, 400, 1, method="DELETE", after=1, code="validation_error")
+        return int(d.revert(row)["write_id"])
+
+    asked = write_id
+    if chain == "reverted in turn":
+        broken(broken(write_id))
+    elif chain == "in two calls":
+        broken(write_id)
+        asked = int(d.revert(write_id)["write_id"])
+    elif chain == "its daemon stopped":
+        broken(write_id)
+        stopped = broken(write_id)
+        with d.conn:
+            d.conn.execute("UPDATE writes SET state = 'pending', finished_at = NULL, after_json = "
+                           "NULL, version_after = NULL WHERE id = ?", (stopped,))
+    elif chain == "its outcome unknown":
+        fake.fail(BLOCK, 502, 1, method="DELETE", after=1, applied=True,
+                  then=lambda: fake.fail("/children$", 500, 9, method="GET"))
+        d.revert(write_id)
+        fake.clear_failures()
+    else:
+        assert chain == "put back, its outcome unknown"
+        asked = int(d.revert(write_id)["write_id"])
+        fake.fail("/children$", 502, 1, method="PATCH", applied=True,
+                  then=lambda: fake.fail("/children$", 500, 9, method="GET"))
+        d.revert(asked)
+        fake.clear_failures()
+    _edit(fake, "added")
+    return asked
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+@pytest.mark.parametrize("column", ["reason", "after_json", "version_before", "version_after"])
+@pytest.mark.parametrize(("chain", "when"), [
+    ("reverted in turn", "before the call"), ("reverted in turn", "among its requests"),
+    ("in two calls", "before the call"), ("in two calls", "among its requests"),
+    ("its daemon stopped", "before the call"), ("its outcome unknown", "before the call"),
+    ("put back, its outcome unknown", "before the call")])
+def test_a_revert_beside_the_row_of_another_of_its_chain_is_refused_with_a_way(
+    daemon: Daemon, fake: FakeNotion, chain: str, when: str, column: str, op: str
+) -> None:
+    """The text of every other row of the chain cannot be read."""
+    asked = _body_reverted(daemon, fake, op, chain)
+    others = [row["id"] for row in daemon.writes() if row["id"] != asked]
+    stood = fake.block_ids(P1)
+    spoiled: list[int] = []
+
+    def spoil() -> None:
+        while others:
+            spoiled.append(others.pop())
+            _spoil(daemon, spoiled[-1], column)
+
+    if when == "before the call":
+        spoil()
+    else:
+        fake.slow("GET", spoil)
+    answer = daemon.revert(asked)
+
+    assert spoiled and not others
+    _in_words(answer)
+    assert answer["ok"] is False and "internal error" not in answer["error"], answer
+    assert re.search("read_body|by hand|page history in Notion", answer["error"]), answer
+    assert "b'" not in answer["error"] and "\\x" not in answer["error"], answer
+    assert set(stood) <= set(fake.block_ids(P1)), answer
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+@pytest.mark.parametrize("last", ["its revert", "the revert of the revert of that"])
+def test_a_body_whose_version_cannot_be_read_is_not_said_to_be_edited(
+    daemon: Daemon, fake: FakeNotion, last: str, op: str
+) -> None:
+    """Nobody edited it: at which version the last revert left it is what is not known."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    write_id = row = int(_write(daemon, op, markdown=NEW)["write_id"])
+
+    def broken(row: int) -> int:
+        fake.fail(BLOCK, 400, 1, method="DELETE", after=1, code="validation_error")
+        return int(daemon.revert(row)["write_id"])
+
+    if last != "its revert":
+        row = daemon.revert(broken(write_id))["write_id"]
+    _spoil(daemon, broken(row), "version_after")
+
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "is not known" in answer["error"] or "revert write" in answer["error"], answer
+    assert "the body has changed" not in answer["error"], answer

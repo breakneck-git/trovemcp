@@ -218,6 +218,12 @@ def moment_of(held: str | bytes | None) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
+def version_held(held: str | bytes | None) -> str | None:
+    """The version of a body a row of the journal holds; `VERSION_UNKNOWN` where it cannot be
+    read (`db.rows_read`): no body is told by it, and none is edited for not being at it."""
+    return VERSION_UNKNOWN if isinstance(held, bytes) else held
+
+
 def ended_at(row: sqlite3.Row) -> datetime | None:
     """When the row ended, None for one that has not, or whose time cannot be read
     (`moment_of`): it is not known then. A `pending` one that was sent again has
@@ -502,8 +508,8 @@ _CALLED_BY = ("caller", "profile", "profiles_sha", "peer_uid")
 # revert (`past_keep`).
 PAST_KEEP = "past_writes_keep_days"
 # Of `after_json`, what a row keeps past the keep: ids, no body, that a call with
-# the key of a done row answers again (`retry_keyed`).
-_KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked")
+# the key of a done row answers again (`retry_keyed`), and that no request of it went.
+_KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked", UNSENT)
 # The key of the row of an attach_file into a files property that says its file was told by
 # its name alone, its answer lost: a person may have put it there (`attach_repeat`).
 BY_NAME = "by_name"
@@ -515,7 +521,7 @@ SENT_NAMED = "sent_named"
 # request went is closed as one that may have landed. Of that write alone: a `name` in the row
 # of another may be what it wrote.
 _KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash", "namesakes",
-                   BY_NAME, SENT_NAMED, UNSENT)
+                   BY_NAME, SENT_NAMED)
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500

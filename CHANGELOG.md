@@ -300,7 +300,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A row of the journal of writes with a text that is no UTF-8, as a damaged file may leave one,
   stops nothing but what goes by that text. Before, `trove-sync` might not start on such a file,
   `list_writes` refused every row listed with it, and a `revert` of the row or a call with its
-  `idempotency_key` was an `internal_error`. `list_writes` shows the bytes it cannot read as `�`. A
+  `idempotency_key` was an `internal_error`; so was the `revert` of an `append_body`, a
+  `replace_body` or a revert of one, where the row was of another of its reverts, or of the
+  write itself. `list_writes` shows the bytes it cannot read as `�`. A
   `create_page` or an `add_comment` whose answer was lost, called again with its
   `idempotency_key`, is refused `invalid_value` where the row does not say when it was sent:
   whether it made the page or the comment cannot be looked for. Where it is the

@@ -2084,8 +2084,8 @@ limits it: once a tick that reads the collections whole, `trove-sync` takes
 that row keeps its metadata (id, op, profile, caller, `peer_uid`, target,
 state, times, `reverts` and `reverted_by`) and the ids a repeat with its
 `idempotency_key` answers, with `after` saying `{"past_writes_keep_days":
-"<when>"}`. A `revert` of such a row is refused `invalid_value`: what it
-overwrote is no longer kept. So is the `revert` of a revert that went in several
+"<when>"}`, and `"unsent": true` where no request of the write went. A `revert`
+of such a row is refused `invalid_value`: what it overwrote is no longer kept. So is the `revert` of a revert that went in several
 calls, once the first of them is such a row: that one held the body to bring
 back. One that had written that body back before then still goes on, called again: it
 only trashes what is left. The key is how far back a revert reaches. A row
