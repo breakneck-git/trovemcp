@@ -515,7 +515,7 @@ def test_a_body_with_no_blocks_is_counted_as_it_is_read(
 
 
 @pytest.mark.parametrize(("op", "way"), [
-    ("append_body", 'delete_blocks the blocks "made"'),
+    ("append_body", 'or a block inside them, of the blocks "made"'),
     ("replace_body", "replace_body with"),
 ])
 def test_the_revert_of_a_write_whose_body_after_was_not_read_says_so(
