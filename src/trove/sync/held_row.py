@@ -22,6 +22,7 @@ from trove.settings import is_id
 from trove.sync.attach_revert import TAKE_OFF
 from trove.sync.row_form import (
     Form,
+    are_ids,
     is_count,
     is_flag,
     is_place,
@@ -94,12 +95,15 @@ _FIELDS: Mapping[str, Form] = {
     "is_inline": is_flag, "is_locked": is_flag}
 _SOURCE = {key: _FIELDS[key] for key in ("title", "icon")}
 _DATABASE = {key: _FIELDS[key] for key in DATABASE_FIELDS}
-# Of any write of blocks, and of the revert of one: what it made, wrote, trashed and left.
+# Of any write of blocks, and of the revert of one: what it made, wrote, trashed and left. The
+# lists of its blocks agree with one another where each names one by the same text that is no id:
+# only the form of it keeps that out of a request.
 _BLOCKS: Mapping[str, Form | _ById] = {
-    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids", "versions"), is_texts),
+    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids"), are_ids),
+    "versions": is_texts,
     **dict.fromkeys(("written", "of", "trashed", "of_old"), is_count),
     **dict.fromkeys(("made_whole", "copied", UNSENT), is_flag),
-    "own": _are_kinds, "siblings": _ById(is_texts), "reads": _ById(is_count)}
+    "own": _are_kinds, "siblings": _ById(are_ids), "reads": _ById(is_count)}
 # A revert that wrote the body before back (`copied`) says which blocks it had still to trash.
 _BODY = _Holds({}, _BLOCKS, needs=(
     _Needs(lambda row: after_of(row).get("copied") is True, ("left",)),))

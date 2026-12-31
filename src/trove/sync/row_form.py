@@ -40,6 +40,10 @@ def is_texts(held: Any) -> bool:
     return isinstance(held, list) and all(map(is_text, held))
 
 
+def are_ids(held: Any) -> bool:
+    return isinstance(held, list) and all(map(is_id, held))
+
+
 def is_place(held: Any) -> bool:
     """A parent as Notion names one, its id under the name of its type; {} where it named none."""
     if not isinstance(held, dict):

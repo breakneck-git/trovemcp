@@ -1954,7 +1954,9 @@ in time or is not one) — or the daemon failed after a request of the write
 was sent, as when its database had no space left to say how it ended; the write may have landed: look at `list_writes`
 before calling again, as a retry may do it twice. Only `create_page` (with a collection
 parent) and `add_comment` take an `idempotency_key`, by which a retry finds what the first
-call made. An `attach_file` needs none: call it again with the same file, and it looks for
+call made. It looks for a page in the collection that has the name now: where the config gave
+that name to another collection since the first call, the page is not found and a second one is
+made. An `attach_file` needs none: call it again with the same file, and it looks for
 that file first ([above](#files-from-this-machine)). Where
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it

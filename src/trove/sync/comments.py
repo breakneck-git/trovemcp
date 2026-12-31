@@ -263,8 +263,9 @@ class _Post(NamedTuple):
 
 def _kept(earlier: sqlite3.Row, forms: Mapping[str, Form]) -> dict[str, Any]:
     """What the row of a key holds of the keys of `forms`, each held to its form
-    (`kept_by_key`)."""
+    (`kept_by_key`). A row that keeps the anchor asked keeps the block it named too."""
     after = after_of(earlier)
+    kept_by_key(earlier, "block_id", is_id, "comment", needed="anchor" in after)
     return {key: kept_by_key(earlier, key, form, "comment")
             for key, form in forms.items() if key in after}
 
@@ -300,7 +301,6 @@ def _kept_request(earlier: sqlite3.Row, page_id: str) -> dict:
             or earlier["target_id"] != page_id:
         raise key_mismatch(earlier, "comment")
     asked = _kept(earlier, _ASKED)
-    kept_by_key(earlier, "block_id", _ASKED["block_id"], "comment", needed="anchor" in asked)
     if earlier["request_hash"] != _request_hash(
             page_id, asked.get("block_id"), asked["discussion_id"], asked["text"]):
         raise spoiled_by_key(spoiled("the request", "after", earlier["id"]), "comment")

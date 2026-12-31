@@ -10,6 +10,7 @@ call that it does not bear on. The calls go by the socket of the daemon, Notion 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -71,6 +72,22 @@ def test_a_file_whose_row_is_spoiled_is_not_put_there_again(
     assert "nothing was written" in said and "under another name" in said, said
     assert _not_said(daemon, answer) and not asked and place.held(fake) == held
     assert daemon.writes()[0] == before
+
+
+@pytest.mark.parametrize("other", [str.upper, lambda held: held.replace("-", "")],
+                         ids=["in capitals", "with no dashes"])
+def test_a_file_whose_row_spells_the_id_of_its_block_otherwise_is_found_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, other: Callable[[str], str]  # noqa: F811
+) -> None:
+    place = PLACES["body"]
+    made, _ = place.put(daemon, sender)
+    _spoil(daemon, made["write_id"], "block_id", other(made["block_id"]))
+    held = place.held(fake)
+
+    answer, asked = place.put(daemon, sender)
+
+    assert answer["ok"] is True and answer["created"] is False, answer
+    assert answer["write_id"] == made["write_id"] and not asked and place.held(fake) == held
 
 
 @_cases([*((name, "upload_id", [*NO_ID, GONE]) for name in PLACES),

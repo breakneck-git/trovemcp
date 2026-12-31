@@ -42,7 +42,7 @@ from typing import Any, NamedTuple
 from trove import db, write_protocol
 from trove.flatten import hosted, path_hash
 from trove.notion import NotionClient
-from trove.settings import is_id
+from trove.settings import hyphenated, is_id
 from trove.sync import body_read, write_area
 from trove.sync.attach_field import Field, Files, named
 from trove.sync.row_form import is_text, is_texts
@@ -240,8 +240,9 @@ class Earlier:
 
     def block(self, block_id: str, arrived: float) -> dict | None:
         """The block as Notion has it now; None for one in its trash, or that the
-        integration cannot read."""
-        block = self._get(arrived, self._client.get_block, block_id, unreadable_none=True)
+        integration cannot read. A row may spell its id otherwise than Notion does."""
+        block = self._get(arrived, self._client.get_block, hyphenated(block_id),
+                          unreadable_none=True)
         return None if block is None or block.get("in_trash") else block
 
     def in_page(self, page_id: str, block: dict, arrived: float) -> bool:

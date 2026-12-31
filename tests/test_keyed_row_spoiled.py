@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, P1, Daemon
+from daemon import DS_MAIN, DS_OTHER, P1, Daemon
 from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
@@ -123,8 +124,8 @@ CASES: list[tuple[str, Callable[..., int], str, str, list[Any]]] = [
         NUMBER, WORDS, None, {}, {"not_as_asked": NUMBER, "body_told": True},
         {"not_as_asked": [NUMBER], "body_told": True},
         {"not_as_asked": [], "body_told": WORDS}]) for name in ("One", "Two")),
-    *(("add_comment", _done, "One", key, [*NO_TEXT, *NO_ID, None])
-      for key in ("comment_id", "block_id")),
+    ("add_comment", _done, "One", "comment_id", [*NO_TEXT, *NO_ID, None]),
+    ("add_comment", _done, "One", "block_id", [*NO_TEXT, *NO_ID, None, GONE]),
     ("add_comment", _done, "One", "discussion_id", [*NO_TEXT, *NO_ID]),
     ("add_comment", _done, "One", "not_as_asked", NO_TEXTS),
     ("add_comment", _lost, "Two", "discussion_id", NO_TEXT),
@@ -259,6 +260,49 @@ def test_a_page_is_not_looked_for_where_its_create_was_not_asked_to_make_it(
     assert "a new idempotency_key" in said and "other_db" not in said and P1 not in said, said
     left, refused = daemon.writes()
     assert left == before and (refused["state"], refused["idempotency_key"]) == ("refused", None)
+    assert _posts(fake) == posts
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["call", "dry run"])
+@pytest.mark.parametrize("held", [WORDS, "", None, NUMBER, "other_db", "pages"], ids=json.dumps)
+def test_a_create_whose_row_is_of_another_collection_than_it_asked_is_refused(
+    daemon: Daemon, fake: FakeNotion, held: Any, dry_run: bool
+) -> None:
+    write_id = _landed(daemon, fake, _wide, "^/v1/pages$")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET collection = ? WHERE id = ?", (held, write_id))
+    (before,), posts = daemon.writes(), _posts(fake)
+
+    answer = _wide(daemon, "Two", dry_run=dry_run)
+
+    assert answer["ok"] is False and answer["code"] == "invalid_value", answer
+    said = answer["error"]
+    assert "'collection'" in said and f"write {write_id}" in said, said
+    assert "nothing was written" in said and "a new idempotency_key" in said, said
+    assert not held or str(held) not in said, said
+    left, refused = daemon.writes()
+    assert left == before and (refused["state"], refused["idempotency_key"]) == ("refused", None)
+    assert _posts(fake) == posts
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["call", "dry run"])
+def test_a_create_in_a_collection_no_longer_synced_is_told_so(
+    daemon: Daemon, fake: FakeNotion, dry_run: bool
+) -> None:
+    """Its row is whole: the collection was left out of the sync since."""
+    write_id = _lost(daemon, fake, lambda d: _wide(d, parent={"collection": "other_db"}),
+                     "^/v1/pages$")
+    object.__setattr__(daemon.settings, "sync",
+                       replace(daemon.settings.sync, exclude=(DS_OTHER,)))
+    daemon.profiles_path.write_text('[profiles.wide]\nwrite = ["*"]\n')
+    posts = _posts(fake)
+
+    answer = _wide(daemon, "Two", dry_run=dry_run)
+
+    assert answer["code"] == "unknown_collection", answer
+    assert answer["error"].endswith(
+        f"write {write_id}, which holds this idempotency_key, asked what is refused now: "
+        "collection 'other_db' is not synced"), answer
     assert _posts(fake) == posts
 
 

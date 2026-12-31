@@ -354,6 +354,7 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_appended, "after", "made", 5, "made"),
     (_appended, "after", "made", None, "made"),
     (_appended, "after", "made.1", {}, "made"),
+    (_appended, "after", "made.1", "no id", "made"),
     (_appended, "after", "made_whole", "x", "made_whole"),
     (_appended, "after", "written", True, "written"),
     (_replaced, "after", "of", "x", "of"),
@@ -361,13 +362,16 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_replaced, "after", "of_old", ["x"], "of_old"),
     (_deleted, "after", "trashed_ids", 5, "trashed_ids"),
     (_deleted, "after", "trashed_ids.0", None, "trashed_ids"),
+    (_deleted, "after", "trashed_ids.0", "no id", "trashed_ids"),
     (_deleted, "after", "restored_ids", 5, "restored_ids"),
+    (_deleted, "after", "restored_ids", ["no id"], "restored_ids"),
     (_deleted, "after", "own", "x", "own"),
     (_deleted, "after", "own", [None], "own"),
     (_deleted, "after", "own", ["x"], "own"),
     (_deleted, "after", "siblings", ["x"], "siblings"),
     (_deleted, "after", f"siblings.{P1}", None, "siblings"),
     (_deleted, "after", f"siblings.{P1}.0", 5, "siblings"),
+    (_deleted, "after", f"siblings.{P1}.0", "no id", "siblings"),
     (_deleted, "after", "reads", {"x": "y"}, "reads"),
     (_deleted, "after", "unsent", "x", "unsent"),
     # A place, a version, a flag of the trash.
@@ -421,6 +425,26 @@ def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
              repr(key), "nothing was written", "by hand")
 
 
+@pytest.mark.parametrize("bad", ["no id", "", "x/../y"], ids=json.dumps)
+@pytest.mark.parametrize("nth", [0, -1], ids=["the first", "the last"])
+def test_a_block_named_by_no_id_wherever_the_row_names_it_is_not_asked_of_notion(
+    daemon: Daemon, nth: int, bad: str
+) -> None:
+    """The lists of the row agree with one another: the form of the id alone tells, before the
+    blocks that stand ahead of it in the list are taken out of the trash."""
+    write_id = _done(_deleted(daemon))
+    after = json.loads(daemon.writes()[-1]["after_json"])
+    was = after["trashed_ids"][nth]
+    assert any(was in stood for stood in after["siblings"].values())
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = replace(after_json, ?, ?) "
+                            "WHERE id = ?", (json.dumps(was), json.dumps(bad), write_id))
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", "`after`", "by hand")
+    told = daemon.revert(write_id, PROFILE)["error"]
+    assert not bad or bad not in told, told
+
+
 @pytest.mark.parametrize("wrote", [_viewed, _view_filled, _database])
 def test_a_row_that_does_not_say_what_a_field_held_before_is_refused(
     daemon: Daemon, wrote: Write
@@ -471,8 +495,8 @@ def test_a_key_that_is_no_key_of_the_journal_is_not_repeated_in_the_refusal(
 
 @pytest.mark.parametrize("state", ["unknown", "pending"])
 @pytest.mark.parametrize(("path", "bad"), [
-    ("left", 5), ("left", None), ("left.0", {}), ("left", GONE), ("versions", 5),
-    ("versions.1", None), ("copied", "x")])
+    ("left", 5), ("left", None), ("left.0", {}), ("left.0", "no id"), ("left", GONE),
+    ("versions", 5), ("versions.1", None), ("copied", "x")])
 def test_a_spoiled_row_of_a_revert_that_broke_off_is_refused_by_its_own_number(
     daemon: Daemon, state: str, path: str, bad: Any
 ) -> None:

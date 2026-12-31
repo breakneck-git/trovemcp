@@ -167,6 +167,40 @@ def test_a_page_whose_database_is_back_by_the_read_after_the_refusal_is_told_to_
     assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
 
 
+def test_a_part_written_that_notion_keeps_in_another_form_is_gone_on_from_as_it_was_read(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The trash stopped the revert past its first append, and the page is back by the read after
+    it: the body is known by that read, not reckoned from what was sent."""
+    was = [block("paragraph", f"old {n}") for n in range(102)]
+    was[0]["paragraph"]["rich_text"][0]["text"]["link"] = {"url": "https://example.com"}
+    _put(fake, P1, was)
+    done = _replace(daemon, "new\n")
+    base = fake.database(database_of(DS_MAIN))
+    sent = []
+
+    def trash() -> None:
+        sent.append(1)
+        if len(sent) == 2:
+            (first,) = (one for one in fake._children[P1]
+                        if one["paragraph"]["rich_text"][0]["plain_text"] == "old 0")
+            (words,) = first["paragraph"]["rich_text"]
+            words["text"]["link"] = {"url": "https://example.com/"}
+            words["href"] = "https://example.com/"
+            base.update(in_trash=True)
+            fake.slow("GET", lambda: base.update(in_trash=False))
+
+    fake.slow("PATCH", trash)
+    stopped = daemon.revert(done["write_id"])
+    fake.slow("PATCH", lambda: None)
+
+    assert "with an archived ancestor" in stopped["error"], stopped
+    assert "100 of 102 blocks were written" in stopped["error"], stopped
+    assert f"revert write {done['write_id']} again" in stopped["error"], stopped
+    assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
+    assert daemon.read_ok()["markdown"].startswith("[old 0](https://example.com")
+
+
 @pytest.mark.parametrize("above", [False, True], ids=["the page", "its database"])
 @pytest.mark.parametrize("landed", [0, 1])
 def test_a_page_that_goes_to_the_trash_as_its_body_before_is_written_is_told_the_way_on(

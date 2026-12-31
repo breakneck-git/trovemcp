@@ -481,12 +481,20 @@ class PageCreates:
         its row keeps (`_kept`): looked at past the rights of this call on the collection that
         one asked for, so that a profile without them is told of these alone."""
         # The row names the collection asked in its own column too, in every version. Looked for
-        # in another, the page made is not found, and a second one is made.
+        # in another, the page made is not found, and a second one is made. Where the two differ,
+        # one is spoiled, and nothing tells which: both are named. Where they are the same, a
+        # collection not synced is one left out since.
         place = {"collection": earlier["collection"]}
-        with _as_it_asked(earlier):
-            form = self._form(None, profile, {**asked, "parent": place}, parse=body_blocks.parsed)
-        if asked.get("parent") != place:
-            raise spoiled_by_key(spoiled("'asked'", "after", earlier["id"]), "page")
+        torn = None if asked.get("parent") == place else spoiled_by_key(
+            spoiled("'collection', or 'asked'", "after", earlier["id"]), "page")
+        try:
+            with _as_it_asked(earlier):
+                form = self._form(None, profile, {**asked, "parent": place},
+                                  parse=body_blocks.parsed)
+        except Refused as exc:
+            raise (exc if torn is None or exc.code == "forbidden" else torn) from None
+        if torn is not None:
+            raise torn
         kept = _kept(earlier)
         with _as_it_asked(earlier):
             return self._valued(profile, form, kept.get("people")), kept

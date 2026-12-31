@@ -337,26 +337,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole.
 - A `create_page` or an `add_comment` with the `idempotency_key` of a write whose journal row was
   spoiled in the file of the database is refused `invalid_value` before anything is written, in
-  its `dry_run` too. The refusal names the row and the key in it, not what stood there, and the
-  row stays as it was. An id has to have the form of one. Another request with the key looks for
-  the comment the first one asked for: what the row holds of that has to give the hash of the
-  request, which is kept beside it. One with the key of a `create_page` looks for the page in the
-  collection the row is of, and what the row says was asked has to name that one too. Before, a
-  second comment was made where the first was there and the row held another discussion or none of
-  the block; so was a second page where it held another collection, and a second page or comment
-  where it held a number for the flag that says that no request went. The rest was
-  `internal_error`, or went as the row held it into the answer or into a request to Notion.
+  its `dry_run` too, where a value it goes by is not of the form a write keeps there: an id has to
+  have the form of one, and a comment on a block has to name it. The refusal names the row and the
+  key in it, not what stood there, and the row stays as it was. Another request with the key looks
+  for what the first one asked for: what the row holds of a comment has to give the hash of the
+  request, which is kept beside it, and what it says was asked of a page has to name the
+  collection the row is of; where the two differ, the refusal names both. Any other value of the
+  right form is gone by as it stands: a flag that says that no request went, where one did, still
+  has a second page or comment made, and the page found is held to the properties and the icon the
+  row says were asked, so `not_as_asked` may name what was asked otherwise. Before, a second
+  comment was made where the first was there and the row held another discussion or none of the
+  block; so was a second page where it held another collection, and a second page or comment where
+  it held a number for that flag. The rest was `internal_error`, or went as the row held it into
+  the answer or into a request to Notion.
 - The `dry_run` of a `create_page` with the `idempotency_key` of an earlier write that asked for
   something else is refused where what that one asked is refused now, `forbidden` where the
   profile has no right to its collection, as the call is. Before, it showed the request.
 - An `attach_file` of a file sent before, where the journal row of that write was spoiled in the
   file of the database, says so by the number of the row and the key in it, in its `dry_run` too,
-  and puts no second file there: `invalid_value` where that write was done, `outcome_unknown`
-  where its outcome is not known. Before, it was an internal error, or went on by what the row
-  held: a second file was put there where the id of the block was another text, or where that of
-  the upload was `null` or not there. A file in a property that may be of another write left
-  without an outcome, whose row does not say which files were there before it, is
-  `outcome_unknown` naming that write.
+  and puts no second file there, where what it goes by in the row is not there or not of the form a
+  write keeps: `invalid_value` where that write was done, `outcome_unknown` where its outcome is
+  not known. The id of the block in capitals or with no dashes is the same id. A row that reads as a
+  whole one is gone by as it stands, and a second file is put there still: where the hash of the
+  request is another; where that write was done and the row holds the id of another block; where
+  its outcome is not known and the row holds nothing at all (`null`), or says that no request went
+  and holds no id of an upload. Before, it was an internal error, or went on by what the row held:
+  a second file was put there where the id of the block was another text, or where that of the
+  upload was `null` or not there. A file in a property that may be of another write left without an
+  outcome, whose row does not say which files were there before it, is `outcome_unknown` naming
+  that write.
 - The `revert` of a `create_page` with a `body`, or of a `restore_page`, no longer says that the
   body was edited when the database or a page above went to the trash right after the write:
   Notion gives the body empty then, and the write kept it as an empty one.
