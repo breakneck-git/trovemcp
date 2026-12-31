@@ -274,13 +274,14 @@ def test_a_page_is_looked_at_once_more_only_where_blocks_were_read(
 def test_a_revert_that_reads_the_body_after_the_blocks_reads_nothing_twice_for_them(
     daemon: Daemon, fake: FakeNotion, depth: int  # noqa: F811
 ) -> None:
-    """The page is read again after its body as it is: one look for both."""
+    """The page is read again after its body as it is: one look for both. Its body is empty, and
+    takes a look of its own, whether the page is under one in the trash."""
     _blocks, send = _ready(daemon, fake, "restore_page", depth=depth, reverted=True)
 
     assert send()["ok"] is True
 
     assert _read_before_the_patch(daemon, f"/v1/blocks/{UNDER}/children.*") == 1
-    assert _read_before_the_patch(daemon, f"/v1/pages/{UNDER}") == 2
+    assert _read_before_the_patch(daemon, f"/v1/pages/{UNDER}") == 3
 
 
 # The writes that may go on wherever the page or the database stands: a move is held to the very

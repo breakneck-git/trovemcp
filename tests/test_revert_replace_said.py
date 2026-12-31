@@ -11,8 +11,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from daemon import P1, Daemon
-from fake_notion import FakeNotion
+from daemon import DS_MAIN, P1, Daemon
+from fake_notion import FakeNotion, database_of
 from test_append_body import _append, journaled_revert, priced
 from test_body import block
 from test_partial_write import _broken_append
@@ -40,7 +40,7 @@ def _the_way_by_hand(error: str, write_id: int) -> None:
 # -- the answer ------------------------------------------------------------------------
 
 
-def test_a_revert_with_no_block_to_trash_answers_with_none_trashed(
+def test_a_revert_with_no_block_to_trash_answers_with_nonetrashed(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """An empty body replaced by an empty one: the blocks before stand, all none
@@ -143,9 +143,33 @@ def test_a_body_before_too_large_for_notion_is_left_to_the_page_history(
     assert "revert write" not in answer["error"], answer
 
 
+def test_a_page_whose_database_is_back_by_the_read_after_the_refusal_is_told_to_go_again(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The refusal is of the trash above, not of the body before: a revert again goes through,
+    and no way by hand is told beside it."""
+    _put(fake, P1, [block("paragraph", "old")])
+    done = _replace(daemon, "new\n")
+    base = fake.database(database_of(DS_MAIN))
+
+    def trash() -> None:
+        base.update(in_trash=True)
+        fake.slow("GET", lambda: base.update(in_trash=False))
+
+    fake.slow("PATCH", trash)
+    stopped = daemon.revert(done["write_id"])
+    fake.slow("PATCH", lambda: None)
+
+    assert "with an archived ancestor" in stopped["error"], stopped
+    assert f"revert write {done['write_id']} again" in stopped["error"], stopped
+    assert "if Notion refuses it so again" not in stopped["error"], stopped
+    assert _to_the_end(daemon, done["write_id"])[-1]["left"] == []
+
+
+@pytest.mark.parametrize("above", [False, True], ids=["the page", "its database"])
 @pytest.mark.parametrize("landed", [0, 1])
 def test_a_page_that_goes_to_the_trash_as_its_body_before_is_written_is_told_the_way_on(
-    daemon: Daemon, fake: FakeNotion, landed: int
+    daemon: Daemon, fake: FakeNotion, landed: int, above: bool
 ) -> None:
     """Notion refuses the edit of the page, not what the body before holds: with nothing
     written the revert goes again once the page is back. With a part written the body is read
@@ -155,19 +179,28 @@ def test_a_page_that_goes_to_the_trash_as_its_body_before_is_written_is_told_the
     done = _replace(daemon, "new\n")
     sent = []
 
+    def trashed(gone: bool) -> None:
+        if above:
+            fake.database(database_of(DS_MAIN)).update(in_trash=gone)
+        elif gone:
+            fake.trash(P1)
+        else:
+            fake.restore(P1)
+
     def trash() -> None:
         sent.append(1)
         if len(sent) == landed + 1:
-            fake.trash(P1)
+            trashed(True)
 
     fake.slow("PATCH", trash)
     stopped = daemon.revert(done["write_id"])
     fake.slow("PATCH", lambda: None)
 
-    assert "Can't edit block that is archived" in stopped["error"], stopped
+    assert ("with an archived ancestor" if above else "Can't edit block that is archived") \
+        in stopped["error"], stopped
     assert f"{100 * landed} of 102 blocks were written" in stopped["error"], stopped
     assert "would be refused so too" not in stopped["error"], stopped
-    fake.restore(P1)
+    trashed(False)
     if landed:
         assert f"the body before is in 'before' of write {done['write_id']}" in stopped["error"]
         mark = len(fake.requests)
@@ -436,7 +469,7 @@ def test_a_block_moved_away_while_the_body_before_is_written_is_said_of_the_body
     _the_way_by_hand(answer["error"], write_id)
 
 
-def test_the_first_block_moved_away_while_the_body_before_is_written_is_not_trashed(
+def test_the_first_block_moved_away_while_the_body_before_is_written_is_nottrashed(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """Nor is the first of the blocks passed over: by its id a DELETE would reach

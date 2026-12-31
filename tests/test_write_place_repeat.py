@@ -114,7 +114,7 @@ WRITES: dict[str, tuple[Send | None, Send, str, int]] = {
     "restore_page": (_trash, _restore, "PATCH", 1),
     "revert of a trash_page": (_trash, Case.revert, "PATCH", 1),
     "revert of a restore_page": (_restore, Case.revert, "PATCH", 2),
-    "revert of a create_page": (_create, Case.revert, "PATCH", 2),
+    "revert of a create_page": (_create, Case.revert, "PATCH", 3),
     "apply_template": (None, _template, "PATCH", 1),
     "apply_template_destructive": (None, _erase, "PATCH", 1),
     "append_body": (None, _append, "PATCH", 1),
@@ -298,7 +298,9 @@ def test_a_page_not_moved_is_written_after_one_more_read_of_it(
 
     assert answer["ok"] is True, answer
     assert daemon.writes()[-1]["state"] == "done"
-    assert _reads(daemon, fake, case.page_id) == reads + waits
+    # Its body, read before each look at it, is empty: the page is read for the trash too.
+    empty = what == "revert of a create_page"
+    assert _reads(daemon, fake, case.page_id) == reads + waits * (1 + empty)
 
 
 def test_each_wait_of_one_request_takes_a_look_of_its_own(

@@ -172,6 +172,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before had left: the `revert` of an `append_body` to an empty page answered `ok`, and the write
   was marked as reverted with its blocks still on the page, so a `revert` after the page was back
   was refused too. One request more where the body is empty, and none for any other.
+- A write of a body, `apply_template_destructive` and any `revert` that goes by the body of the
+  page are refused `body_not_kept`, naming what to restore, where that body is empty only because
+  a page or a database above is in the trash. Before, it was taken for an empty body: the request
+  went to Notion, which refused it with its 400, or the refusal was `version_conflict`, for an edit
+  nobody made. The answer to a write whose body is hidden so once it landed has no `warning` of
+  such an edit, and the `revert` of a `delete_blocks` stopped there part-way goes on once the page
+  is back. One request more where the body is empty, and none for any other.
 - `create_page` whose answer was lost no longer names `body` in `not_as_asked` where the page it
   finds is under a database in the trash: its body is not known then, and not another than asked.
 - `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under

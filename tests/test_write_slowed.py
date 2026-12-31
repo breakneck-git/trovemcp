@@ -142,6 +142,21 @@ def test_a_write_whose_read_went_too_slowly_is_refused_before_it_begins(
     assert daemon.sent() == []
 
 
+def test_the_look_at_the_trash_of_an_empty_body_is_no_slowness_of_its_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty body takes a request more to read, whether the page is under one in the trash:
+    a body that takes nearly all one call has goes at the pace of three requests, not of two."""
+    _put(fake, P1, [])
+    version = daemon.read_ok()["body_version"]
+    _timed(monkeypatch, fake, times=1.3)
+
+    answer = _replace(daemon, "- a\n  - b\n    - c\n      - d\n" * 14,
+                      expected_body_version=version, dry_run=True)
+
+    assert answer["ok"] is True, str(answer)[:600]
+
+
 def test_a_revert_that_writes_the_body_before_is_refused_where_its_read_went_too_slowly(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:

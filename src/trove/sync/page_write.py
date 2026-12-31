@@ -405,7 +405,7 @@ class PageWrites:
         def body_edited(since: tuple[int, Any]) -> bool:
             # Not `version_after`, which answers `unknown` for any failure: a body
             # that cannot be read fails as that, not as an edit.
-            tree = body_read.tree(self._conn, self._client, page_id)
+            tree = body_read.whole(self._conn, self._client, page_id)
             now = body_blocks.render(tree).version
             if now == since[1]:
                 inside.update(body_read.told_inside(tree))
@@ -513,7 +513,7 @@ class PageWrites:
             after: dict[str, Any] = {"in_trash": flagged_gone(patched)}
             if not trash:
                 after["body_version"] = body_write.version_after(
-                    self._conn, self._client, page_id, look_if_empty=True)
+                    self._conn, self._client, page_id)
             journal.end("done", after_json=canonical_json(after), version_after=version_after)
             return answer
 

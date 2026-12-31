@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from daemon import DS_MAIN, DS_OTHER, O21, P1
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from support import NOTION_VERSION
 from test_body import block
 from test_read_body import _put
@@ -203,6 +203,48 @@ def test_a_page_in_the_trash_takes_no_write_until_it_is_out_of_it(
     assert fake.page(P1)["properties"] == before
     assert fake.block_ids(P1) == []
     client.patch_page(P1, {"properties": NAME})
+
+
+@pytest.mark.parametrize("above", ["a page", "a page further up", "its database"])
+def test_a_page_under_one_in_the_trash_takes_no_write_until_that_is_back(
+    fake: FakeNotion, client: NotionClient, above: str,
+) -> None:
+    """As seen live (probe p21): its body, its title, a comment and its own way to the trash
+    are refused in the same words, and nothing of them lands."""
+    _loose(fake, TOP, P1)
+    _loose(fake, CHILD, TOP)
+    _loose(fake, GRANDCHILD, CHILD)
+    page = {"a page": CHILD, "a page further up": GRANDCHILD, "its database": P1}[above]
+    _put(fake, page, [block("bulleted_list_item", "item",
+                            children=[block("paragraph", "inside")])])
+    (item,) = fake.block_ids(page)
+    (inside,) = fake.block_ids(item)
+    flags = fake.database(database_of(DS_MAIN)) if above == "its database" else None
+    fake.trash(TOP) if flags is None else flags.update(in_trash=True)
+    words = {"rich_text": [{"type": "text", "text": {"content": "more"}}]}
+    more = {"children": [{"type": "paragraph", "paragraph": words}]}
+    title = NAME if page == P1 else {"title": {"title": words["rich_text"]}}
+    writes = [
+        lambda: client.append_block_children(page, more),
+        lambda: client.append_block_children(item, more),
+        lambda: client.update_block(inside, {"paragraph": words}),
+        lambda: client.delete_block(inside),
+        lambda: client.patch_page(page, {"properties": title}),
+        lambda: client.patch_page(page, {"in_trash": True}),
+        lambda: client.create_comment({"parent": {"page_id": page}, **words}),
+    ]
+
+    for write in writes:
+        error = refused(write)
+        assert (error.status, error.code) == (400, "validation_error")
+        assert error.message == ("Can't edit page on block with an archived ancestor. You must "
+                                 "unarchive the ancestor before editing page.")
+
+    fake.restore(TOP) if flags is None else flags.update(in_trash=False)
+    assert (fake.block_ids(page), fake.block_ids(item)) == ([item], [inside])
+    assert fake.comments() == [] and fake.page(page)["in_trash"] is False
+    for write in writes:
+        write()
 
 
 def test_the_first_item_of_a_list_keeps_its_start_and_format_and_the_next_takes_neither(

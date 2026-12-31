@@ -611,9 +611,7 @@ def _anchored_block(conn: sqlite3.Connection, client: NotionClient, page_id: str
         raise Refused("invalid_value", "anchor must be a fragment of the text of one block "
                       "of the page, as read_body gives it")
     reader = reader or body_read.Reader(client)
-    tree = body_read.tree(conn, client, page_id, reader)
-    if not tree:
-        body_read.check_empty(client, reader, page_id)
+    tree = body_read.whole(conn, client, page_id, reader)
     found = [b for b in _blocks(tree)
              if any(spelled(anchor) in spelled(t) for t in _texts(b))]
     if len(found) != 1:

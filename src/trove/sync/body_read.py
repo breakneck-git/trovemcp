@@ -357,13 +357,8 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
     (`Reader.listed`). The server answers that with its copy where it keeps one with
     text; the refusal says nothing of that copy: the daemon does not know it. A page gone
     when read by id is taken for the trash (`in_trash`): it may be deleted for good, and
-    the advice says so. A write that reads the body to compare its version (`writes`)
-    reads it as `read_body` does: an empty body of a page it wrote is the body."""
-    reader = Reader(client)
-    blocks = tree(conn, client, page_id, reader)
-    if not blocks:
-        check_empty(client, reader, page_id)
-    return _answer(blocks, with_ids)
+    the advice says so."""
+    return _answer(whole(conn, client, page_id), with_ids)
 
 
 def check_empty(client: NotionClient, reader: Reader, page_id: str) -> None:
@@ -442,6 +437,19 @@ def tree(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     reader = reader or Reader(client)
     check_page(conn, client, page_id, reader)
     return reader.children(page_id)
+
+
+def whole(conn: sqlite3.Connection, client: NotionClient, page_id: str,
+          reader: Reader | None = None) -> list[dict]:
+    """`tree`, for a caller that goes by it where it is empty: a body read so is looked at in
+    the trash (`check_empty`), one request where the page is out of it. The one rule of every
+    read whose emptiness decides what a call does or says: of a write before it, before a
+    request of it is sent again and after it, of a revert, of a page found, of a comment."""
+    reader = reader or Reader(client)
+    blocks = tree(conn, client, page_id, reader)
+    if not blocks:
+        check_empty(client, reader, page_id)
+    return blocks
 
 
 def check_page(conn: sqlite3.Connection, client: NotionClient, page_id: str,

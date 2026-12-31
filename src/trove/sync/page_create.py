@@ -565,7 +565,7 @@ class PageCreates:
         """What the page found holds not as `create` asked — its fields by name, its
         icon, its body as `body_plain` (None: not held to one) — and whether its body
         was read: one that could not be is not named, nor one read empty while the page or
-        one above it is in the trash (`body_read.check_empty`), nor one whose body asked is
+        one above it is in the trash (`body_read.whole`), nor one whose body asked is
         not kept (`body_kept` False)."""
         props = by_id(page.get("properties") or {})
         differs = [p.name for p in create.planned if not page_values.found_as(p, props.get(p.pid))]
@@ -577,16 +577,14 @@ class PageCreates:
             return False, differs
         if body_plain is None:
             return True, differs
-        reader = body_read.Reader(self._client)
+        # An empty body asked is there where none is read.
+        reads = body_read.tree if body_plain == _NO_BODY else body_read.whole
         try:
-            read = body_read.tree(self._conn, self._client, page["id"], reader)
-            as_asked = body_blocks.plain_text_of(read) == body_plain
-            if not (read or as_asked):
-                body_read.check_empty(self._client, reader, page["id"])
+            read = reads(self._conn, self._client, page["id"])
         except (Failed, body_read.OutOfGets, NotionHTTPError, NotionUnavailable, RateLimited,
                 NotionIncomplete, Stopped):
             return False, differs
-        if not as_asked:
+        if body_blocks.plain_text_of(read) != body_plain:
             differs.append("body")
         return True, differs
 
@@ -689,7 +687,7 @@ class PageCreates:
             after["body_version"] = VERSION_UNKNOWN if create.template is not None \
                 or found.not_as_asked or not found.body_told \
                 else body_write.version_after(self._conn, self._client, page_id,
-                                              look_if_empty=filled)
+                                              bare_page=not filled)
             if found.not_as_asked:
                 after["not_as_asked"] = list(found.not_as_asked)
             made = page_values.to_make(create.planned)

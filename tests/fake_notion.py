@@ -859,8 +859,8 @@ class FakeNotion:
         if "in_trash" in body and not isinstance(body["in_trash"], bool):
             raise _invalid("body.in_trash should be a boolean")
         page = self._pages[page_id]
-        if "in_trash" not in body:
-            _editable(page)
+        if body.get("in_trash") is not False:
+            self._editable(page_id, itself="in_trash" not in body)
         ds_id = page["parent"].get("data_source_id")
         schema = (self._sources.get(ds_id) or {}).get("properties") or {}
         moved: list[tuple[str, list[str], list[str]]] = []
@@ -1413,7 +1413,7 @@ class FakeNotion:
             raise _Rejected(404, "object_not_found", "no such block")
         if not isinstance(body, dict) or set(body) - {"children", "position"}:
             raise _Rejected(400, "validation_error", "body: unknown key")
-        _editable(self._pages.get(parent_id))
+        self._editable(parent_id)
         position = body.get("position") or {"type": "end"}
         siblings = self._children.setdefault(parent_id, [])
         if position.get("type") == "start":
@@ -1464,6 +1464,7 @@ class FakeNotion:
     def _trash_block(self, block_id: str) -> dict:
         """Delete a block: out of its parent's children, `in_trash`, its own
         children kept with it, and its parent kept for a restore."""
+        self._editable(block_id)
         for parent_id, blocks in self._children.items():
             for n, block in enumerate(blocks):
                 if block["id"] == block_id:
@@ -1486,6 +1487,7 @@ class FakeNotion:
         as it has (ASSUMPTION: a table keeps its width)."""
         if not isinstance(body, dict) or not body:
             raise _invalid("body failed validation")
+        self._editable(block_id)
         if "in_trash" in body:
             if set(body) != {"in_trash"} or body["in_trash"] is not False:
                 raise _invalid("only in_trash: false is understood here")
@@ -1566,6 +1568,7 @@ class FakeNotion:
             if target not in self._pages and self._blocks.get(target) is None \
                     and self._block_in_body(target) is None:
                 raise _Rejected(404, "object_not_found", f"no such {key.removesuffix('_id')}")
+            self._editable(target, itself=False)
             on = {"type": key, key: target}
             discussion = f"00000000-0000-4000-d000-{len(self._comments) + 1:012d}"
         now = _whole_minute(_stamp(self._now()))
@@ -1657,6 +1660,23 @@ class FakeNotion:
             within = next((oid for oid, blocks in self._children.items()
                            if any(b["id"] == within for b in blocks)), None)
         return within
+
+    def _editable(self, target: str, *, itself: bool = True) -> None:
+        """A page in the trash takes no write, seen live of blocks put on it, a files property
+        and a title: nothing of it lands. Nor does one under a page or a database in the trash,
+        in other words, seen live of blocks put on the page, a block of it updated or sent to
+        the trash, a title, `in_trash` true and a comment; a block taken out of the trash there
+        is refused the same (ASSUMPTION). `target`: the page, or a block of it at any depth.
+        `itself` False: the page's own trash refuses nothing here, for a write not seen there."""
+        page = self._page_round(self._trashed_from.get(target, target))
+        if page is None:
+            return
+        if self._above_in_trash(page, rows=True):
+            raise _invalid("Can't edit page on block with an archived ancestor. You must "
+                           "unarchive the ancestor before editing page.")
+        if itself and page == target and self._pages[page]["in_trash"]:
+            raise _invalid("Can't edit block that is archived. You must unarchive the block "
+                           "before editing.")
 
     def _original_in_trash(self, block_id: str) -> str | None:
         """The block that was deleted, where the block is a copy of a synced block: its
@@ -2258,14 +2278,6 @@ def _listed(results: list[dict], query: dict[str, list[str]], of: str = "block")
 def _mib(size: int) -> str:
     """A count of bytes as a refusal of Notion says it: 5 MiB, and a byte more 5.001 MiB."""
     return f"{math.ceil(size * 1000 / (1 << 20)) / 1000:g} MiB"
-
-
-def _editable(page: dict | None) -> None:
-    """A page in the trash takes no write, seen live of blocks put on it, a files property and
-    a title: nothing of it lands."""
-    if page is not None and page["in_trash"]:
-        raise _invalid("Can't edit block that is archived. You must unarchive the block before "
-                       "editing.")
 
 
 def _invalid(message: str) -> _Rejected:

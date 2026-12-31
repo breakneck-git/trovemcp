@@ -1133,7 +1133,7 @@ def read_before(
     version_conflict when it is not the body read at `expected`. `erased_by`
     (the op that takes the body away, the one that does not): Refused when the
     markdown kept is not all of the body."""
-    live = body_read.tree(conn, client, page_id)
+    live = body_read.whole(conn, client, page_id)
     before = body.render(live)
     journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
     _at_version(conn, page_id, before, expected)
@@ -1169,7 +1169,8 @@ def read_paced(
     began, before = time.monotonic(), client.lost_s()
     live = read_before(conn, client, journal, page_id, expected, erased_by=erased_by)
     lost = client.lost_s() - before
-    price = write_protocol.call_seconds(body_read.reads(live)[0])
+    # An empty body took the look at the trash too (`body_read.whole`).
+    price = write_protocol.call_seconds(body_read.reads(live)[0] + (not live))
     return live, Pace(arrived, time.monotonic() - began - lost, price, lost)
 
 
@@ -1254,7 +1255,7 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
             patches = int(writer.updated is not None)
             writer.repeat_in_time(write_protocol.call_seconds(
                 body_read.reads(live or [])[0], patches, 1 - patches))
-        now = body_read.tree(conn, client, page_id)
+        now = body_read.whole(conn, client, page_id)
         if writer is None or not writer.landed:
             _at_version(conn, page_id, body.render(now), expected,
                         told=writer is not None and writer.updated is None and writer.sent)
@@ -1373,12 +1374,12 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
 
 # The words of a 400 to blocks Notion does not take, as seen live: it names the place in
 # what was sent, or says what of them it does not take. And those to an edit of a page in the
-# trash, which pass once it is back.
+# trash, or under one in it, which pass once it is back.
 # The last three were seen after "Content creation Failed. Fix the following:"; whether
 # Notion begins so of nothing but the blocks sent is not known, and it is not gone by.
 _OF_BLOCKS = re.compile(r"\bbody\.children\b|Nested block depth exceeded|Invalid URL for link"
                         r"|Invalid image url|Number of cells in table row must match")
-_OF_THE_TRASH = re.compile(r"Can't edit block that is archived")
+_OF_THE_TRASH = re.compile(r"Can't edit (block that is archived|page on block with an archived)")
 
 
 def _taken(exc: Failed | Unknown) -> bool | None:
@@ -1559,30 +1560,29 @@ def _either(kept: list[dict[str, Any]] | None, writer: Writer) -> list[str] | No
 
 
 def version_after(conn: sqlite3.Connection, client: NotionClient, page_id: str, *,
-                  look_if_empty: bool) -> str:
+                  bare_page: bool = False) -> str:
     """The version of the page's body read after a write, for its row; `unknown`
     when it cannot be read (`_read_after`)."""
-    return _read_after(conn, client, page_id, None, look_if_empty=look_if_empty)[0]
+    return _read_after(conn, client, page_id, None, bare_page=bare_page)[0]
 
 
 def _read_after(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                 left: list[dict[str, Any]] | None,
                 back: dict[str, list[str]] | None = None, *,
                 known: Mapping[str, list[dict]] | None = None,
-                look_if_empty: bool = False) -> tuple[str, bool]:
+                bare_page: bool = False) -> tuple[str, bool]:
     """The version of the page's body read after a write, and whether that body is
     the one the write `left` (True with none given), the blocks `back` besides, each at
     the end of its parent (`at_the_end`), what is in them not known: the version of
     another is `unknown`. So is that of a body that cannot be read, of which nothing more is
     known. A bug of ours in the read is logged, not raised: the write already landed,
     and its answer is still the client's. A stop is raised. `known`: the children the
-    read is given, by block (`body_read.Reader`). `look_if_empty`: a body read empty while the
-    page or one above it is in the trash is one that cannot be read (`body_read.check_empty`)."""
+    read is given, by block (`body_read.Reader`). A body read empty while the page or one above
+    it is in the trash is one that cannot be read (`body_read.whole`), but where the write put
+    nothing in it (`bare_page`)."""
     try:
-        reader = body_read.Reader(client, known=known)
-        now = body_read.tree(conn, client, page_id, reader)
-        if look_if_empty and not now:
-            body_read.check_empty(client, reader, page_id)
+        reads = body_read.tree if bare_page else body_read.whole
+        now = reads(conn, client, page_id, body_read.Reader(client, known=known))
         back = back or {}
         ours = {bare(block_id) for under in back.values() for block_id in under}
         if left is not None and not (at_the_end(now, page_id, back)
