@@ -12,14 +12,15 @@ from collections.abc import Callable
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
+from test_append_body import _append
 from test_body import block
 from test_read_body import _put
 from test_revert_edited_by_hand import _before, _refused, _write
 from test_revert_replace_broken_off import APPENDS
-from test_revert_replace_in_place import _replace, _stopped_before_the_trash
+from test_revert_replace_in_place import _replace, _row, _stopped_before_the_trash
 
 OWN_PART = "any part of it that a revert broken off wrote among them, "
-THEIRS = "but none that someone edited, itself or a block inside it, or added since, "
+THEIRS = "but none that someone edited, itself or a block inside it, or added since write {}, "
 EDITS = ["changed", "added", "inside"]
 
 
@@ -54,7 +55,7 @@ def _walk(daemon: Daemon, fake: FakeNotion, said: str, write_id: int, theirs: st
     for at in range(0, len(parts), 60):
         _write(daemon, "append_body", markdown="\n\n".join(parts[at:at + 60]) + "\n")
     gone = stood
-    if THEIRS in way:
+    if THEIRS.format(write_id) in way:
         gone = [i for i in stood if i != theirs]
         if OWN_PART not in way:  # Added since too, by the words, and left to stand.
             gone = [i for i in gone if i in stood[:3]]
@@ -341,7 +342,80 @@ def test_an_edit_met_as_a_trash_of_a_revert_is_sent_again_is_told_as_the_next_te
     assert "".join(now).count("new") == (what == "inside"), now
 
 
+LIST_WAY = ("read it again with read_body and write against its body_version, or set the list to "
+            "start at 1 in numbers in Notion, call again, and set it back; ")
+
+
+@pytest.mark.parametrize("met", ["as a trash is sent again", "as the body is read"])
+@pytest.mark.parametrize("wrote", ["append", "replace stopped before its trashes"])
+def test_the_start_of_a_list_set_before_a_revert_that_only_trashes_is_told_the_one_way(
+    daemon: Daemon, fake: FakeNotion, wrote: str, met: str
+) -> None:
+    items = [block("numbered_list_item", "old 0"), block("paragraph", "old 1")]
+    _put(fake, P1, items)
+    before = daemon.read_ok()["markdown"]
+    if wrote == "append":
+        write_id = _write(daemon, "append_body", markdown="new\n")["write_id"]
+    else:
+        fake.fail(f"/v1/blocks/{fake.block_ids(P1)[0]}$", 400, 1, method="DELETE")
+        failed = _replace(daemon, "new\n")
+        assert failed["code"] == "partial_write", failed
+        write_id = failed["write_id"]
+    listed = fake._children[P1][0]["numbered_list_item"]
+    if met == "as the body is read":
+        listed["list_start_index"] = 4
+    else:
+        fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE",
+                  then=lambda: listed.update(list_start_index=4))
+
+    answers = [daemon.revert(write_id) for _ in range(2)]
+
+    for answer in answers:
+        assert (answer["ok"], answer["code"]) == (False, "version_conflict"), answer
+        assert LIST_WAY in answer["error"] and "by hand" not in answer["error"], answer
+        assert "delete_blocks" not in answer["error"], answer
+    assert "old 0" in daemon.read_ok()["markdown"] and "new" in daemon.read_ok()["markdown"]
+    del listed["list_start_index"]
+    assert daemon.revert(write_id)["ok"] is True
+    assert daemon.read_ok()["markdown"] == before
+
+
 # -- the body before is lost -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("since", ["nothing", "an edit", "the start of a list set"])
+def test_a_lost_body_before_beside_a_part_of_it_is_told_to_come_from_the_page_history(
+    daemon: Daemon, fake: FakeNotion, since: str
+) -> None:
+    """An append journaled before the ids of its blocks were kept: its revert is by the body
+    before, which no body the page may hold now brings back."""
+    _put(fake, P1, [block("numbered_list_item", "one"),
+                    *(block("paragraph", f"old {n}") for n in range(102))])
+    write_id = _append(daemon, "new\n", position="start")["write_id"]
+    after = json.loads(_row(daemon, write_id)["after_json"])
+    del after["made"]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(after), write_id))
+    fake.fail(APPENDS, 400, 1, method="PATCH", after=1, code="validation_error")
+    part = daemon.revert(write_id)
+    assert part["code"] == "partial_write", part
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?",
+                            (json.dumps(None), write_id))
+    if since == "an edit":
+        _edit(fake, "added")
+    elif since != "nothing":
+        listed = next(b for b in fake._children[P1] if b["type"] == "numbered_list_item")
+        listed["numbered_list_item"]["list_start_index"] = 4
+
+    said = _refused(daemon, fake, write_id, "invalid_value")
+
+    assert "set the list" not in said and "read it again" not in said, said
+    assert said.endswith(
+        f"this call wrote nothing, but write {part['write_id']}, a revert of write {write_id} "
+        "broken off, left a part of that body at the end of the page: put the body back by hand "
+        "from the page history in Notion"), said
 
 
 def test_a_lost_body_before_beside_an_edit_is_told_to_come_from_the_page_history(

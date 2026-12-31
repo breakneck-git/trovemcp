@@ -185,7 +185,7 @@ class PageReverts:
                     f"{row['reverts']} that the body holds no more: {held} has them")
         return (f"read_body, then replace_body with {held}, any edit of the body carried over "
                 "into it; where replace_body refuses that, "
-                f"{body_write.in_pieces(before)}")
+                f"{body_write.in_pieces(before, row['id'])}")
 
     # -- revert --------------------------------------------------------------
 
@@ -492,18 +492,19 @@ class PageReverts:
                     else progress.get("of_old", 0), began["version_before"])
                 no_text = f"{lost_before(began['id'])}; {then}"
                 unsure = self._reverts.put_back_unknown(write_id)
-                if unkept and stood is None:  # Whatever the version of the body is now.
+                # Whatever the version of the body is now: beside a part of the body before
+                # the old blocks do not stand as they did, or it would not have been written.
+                if unkept and (stood is None or part_by is not None):
                     raise Refused("invalid_value", no_text)
                 try:
                     return body_revert.unreplace(
                         self._conn, self._client, journal, page_id, back, stood, admit=admit,
                         since=since, began=began["id"], whose=whose,
                         # Its refusal names the way by the body before.
-                        part_by=None if unkept else part_by,
+                        part_by=part_by,
                         # Nor is this one said where another is, a look at the blocks a
                         # revert may have put back.
-                        edited=no_text if unkept and part_by is not None
-                        else None if unsure is not None
+                        edited=None if unsure is not None
                         else body_write.FROM_HISTORY if unkept
                         else self._before_by_hand(row, began),
                         row_out=began["version_before"] if self._reverts.took_a_row(row, progress)

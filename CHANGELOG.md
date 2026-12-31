@@ -204,7 +204,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by the body before it, refused `version_conflict` because someone edited the body since, names the
   write whose `before` holds that body, and how to put it back by hand with the edit kept. Before,
   it said only to read the body again. Where that body is lost from the journal and the revert would
-  not have needed it, the refusal names the page history in Notion.
+  not have needed it, the refusal names the page history in Notion. Where a part of it stands that a
+  `revert` broken off wrote, so does that of every `revert` after, whatever was edited.
 - So does the `revert` of a `delete_blocks`, which names the blocks left to bring back from the page
   history in Notion, and that of an `update_block`, which names the write whose `before` holds the
   text of the block, and `append_body` for it where the block was taken out of the body. Before,
@@ -215,11 +216,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - So does the `revert` of an `append_body` or a `replace_body` that meets an edit as it sends the
   trash of a block again: it says how to trash by hand the blocks it left, in the words the next
   `revert` would. Before, it named them and said only to read the body. Those words leave a block
-  with an edit in a block inside it out of those to trash. Before, they did not say so.
+  with an edit in a block inside it out of those to trash. Before, they did not say so. Where all
+  that was changed is where a numbered list starts, it says only how to set that back for the call.
 - The way by hand to put a body back in pieces, wherever a refused `revert` names it, leaves out of
-  the blocks to trash those that someone edited, themselves or a block inside them, or added since,
-  and has the part of that body a `revert` broken off wrote trashed. Before, it named every block
-  that stood before the body put back, and an edit was trashed with them.
+  the blocks to trash those that someone edited, themselves or a block inside them, or added since
+  the write that is undone, and has the part of that body a `revert` broken off wrote trashed.
+  Before, it named every block that stood before the body put back, and an edit was trashed with
+  them.
 - The `revert` of a later call of a `revert` made in several no longer says that the first is past
   `writes_keep_days` where it is not: of one reverted since, it names the first call. Where the
   first is, and the body the later one left is not known, it says so. Before, it named the later

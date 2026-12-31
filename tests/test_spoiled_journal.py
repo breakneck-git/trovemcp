@@ -400,7 +400,7 @@ def test_an_edit_beside_a_part_of_a_body_before_that_is_lost_sends_to_the_page_h
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The blocks before an old append stand, so its revert needs no body before; the revert
-    that found them otherwise wrote a part of it."""
+    that found them otherwise wrote a part of it. Refused as with no edit: none brings it back."""
     write_id = _old_append(daemon, fake, *(f"old {n}" for n in range(102)), position="start")
     with daemon.conn:  # as an append that says how many blocks it found
         daemon.conn.execute("UPDATE writes SET after_json = json_set(after_json, '$.of_old', 102)"
@@ -412,7 +412,7 @@ def test_an_edit_beside_a_part_of_a_body_before_that_is_lost_sends_to_the_page_h
     fake._children[P1].append(block("paragraph", "a person's"))
     daemon.mark = len(fake.requests)
 
-    said = _refused(daemon, daemon.revert(write_id), "version_conflict")
+    said = _refused(daemon, daemon.revert(write_id), "invalid_value")
 
     assert "left a part" in said and "page history in Notion" in said
     assert "in 'before'" not in said

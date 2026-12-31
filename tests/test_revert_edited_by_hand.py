@@ -140,8 +140,8 @@ def _in_pieces(said: str, write_id: int) -> None:
             "append_body 'before' at the end, in pieces if it is long, then delete_blocks the "
             "blocks that stood before it (read_body with_ids names them), any part of it that a "
             "revert broken off wrote among them, but none that someone edited, itself or a block "
-            "inside it, or added since, in several calls if there are many; where append_body "
-            "refuses even the smallest piece") in said, said
+            f"inside it, or added since write {write_id}, in several calls if there are many; "
+            "where append_body refuses even the smallest piece") in said, said
 
 
 @pytest.mark.parametrize("why", ["long", "not carried"])
@@ -168,6 +168,25 @@ def test_the_way_in_pieces_keeps_the_edit_where_replace_body_refuses_the_body(
     assert fake.block_ids(P1)[0] == theirs
     assert daemon.read_ok()["markdown"].endswith(before)
     assert len(fake.block_ids(P1)) == 1 + len(parts)
+
+
+def test_the_way_in_pieces_for_a_later_call_of_a_revert_counts_from_that_call(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row of the first call holds the body; what the later one wrote is to go too."""
+    write_id, _before_it, after = _replaced(daemon, fake, old=102, new=2)
+    fake.fail(APPENDS, 400, 1, method="PATCH", after=1, code="validation_error")
+    first = daemon.revert(write_id)
+    assert first["code"] == "partial_write", first
+    second = daemon.revert(write_id)
+    assert second["ok"] is True and second["left"] == [], second
+    _theirs(fake)
+
+    said = _refused(daemon, fake, second["write_id"])
+
+    assert f"replace_body with 'before' of write {first['write_id']} (tool list_writes)" in said, said
+    assert f"or added since write {second['write_id']}, in several calls" in said, said
+    assert _before(daemon, first["write_id"]) == after
 
 
 @pytest.mark.parametrize("beside", ["a paragraph", "a callout"])

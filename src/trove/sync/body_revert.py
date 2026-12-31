@@ -299,14 +299,9 @@ def _unappend_open(
     dry_run: bool, since: Came, gone: int, written: int | None,
 ) -> dict:
     waited = since.spent(client)
-    try:
-        with or_else(FROM_HISTORY):
-            live = read_before(conn, client, journal, page_id, expected)
+    with or_else(FROM_HISTORY), or_by_hand(left_by_hand(writer.whose, left)):
+        live = read_before(conn, client, journal, page_id, expected)
         ours = _to_trash(live, left, gone)
-    except Failed as exc:
-        if exc.code != "version_conflict":
-            raise
-        raise Failed(exc.code, f"{exc.message}; {left_by_hand(writer.whose, left)}") from None
     return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
                        admit=admit, dry_run=dry_run, since=since, waited=waited,
                        written=written)
@@ -325,18 +320,18 @@ def _unreplace_open(
         by, whole = part_by
         edited = (f"write {by}, a revert of write {journal.reverts} broken off, left "
                   f"{'all' if whole else 'a part'} of the body before at the end of the page, to "
-                  f"trash with the blocks that stood before it: {by_hand(began)}")
+                  f"trash with the blocks that stood before it: {by_hand(began, journal.reverts)}")
     with or_else(FROM_HISTORY), or_by_hand(edited):
         live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
     put_back = None if row_out is None else _row_out(live, request["markdown"], row_out)
     if put_back is not None:
         row, position = put_back
         writer.made = []
-        with or_else(by_hand(began)):
+        with or_else(by_hand(began, journal.reverts)):
             writer.of = sized(row, "a revert", "the blocks it puts back")
         return after_read(conn, client, journal, page_id, request, row, position, expected,
                            writer, live, replace=False, admit=None, waited=waited,
-                           pace=pace, way=by_hand(began))
+                           pace=pace, way=by_hand(began, journal.reverts))
     found = len(live) if stood is None or stood[0] is None else stood[0]
     if stood is not None and body.render(live[:found]).version == stood[1]:
         return _trash_some(conn, client, journal, page_id, live,
@@ -345,10 +340,10 @@ def _unreplace_open(
     with kept_before(began):
         made, _position, expected = asked_of(request, replace=True, parse=body.parsed)
     blocks = made.blocks
-    with or_else(by_hand(began)):
+    with or_else(by_hand(began, journal.reverts)):
         writer.of = sized(blocks, "a revert", "the body before")
     # The markdown of this body is what a revert of this one writes back.
-    carries_all(body.render(live), "the revert", by_hand(began))
+    carries_all(body.render(live), "the revert", by_hand(began, journal.reverts))
     return warned(_copy_then_trash(
         conn, client, journal, page_id, live, blocks, expected, writer, admit=admit,
         dry_run=dry_run, since=since, waited=waited, pace=pace, began=began, edited=edited),
@@ -434,7 +429,7 @@ def _copy_then_trash(
     above = admit_trash(live, live, admit, journal, client)
     after = [*live, *blocks]
     known = {b["id"]: b["children"] for b in live if "children" in b}
-    with or_else(by_hand(began)):
+    with or_else(by_hand(began, journal.reverts)):
         sent = appends(blocks)
         within_one_call(live, after, sent.patches, 0, "revert", waited, more=sent.finds,
                          long=sent.long, above=above, known=known, pace=pace)
@@ -461,8 +456,8 @@ def _copy_then_trash(
         # Only a block that is in the body just read goes to the trash from it.
         _to_trash(now, ours, 0, told=True)
     except (Failed, Unknown) as exc:
-        if isinstance(exc, BodyChanged) and not exc.says_way:
-            writer.edited = edited
+        if isinstance(exc, BodyChanged):
+            writer.edited = exc.beside(edited)
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
                       left=[*live, *writer.tree], known=known)
@@ -830,7 +825,7 @@ class Reverts:
                 f"write {write_id} was reverted in part by write {by}, which {how}, and "
                 f"{NOT_KNOWN}: "
                 + (FROM_HISTORY if lost_start is not None
-                   else body_write.by_hand(write_id if began is None else began)),
+                   else body_write.by_hand(write_id if began is None else began, write_id)),
             )
         if left is None:  # journaled before `left` was kept: all the append made
             assert made is not None
