@@ -19,6 +19,7 @@ from daemon import DS_MAIN, P1, Daemon
 from db_fixtures import upsert_one
 from fake_notion import FakeNotion, database_of
 from support import FakeClock, aged
+from test_append_body import journaled_revert
 from test_body import block
 from test_read_body import (
     CHILD,
@@ -28,6 +29,7 @@ from test_read_body import (
     _put,
     daemon,  # noqa: F401 - a fixture, with a page outside databases
 )
+from test_revert_taken_up import _stopped_at, _unknown
 from test_server_write import Session, _config, _payload, _refusal, _session
 from test_sync_bodies import (
     DS_A,
@@ -45,6 +47,7 @@ from test_sync_bodies import (
     worker_for,
 )
 from test_sync_bodies import fake as sync_fake  # noqa: F401
+from test_write_place_repeat import _going_on
 
 from trove import body_held, db
 from trove.settings import BodySettings, SyncSettings
@@ -288,6 +291,30 @@ def test_a_body_not_given_of_a_page_out_of_the_trash_is_asked_for_once_more(
     assert asked[:4] == [f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children", f"/v1/pages/{P1}",
                          f"/v1/blocks/{P1}/children"]
     assert asked.count(f"/v1/pages/{P1}") == 1 and (status == 500 or len(asked) == 4), asked
+
+
+def test_a_body_not_given_and_listed_empty_once_asked_again_is_empty(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [])
+    fake.fail(rf"^/v1/blocks/{P1}/children", 404, times=1, method="GET", code="object_not_found")
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["ok"] is True and answer["markdown"] == "", answer
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_body_read_empty_is_not_answered_where_the_look_at_the_trash_fails(
+    daemon: Daemon, fake: FakeNotion, status: int  # noqa: F811
+) -> None:
+    _put(fake, P1, [])
+    fake.fail(rf"^/v1/pages/{P1}$", status, times=99, method="GET")
+
+    answer = daemon.call(op="read_body", page_id=P1)
+
+    assert answer["code"] == "notion_error" and f"HTTP {status}" in answer["error"], answer
+    assert "markdown" not in answer
 
 
 def test_a_body_not_given_is_its_refusal_with_no_request_left_to_ask_once_more(
@@ -596,6 +623,133 @@ def test_a_revert_in_the_body_of_a_page_in_the_trash_itself_sends_nothing(
     assert daemon.read_ok()["markdown"] == WHOLE
 
 
+def _cut_short(daemon: Daemon, fake: FakeNotion, how: str  # noqa: F811
+                           ) -> tuple[int, int, list[str]]:
+    """An append to an empty page, and a revert of it cut short with a block of the append
+    standing: its daemon stopped before the first trash (`stopped`), or the answer to its last
+    trash was lost and the body not read after it (`lost`). The ids of the two writes, and of
+    the blocks that stand."""
+    fake.set_parent(P1, _row_of(DS_MAIN))
+    _put(fake, P1, [])
+    done = _write(daemon, "append_body", daemon.read_ok()["body_version"], markdown="one\n\ntwo\n")
+    assert done["ok"] is True, done
+    made = fake.block_ids(P1)
+    if how == "stopped":
+        body = daemon.read_ok()
+        cut_short = journaled_revert(daemon, done["write_id"], "pending",
+                                     before_json=json.dumps(body["markdown"]),
+                                     version_before=body["body_version"])
+        return done["write_id"], cut_short, made
+    _stopped_at(daemon, fake, "DELETE", made[1], False)
+    cut = _unknown(daemon, daemon.revert(done["write_id"], profile="wide"))
+    _going_on(daemon, fake)
+    return done["write_id"], cut["id"], made[1:]
+
+
+CUT_SHORT = pytest.mark.parametrize("how", ["stopped", "lost"])
+
+
+@CUT_SHORT
+def test_a_body_listed_empty_under_the_trash_is_not_taken_for_one_a_revert_emptied(
+    daemon: Daemon, fake: FakeNotion, how: str  # noqa: F811
+) -> None:
+    """The append was to an empty page: the body with all of it in the trash is empty too."""
+    write_id, cut, standing = _cut_short(daemon, fake, how)
+    before = next(row for row in daemon.writes() if row["id"] == cut)
+    daemon.mark = len(fake.requests)
+    _at_listing(fake, P1, lambda: _trash_above(fake))
+
+    _cut(daemon.revert(write_id, profile="wide"), f"database {DATABASE}")
+
+    assert daemon.sent() == [] and fake.block_ids(P1) == standing
+    rows = {row["id"]: row for row in daemon.writes()}
+    assert rows[cut] == before and rows[write_id]["reverted_by"] is None
+    fake.database(DATABASE).update(in_trash=False)
+    undone = daemon.revert(write_id, profile="wide")
+    assert undone["ok"] is True and undone["trashed"] == len(standing), undone
+    assert fake.block_ids(P1) == []
+
+
+@CUT_SHORT
+def test_a_body_a_revert_emptied_takes_one_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion, how: str  # noqa: F811
+) -> None:
+    write_id, _by, standing = _cut_short(daemon, fake, how)
+    for block_id in standing:
+        fake._trash_block(block_id)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(write_id, profile="wide")
+
+    assert answer["ok"] is True and answer["trashed"] == 0, answer
+    asked = [path.split("?")[0] for path in _gets(daemon)]
+    body = [f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children"]
+    # The page for its rights; the body to tell what the revert before left; the look; the
+    # body again, read before a write.
+    assert asked == [f"/v1/pages/{P1}", *body, f"/v1/pages/{P1}", *body]
+
+
+@CUT_SHORT
+def test_a_body_a_revert_left_blocks_in_takes_no_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion, how: str  # noqa: F811
+) -> None:
+    write_id, _by, _standing = _cut_short(daemon, fake, how)
+    daemon.mark = len(fake.requests)
+
+    assert daemon.revert(write_id, profile="wide", dry_run=True)["ok"] is True
+
+    asked = [path.split("?")[0] for path in _gets(daemon)]
+    body = [f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children"]
+    assert asked == [f"/v1/pages/{P1}", *body, *body]
+
+
+@CUT_SHORT
+def test_a_body_listed_empty_whose_look_at_the_trash_fails_closes_no_row(
+    daemon: Daemon, fake: FakeNotion, how: str  # noqa: F811
+) -> None:
+    write_id, cut, standing = _cut_short(daemon, fake, how)
+    before = next(row for row in daemon.writes() if row["id"] == cut)
+    daemon.mark = len(fake.requests)
+
+    def looked() -> None:
+        _trash_above(fake)
+        fake.fail(rf"^/v1/pages/{P1}$", 403, times=99, method="GET", code="restricted_resource")
+
+    _at_listing(fake, P1, looked)
+
+    answer = daemon.revert(write_id, profile="wide")
+
+    assert answer["code"] == "notion_error" and "HTTP 403" in answer["error"], answer
+    assert daemon.sent() == [] and fake.block_ids(P1) == standing
+    rows = {row["id"]: row for row in daemon.writes()}
+    assert rows[cut] == before and rows[write_id]["reverted_by"] is None
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_delete_of_the_whole_body_is_not_reverted_by_a_body_listed_empty_under_the_trash(
+    daemon: Daemon, fake: FakeNotion, landed: bool  # noqa: F811
+) -> None:
+    """The body that delete left is empty: its revert, the outcome of the one before not known,
+    would send out of the trash a block that stands."""
+    fake.set_parent(P1, _row_of(DS_MAIN))
+    _put(fake, P1, [block("paragraph", "one"), block("paragraph", "two")])
+    ids = fake.block_ids(P1)
+    done = _write(daemon, "delete_blocks", daemon.read_ok()["body_version"], block_ids=ids)
+    assert done["ok"] is True, done
+    _stopped_at(daemon, fake, "PATCH", ids[0], landed)
+    _unknown(daemon, daemon.revert(done["write_id"], profile="wide"))
+    _going_on(daemon, fake)
+    daemon.mark = len(fake.requests)
+    _at_listing(fake, P1, lambda: _trash_above(fake))
+
+    _cut(daemon.revert(done["write_id"], profile="wide"), f"database {DATABASE}")
+
+    assert daemon.sent() == []
+    fake.database(DATABASE).update(in_trash=False)
+    assert daemon.revert(done["write_id"], profile="wide")["ok"] is True
+    assert daemon.read_ok()["markdown"] == "one\n\ntwo\n"
+
+
 def test_a_page_made_whose_body_is_cut_by_the_trash_has_no_version_known(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
@@ -611,6 +765,30 @@ def test_a_page_made_whose_body_is_cut_by_the_trash_has_no_version_known(
 
     assert answer["ok"] is True, answer
     assert json.loads(daemon.writes()[-1]["after_json"])["body_version"] == "unknown", answer
+
+
+@pytest.mark.parametrize("above", ["in the trash", "out of it"])
+def test_a_page_found_after_a_lost_answer_is_not_said_to_lack_a_body_the_trash_hides(
+    daemon: Daemon, fake: FakeNotion, above: str  # noqa: F811
+) -> None:
+    """The body found is held to the one asked; empty for the trash above, it is not told."""
+    def meanwhile() -> None:
+        if above == "in the trash":
+            _trash_above(fake)
+        else:  # someone took the text away
+            (made,) = fake.children
+            fake.put_children(made, [])
+
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+    fake.fail(r"^/v1/blocks/[^/]+/children", 429, 1, method="GET", code="rate_limited",
+              retry_after="1", then=meanwhile)
+
+    answer = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                         properties={"Name": "Mine"}, body="Hello")
+
+    assert answer["ok"] is True, answer
+    assert answer.get("not_as_asked") == (None if above == "in the trash" else ["body"]), answer
+    assert json.loads(daemon.writes()[-1]["after_json"])["body_version"] == "unknown"
 
 
 # -- the comments --------------------------------------------------------------------
@@ -651,11 +829,14 @@ def test_the_comments_round_a_block_with_no_children_that_says_it_has_some_are_a
     item, _inside, last = _tree(fake)
     fake.put_children(item["id"], [])
     _commented(fake, item, last)
+    daemon.mark = len(fake.requests)
 
     answer = daemon.call(op="list_comments", page_id=P1)
 
     assert answer["ok"] is True and len(answer["comments"]) == 2, answer
     assert answer.get("next") is None
+    # The look at the listing that ended with nothing is the only one (`Reader.listed`).
+    assert _gets(daemon).count(f"/v1/pages/{P1}") == 1
 
 
 @pytest.mark.parametrize("gets", range(5, 12))
@@ -754,16 +935,47 @@ def test_the_comments_of_an_empty_page_take_one_look_at_the_trash(
         "/v1/comments", f"/v1/blocks/{P1}", f"/v1/blocks/{P1}/children", f"/v1/pages/{P1}"]
 
 
+@pytest.mark.parametrize("asked", [{}, {"anchor": "last"}], ids=["all", "of a block"])
 def test_the_comments_of_a_page_with_blocks_take_no_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion, asked: dict[str, str]  # noqa: F811
+) -> None:
+    _tree(fake)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="list_comments", page_id=P1, **asked)
+
+    assert answer["ok"] is True and answer["comments"] == [], answer
+    assert f"/v1/pages/{P1}" not in _gets(daemon)
+
+
+def test_a_comment_on_a_block_reads_the_page_for_its_rights_alone(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
     _tree(fake)
     daemon.mark = len(fake.requests)
 
-    answer = daemon.call(op="list_comments", page_id=P1)
+    answer = daemon.call(op="add_comment", profile="editor", page_id=P1, text="a note",
+                         anchor="last")
 
-    assert answer["ok"] is True and answer["comments"] == [], answer
-    assert f"/v1/pages/{P1}" not in _gets(daemon)
+    assert answer["ok"] is True, answer
+    assert _gets(daemon).count(f"/v1/pages/{P1}") == 1
+
+
+def test_the_comments_of_a_block_and_the_body_it_is_found_in_are_held_to_one_limit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    _item, _inside, last = _tree(fake)
+    _commented(fake, last)
+    daemon.mark = len(fake.requests)
+    assert daemon.call(op="list_comments", page_id=P1, anchor="last")["ok"] is True
+    whole = len(_gets(daemon))
+    monkeypatch.setattr(body_read, "CALL_GETS_MAX", whole - 1)
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.call(op="list_comments", page_id=P1, anchor="last")
+
+    assert answer["code"] == "too_many_comments" and "comments" not in answer, answer
+    assert len(_gets(daemon)) == whole - 1
 
 
 def test_the_comments_of_an_empty_page_go_on_from_a_call_that_ended_at_the_look(

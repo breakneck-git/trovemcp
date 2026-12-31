@@ -551,12 +551,24 @@ def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: 
     return 0
 
 
+def _as_left(conn: sqlite3.Connection, client: NotionClient, page_id: str) -> list[dict[str, Any]]:
+    """The body as read now, to be held to the one a revert cut short can have left. A body
+    read empty is looked at in the trash (`body_read.check_empty`), one request at the least:
+    Notion gives that of a page under one in the trash empty, and it is not the body such a
+    revert emptied. A read that fails, the look among them, is raised."""
+    reader = body_read.Reader(client)
+    live = body_read.tree(conn, client, page_id, reader)
+    if not live:
+        body_read.check_empty(client, reader, page_id)
+    return live
+
+
 def unappended_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
                   versions: list[str]) -> str | None:
     """The version of the body as read now, where it is one of `versions`, those a
     revert of an append whose outcome is not known can have left (`_either`);
     else None. A read Notion fails is `Failed`, raised."""
-    now = body.render(body_read.tree(conn, client, page_id)).version
+    now = body.render(_as_left(conn, client, page_id)).version
     if now not in versions:
         body_write.copy_behind(conn, page_id, now)
         return None
@@ -573,7 +585,7 @@ def undeleted_at(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     them back the first of that order, at the end of their parent in it (Notion
     brings a block out of the trash there). Else None. A read Notion fails is
     `Failed`, raised."""
-    live = body_read.tree(conn, client, page_id)
+    live = _as_left(conn, client, page_id)
     now = body.render(live).version
     order = as_they_stood(trashed, siblings)
     back = [block_id for block_id in order if found_block(live, block_id, None) is not None]
@@ -599,7 +611,7 @@ def still_there(conn: sqlite3.Connection, client: NotionClient, page_id: str,
     if version in (None, VERSION_UNKNOWN):
         return False, None, None
     try:
-        live = body_read.tree(conn, client, page_id)
+        live = _as_left(conn, client, page_id)
     except Refused:
         return False, None, None
     there = [block_id for block_id in blocks if found_block(live, block_id, None) is not None]

@@ -560,8 +560,9 @@ class PageCreates:
                       body_kept: bool = True) -> tuple[bool, list[str]]:
         """What the page found holds not as `create` asked — its fields by name, its
         icon, its body as `body_plain` (None: not held to one) — and whether its body
-        was read: one that could not be is not named, nor one whose body asked is not
-        kept (`body_kept` False)."""
+        was read: one that could not be is not named, nor one read empty while the page or
+        one above it is in the trash (`body_read.check_empty`), nor one whose body asked is
+        not kept (`body_kept` False)."""
         props = by_id(page.get("properties") or {})
         differs = [p.name for p in create.planned if not page_values.found_as(p, props.get(p.pid))]
         # A template may set its own icon over the one asked, as it fills the body.
@@ -572,12 +573,16 @@ class PageCreates:
             return False, differs
         if body_plain is None:
             return True, differs
+        reader = body_read.Reader(self._client)
         try:
-            read = body_read.tree(self._conn, self._client, page["id"])
+            read = body_read.tree(self._conn, self._client, page["id"], reader)
+            as_asked = body_blocks.plain_text_of(read) == body_plain
+            if not (read or as_asked):
+                body_read.check_empty(self._client, reader, page["id"])
         except (Failed, body_read.OutOfGets, NotionHTTPError, NotionUnavailable, RateLimited,
                 NotionIncomplete, Stopped):
             return False, differs
-        if body_blocks.plain_text_of(read) != body_plain:
+        if not as_asked:
             differs.append("body")
         return True, differs
 

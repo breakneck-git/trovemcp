@@ -166,6 +166,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
   word of them, or that the anchor matches no block. One request more for a page with no blocks,
   and none for any other.
+- A `revert` that goes on from one stopped part-way, where the body is empty without the blocks of
+  the write, is refused `body_not_kept`, nothing sent, on a page under a page or a database in the
+  trash, whose body Notion gives empty. Before, the empty body was taken for the one the revert
+  before had left: the `revert` of an `append_body` to an empty page answered `ok`, and the write
+  was marked as reverted with its blocks still on the page, so a `revert` after the page was back
+  was refused too. One request more where the body is empty, and none for any other.
+- `create_page` whose answer was lost no longer names `body` in `not_as_asked` where the page it
+  finds is under a database in the trash: its body is not known then, and not another than asked.
 - `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under
   one that is, says so and names what to restore. Before, of a page under one in the trash it said
   that the block may have been moved or deleted, and to send the file under another name: a second
