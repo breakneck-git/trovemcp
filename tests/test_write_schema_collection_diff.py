@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from daemon import DS_MAIN, Daemon
-from fake_notion import FakeNotion
+from fake_notion import FakeNotion, database_of
 from test_write_admin import (
     SOURCE,
     admin_daemon,  # noqa: F401 - fixture
@@ -27,6 +27,7 @@ from test_write_place_repeat import _wait_out
 
 TITLE = {"op": "set_title", "title": "Ours"}
 ICON = {"op": "set_icon", "icon": "🌱"}
+DB_MAIN = database_of(DS_MAIN)
 CACTUS = {"type": "emoji", "emoji": "🌵"}
 
 
@@ -253,3 +254,35 @@ def test_update_database_shows_its_title_and_icon_in_its_diff_as_before(
 
     assert answer["diff"] == {"title": ["New database", "Examples"], "icon": [None, "🗂"]}
     assert "collection_diff" not in answer
+
+
+# -- a custom emoji renamed while the answer was lost -------------------------------
+
+
+@pytest.mark.parametrize("told", [{"name": "b"}, {"url": "https://example.com/b.png"}],
+                         ids=["name", "url"])
+@pytest.mark.parametrize("applied", [False, True], ids=["did not land", "landed"])
+@pytest.mark.parametrize("op", ["update_schema", "update_database"])
+def test_a_custom_emoji_renamed_as_the_answer_was_lost_is_the_same_icon(
+    daemon: Daemon, fake: FakeNotion, op: str, applied: bool, told: dict
+) -> None:
+    """The write over it is known not to have landed, for it is the icon from before; the
+    revert that put it back is done, for it is the icon sent."""
+    def write() -> dict:
+        if op == "update_schema":
+            return schema_call(daemon, [ICON])
+        return daemon.call(op=op, profile="owner", collection="example_db", icon="🌱")
+
+    emoji: Any = CUSTOM["custom_emoji"]
+    held = fake.source(DS_MAIN) if op == "update_schema" else fake.database(DB_MAIN)
+    held["icon"] = fake.custom_emoji(emoji["id"], name="a", url=emoji["url"])
+    first = done(write()) if applied else {}
+    fake.fail(SOURCE if op == "update_schema" else f"^/v1/databases/{DB_MAIN}$", 502, 1,
+              method="PATCH", applied=applied, then=lambda: fake.custom_emoji(emoji["id"], **told))
+
+    answer = revert(daemon, first) if applied else write()
+
+    if not applied:
+        assert answer["code"] == "notion_error" and "did not land" in answer["error"], answer
+    now = fake.source(DS_MAIN) if op == "update_schema" else fake.database(DB_MAIN)
+    assert now["icon"] == {"type": "custom_emoji", "custom_emoji": {**emoji, **told}}

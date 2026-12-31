@@ -454,7 +454,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of them is a file Notion hosts, which does not tell. Before, the page went to the trash with that
   edit, and nothing said so. A `create_page` that takes up a page it made earlier names an icon or a
   cover put there meanwhile in `not_as_asked`. A write made by an older version is reverted as
-  before.
+  before, but for a `create_page` of 0.4.0 that was asked for an icon: the journal keeps that
+  icon, and its `revert` is refused where the page has another now, or none.
+- A write that changes the icon of a database or of its collection, or the `revert` of one, whose
+  answer was lost, tells a custom emoji by its id. Before, one renamed at that moment, or given
+  another picture, left the write `outcome_unknown`.
 - The `revert` of an `update_page` or a `trash_page` goes on where a property was added to the
   collection since, or left it, and that of a `create_page` or a `restore_page` where one was added
   and is empty. Before, each was refused `version_conflict` though nobody edited the page. The

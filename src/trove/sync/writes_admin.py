@@ -199,8 +199,8 @@ class _Target:
     """What a PATCH of a database or of a view differs by (`_patch_target`): its
     `kind`, which names its path, its words and its key in the answer; how it is read
     and written; a field of it as the row keeps it (`taken`); what a revert refuses in
-    it (`unchanged`); whether a field as read holds what was sent (`holds`); how the
-    answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
+    it (`unchanged`); whether a field as read holds what was sent, or was there before
+    (`holds`); how the answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
     else the answer says, from what it held before (`extra`); what is done with it
     once the write landed, before the answer (`then`); and what is done with it at each
     look before the request, the first one too, but for a dry run (`looked`)."""
@@ -251,10 +251,6 @@ class _Before:
         seen = self._look.again()
         self._of(seen)
         return seen
-
-    def untouched(self, seen: dict) -> bool:
-        """Whether the target read after the write holds what it held before it."""
-        return self._take(seen) == self.held
 
 
 class AdminWrites:
@@ -427,7 +423,7 @@ class AdminWrites:
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
             return schema_hash(seen.get("properties") or {}) == expected and all(
-                schema_plan.page_level(seen, key) == plan.before[key]
+                _database_holds(key, schema_plan.page_level(seen, key), plan.before[key])
                 for key in ("title", "icon") if key in plan.before)
 
         check = _Check(lambda: _read(self._client.get_data_source, ds_id),
@@ -1026,7 +1022,8 @@ class AdminWrites:
 
         check = _Check(lambda: _read(target.get, target_id), lambda seen: all(
             target.holds(k, seen.get(k), v) for k, v in body.items()
-        ), before.untouched)
+        ), lambda seen: all(
+            target.holds(k, target.taken(seen, k), v) for k, v in before.held.items()))
         patched = _send(self._client, lambda: target.patch(target_id, body),
                         lambda: target.looked(before.again()), look.since, check,
                         f"the {target.kind}").target
@@ -1269,8 +1266,7 @@ def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,
     def same(key: str, value: Any) -> bool:
         if key in ("title", "description"):
             return same_text(_unmarked(value), _unmarked(held.get(key)))
-        now, left = _database_flat(key, held.get(key)), _database_flat(key, value)
-        return now == left or (key == "icon" and look_told(now) == look_told(left))
+        return _database_same(key, held.get(key), value)
 
     _unchanged(what, expect, same)
 
@@ -1351,11 +1347,18 @@ def _flat_diff(keys: Iterable[str], before: Mapping[str, Any], after: Mapping[st
 
 
 def _database_holds(key: str, now: Any, sent: Any) -> bool:
-    """Whether a field of a database as read holds what was sent: a text with its
-    formatting, any other as an answer shows it."""
+    """Whether a field of a database as read holds what was sent, or what was there before:
+    a text with its formatting, any other as an answer shows it (`_database_same`)."""
     if key in ("title", "description"):
-        return same_text(sent, now or [])
-    return bool(_database_flat(key, now) == _database_flat(key, sent))
+        return same_text(sent or [], now or [])
+    return _database_same(key, now, sent)
+
+
+def _database_same(key: str, now: Any, left: Any) -> bool:
+    """Whether two reads of a field of a database, or a read and what was sent, compare as
+    the same: as an answer shows them, an icon by what tells it from another."""
+    now, left = _database_flat(key, now), _database_flat(key, left)
+    return bool(now == left or (key == "icon" and look_told(now) == look_told(left)))
 
 
 def _database_shown(database: dict) -> dict[str, Any]:

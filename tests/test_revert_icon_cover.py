@@ -138,6 +138,18 @@ def test_what_a_template_put_on_the_page_found_is_not_named(
     assert answer["ok"] is True and "not_as_asked" not in answer, answer
 
 
+def test_the_icon_asked_is_not_named_on_the_page_found(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    _lost(fake)
+
+    answer = create(daemon, "keeper", properties={"Name": "Made"}, icon="\N{SEEDLING}",
+                    idempotency_key="k1")
+
+    assert answer["ok"] is True and "not_as_asked" not in answer, answer
+    assert _last(fake)["icon"] == OURS["icon"]
+
+
 @pytest.mark.parametrize("icon", ["\N{SEEDLING}", None], ids=["with an icon", "with none"])
 def test_a_page_made_and_not_touched_goes_and_comes_back_and_goes(
     daemon: Daemon, fake: FakeNotion, icon: str | None  # noqa: F811
@@ -166,6 +178,24 @@ def test_a_row_that_keeps_neither_is_reverted_as_before(
                             (json.dumps(after), made["write_id"]))
     fake.page(made["id"]).update(THEIRS)
 
+    _goes(daemon, fake, made)
+
+
+@pytest.mark.parametrize("now", [THEIRS["icon"], None], ids=["another", "taken off"])
+def test_a_row_that_keeps_the_icon_asked_alone_stops_where_it_is_another_now(
+    daemon: Daemon, fake: FakeNotion, now: dict | None  # noqa: F811
+) -> None:
+    """0.4.0 kept the icon a create was asked for, and no cover."""
+    made = create(daemon, "keeper", properties={"Name": "Made"}, icon="\N{SEEDLING}")
+    (row,) = [w for w in daemon.writes() if w["id"] == made["write_id"]]
+    after = {k: v for k, v in json.loads(row["after_json"]).items() if k != "cover"}
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(after), made["write_id"]))
+    fake.page(made["id"]).update(icon=now, cover=THEIRS["cover"])
+
+    _refused(daemon, fake, made["write_id"], made["id"], "icon")
+    fake.page(made["id"])["icon"] = OURS["icon"]
     _goes(daemon, fake, made)
 
 

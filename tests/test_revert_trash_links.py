@@ -322,6 +322,35 @@ def test_each_of_two_pages_goes_by_what_notion_says_of_it(
     assert stays in done["warning"] and other in done["warning"]
 
 
+def test_a_page_told_live_for_one_relation_and_taken_out_of_another_is_not_as_asked(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The page was restored since the write, so Notion told it live for Owner. Also shows it,
+    and a person takes it out of there right after the PATCH: it is not taken for one in the
+    trash, which a relation lacks as asked."""
+    ids = OURS[:4]
+    _start(daemon, fake, ids, ids[:3])
+    _props(fake)["Also"] = {"id": "eals", "type": "relation", "relation": [{"id": ids[2]}],
+                            "has_more": False}
+    _again(daemon, fake, Also={"id": "eals", "name": "Also", "type": "relation", "relation": {
+        "data_source_id": DS_PEOPLE, "type": "single_property", "single_property": {}}})
+    answer = _update(daemon, Owner=[*ids[:2], ids[3]], Also=[])
+    assert answer["ok"] is True, answer
+    (row,) = [w for w in daemon.writes() if w["id"] == answer["write_id"]]
+    before, after = json.loads(row["before_json"]), json.loads(row["after_json"])
+    # As the row is where Owner held the page in the trash and did not show it.
+    after["in_trash"] = {"eown": [ids[2]]}
+    before.get("properties", before)["eown"]["relation"] = [{"id": one} for one in ids[:2]]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ?, before_json = ? WHERE id = ?",
+                            (json.dumps(after), json.dumps(before), row["id"]))
+    ran = _once_written(fake, lambda: _props(fake)["Also"]["relation"].clear())
+
+    done = daemon.revert(row["id"])
+
+    assert ran and done["ok"] is True and done["not_as_asked"] == ["Also"], done
+
+
 @pytest.mark.parametrize("turned", [False, True], ids=["first", "last"])
 def test_a_page_not_found_stops_the_revert_beside_one_taken_out(
     daemon: Daemon, fake: FakeNotion, turned: bool  # noqa: F811

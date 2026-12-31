@@ -2357,8 +2357,8 @@ more after them: an edit or a move of the page made meanwhile stops the write as
 page above it was moved meanwhile, once it was read, is not seen: this is not a lock on the
 place either.
 
-The way to the trash is not a lock either. The icon, the cover, comments and the pages
-inside the page are not compared (nor is the body, by `trash_page` with `expected_version`),
+The way to the trash is not a lock either. Comments and the pages inside the page are not
+compared (nor, by `trash_page` with `expected_version`, are the body, the icon and the cover),
 and an edit made in Notion at the same moment, after the daemon's last look, goes to
 the trash with the page.
 `restore_page` brings it back.
@@ -2674,9 +2674,9 @@ linked view is a `database` there too. The list holds the first hundred; where t
 `inside_more` is true and `warning` gives their number. `inside` is empty where there are none.
 What is inside those pages and databases is not looked at, and an edit made there is not told of.
 Such an edit does not stop the revert; a page or a database put into the page, renamed or taken
-out since the write does, as a change of its body. The icon, the cover and comments are not
-compared and not named. `restore_page` brings all of it back while Notion keeps it. Comments on a
-block go with the block.
+out since the write does, as a change of its body, and so does a change of the icon or the
+cover of the page itself. Comments are not compared and not named. `restore_page` brings all of
+it back while Notion keeps it. Comments on a block go with the block.
 
 **A property that came or left since.** A property added to the collection after the write, or
 gone from it, does not stop a revert that puts values back or takes a page out of the trash: it

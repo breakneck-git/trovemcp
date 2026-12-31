@@ -463,11 +463,11 @@ class FakeNotion:
 
     def custom_emoji(self, emoji_id: str, **told: str) -> dict:
         """The icon that is the custom emoji `emoji_id` of the workspace, its name and link as
-        `told`: a page that has it shows them from now on."""
+        `told`: a page, a data source or a database that has it shows them from now on."""
         held = self._custom_emojis.setdefault(emoji_id, {"id": emoji_id})
         held.update(told)
-        for page in self._pages.values():
-            page["icon"] = self._icon(page.get("icon"))
+        for one in (*self._pages.values(), *self._sources.values(), *self._databases.values()):
+            one["icon"] = self._icon(one.get("icon"))
         return self._icon({"type": "custom_emoji", "custom_emoji": held})
 
     def _icon(self, icon: Any) -> Any:
@@ -1226,7 +1226,7 @@ class FakeNotion:
             if database is not None and len(database["data_sources"]) == 1:
                 database["title"] = source["title"]
         if "icon" in body:
-            source["icon"] = body["icon"]
+            source["icon"] = self._icon(body["icon"])
         if "in_trash" in body:
             source["in_trash"] = bool(body["in_trash"])
         return source
@@ -1783,7 +1783,7 @@ class FakeNotion:
                 database[key] = _title_text(body[key], key)
         for key in ("icon", "cover", "is_inline", "is_locked", "in_trash", "parent"):
             if key in body:
-                database[key] = body[key]
+                database[key] = self._icon(body[key])
         return self._database_shown(database)
 
     @staticmethod

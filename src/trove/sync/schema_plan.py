@@ -16,6 +16,7 @@ from trove.body import same_text
 from trove.flatten import strip_file
 from trove.schema_map import with_name
 from trove.settings import bare, canonical_id
+from trove.sync.page_values import look_told
 from trove.write_base import (
     OPTION_KINDS,
     Refused,
@@ -188,7 +189,7 @@ def _titled(sent: list[dict]) -> Callable[[dict], bool]:
 
 
 def _with_icon(icon: Any) -> Callable[[dict], bool]:
-    return lambda s: s.get("icon") == icon
+    return lambda s: look_told(s.get("icon")) == look_told(icon)
 
 
 def _gone(pid: str) -> Callable[[dict], bool]:
