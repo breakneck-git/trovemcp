@@ -42,6 +42,7 @@ from typing import Any, NamedTuple
 from trove import db, write_protocol
 from trove.flatten import hosted, path_hash
 from trove.notion import NotionClient
+from trove.settings import is_id
 from trove.sync import body_read, write_area
 from trove.sync.attach_field import Field, Files, named
 from trove.sync.row_form import is_text, is_texts
@@ -59,8 +60,10 @@ from trove.sync.write_journal import (
     once_sent,
     one_made,
     open_before,
+    past_keep,
     read,
     says,
+    says_unsent,
     unlike_kept,
 )
 from trove.upload_files import block_of
@@ -165,7 +168,8 @@ class Earlier:
         kept_by(row, _LOOK_THERE)
         # What `in_field` or `_in_place` goes by.
         for key in ("path_hash",) if asked.field else ("block_id", "path_hash", "upload_id"):
-            if (what := unlike_kept(row, key, is_text, needed=key == "block_id")) is not None:
+            if (what := unlike_kept(row, key, is_text if key == "path_hash" else is_id,
+                                    needed=key == "block_id")) is not None:
                 raise Refused("invalid_value", f"{what}; nothing was written: {_LOOK_THERE}")
         if asked.field is not None:
             held = self.in_field(row, asked.field, asked.field.files(live),
@@ -300,7 +304,7 @@ class Earlier:
         if not (kept := _told(row)):
             return _cannot_be_told(row, f"the row of write {row['id']} says nothing of its file, "
                                         "for what it held could not be read")
-        if (what := unlike_kept(row, "upload_id", is_text)) is not None:
+        if (what := unlike_kept(row, "upload_id", is_id, needed=True)) is not None:
             return _cannot_be_told(row, what)
         upload = self._get(arrived, self._client.get_file_upload, kept["upload_id"])
         since = self._attached(row, upload)
@@ -438,11 +442,13 @@ def _told(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _may_have_landed(row: sqlite3.Row) -> bool:
-    """Whether the request to the page of a row left without an outcome went: its upload is
-    kept with that, whatever is in its place since. So may that of one that says nothing of its
-    file have (`_told`)."""
+    """Whether the request to the page of a row left without an outcome may have gone: not where
+    the row says that none did, which it does until its upload is kept, in one write with that.
+    One that says neither lost the upload since, unless it is past the keep of the journal, which
+    took what 0.4.0 said of that too; one that says nothing of its file (`_told`) may be of any."""
     kept = _told(row)
-    return "upload_id" in kept or (not kept and row["after_json"] is not None)
+    return row["after_json"] is not None and (
+        not kept or "upload_id" in kept or not (says_unsent(row) or past_keep(row)))
 
 
 def kept_by(row: sqlite3.Row, then: str) -> dict[str, Any]:

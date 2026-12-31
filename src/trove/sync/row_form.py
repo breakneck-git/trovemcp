@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from trove.settings import is_id
+
 Form = Callable[[Any], bool]
 
 
@@ -24,6 +26,10 @@ def is_text(held: Any) -> bool:
 
 def is_text_or_none(held: Any) -> bool:
     return held is None or is_text(held)
+
+
+def is_id_or_none(held: Any) -> bool:
+    return held is None or is_id(held)
 
 
 def is_count(held: Any) -> bool:
@@ -42,9 +48,11 @@ def is_place(held: Any) -> bool:
     return not held or kind == "workspace" or (is_text(kind) and is_text(held.get(kind)))
 
 
-def spoiled(what: str, column: str, write_id: int) -> str:
-    """What a refusal says of `what` in the row of a write, of no form a write keeps."""
-    return (f"{what} in `{column}` of the journal row of write {write_id} is not what a write "
+def spoiled(what: str, column: str | None, write_id: int) -> str:
+    """What a refusal says of `what` in the row of a write, of no form a write keeps; `column`:
+    None where `what` is one itself."""
+    where = "" if column is None else f" in `{column}`"
+    return (f"{what}{where} of the journal row of write {write_id} is not what a write "
             "keeps there")
 
 

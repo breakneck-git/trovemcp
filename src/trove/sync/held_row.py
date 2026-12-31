@@ -18,6 +18,7 @@ from typing import Any, NamedTuple
 
 from trove import db
 from trove.profiles import TRASH_LEVEL
+from trove.settings import is_id
 from trove.sync.attach_revert import TAKE_OFF
 from trove.sync.row_form import (
     Form,
@@ -106,7 +107,8 @@ _PLACE = {"parent": is_place}
 _TRASHED = {"in_trash": is_flag}
 # `path_hash` is not in every row that is done: Notion may give no link of the file.
 _FILE = _Holds({}, {
-    **dict.fromkeys(("block_id", "property", "path_hash", "upload_id"), is_text),
+    **dict.fromkeys(("block_id", "upload_id"), is_id),
+    **dict.fromkeys(("property", "path_hash"), is_text),
     "namesakes": is_texts}, needs=(_Needs(_is_file_put, ("block_id", "property")),))
 _VIEW = {"name": _is_view_name,
          **{key: _is_null_or(kind) for key, kind in VIEW_CLEARED.items()}}

@@ -133,14 +133,12 @@ def test_a_file_may_be_that_of_another_write_that_says_nothing(
 def test_a_file_is_not_that_of_another_write_that_did_not_send_it(
     daemon: Daemon, fake: FakeNotion, sender: Any, place: Place  # noqa: F811
 ) -> None:
-    """Of the same name, but its row keeps no upload: its request to the page never went."""
+    """Of the same name, but its row says that its request to the page never went."""
     other = place.lost(daemon, fake, sender, landed=False, name="other.pdf")
     ours = place.lost(daemon, fake, sender, landed=True)
-    kept = json.loads(ours["after_json"])
-    del kept["upload_id"]
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
-                            (json.dumps(kept), other["id"]))
+                            (json.dumps(_unsent(ours)), other["id"]))
 
     answer, asked = place.put(daemon, sender)
 
@@ -497,15 +495,17 @@ def _trimmed(daemon: Daemon, write_id: int, spoiled: str) -> None:
     assert trim_past_keep(daemon.conn, "2100-01-01T00:00:00.000Z", "2100-01-01T00:00:00.000Z") == 1
 
 
-def _without_upload(row: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in json.loads(row["after_json"]).items() if k != "upload_id"}
+def _unsent(row: dict[str, Any]) -> dict[str, Any]:
+    """What the row held before its request went."""
+    kept = json.loads(row["after_json"])
+    return {**{k: v for k, v in kept.items() if k != "upload_id"}, "unsent": True}
 
 
 @PLACE
 @pytest.mark.parametrize("held", [
-    lambda row: None, lambda row: json.dumps(_without_upload(row)),
-], ids=["nothing", "no upload"])
-def test_a_file_whose_row_holds_no_upload_never_went_and_is_put_there(
+    lambda row: None, lambda row: json.dumps(_unsent(row)),
+], ids=["nothing", "unsent"])
+def test_a_file_whose_row_says_that_it_never_went_is_put_there(
     daemon: Daemon, fake: FakeNotion, sender: Any, place: Place,  # noqa: F811
     held: Callable[[dict[str, Any]], str | None]
 ) -> None:
@@ -528,8 +528,8 @@ def test_a_file_whose_write_is_done_is_there_though_its_row_names_no_upload(
     made, _ = place.put(daemon, sender)
     row = daemon.writes()[-1]
     with daemon.conn:
-        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
-                            (json.dumps(_without_upload(row)), row["id"]))
+        daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.upload_id') "
+                            "WHERE id = ?", (row["id"],))
 
     answer, asked = place.put(daemon, sender)
 

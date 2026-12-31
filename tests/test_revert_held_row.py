@@ -391,6 +391,9 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_attached, "after", "block_id", GONE, "block_id"),
     (_attached, "after", "block_id", None, "block_id"),
     (_attached, "after", "block_id", {}, "block_id"),
+    (_attached, "after", "block_id", "", "block_id"),
+    (_attached, "after", "block_id", "no id", "block_id"),
+    (_attached, "after", "upload_id", "no id", "upload_id"),
     (_attached, "after", "path_hash", 5, "path_hash"),
     (_attached, "after", "upload_id", ["x"], "upload_id"),
     (_attached_in_field, "after", "property", GONE, "block_id"),
@@ -778,6 +781,64 @@ def test_the_row_of_a_refused_revert_the_next_one_goes_on_from_is_held_to_its_fo
     _spoil(daemon, ended, "after", path, bad)
 
     _refused(daemon, write_id, f"{path!r} in `after` of the journal row of write {ended} is not")
+
+
+@pytest.mark.parametrize("path", ["written", "trashed", "trashed_ids", "restored_ids"])
+def test_a_failed_revert_that_may_have_moved_a_block_is_held_to_its_form(
+    daemon: Daemon, path: str
+) -> None:
+    """What its row holds of the blocks it moved is none a write keeps: that it wrote nothing is
+    not known."""
+    write_id = _done(_appended(daemon))
+    ended = _ended_with_nothing_written(daemon, write_id, "failed", lambda: None)
+    _spoil(daemon, ended, "after", path, "x")
+
+    _refused(daemon, ended, f"{path!r} in `after` of the journal row of write {ended} is not")
+
+
+def test_the_row_of_a_revert_notion_refused_stops_no_later_one(daemon: Daemon) -> None:
+    """The next one goes on from none that wrote nothing."""
+    write_id = _done(_attached_in_field(daemon))
+    ended = _ended_with_nothing_written(daemon, write_id, "failed", lambda: None)
+    _spoil(daemon, ended, "after", "namesakes", 5)
+
+    assert daemon.revert(write_id, PROFILE)["ok"] is True
+
+
+@pytest.mark.parametrize("after", [None, '{"unsent":true}'])
+def test_the_reverts_that_sent_nothing_cost_the_next_one_no_read_each(
+    daemon: Daemon, after: str | None
+) -> None:
+    """Each that the daemon stopped in leaves one more row."""
+    write_id = _done(_appended(daemon))
+
+    def rows_read() -> int:
+        said: list[str] = []
+        daemon.conn.set_trace_callback(said.append)
+        try:
+            _done(daemon.revert(write_id, PROFILE, dry_run=True))
+        finally:
+            daemon.conn.set_trace_callback(None)
+        return sum(one.startswith("SELECT * FROM writes WHERE id = ") for one in said)
+
+    alone = [rows_read() for _ in range(3)]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'pending', after_json = ?, "
+                            "version_after = NULL WHERE op = 'revert'", (after,))
+
+    assert [rows_read()] == alone[:1]
+
+
+@pytest.mark.parametrize("wrote", [_base_trashed, _base_restored])
+def test_the_row_of_the_write_a_revert_undid_is_held_to_its_form(
+    daemon: Daemon, wrote: Write
+) -> None:
+    """One done, that keeps no version and says nothing a revert goes on from."""
+    write_id = _done(wrote(daemon))
+    back = _done(daemon.revert(write_id, PROFILE))
+    _spoil(daemon, write_id, "before", "in_trash", 5)
+
+    _refused(daemon, back, f"'in_trash' in `before` of the journal row of write {write_id} is not")
 
 
 def _broken_off(daemon: Daemon, write_id: int, state: str, reason: str) -> None:

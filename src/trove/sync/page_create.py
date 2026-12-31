@@ -29,7 +29,7 @@ from trove.notion import (
     WriteUncertain,
 )
 from trove.profiles import OP_LEVEL, Profile
-from trove.settings import Settings, Source
+from trove.settings import Settings, Source, is_id
 from trove.sync import (
     body_read,
     body_write,
@@ -41,7 +41,7 @@ from trove.sync import (
 )
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, names_by_id, props_as_read
-from trove.sync.row_form import is_flag, is_text_or_none, is_texts
+from trove.sync.row_form import is_flag, is_text_or_none, is_texts, spoiled
 from trove.sync.write_journal import (
     LIST_DELAY,
     SENT_ONCE,
@@ -68,6 +68,7 @@ from trove.sync.write_journal import (
     open_before,
     other_listed,
     retry_keyed,
+    spoiled_by_key,
 )
 from trove.sync.write_place import Places
 from trove.version import canonical_json, stored_version
@@ -150,7 +151,7 @@ def _is_object(held: Any) -> bool:
 
 
 def _are_ids(held: Any) -> bool:
-    return _is_object(held) and is_texts(list(held.values()))
+    return _is_object(held) and all(map(is_id, held.values()))
 
 
 def _is_held(held: Any) -> bool:
@@ -164,7 +165,18 @@ def _kept(earlier: sqlite3.Row) -> Mapping[str, Any]:
     refused where that is spoiled (`kept_by_key`), so before the row is taken up."""
     for key, form in (("people", _are_ids), ("body_plain", is_text_or_none), ("held", _is_held)):
         kept_by_key(earlier, key, form, "page")
+    if earlier["target_id"] is not None:
+        _page_of(earlier)
     return after_of(earlier)
+
+
+def _page_of(earlier: sqlite3.Row) -> str:
+    """The id of the page the create of `earlier` made, or learnt it made; refused where its row
+    names none."""
+    page_id = earlier["target_id"]
+    if not is_id(page_id):
+        raise spoiled_by_key(spoiled("'target_id'", None, earlier["id"]), "page")
+    return page_id
 
 
 def _people_found(earlier: sqlite3.Row, form: _Form) -> Mapping[str, str] | None:
@@ -256,8 +268,7 @@ class PageCreates:
 
         def other() -> None:
             assert earlier is not None
-            _kept_request(earlier)
-            _kept(earlier)
+            self._asked_before(profile, earlier, _kept_request(earlier))
 
         def shown() -> dict:
             nonlocal changed
@@ -448,11 +459,7 @@ class PageCreates:
         answers that page; none, it did not land, and the key goes to the new request."""
         asked = _kept_request(earlier)
         other_listed(journal, earlier, "page")
-        with _as_it_asked(earlier):
-            form = self._form(None, profile, asked, parse=body_blocks.parsed)
-        kept = _kept(earlier)  # past the rights on the collection it asked for
-        with _as_it_asked(earlier):
-            before = self._valued(profile, form, kept.get("people"))
+        before, kept = self._asked_before(profile, earlier, asked)
         journal.take(earlier)
         lost = f"write {earlier['id']} was left without an outcome"
         if earlier["target_id"]:
@@ -467,6 +474,17 @@ class PageCreates:
         journal.not_landed()
         self._open_create(journal, create, earlier["idempotency_key"])
         return self._post(journal, profile, create)
+
+    def _asked_before(self, profile: Profile, earlier: sqlite3.Row,
+                      asked: dict) -> tuple[_Create, Mapping[str, Any]]:
+        """The create of `earlier` as it `asked`, for another request with its key, and what else
+        its row keeps (`_kept`): looked at past the rights of this call on the collection that
+        one asked for, so that a profile without them is told of these alone."""
+        with _as_it_asked(earlier):
+            form = self._form(None, profile, asked, parse=body_blocks.parsed)
+        kept = _kept(earlier)
+        with _as_it_asked(earlier):
+            return self._valued(profile, form, kept.get("people")), kept
 
     def _known(self, earlier: sqlite3.Row) -> _Found:
         """The page `earlier` learnt it made, read now, as it was held to what was asked
@@ -489,7 +507,7 @@ class PageCreates:
         """The answer to a key whose write is done: the page as Trove holds it, no
         request to Notion."""
         not_as_asked = kept_by_key(earlier, "not_as_asked", is_texts, "page")
-        page_id = earlier["target_id"]
+        page_id = _page_of(earlier)
         row = self._conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         if row is None:
             page = self._places.get(page_id)

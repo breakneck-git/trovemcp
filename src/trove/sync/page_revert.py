@@ -40,7 +40,6 @@ from trove.sync.write_journal import (
     ROW_ID_MAX,
     STOPPED,
     UNKNOWN,
-    UNSENT,
     VERSION_UNKNOWN,
     EarlierLevel,
     Failed,
@@ -55,6 +54,7 @@ from trove.sync.write_journal import (
     moved_in_or_out,
     past_keep,
     revert_again,
+    says_unsent,
     target_name,
 )
 from trove.sync.write_place import Places
@@ -548,7 +548,7 @@ class PageReverts:
         its way to Notion (`UNSENT`) put nothing on the page, whatever stopped it. Of one
         whose row says nothing that call tells nothing either."""
         done = self._done_op(row)
-        if done == "attach_file" and kept_by(row, TAKE_BY_HAND).get(UNSENT):
+        if done == "attach_file" and kept_by(row, TAKE_BY_HAND) and says_unsent(row):
             raise Refused("invalid_value", f"write {row['id']} put nothing on the page: it was "
                           "stopped before the request that would; nothing to revert")
         if done == "attach_file":

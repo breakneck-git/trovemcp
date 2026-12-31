@@ -18,11 +18,15 @@ from fake_notion import FakeNotion
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
 from test_spoiled_journal import PLACE, PLACES, Place
 
+from trove import db
+from trove.sync.write_journal import landed_then_failed, trim_past_keep
+
 GONE = "<gone>"
 # What no write keeps anywhere, and no answer is to say.
 WORDS = "spoiled-words"
 NUMBER = 987654
 NO_TEXT = [NUMBER, [WORDS], {"a": WORDS}, None]
+NO_ID = [*NO_TEXT, WORDS, ""]
 
 
 def _spoil(daemon: Daemon, write_id: int, key: str, value: Any) -> dict[str, Any]:
@@ -48,8 +52,8 @@ def _not_said(daemon: Daemon, answer: dict[str, Any]) -> bool:
     return WORDS not in f"{answer}{asked}" and str(NUMBER) not in f"{answer}{asked}"
 
 
-@_cases([("body", "block_id", [*NO_TEXT, GONE]), ("body", "path_hash", NO_TEXT),
-         ("body", "upload_id", NO_TEXT), ("property", "path_hash", NO_TEXT)])
+@_cases([("body", "block_id", [*NO_ID, GONE]), ("body", "path_hash", NO_TEXT),
+         ("body", "upload_id", NO_ID), ("property", "path_hash", NO_TEXT)])
 @pytest.mark.parametrize("dry_run", [False, True], ids=["call", "dry run"])
 def test_a_file_whose_row_is_spoiled_is_not_put_there_again(
     daemon: Daemon, fake: FakeNotion, sender: Any, place: Place, key: str,  # noqa: F811
@@ -69,7 +73,7 @@ def test_a_file_whose_row_is_spoiled_is_not_put_there_again(
     assert daemon.writes()[0] == before
 
 
-@_cases([*((name, "upload_id", NO_TEXT) for name in PLACES),
+@_cases([*((name, "upload_id", [*NO_ID, GONE]) for name in PLACES),
          ("property", "namesakes", [NUMBER, WORDS, [NUMBER], [[WORDS]], None, GONE])])
 @pytest.mark.parametrize("dry_run", [False, True], ids=["call", "dry run"])
 def test_a_file_that_may_be_there_by_a_spoiled_row_is_not_put_there(
@@ -89,6 +93,57 @@ def test_a_file_that_may_be_there_by_a_spoiled_row_is_not_put_there(
     assert _not_said(daemon, answer) and not asked and place.held(fake) == held
     left = daemon.writes()[0]
     assert (left["state"], left["after_json"]) == ("unknown", before["after_json"])
+
+
+@pytest.fixture
+def _not_sent(daemon: Daemon, sender: Any,  # noqa: F811
+              monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The row of a file whose daemon was interrupted once it was uploaded, before the request
+    that puts it on the page."""
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon.client.body_turn, "acquire", lambda *_a, **_k: False)
+        assert PLACES["body"].put(daemon, sender)[0]["code"] == "busy"
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'failed', reason = ?",
+                            (landed_then_failed(KeyboardInterrupt()),))
+    (row,) = daemon.writes()
+    kept = json.loads(row["after_json"])
+    assert kept["unsent"] is True and "upload_id" not in kept
+    return row
+
+
+@pytest.mark.parametrize("by_0_4_0", [False, True])
+def test_a_file_never_sent_is_put_there_past_the_keep_of_the_journal_too(
+    daemon: Daemon, fake: FakeNotion, sender: Any, _not_sent: dict[str, Any],  # noqa: F811
+    by_0_4_0: bool
+) -> None:
+    """0.4.0 took the flag out with the rest that is past the keep."""
+    assert trim_past_keep(daemon.conn, "2100-01-01T00:00:00.000Z", db.utc_now()) == 1
+    assert json.loads(daemon.writes()[0]["after_json"])["unsent"] is True
+    if by_0_4_0:
+        _spoil(daemon, _not_sent["id"], "unsent", GONE)
+
+    answer, asked = PLACES["body"].put(daemon, sender)
+
+    assert answer["ok"] is True and answer["created"] is True and asked, answer
+    assert len(PLACES["body"].held(fake)) == 1
+
+
+@pytest.mark.parametrize("value", [NUMBER, WORDS, 1, False, None, GONE], ids=json.dumps)
+def test_a_file_whose_row_does_not_say_whether_it_was_sent_is_not_put_there(
+    daemon: Daemon, fake: FakeNotion, sender: Any, _not_sent: dict[str, Any],  # noqa: F811
+    value: Any
+) -> None:
+    _spoil(daemon, _not_sent["id"], "unsent", value)
+
+    answer, asked = PLACES["body"].put(daemon, sender)
+    undone = daemon.revert(_not_sent["id"], "editor")
+
+    assert answer["ok"] is False and answer["code"] == "outcome_unknown", answer
+    assert "under another name" in answer["error"] and _not_said(daemon, answer)
+    assert not asked and not PLACES["body"].held(fake)
+    # Nor is it said to have put nothing there.
+    assert undone["code"] == "invalid_value" and "may or may not have landed" in undone["error"]
 
 
 @PLACE

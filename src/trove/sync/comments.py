@@ -62,7 +62,7 @@ from trove.notion import (
 from trove.settings import bare, is_id
 from trove.sync import body_read, write_area
 from trove.sync.body_write import warned
-from trove.sync.row_form import Form, is_text, is_text_or_none, is_texts
+from trove.sync.row_form import Form, is_id_or_none, is_text, is_texts, spoiled
 from trove.sync.write_journal import (
     SENT_ONCE,
     WITHOUT_OUTCOME,
@@ -87,6 +87,7 @@ from trove.sync.write_journal import (
     read,
     retry_keyed,
     says,
+    spoiled_by_key,
 )
 from trove.tool_names import LIST_COMMENTS
 from trove.version import canonical_json
@@ -127,10 +128,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
                    "rich_text": asked.rich}
     check_size("the comment", payload)
     where = {} if block_id is None else {"block_id": block_id, "anchor": anchor}
-    request_hash = hashlib.sha256(canonical_json({
-        "op": "add_comment", "page_id": page_id, "block_id": block_id,
-        "discussion_id": payload.get("discussion_id"), "text": text,
-    }).encode()).hexdigest()
+    request_hash = _request_hash(page_id, block_id, payload.get("discussion_id"), text)
     journal.note(request_hash=request_hash)
     post = _Post(client, journal, page_id, payload, where, text, asked.refused,
                  keyed=key is not None)
@@ -145,6 +143,16 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         return answer if answer.get("input_differed") else warned(answer, asked.cut)
     journal.open("pending", after_json=canonical_json(post.asked()), idempotency_key=key)
     return warned(post.send(), asked.cut)
+
+
+def _request_hash(page_id: str, block_id: str | None, discussion_id: str | None,
+                  text: str) -> str:
+    """What tells one request from another, in the row of each: every version made it so, and
+    the row of an open one is held to it (`_kept_request`)."""
+    return hashlib.sha256(canonical_json({
+        "op": "add_comment", "page_id": page_id, "block_id": block_id,
+        "discussion_id": discussion_id, "text": text,
+    }).encode()).hexdigest()
 
 
 class _Text(NamedTuple):
@@ -262,11 +270,11 @@ def _kept(earlier: sqlite3.Row, forms: Mapping[str, Form]) -> dict[str, Any]:
 
 
 # What the row of a comment made says of it, for the answer to its key.
-_MADE: Mapping[str, Form] = {"comment_id": is_text, "discussion_id": is_text_or_none,
-                             "block_id": is_text, "not_as_asked": is_texts}
+_MADE: Mapping[str, Form] = {"comment_id": is_id, "discussion_id": is_id_or_none,
+                             "block_id": is_id, "not_as_asked": is_texts}
 # And what an open one says of the comment asked (`_Post.asked`).
-_ASKED: Mapping[str, Form] = {"discussion_id": is_text_or_none, "text": is_text,
-                              "block_id": is_text, "anchor": is_text}
+_ASKED: Mapping[str, Form] = {"discussion_id": is_id_or_none, "text": is_text,
+                              "block_id": is_id, "anchor": is_text}
 
 
 def _done(earlier: sqlite3.Row) -> dict:
@@ -284,11 +292,19 @@ def _done(earlier: sqlite3.Row) -> dict:
 def _kept_request(earlier: sqlite3.Row, page_id: str) -> dict:
     """What the write of `earlier` asked (`_Post.asked`), for another request with its key,
     on `page_id`, to look for it by. A row that keeps no request, or one on another page,
-    whose rights this call did not weigh, is refused, and then one spoiled (`_kept`)."""
+    whose rights this call did not weigh, is refused, and then one spoiled: by the form of
+    what it holds (`_kept`), by a block that is not there beside its anchor, and by the hash of
+    the request, for an id may be that of another block or discussion, or spelled anew. Looked
+    for by any of these the comment made is not found, and a second one is made."""
     if not {"discussion_id", "text"} <= after_of(earlier).keys() \
             or earlier["target_id"] != page_id:
         raise key_mismatch(earlier, "comment")
-    return _kept(earlier, _ASKED)
+    asked = _kept(earlier, _ASKED)
+    kept_by_key(earlier, "block_id", _ASKED["block_id"], "comment", needed="anchor" in asked)
+    if earlier["request_hash"] != _request_hash(
+            page_id, asked.get("block_id"), asked["discussion_id"], asked["text"]):
+        raise spoiled_by_key(spoiled("the request", "after", earlier["id"]), "comment")
+    return asked
 
 
 def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,

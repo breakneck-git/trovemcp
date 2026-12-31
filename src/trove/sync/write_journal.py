@@ -330,15 +330,23 @@ def _with_a_new_key(made: str) -> str:
             "it with a new idempotency_key")
 
 
-def kept_by_key(earlier: sqlite3.Row, key: str, form: Form, made: str) -> Any:
+def kept_by_key(earlier: sqlite3.Row, key: str, form: Form, made: str, *,
+                needed: bool = False) -> Any:
     """What the `after_json` of `earlier`, the row of an idempotency key, holds under `key`, None
-    where it has no such key; refused where that is of no `form`, what its write keeps there: gone
-    by, it would break the call, go to Notion or be answered as it is, or have a second `made`
-    sent. To be asked before the row is taken up (`Journal.take`): a refusal after would end it."""
-    if (what := unlike_kept(earlier, key, form)) is not None:
-        raise Refused("invalid_value", f"{what}, and that write holds this idempotency_key; "
-                      f"{_with_a_new_key(made)}")
+    where it has no such key; refused where that is of no `form`, what its write keeps there, or,
+    `needed`, is not there: gone by, it would break the call, go to Notion or be answered as it is,
+    or have a second `made` sent. To be asked before the row is taken up (`Journal.take`): a
+    refusal after would end it."""
+    if (what := unlike_kept(earlier, key, form, needed=needed)) is not None:
+        raise spoiled_by_key(what, made)
     return after_of(earlier).get(key)
+
+
+def spoiled_by_key(what: str, made: str) -> Refused:
+    """The refusal of a call that makes a `made` with a key whose row is spoiled: `what` says
+    where (`row_form`)."""
+    return Refused("invalid_value", f"{what}, and that write holds this idempotency_key; "
+                   f"{_with_a_new_key(made)}")
 
 
 def unlike_kept(row: sqlite3.Row, key: str, form: Form, *, needed: bool = False) -> str | None:
@@ -418,8 +426,9 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
         return journal.dry_run(**{k: v for k, v in answered.items()
                                   if k not in ("ok", "write_id")})
     if earlier["request_hash"] != request_hash:
-        other()
-    kept_by_key(earlier, UNSENT, is_flag, made)
+        other()  # looks for what `earlier` made whatever its flag says
+    else:
+        kept_by_key(earlier, UNSENT, is_flag, made)
     if _ended_unsent(earlier):
         return shown()
     if made_id is None or earlier["request_hash"] != request_hash:
@@ -490,10 +499,11 @@ BY_NAME = "by_name"
 # has that one and never the one Notion made of it for the upload (`attach_repeat`).
 SENT_NAMED = "sent_named"
 # And of an attach_file, what a call with the same file asks Notion by where the row was
-# left without an outcome (`attach_repeat`). Of that write alone: a `name` in the row of
-# another may be what it wrote.
+# left without an outcome (`attach_repeat`), and whether it is to: one interrupted before its
+# request went is closed as one that may have landed. Of that write alone: a `name` in the row
+# of another may be what it wrote.
 _KEPT_OF_A_FILE = (*_KEPT_PAST_KEEP, "upload_id", "name", "property", "path_hash", "namesakes",
-                   BY_NAME, SENT_NAMED)
+                   BY_NAME, SENT_NAMED, UNSENT)
 # Rows a transaction of `trim_past_keep` takes: the writer's lock is held that
 # long, and the daemon's writes wait.
 TRIM_BATCH = 500
@@ -893,7 +903,7 @@ class Journal:
         self.keeps_lost_at = True
         # Of a row `unknown` or `failed`: no POST of it went after it ended.
         self.lost_at = ended_at(row)
-        self.sent_before = not _sent_none(row)
+        self.sent_before = not says_unsent(row)
         self._was_by = {key: row[key] for key in _CALLED_BY}
 
     @contextmanager
@@ -1116,7 +1126,7 @@ def _spelled(fields: dict[str, Any]) -> dict[str, Any]:
     return {**fields, "target_id": canonical_or_same(target)}
 
 
-def _sent_none(row: sqlite3.Row) -> bool:
+def says_unsent(row: sqlite3.Row) -> bool:
     """Whether a row says that no request of it went (`UNSENT`): what is not true there says
     nothing of it, and one may have."""
     return after_of(row).get(UNSENT) is True
@@ -1124,7 +1134,7 @@ def _sent_none(row: sqlite3.Row) -> bool:
 
 def _ended_unsent(row: sqlite3.Row) -> bool:
     """Whether the row ended `failed` before any request of it went: it made nothing."""
-    return row["state"] == "failed" and _sent_none(row)
+    return row["state"] == "failed" and says_unsent(row)
 
 
 def _left(fields: dict[str, Any]) -> bool:
