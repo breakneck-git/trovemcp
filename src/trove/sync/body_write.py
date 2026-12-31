@@ -1133,6 +1133,7 @@ class Came:
     turn: float
     asked: int  # `NotionClient.asked`
     lost_s: float  # `NotionClient.lost_s`
+    anew_s: float  # `NotionClient.anew_s`
     parsed: float = 0.0  # the seconds the parse of its markdown took, before its turn
     closing: float = 0.0  # the seconds of `once`
     # The body read to tell what a write before left (`reads`), and the blocks read by their
@@ -1148,7 +1149,8 @@ class Came:
     def too_late(self, client: NotionClient, pause_s: float, look: bool) -> bool:
         """`write_protocol.too_late` of this call, a write sent after `pause_s` more seconds;
         with `look`, once the page and its lists are read again."""
-        lost = self.turn - self.at - self.parsed + client.lost_s() - self.lost_s
+        lost = self.turn - self.at - self.parsed + client.lost_s() - self.lost_s \
+            + client.anew_s() - self.anew_s
         return write_protocol.too_late(
             time.monotonic() - self.at + pause_s, lost + pause_s,
             _usual(client, client.asked() - self.asked) + self.parsed,
@@ -1178,7 +1180,7 @@ class Came:
         its markdown took to parse."""
         now = time.monotonic()
         return cls(now if arrived is None else arrived, now, client.asked(), client.lost_s(),
-                   parsed)
+                   client.anew_s(), parsed)
 
     @contextmanager
     def once(self, client: NotionClient) -> Iterator[None]:

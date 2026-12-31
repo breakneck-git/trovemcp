@@ -8,6 +8,7 @@ Time is counted, not waited: each request takes what a test says. Every id and t
 from __future__ import annotations
 
 import dataclasses
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -363,31 +364,124 @@ def test_the_reads_after_the_write_are_reckoned_at_the_pace_of_those_before(
 
 @pytest.mark.parametrize("at", ["the write", "a list before it"])
 @pytest.mark.parametrize(("requests", "pause", "goes"), [
-    (75, 0, True), (90, 0, True), (70, 10, True), (75, 2, False), (75, 10, False),
-    (90, 10, False)])
+    (75, 0, True), (90, 0, True), (61, 10, True), (62, 10, "a list before it"),
+    (63, 10, False), (70, 10, False), (75, 2, False), (75, 10, False), (90, 10, False)])
 def test_the_page_read_again_after_a_pause_is_reckoned_with(
         daemon: Daemon, fake: FakeNotion, spent: Spent, still: None,
-        monkeypatch: pytest.MonkeyPatch, requests: int, pause: int, goes: bool, at: str) -> None:
-    """However short the pause, the lists are read once more for it. With 70 requests the answer
-    still comes in the 180 s; with 75 it would not, and a call made again has the time."""
+        monkeypatch: pytest.MonkeyPatch, requests: int, pause: int, goes: bool | str,
+        at: str) -> None:
+    """However short the pause, the lists are read once more for it. With 75 requests the answer
+    would come past the 180 s, and with 70 a second before them, no margin left; a call made
+    again has the time. The most that fit are 61, and one more where the pause is no PATCH's,
+    for that one is sent once."""
     _long(daemon, fake, monkeypatch, requests)
     _priced(fake, spent)
     if pause:
         method, path = ("PATCH", f"^/v1/pages/{P1}$") if at == "the write" \
             else ("GET", "/properties/")
         fake.fail(path, 429, 1, method=method, retry_after=str(pause), code="rate_limited")
+    mark = len(fake.requests)
+
+    answer = _page(daemon)()
+
+    if goes in (True, at):
+        assert answer["ok"] is True, answer
+        assert spent.s < WHOLE
+        return
+    assert answer["code"] == "notion_error" and NOTHING in answer["error"], answer
+    # Told before the lists are read again, not once they were.
+    assert sum("/properties/" in p for _m, p, *_ in fake.requests[mark:]) <= requests + 1
+    before = spent.s
+    again = _page(daemon)()
+    assert again["ok"] is True, again
+    assert spent.s - before < ANSWER_TIMEOUT_S
+
+
+@pytest.mark.parametrize(("requests", "pause", "goes"), [
+    (56, 5, False), (60, 5, False), (105, 20, True)])
+def test_a_look_taken_anew_for_a_second_pause_is_time_lost(
+        daemon: Daemon, fake: FakeNotion, spent: Spent, still: None,
+        monkeypatch: pytest.MonkeyPatch, requests: int, pause: int, goes: bool) -> None:
+    """The PATCH waits 2 s, and the last request of the look after it `pause`: the lists are
+    read a third time before the write, and would be a fourth after it. A call made again reads
+    them twice. With 105 requests that alone leaves no margin: refused, it would be for ever."""
+    _long(daemon, fake, monkeypatch, requests)
+    _priced(fake, spent)
+    fake.fail(f"^/v1/pages/{P1}$", 429, 1, method="PATCH", retry_after="2", code="rate_limited",
+              then=lambda: fake.fail("/properties/", 429, 1, method="GET",
+                                     retry_after=str(pause), code="rate_limited",
+                                     after=requests - 1))
+    mark = len(fake.requests)
 
     answer = _page(daemon)()
 
     if goes:
         assert answer["ok"] is True, answer
-        assert spent.s < ANSWER_TIMEOUT_S
         return
     assert answer["code"] == "notion_error" and NOTHING in answer["error"], answer
+    assert len(_sent(fake, mark)) == 1
     before = spent.s
     again = _page(daemon)()
     assert again["ok"] is True, again
-    assert spent.s - before < ANSWER_TIMEOUT_S
+    assert spent.s - before < WHOLE
+
+
+def test_what_a_call_lost_is_not_lost_to_the_next_of_its_thread(
+        daemon: Daemon, fake: FakeNotion, spent: Spent, still: None,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first reads the lists once more for a pause; the second waits for nothing, and made
+    again it would take as long."""
+    _long(daemon, fake, monkeypatch, 105)
+    _priced(fake, spent)
+    fake.fail(f"^/v1/pages/{P1}$", 429, 1, method="PATCH", retry_after="2", code="rate_limited")
+
+    for name in ("Ours", "Ours again"):
+        answer = daemon.service.handle(
+            {"op": "update_page", "profile": "mover", "caller": "test", "page_id": P1,
+             "expected_version": daemon.version(P1), "properties": {"Name": name}}, os.getuid())
+        assert answer["ok"] is True, answer
+
+
+def _counted(daemon: Daemon) -> Callable[[], dict]:
+    """A write that reads the database, counts its rows and reads it again."""
+    restored = [daemon.call(op=op, profile="mover", collection="example_db")
+                for op in ("trash_database", "restore_database")][-1]
+    assert restored["ok"] is True, restored
+    return lambda: daemon.revert(restored["write_id"], profile="mover")
+
+
+def test_a_look_each_call_takes_is_no_time_lost(
+        daemon: Daemon, fake: FakeNotion, spent: Spent, still: None,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The database is read again once its rows are counted, with no wait before it: made again,
+    the call would take as long, and be refused for ever."""
+    write = _counted(daemon)
+    monkeypatch.setattr(daemon.client, "interval_s", WHOLE / 3)
+    mark, before = len(fake.requests), spent.s
+
+    answer = write()
+
+    assert answer["ok"] is True, answer
+    assert [m for m, *_ in fake.requests[mark:]] == ["GET", "POST", "GET", "PATCH"]
+    assert spent.s - before > WHOLE
+
+
+def test_a_look_after_a_pause_in_one_each_call_takes_is_time_lost(
+        daemon: Daemon, fake: FakeNotion, spent: Spent, still: None,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requests go 40 s apart. The read after the count waits, and one more follows for it."""
+    write = _counted(daemon)
+    monkeypatch.setattr(daemon.client, "interval_s", 40.0)
+    fake.fail("^/v1/databases/", 429, 1, method="GET", retry_after="10", code="rate_limited",
+              after=1)
+    mark = len(fake.requests)
+
+    answer = write()
+
+    assert answer["code"] == "notion_error" and NOTHING in answer["error"], answer
+    assert [m for m, *_ in fake.requests[mark:]] == ["GET", "POST", "GET", "GET", "GET"]
+    again = write()
+    assert again["ok"] is True, again
 
 
 def _seldom(daemon: Daemon, fake: FakeNotion, spent: Spent, monkeypatch: pytest.MonkeyPatch,

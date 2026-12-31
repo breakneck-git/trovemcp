@@ -1172,15 +1172,19 @@ class NotionClient:
         if look is None:
             raise RuntimeError("a write is sent again with no look declared before it")
         if self._mine.looked_at is None:
-            look()
+            with self._anew(self.pauses()):
+                look()
             return
+        since = self._mine.looked_at
         for _look in range(LOOKS_MAX):
             pauses = self.pauses()
-            look()
-            self._take_last()
+            with self._anew(since):
+                look()
+                self._take_last()
             if self.pauses() == pauses:
                 self._mine.looked_at = pauses
                 return
+            since = pauses
         raise NotionUnavailable(f"each of {LOOKS_MAX} looks at what is to be written waited "
                                 "for it")
 
@@ -1230,7 +1234,7 @@ class NotionClient:
         """What this thread read so far is looked at again before a write goes, as after a
         pause (`look_if_paused`): said by a caller whose reads since, with no pause among them,
         took long enough for it to change."""
-        self._mine.pauses = self.pauses() + 1
+        self._mine.pauses = self._mine.due_at = self.pauses() + 1
 
     def lost_s(self) -> float:
         """How many seconds of this thread, never zeroed, went on requests it sent again:
@@ -1238,6 +1242,31 @@ class NotionClient:
         is of the thread whose request it follows: the requests of the others go on
         meanwhile."""
         return getattr(self._mine, "lost_s", 0.0)
+
+    def anew_s(self) -> float:
+        """How many seconds of this thread, never zeroed, went on looks taken anew for a wait
+        alone, one under way too: what a call that waits for nothing does without. Not the time
+        in them that is of `lost_s`, nor a look its caller declared due (`look_due`), which
+        each call takes."""
+        done: float = getattr(self._mine, "anew_s", 0.0)
+        began: tuple[float, float] | None = getattr(self._mine, "anew_from", None)
+        if began is None:
+            return done
+        return done + self._clock() - began[0] - (self.lost_s() - began[1])
+
+    @contextmanager
+    def _anew(self, since: int) -> Iterator[None]:
+        """The look taken inside is of `anew_s`, unless one was declared due (`look_due`) since
+        the count `since` of the `pauses`."""
+        if getattr(self._mine, "due_at", 0) > since:
+            yield
+            return
+        self._mine.anew_from = self._clock(), self.lost_s()
+        try:
+            yield
+        finally:
+            self._mine.anew_s = self.anew_s()
+            self._mine.anew_from = None
 
     def asked(self) -> int:
         """How many requests this thread has made, never zeroed: each once, however many

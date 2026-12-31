@@ -1961,7 +1961,9 @@ tool loses the answer of such an edit, though the edit goes on: look at `list_wr
 before calling again.
 Where Notion asks for a wait after which that answer would come too late, or a request that
 hung left no time for the write, the call is refused `notion_error` at once: it wrote nothing,
-call again. Once a part of the write landed, or may have, it goes on to its end. While Notion is
+call again. Once a part of the write landed, or may have, it goes on to its end. A call that
+takes nearly all of the 180 s with no wait at all is not refused for a short one, or it would be
+each time: its answer may come after the 180 s, the write done. While Notion is
 slow throughout, 2 s to a read, the answer about a page whose long lists take 30 requests may
 still come after the 180 s, the write done, and a write to one whose lists take 80 is refused so
 each time. With `[sync] rps` below 1, a write to a page with long lists may be refused so each

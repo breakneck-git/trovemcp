@@ -248,6 +248,9 @@ class Asking:
     def lost_s(self) -> float:
         return self.lost
 
+    def anew_s(self) -> float:
+        return 0.0
+
 
 def test_a_request_sent_again_is_not_of_what_a_call_made_again_spends(
     monkeypatch: pytest.MonkeyPatch
