@@ -19,6 +19,8 @@ from test_revert_edited_by_hand import _before, _refused, _write
 from test_revert_replace_broken_off import APPENDS
 from test_revert_replace_in_place import _replace, _row, _stopped_before_the_trash
 
+from trove import write_protocol
+
 OWN_PART = "any part of it that a revert broken off wrote among them, "
 THEIRS = "but none that someone edited, itself or a block inside it, or added since write {}, "
 EDITS = ["changed", "added", "inside"]
@@ -340,6 +342,45 @@ def test_an_edit_met_as_a_trash_of_a_revert_is_sent_again_is_told_as_the_next_te
     # What stands of the write is the block someone put theirs in.
     assert len(fake.block_ids(P1)) == 3 and "theirs" in "".join(now), now
     assert "".join(now).count("new") == (what == "inside"), now
+
+
+def test_an_edit_met_by_a_revert_that_takes_many_calls_names_all_the_blocks_left(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Those left for the calls after too, not only those this call was to trash."""
+    monkeypatch.setattr(write_protocol, "trashes_max", lambda: 40)
+    _put(fake, P1, [block("paragraph", "a")])
+    write_id = _write(daemon, "append_body",
+                      markdown="\n\n".join(f"new {n}" for n in range(95)) + "\n")["write_id"]
+    made = fake.block_ids(P1)[1:]
+    assert daemon.revert(write_id, dry_run=True)["trash"] == 40
+    theirs: list[str | None] = []
+    fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE",
+              then=lambda: theirs.append(_edit(fake, "changed", 1)))
+
+    answer = daemon.revert(write_id)
+
+    assert (answer["ok"], answer["code"]) == (False, "version_conflict"), answer
+    named = answer["error"].split("not yet trashed: ")[1].split(", ")
+    assert len(made) == 95 and theirs == made[:1] and named == made
+
+
+def test_a_body_unread_as_a_trash_of_a_revert_is_sent_again_is_not_said_to_be_an_edit(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Nobody edited the body: the revert again goes, and no way by hand is named."""
+    _put(fake, P1, [block("paragraph", "a")])
+    write_id = _write(daemon, "append_body", markdown="new 0\n\nnew 1\n")["write_id"]
+    fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE",
+              then=lambda: fake.fail("/children$", 400, 1, method="GET"))
+
+    refused = daemon.revert(write_id)
+
+    assert refused["ok"] is False, refused
+    assert refused["error"].endswith(f"revert write {write_id} again to trash them"), refused
+    assert "by hand" not in refused["error"], refused
+    assert daemon.revert(write_id)["ok"] is True
+    assert daemon.read_ok()["markdown"] == "a\n"
 
 
 LIST_WAY = ("read it again with read_body and write against its body_version, or set the list to "
