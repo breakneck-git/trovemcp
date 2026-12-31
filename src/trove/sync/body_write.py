@@ -139,7 +139,6 @@ from trove.sync.write_journal import (
     Unknown,
     as_failures,
     before_repeat,
-    chain_of,
     failure,
     found_changed,
     landed_then_failed,
@@ -691,15 +690,15 @@ class NoText(Refused):
 
 
 # What `append_body` says where it writes no piece more, and what the way by
-# hand that goes through it (`by_hand`) says of that end: the one wording.
-_REFUSES_ANY = "append_body refuses even the smallest piece"
+# hand that goes through it (`body_revert.Reverts.by_hand`) says of that end: the one wording.
+REFUSES_ANY = "append_body refuses even the smallest piece"
 
 # What an `append_body` refused `body_too_large` says is next, whichever of its
 # limits refused it (`_fewer`, `_less`): less, while a piece goes, and then no
 # piece at all. A piece is blocks of the top level, each whole with what is
 # under it.
 _APPEND_LESS = "append less in one call, a smaller piece of it"
-_NO_PIECE = (f"{_REFUSES_ANY} of this markdown, one block of the top level with all under "
+_NO_PIECE = (f"{REFUSES_ANY} of this markdown, one block of the top level with all under "
              "it: add it to the body by hand in Notion")
 
 
@@ -713,37 +712,6 @@ def _fewer(blocks: list[dict[str, Any]]) -> str:
     return _NO_PIECE
 
 
-def by_hand(conn: sqlite3.Connection, began: int) -> str:
-    """How the body before a write is put back by hand, where its revert does not do it: the
-    one text of every refusal that leaves it to the caller. `began`: the row that holds that
-    body, the write's own, or, of a revert made in several calls, that of the first of them
-    (`body_revert.Reverts.began`).
-
-    The way ends where `append_body` takes no piece: where the reads of the body before
-    it and after it, in its one call (`after_read`), pass that call, or a block is more
-    than one request carries. The text says so, and what is left then (`FROM_HISTORY`).
-    Where that is, and why, `append_body` alone tells, by its refusal (`_less`)."""
-    return (f"the body before is in 'before' of write {began} (tool {LIST_WRITES}): "
-            f"{in_pieces(conn, 'it', began)}")
-
-
-def in_pieces(conn: sqlite3.Connection, what: str, began: int) -> str:
-    """The way of `by_hand` with the text `what`, from the row `began`. Someone may have edited
-    the body since, or may before the way is taken, whatever the caller knows of it: what they
-    did is in none of that text, and stays where it stands. It is counted from the first write
-    of the chain, the one that a revert undoes in the end, and from its beginning: a write may
-    end, `done`, with a block in the body that someone added among its requests. What it wrote
-    and what the reverts below it did is no one's edit: left, it would stand there twice. No
-    row names the blocks a revert wrote, but their text is that of a body one of these found."""
-    first = chain_of(conn, began)[0]["id"]
-    return (f"append_body {what} at the end, in pieces if it is long, then delete_blocks the "
-            "blocks that stood before it (read_body with_ids names them), any that a revert wrote "
-            "among them (their text is in 'before' of the writes made earlier), but none that "
-            "someone else edited, itself or a block inside it, or added once write "
-            f"{first} began, in several calls if there are many; where "
-            f"{_REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
-
-
 def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spent) -> str:
     """What to do next where the append of `blocks` to the body `live` is
     `body_too_large`: less in one call, while a smaller piece of them still
@@ -755,7 +723,7 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spen
     where a piece is less than all of it: its own is not known. Where none of
     them goes so (`blocks` being one alone, it is the append refused), nothing of them
     goes by `append_body`, and it says so in the words the way by hand names that end by
-    (`by_hand`)."""
+    (`body_revert.Reverts.by_hand`)."""
     before = waited.reads if len(blocks) > 1 else waited.again
     # Blocks that take the same requests go or do not go together: one is asked.
     asked: set[tuple[tuple[int, int], Appends]] = set()
@@ -776,7 +744,7 @@ def _less(live: list[dict[str, Any]], blocks: list[dict[str, Any]], waited: Spen
 
 
 # What a refusal says to do instead: a text, or what gives it, asked for only once the refusal
-# is to say it (`by_hand` reads the journal for it).
+# is to say it (`body_revert.Reverts.by_hand` reads the journal for it).
 Way = str | Callable[[], str]
 
 
@@ -1707,7 +1675,8 @@ class Writer:
         # The revert that writes the body before back first (`body_revert.unreplace`):
         # whether that body stands written whole and read back; None for any other.
         self.copied: bool | None = None
-        # That revert: the way by hand it leaves to the caller (`by_hand`).
+        # That revert: the way by hand it leaves to the caller
+        # (`body_revert.Reverts.by_hand`).
         self.way: Way | None = None
         # A revert, ended by an edit someone made: the way by hand that keeps it.
         self.edited: str | None = None

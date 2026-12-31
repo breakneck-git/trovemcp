@@ -185,7 +185,7 @@ class PageReverts:
                     f"{row['reverts']} that the body holds no more: {held} has them")
         return (f"read_body, then replace_body with {held}, any edit of the body carried over "
                 "into it; where replace_body refuses that, "
-                f"{body_write.in_pieces(self._conn, before, began['id'])}")
+                f"{self._reverts.in_pieces(before, began['id'])}")
 
     # -- revert --------------------------------------------------------------
 

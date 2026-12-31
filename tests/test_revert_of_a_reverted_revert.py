@@ -21,7 +21,7 @@ from test_revert_by_hand_walked import (
     _broken_revert,
     _edit,
     _someone_adds,
-    _walk_the_chain,
+    _walk,
 )
 from test_revert_edited_by_hand import _refused, _write
 from test_revert_replace_broken_off import APPENDS
@@ -147,7 +147,7 @@ def test_an_edit_since_is_told_the_way_by_the_body_before_the_write_and_is_kept(
     said = _refused(daemon, fake, rows[0])
 
     assert CHANGED in said and "to trash by hand what the revert left" not in said, said
-    _walk_the_chain(daemon, fake, said, rows[0], NEW)
+    _walk(daemon, fake, said, rows[0], NEW)
     assert daemon.read_ok()["markdown"] == f"theirs\n\n{before}"
 
 
@@ -165,7 +165,7 @@ def test_an_edit_among_the_trashes_of_the_revert_of_the_revert_is_kept(
     said = _refused(daemon, fake, rows[0])
 
     assert CHANGED in said, said
-    _walk_the_chain(daemon, fake, said, rows[0], NEW)
+    _walk(daemon, fake, said, rows[0], NEW)
     assert daemon.read_ok()["markdown"] == f"theirs\n\n{before}"
 
 
@@ -180,7 +180,7 @@ def test_a_block_moved_away_with_one_like_it_in_its_place_is_an_edit(
     said = _refused(daemon, fake, rows[0])
 
     assert "is no longer in the body, though the body reads as it was left" in said, said
-    _walk_the_chain(daemon, fake, said, rows[0], NEW)
+    _walk(daemon, fake, said, rows[0], NEW)
     assert daemon.read_ok()["markdown"] == before
 
 
@@ -231,7 +231,7 @@ def test_with_the_body_the_last_revert_left_not_known_nobody_is_said_to_have_edi
     assert "changed" not in said and "the body it left is not known" in said, said
     if how == "its daemon stopped":
         assert _row(daemon, stopped)["state"] == "unknown"
-    _walk_the_chain(daemon, fake, said, rows[0], NEW)
+    _walk(daemon, fake, said, rows[0], NEW)
     assert daemon.read_ok()["markdown"] == before
 
 
@@ -253,7 +253,7 @@ def test_after_a_trash_of_unknown_outcome_the_body_as_read_now_tells_whether_it_
     if edited:
         assert f"the body has changed since write {lost['id']}, " in said, said
         assert "to trash by hand what the revert left" not in said, said
-        _walk_the_chain(daemon, fake, said, rows[0], NEW)
+        _walk(daemon, fake, said, rows[0], NEW)
     else:
         _follow(daemon, said, rows[0])
     assert daemon.read_ok()["markdown"] == ("theirs\n\n" if edited else "") + before

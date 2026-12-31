@@ -44,7 +44,7 @@ touched.
 
 Where a revert does not put the body back, its refusal says what does. A body
 before that one call does not write back, and a revert stopped with the body it
-left not known, name the one way by hand (`body_write.by_hand`), and the page history for
+left not known, name the one way by hand (`Reverts.by_hand`), and the page history for
 where `append_body` no longer follows it, and so does a revert that finds the
 body edited after one broken off left a part of the body before at its end, or
 all of it (`_unreplace_open`). One that finds an edit and no such part names the way that
@@ -67,6 +67,7 @@ from trove.settings import bare
 from trove.sync import body_read, body_write
 from trove.sync.body_write import (
     FROM_HISTORY,
+    REFUSES_ANY,
     BodyChanged,
     Came,
     Pace,
@@ -80,7 +81,6 @@ from trove.sync.body_write import (
     asked_of,
     at_the_end,
     body_kept,
-    by_hand,
     by_parent,
     carried_out,
     carries_all,
@@ -115,9 +115,11 @@ from trove.sync.write_journal import (
     before_of,
     before_repeat,
     broke_once_sent,
+    chain_of,
     lost_before,
     once_sent,
     past_keep,
+    says_unsent,
 )
 from trove.tool_names import LIST_WRITES
 from trove.version import canonical_json
@@ -252,7 +254,7 @@ def unreplace(
     journaled without its blocks, or a revert of either (`whose`). `request`:
     the markdown of that body, and the version the write left, as for
     `replace_body`. `began`: the row that holds that body, named where the call
-    does not write it back (`by_hand`). `part_by`: the revert of it broken off
+    does not write it back (`Reverts.by_hand`). `part_by`: the revert of it broken off
     that left a part of that body at the end, at the version `request` gives,
     and whether that is all of it (only its read back was not made); the body
     changed since, the refusal says of the part and names that way; with no such part
@@ -321,7 +323,7 @@ def _unreplace_open(
     waited = since.spent(client)
     expected = expected_version(request)
     dry_run: bool = request["dry_run"]
-    way = partial(by_hand, conn, began)
+    way = partial(Reverts(conn, client).by_hand, began)
     if part_by is not None:
         edited = partial(_beside_a_part, journal.reverts, *part_by, way)
     with or_else(FROM_HISTORY), or_by_hand(edited):
@@ -416,7 +418,7 @@ def _copy_then_trash(
 ) -> dict:
     """`blocks`, the body before a write, written at the end of the body `live`,
     read at `expected` at `pace`, then the blocks of the top level of `live` to the trash,
-    from the first. `way`: the way by hand to that body (`by_hand`), `edited`: the one where
+    from the first. `way`: the way by hand to that body (`Reverts.by_hand`), `edited`: the one where
     someone edited the body `live` before any of it was written (`unreplace`).
 
     None of them is sent there before the body before stands written after them
@@ -430,7 +432,7 @@ def _copy_then_trash(
 
     The write of the body before and that read must fit in the call, each
     request at its price, or nothing is written and the refusal names the way by
-    hand (`by_hand`); the trashes do not: as many as
+    hand (`Reverts.by_hand`); the trashes do not: as many as
     the call still holds are sent, by the price and then by the clock, and the
     rest is left for a call again (`unappend`). A stop while the body before is
     being written leaves a part of it at the end: its row says `copied` false.
@@ -468,6 +470,8 @@ def _copy_then_trash(
         _to_trash(now, ours, 0, told=True)
     except (Failed, Unknown) as exc:
         if isinstance(exc, BodyChanged):
+            # The way by hand goes by what the row of this call says it wrote.
+            journal.update(after_json=canonical_json(writer.progress()))
             writer.edited = exc.beside(edited)
         return ended(conn, client, journal, page_id, exc, writer, writer.progress(),
                       told=writer.sent or isinstance(exc, Unknown),
@@ -630,6 +634,20 @@ def moved_blocks(progress: Any) -> bool:
         progress.get("written") or progress.get("trashed"))
 
 
+def _may_have_written(row: sqlite3.Row) -> bool:
+    """Whether the write `row` is a revert that wrote a block, or may have. Its row says how many
+    landed, `written`, but for a request whose answer was lost. With no such count, that of a
+    call under way or of one whose daemon stopped says only that no request went (`UNSENT`);
+    one past the keep says nothing at all."""
+    if row["op"] != "revert" or says_unsent(row):
+        return False
+    progress = after_of(row)
+    if past_keep(row) or progress.get("written"):
+        return True
+    return row["state"] == UNKNOWN or "written" not in progress and (
+        row["state"] == "pending" or row["reason"] == STOPPED)
+
+
 class Reverts:
     """The rows of the reverts of one write in the journal: what of the write is
     still to carry back, and at which version of the body (`left_by_reverts`),
@@ -720,7 +738,7 @@ class Reverts:
         that version is given: the body before is written whole anew after all
         that stands there, the part among it (`unreplace`). Its body
         after not known, no revert takes it up: refused, with the way by hand
-        (`body_write.by_hand`) from the row that holds the body before, `began`. Where
+        (`Reverts.by_hand`) from the row that holds the body before, `began`. Where
         no row does any more, `lost_start` is the version of that body (`lost_start`),
         and the way is the page history.
 
@@ -807,7 +825,7 @@ class Reverts:
                 f"write {write_id} was reverted in part by write {by}, which {how}, and "
                 f"{NOT_KNOWN}: "
                 + (FROM_HISTORY if lost_start is not None
-                   else body_write.by_hand(self._conn, write_id if began is None else began)),
+                   else self.by_hand(write_id if began is None else began)),
             )
         if left is None:  # journaled before `left` was kept: all the append made
             assert made is not None
@@ -854,7 +872,7 @@ class Reverts:
         the body, and the refusal names those to revert first (`_first`), after which this one
         goes on. That is said only of the body the last of them left, from which the first
         named goes on. Edited since, or that body not known, the reverts lead nowhere, and
-        the way is by hand, to the body before the write (`body_write.by_hand`). Where the body
+        the way is by hand, to the body before the write (`Reverts.by_hand`). Where the body
         came to be as the write left it, no matter how, the revert inside goes on."""
         try:
             yield
@@ -865,8 +883,7 @@ class Reverts:
             began = self.began(row)
             lost = self.no_start(row) if self.lost_start(row, began) is not None \
                 else None if isinstance(before_of(began), str) else lost_before(began["id"])
-            way = FROM_HISTORY if lost is not None \
-                else body_write.by_hand(self._conn, began["id"])
+            way = FROM_HISTORY if lost is not None else self.by_hand(began["id"])
             turned = f"the reverts of write {row['id']} were reverted in turn"
             lowest = self._row(first[0])
             try:
@@ -1208,6 +1225,58 @@ class Reverts:
         if undone is None or began["version_before"] == undone["version_after"]:
             return None
         return undone["version_after"] or VERSION_UNKNOWN
+
+    def by_hand(self, began: int) -> str:
+        """How the body before a write is put back by hand, where its revert does not do it: the
+        one text of every refusal that leaves it to the caller. `began`: the row that holds that
+        body, the write's own, or, of a revert made in several calls, that of the first of them
+        (`began`).
+
+        The way ends where `append_body` takes no piece: where the reads of the body before
+        it and after it, in its one call (`body_write.after_read`), pass that call, or a block is
+        more than one request carries. The text says so, and what is left then (`FROM_HISTORY`).
+        Where that is, and why, `append_body` alone tells, by its refusal (`body_write._less`)."""
+        return (f"the body before is in 'before' of write {began} (tool {LIST_WRITES}): "
+                f"{self.in_pieces('it', began)}")
+
+    def in_pieces(self, what: str, began: int) -> str:
+        """The way of `by_hand` with the text `what`, from the row `began`. Someone may have
+        edited the body since, or may before the way is taken, whatever the caller knows of it:
+        what they did is in none of that text, and stays where it stands. It is counted from the
+        first write of the chain, the one that a revert undoes in the end, and from its
+        beginning: a write may end, `done`, with a block in the body that someone added among its
+        requests. What it wrote and what the reverts below it did is no one's edit: left, it
+        would stand there twice (`_of_reverts`)."""
+        chain = chain_of(self._conn, began)
+        return (f"append_body {what} at the end, in pieces if it is long, then delete_blocks the "
+                f"blocks that stood before it (read_body with_ids names them), "
+                f"{self._of_reverts(chain)}but none that someone else edited, itself or a block "
+                f"inside it, or added once write {chain[0]['id']} began, in several calls if there "
+                f"are many; where {REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
+
+    def _of_reverts(self, chain: list[sqlite3.Row]) -> str:
+        """What the way by hand says of the blocks the reverts of the `chain` wrote: by which rows
+        they are told, for few rows name them. A revert writes the body before the write it
+        reverts, so their text is in the row that holds that one (`began`), and only such rows are
+        named: one after an edit, that of a revert refused for it too, found the edit in the body.
+        With no revert that may have written (`_may_have_written`), nothing is said."""
+        by_id = {row["id"]: row for row in chain}
+        undone = {row["reverts"] for row in chain if _may_have_written(row)} & by_id.keys()
+        if not undone:
+            return ""
+        held, lost = set(), False
+        for row in map(by_id.__getitem__, undone):
+            began = self.began(row)
+            if self.lost_start(row, began) is None and isinstance(before_of(began), str):
+                held.add(began["id"])
+            else:
+                lost = True
+        told = ("their text is in 'before' of " + " and of ".join(
+            f"write {n}" for n in sorted(held))
+            + (", but for some whose text the journal no longer holds" if lost else "")
+            if held else "the journal no longer holds their text")
+        return (f"any that a revert wrote among them ({told}; only the page history in Notion "
+                "tells one from a block someone added with the same text), ")
 
     def _made_by(self, write_id: int) -> bool:
         """Whether the row of write `write_id` keeps the blocks it made by their

@@ -223,7 +223,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The way by hand to put a body back in pieces, wherever a refused `revert` names it, leaves out of
   the blocks to trash those that someone else edited, themselves or a block inside them, or added
   once the write it names began, an edit made among the requests of that write or of a `revert`
-  too, and has what a `revert` wrote trashed: it says how to tell those blocks by their text.
+  too, and has what a `revert` wrote trashed: it names the writes whose `before` holds the text of
+  those blocks, and says so where the journal no longer holds it.
   Before, it named every block that stood before the body put back, and an edit was trashed with
   them.
 - The `revert` of an `append_body` or a `replace_body` whose own `revert`, stopped part-way, was

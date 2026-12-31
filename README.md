@@ -2440,11 +2440,13 @@ what to do instead. A body before that one call does not write back (`body_too_l
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it, those a `revert` wrote among them, but not
 those that someone else edited, themselves or a block inside them, or added once the write the
-refusal names began. `list_writes` does not name the blocks a `revert` wrote: their text is in
-`before` of the writes made earlier. Where `append_body` refuses even
-the smallest piece of it with `body_too_large`, only the page history in Notion brings it back.
-Where Notion refuses to take the body before (HTTP 400) in words Trove does not know, the refusal
-names both: `revert` again, and, refused so again, the same way by hand. An
+refusal names began. Where a `revert` wrote blocks, or may have, the refusal names the writes
+whose `before` holds their text, and says so where `list_writes` no longer holds it: a block that
+someone added with the same text only the page history in Notion tells apart. Do not go by
+`before` of any other write: one made after an edit holds the edit too. Where `append_body`
+refuses even the smallest piece of it with `body_too_large`, only the page history in Notion
+brings it back. Where Notion refuses to take the body before (HTTP 400) in words Trove does not
+know, the refusal names both: `revert` again, and, refused so again, the same way by hand. An
 `append_body` refused `body_too_large` says itself
 what is next: to append less in one call while a smaller piece still fits (a piece is
 blocks of the top level, each whole with what is under it), or that it refuses even the
