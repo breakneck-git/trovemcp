@@ -200,6 +200,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of an `append_body`, a `replace_body` or a `delete_blocks` whose body could not be
   read after it says that, and how to undo the write by hand. Before, it said that the body had
   changed, though nobody had edited it. The code is `version_conflict`, as before.
+- The `revert` of a `replace_body`, done or stopped part-way, or of another `revert` that is undone
+  by the body before it, refused `version_conflict` because someone edited the body since, names the
+  write whose `before` holds that body, and how to put it back by hand with the edit kept. Before,
+  it said only to read the body again.
+- The `revert` of a `revert` that was stopped at its second call or a later one, the body it left not
+  known, names the row of the first call as the one that holds the body to put back by hand. Before,
+  it named the row of the stopped call, which holds the body with a part of that work in it.
 - `create_page` whose answer was lost no longer names `body` in `not_as_asked` where the page it
   finds is under a database in the trash: its body is not known then, and not another than asked.
 - `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under

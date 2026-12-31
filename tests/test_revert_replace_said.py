@@ -15,6 +15,7 @@ from daemon import DS_MAIN, P1, Daemon
 from fake_notion import FakeNotion, database_of
 from test_append_body import _append, journaled_revert, priced
 from test_body import block
+from test_body_after_failed_write import DEEP
 from test_partial_write import _broken_append
 from test_read_body import _put
 from test_revert_replace_broken_off import APPENDS
@@ -332,6 +333,46 @@ def test_an_edit_before_anything_of_the_body_before_was_written_says_to_read_the
     assert "append_body" not in changed["error"], changed
 
 
+def _by_hand_with_the_edit(daemon: Daemon, fake: FakeNotion, write_id: int, holds: int,
+                           code: str) -> None:
+    """The refused revert of `write_id` names `holds` as the write whose `before` has the body
+    to put back, and what it says, done word for word, gives that body with the edit."""
+    fake.put_children(P1, [*fake._children[P1], block("paragraph", "theirs")])
+    mark = len(fake.requests)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == code, answer
+    assert answer["error"].endswith(
+        f"read_body, then replace_body with 'before' of write {holds} (tool list_writes), any "
+        "edit of the body carried over into it"), answer
+    assert [r for r in fake.requests[mark:] if r[0] != "GET"] == []
+    before = json.loads(_row(daemon, holds)["before_json"])
+    put = _replace(daemon, f"{before}\ntheirs\n")
+    assert put["ok"] is True, put
+    assert daemon.read_ok()["markdown"] == f"{before}\ntheirs\n"
+
+
+@pytest.mark.parametrize("how", ["done", "stopped before its trashes", "stopped among them"])
+def test_a_revert_of_a_replace_whose_body_was_edited_says_how_to_put_it_back_by_hand(
+    daemon: Daemon, fake: FakeNotion, how: str
+) -> None:
+    if how == "done":
+        write_id, before, _after = _replaced(daemon, fake, old=3, new=2)
+    elif how == "stopped before its trashes":
+        write_id, _stood, _new, before = _stopped_before_the_trash(daemon, fake, old=3, new=2)
+    else:
+        _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+        before = daemon.read_ok()["markdown"]
+        fake.fail(f"/v1/blocks/{fake.block_ids(P1)[1]}$", 400, 1, method="DELETE")
+        failed = _replace(daemon, "new\n")
+        assert failed["code"] == "partial_write", failed
+        write_id = failed["write_id"]
+    assert json.loads(_row(daemon, write_id)["before_json"]) == before
+
+    _by_hand_with_the_edit(daemon, fake, write_id, write_id, "version_conflict")
+
+
 # -- the revert of a revert: the row that holds the body before ------------------------
 
 
@@ -442,6 +483,46 @@ def test_a_revert_of_a_revert_that_left_the_body_before_then_an_edit_names_the_f
     assert (f"write {stopped['write_id']}, a revert of write {last} broken off, left all "
             "of the body before at the end of the page") in answer["error"], answer
     _the_way_by_hand(answer["error"], first)
+
+
+def test_a_revert_of_a_revert_whose_body_was_edited_names_the_row_of_the_first_of_its_calls(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
+    priced(monkeypatch, 100)
+
+    _by_hand_with_the_edit(daemon, fake, last, first, "version_conflict")
+
+
+def test_a_revert_of_a_revert_whose_body_is_not_known_names_the_row_of_the_first_of_its_calls(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, last = _reverted_in_two_calls(daemon, fake, monkeypatch)
+    priced(monkeypatch, 100)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?", (last,))
+
+    _by_hand_with_the_edit(daemon, fake, last, first, "version_conflict")
+
+
+def test_a_revert_of_a_revert_stopped_in_its_second_call_names_the_row_of_the_first(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Each of its two calls wrote a part of the body before; at the second someone took a
+    block away too, so the body it left is not known. Its own row holds the body with the part
+    of the first call in it, which is not the one to put back."""
+    assert _append(daemon, DEEP)["ok"] is True
+    done = _replace(daemon, "new\n")
+    calls = []
+    for then in (lambda: None, lambda: fake.put_children(P1, fake._children[P1][:-1])):
+        fake.fail("/children$", 400, 1, method="PATCH", after=1, code="validation_error", then=then)
+        calls.append(daemon.revert(done["write_id"]))
+        assert calls[-1]["code"] == "partial_write", calls[-1]
+    first, second = (_row(daemon, one["write_id"]) for one in calls)
+    assert json.loads(first["before_json"]) == "new\n" != json.loads(second["before_json"])
+    assert second["version_after"] == "unknown", second
+
+    _by_hand_with_the_edit(daemon, fake, second["id"], first["id"], "invalid_value")
 
 
 # -- an append reverted by the body before it ------------------------------------------

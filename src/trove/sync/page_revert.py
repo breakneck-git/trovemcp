@@ -217,7 +217,7 @@ class PageReverts:
                 "invalid_value",
                 f"write {write_id} is partly written"
                 + (", stopped as the body was not as it had read it" if changed else "")
-                + f": {_body_by_hand(row, row)}",
+                + f": {_body_by_hand(row, self._reverts.began(row))}",
             )
         # A body partly written, with the body it left known, is reverted as a
         # done row is: the version check keeps it safe.
@@ -463,6 +463,7 @@ class PageReverts:
                     else None if row["op"] == "revert" and not moved_blocks(progress)
                     else progress.get("of_old", 0), began["version_before"])
                 no_text = f"{lost_before(began['id'])}; {then}"
+                unsure = self._reverts.put_back_unknown(write_id)
                 if unkept and stood is None:  # Whatever the version of the body is now.
                     raise Refused("invalid_value", no_text)
                 try:
@@ -471,6 +472,10 @@ class PageReverts:
                         since=since, began=began["id"], whose=whose,
                         # Its refusal names the way by the body before.
                         part_by=None if unkept else part_by,
+                        # Nor is this one said where another is, a look at the blocks a
+                        # revert may have put back.
+                        edited=None if unkept or unsure is not None
+                        else _before_by_hand(began),
                         row_out=began["version_before"] if self._reverts.took_a_row(row, progress)
                         else None)
                 except body_write.NoText:  # The blocks before it stand no more as they were.
@@ -485,9 +490,7 @@ class PageReverts:
                     if exc.code == "version_conflict" and unkept and part_by is not None:
                         raise Failed(exc.code, f"{exc.message}; {no_text}", exc.status,
                                      answered=exc.answered) from None
-                    unsure = self._reverts.put_back_unknown(write_id) \
-                        if exc.code == "version_conflict" else None
-                    if unsure is None:
+                    if exc.code != "version_conflict" or unsure is None:
                         raise
                     raise Failed(exc.code, (
                         f"{exc.message}; the body may have been changed by write {unsure}, "
@@ -740,18 +743,22 @@ def _body_by_hand(row: sqlite3.Row, began: sqlite3.Row) -> str:
     if "trashed_ids" in progress:
         return (f"read_body, then {_DELETE_FROM_HISTORY}: "
                 f"{', '.join(progress['trashed_ids'])}")
-    if "made" not in progress and not isinstance(before_of(began), str):
-        return f"{lost_before(began['id'])}; read_body, and {BRING_BACK}"
     if "made" not in progress:
-        before = ROW_BEFORE if began["id"] == row["id"] else (
-            f"'before' of write {began['id']} (tool {LIST_WRITES})")
-        return (f"read_body, then replace_body with {before}, any edit "
-                "of the body carried over into it")
+        return _before_by_hand(began)
     if progress.get("made_whole", row["state"] == "done"):
         return (f'read_body with_ids, then delete_blocks the blocks "made" in {ROW_AFTER} '
                 "names that nobody has edited since")
     # `made` is not all it made, or (an older row) not only that
     return "read_body and remove what it wrote by hand"
+
+
+def _before_by_hand(began: sqlite3.Row) -> str:
+    """How the body before a write, which the row `began` holds, is put back by hand with any
+    edit made since kept: the one text of every refusal that may meet such an edit."""
+    if not isinstance(before_of(began), str):
+        return f"{lost_before(began['id'])}; read_body, and {BRING_BACK}"
+    return (f"read_body, then replace_body with 'before' of write {began['id']} (tool "
+            f"{LIST_WRITES}), any edit of the body carried over into it")
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:

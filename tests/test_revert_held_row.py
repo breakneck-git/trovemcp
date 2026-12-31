@@ -670,12 +670,16 @@ def test_a_move_whose_row_names_no_place_is_told_so(daemon: Daemon) -> None:
 # -- the rows it goes by -------------------------------------------------------------
 
 
-def test_a_row_the_reverted_one_undid_is_named_by_its_own_number(daemon: Daemon) -> None:
-    first = _done(_named(daemon))
+@pytest.mark.parametrize(("wrote", "key"), [(_named, "title"), (_viewed, "name")])
+def test_a_row_the_reverted_one_undid_is_named_by_its_own_number(
+    daemon: Daemon, wrote: Write, key: str
+) -> None:
+    """The row of a schema keeps a version after it, that of a view none."""
+    first = _done(wrote(daemon))
     back = _done(daemon.revert(first, PROFILE))
-    _spoil(daemon, first, "before", "title", 5)
+    _spoil(daemon, first, "before", key, 5)
 
-    _refused(daemon, back, f"write {back} cannot be reverted", f"row of write {first}", "'title'")
+    _refused(daemon, back, f"write {back} cannot be reverted", f"row of write {first}", repr(key))
 
 
 def test_a_revert_of_the_write_is_named_by_its_own_number(daemon: Daemon) -> None:

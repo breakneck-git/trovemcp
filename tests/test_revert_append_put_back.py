@@ -172,6 +172,12 @@ _BARE = ("the body has changed since it was read: read it again with read_body a
          "write against its body_version; nothing was written")
 
 
+def _bare_and_by_hand(undone: dict) -> str:
+    """The conflict of a revert of `undone` with no other revert of it to name."""
+    return (f"version_conflict: {_BARE}: read_body, then replace_body with 'before' of write "
+            f"{undone['write_id']} (tool list_writes), any edit of the body carried over into it")
+
+
 def test_a_revert_whose_put_back_is_unknown_is_named_by_the_conflict_of_the_one_it_reverts(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -201,7 +207,7 @@ def test_a_body_changed_by_someone_else_is_the_conflict_it_was(
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == f"version_conflict: {_BARE}", answer
+    assert answer["error"] == _bare_and_by_hand(undone), answer
 
 
 def test_a_revert_whose_put_back_is_done_is_the_one_that_reverted_it(
@@ -238,7 +244,7 @@ def test_a_put_back_that_failed_is_not_named(daemon: Daemon, fake: FakeNotion) -
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == f"version_conflict: {_BARE}", answer
+    assert answer["error"] == _bare_and_by_hand(undone), answer
 
 
 def test_a_put_back_unknown_before_a_revert_of_a_later_one_is_not_named(
@@ -265,7 +271,7 @@ def test_a_put_back_unknown_before_a_revert_of_a_later_one_is_not_named(
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == f"version_conflict: {_BARE}", answer
+    assert answer["error"] == _bare_and_by_hand(undone), answer
 
 
 def test_an_unknown_revert_that_kept_no_blocks_it_made_is_not_named(
@@ -281,7 +287,7 @@ def test_an_unknown_revert_that_kept_no_blocks_it_made_is_not_named(
     answer = daemon.revert(undone["write_id"])
 
     assert answer.get("code") == "version_conflict", answer
-    assert answer["error"] == f"version_conflict: {_BARE}", answer
+    assert answer["error"] == _bare_and_by_hand(undone), answer
 
 
 # -- the row of the append past [sync] writes_keep_days ---------------------------------

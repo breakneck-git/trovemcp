@@ -46,9 +46,10 @@ before that one call does not write back, and a revert stopped with the body it
 left not known, name the one way by hand (`body_write.by_hand`), and the page history for
 where `append_body` no longer follows it, and so does a revert that finds the
 body edited after one broken off left a part of the body before at its end, or
-all of it (`_unreplace_open`); a body one call does not
-read, the page history alone (`body_write.FROM_HISTORY`); the blocks left to trash that a revert
-again refuses, `delete_blocks` (`left_by_hand`).
+all of it (`_unreplace_open`). One that finds an edit and no such part names the way that
+keeps the edit (`edited`); a body one call does not read, the page history alone
+(`body_write.FROM_HISTORY`); the blocks left to trash that a revert again refuses,
+`delete_blocks` (`left_by_hand`).
 """
 
 from __future__ import annotations
@@ -236,7 +237,8 @@ def unreplace(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, *, admit: Callable[[str], None],
     since: Came, began: int, whose: str = "replace",
-    part_by: tuple[int, bool] | None = None, row_out: str | None = None,
+    part_by: tuple[int, bool] | None = None, edited: str | None = None,
+    row_out: str | None = None,
 ) -> dict:
     """The revert of a write by the body before it: a replace, an append
     journaled without its blocks, or a revert of either (`whose`). `request`:
@@ -245,7 +247,8 @@ def unreplace(
     does not write it back (`by_hand`). `part_by`: the revert of it broken off
     that left a part of that body at the end, at the version `request` gives,
     and whether that is all of it (only its read back was not made); the body
-    changed since, the refusal says of the part and names that way.
+    changed since, the refusal says of the part and names that way; with no such part
+    it says `edited`, the way that keeps the edit (None: there is none to say here).
 
     `stood`: how many blocks of the top level the write found, and the version of
     the body they made; None where it sent some of them to the trash. The first
@@ -271,7 +274,8 @@ def unreplace(
     trashes those. Not so, it goes the way above."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unreplace_open, conn, client, journal, page_id, request, stood,
-        admit=admit, since=since, began=began, part_by=part_by, row_out=row_out))
+        admit=admit, since=since, began=began, part_by=part_by, edited=edited,
+        row_out=row_out))
 
 
 def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
@@ -308,7 +312,7 @@ def _unreplace_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, stood: tuple[int | None, str] | None, writer: Writer, *,
     admit: Callable[[str], None], since: Came, began: int,
-    part_by: tuple[int, bool] | None, row_out: str | None,
+    part_by: tuple[int, bool] | None, edited: str | None, row_out: str | None,
 ) -> dict:
     waited = since.spent(client)
     expected = expected_version(request)
@@ -317,8 +321,10 @@ def _unreplace_open(
         with or_else(FROM_HISTORY):
             live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
     except Failed as exc:
-        if exc.code != "version_conflict" or part_by is None:
+        if exc.code != "version_conflict" or part_by is None and edited is None:
             raise
+        if part_by is None:
+            raise Failed(exc.code, f"{exc.message}: {edited}") from None
         by, whole = part_by
         raise Failed(exc.code, (
             f"{exc.message}; write {by}, a revert of write {journal.reverts} broken "

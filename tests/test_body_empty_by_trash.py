@@ -576,3 +576,25 @@ def test_a_page_found_takes_a_look_at_the_trash_only_where_its_body_is_missing(
     assert (kept == EMPTY) is (text == ""), kept
 
 
+def test_a_revert_of_a_delete_goes_on_from_the_block_it_brought_back_hidden_for_a_moment(
+    daemon: Daemon, fake: FakeNotion  # noqa: F811
+) -> None:
+    """All the page held was trashed; the answer to the first block back was lost. Listed
+    empty for a moment, the page is as the delete left it, with no block back."""
+    _in_a_database(fake, _two())
+    ids = fake.block_ids(P1)
+    done = _write(daemon, "delete_blocks", _version(daemon), block_ids=ids)
+    assert done["ok"] is True, done
+    fake.fail(rf"^/v1/blocks/{ids[0]}$", 502, 1, method="PATCH", applied=True,
+              then=lambda: break_reads(daemon, fake, r"^/v1/blocks/", "stops"))
+    _unknown(daemon, daemon.revert(done["write_id"], profile="wide"))
+    _going_on(daemon, fake)
+    assert fake.block_ids(P1) == ids[:1]
+    daemon.mark = len(fake.requests)
+    _blink(fake, P1)
+
+    answer = daemon.revert(done["write_id"], profile="wide")
+
+    assert answer["ok"] is True, answer
+    assert daemon.sent() == [("PATCH", f"/v1/blocks/{ids[1]}")]
+    assert fake.block_ids(P1) == ids

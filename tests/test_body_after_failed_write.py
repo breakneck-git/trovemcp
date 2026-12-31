@@ -293,14 +293,18 @@ def test_the_refused_revert_of_a_replace_says_to_carry_the_edit_over(
     fake.fail(f"/v1/blocks/{P1}/children$", 400, 1, method="PATCH", after=1)
     _before_the_read_after(fake, lambda: _edit(fake, "added"))
 
-    back = _assert_left_alone(daemon, fake, _call_after_mark(daemon, fake, "replace_body",
-                                                             markdown=LONG))
+    failed = _call_after_mark(daemon, fake, "replace_body", markdown=LONG)
+    back = _assert_left_alone(daemon, fake, failed)
 
-    assert CARRIED_OVER in back["error"], back
+    assert _carried_over(failed["write_id"]) in back["error"], back
 
 
-CARRIED_OVER = ("read_body, then replace_body with the row's `before`, any edit of the body "
-                "carried over into it")
+
+def _carried_over(write_id: int) -> str:
+    return (f"read_body, then replace_body with 'before' of write {write_id} (tool list_writes), "
+            "any edit of the body carried over into it")
+
+
 MADE = ('read_body with_ids, then delete_blocks the blocks "made" in the row\'s `after` '
         "names that nobody has edited since")
 
@@ -311,10 +315,10 @@ MADE = ('read_body with_ids, then delete_blocks the blocks "made" in the row\'s 
     ({"made_whole": False}, "read_body and remove what it wrote by hand"),
     ({"made_whole": None}, "read_body and remove what it wrote by hand"),
     # A row of before the ids were kept.
-    ({"made": None, "made_whole": None}, CARRIED_OVER),
+    ({"made": None, "made_whole": None}, None),
 ])
 def test_the_refused_revert_of_an_append_says_which_blocks_to_delete(
-    daemon: Daemon, fake: FakeNotion, kept: dict, said: str
+    daemon: Daemon, fake: FakeNotion, kept: dict, said: str | None
 ) -> None:
     _put(fake, P1, [block("paragraph", "old")])
     fake.fail(f"/v1/blocks/{P1}/children$", 400, 1, method="PATCH", after=1)
@@ -328,7 +332,7 @@ def test_the_refused_revert_of_an_append_says_which_blocks_to_delete(
 
     back = _assert_left_alone(daemon, fake, answer)
 
-    assert said in back["error"], back
+    assert (said or _carried_over(answer["write_id"])) in back["error"], back
     if not kept:
         assert "before_json" not in back["error"], back
         # The step it names can be taken, and the edit stands.
@@ -337,3 +341,37 @@ def test_the_refused_revert_of_an_append_says_which_blocks_to_delete(
             done = _call(daemon, "delete_blocks", block_ids=made[at:at + 33])
             assert done["ok"] is True and not done["left"], done
         assert daemon.read_ok()["markdown"] == "old\n\nEDITED\n"
+
+
+def test_a_delete_and_its_revert_whose_body_after_was_edited_each_say_how_to_undo_them(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The delete, by the page history: which block it trashed is known. Its revert, by a
+    delete again: the blocks are back, and the page history has nothing to give."""
+    child = block("paragraph", "child")
+    _put(fake, P1, [block("bulleted_list_item", "parent", children=[child]),
+                    block("paragraph", "beside")])
+    done = _call(daemon, "delete_blocks", block_ids=[child["id"]])
+    assert done["ok"] is True, done
+    _before_the_read_after(fake, lambda: _edit(fake, "added"))
+    back = daemon.revert(done["write_id"])
+    assert back["ok"] is True and "warning" in back, back
+
+    again = daemon.revert(back["write_id"])
+
+    assert again["code"] == "invalid_value", again
+    assert again["error"].endswith("to trash them again, delete_blocks them"), again
+
+    _before_the_read_after(fake, lambda: _edit(fake, "added"))
+    last = _call_after_mark(daemon, fake, "delete_blocks", block_ids=[child["id"]])
+    assert last["ok"] is True and "warning" in last, last
+    held, daemon.mark = daemon.read_ok(), len(fake.requests)
+
+    refused = daemon.revert(last["write_id"])
+
+    assert refused["code"] == "version_conflict", refused
+    assert f"the body after write {last['write_id']} was not read, or someone edited it" \
+        in refused["error"], refused
+    assert refused["error"].endswith("read_body, then bring back from the page history in Notion "
+                                     f"what is left of the delete: {child['id']}"), refused
+    assert daemon.sent() == [] and daemon.read_ok() == held
