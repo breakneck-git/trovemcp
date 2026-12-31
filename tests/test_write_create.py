@@ -959,8 +959,9 @@ def _odd(page_id: str) -> str:
 def test_the_page_of_another_create_is_not_ours_however_its_row_spells_its_id(
     daemon: Daemon, fake: FakeNotion, landed: bool, spelled: Callable[[str], str]
 ) -> None:
-    """Both within the minute Notion's times are cut to."""
-    fake.page_ids = "0a1b2c3d-0000-4000-9000-{:012d}"
+    """Both within the minute Notion's times are cut to. After the digits a row is looked up by
+    comes the highest one there is."""
+    fake.page_ids = "0a1b2c3d-f000-4000-9000-{:012d}"
     theirs = create(daemon, properties={"Name": "Theirs"})
     with daemon.conn:
         assert daemon.conn.execute(

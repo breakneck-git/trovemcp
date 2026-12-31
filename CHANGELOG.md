@@ -217,7 +217,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trash of a block again: it says how to trash by hand the blocks it left, in the words the next
   `revert` would. Before, it named them and said only to read the body. Those words leave a block
   with an edit in a block inside it out of those to trash. Before, they did not say so. Where all
-  that was changed is where a numbered list starts, it says only how to set that back for the call.
+  that was changed is where a numbered list starts, it says only how to set that back for the call,
+  and so does any other `revert`. Where a block still to trash is gone from the body too, one like
+  it in its place, it says how to trash the rest by hand: with the list set back it would not go on.
 - The way by hand to put a body back in pieces, wherever a refused `revert` names it, leaves out of
   the blocks to trash those that someone edited, themselves or a block inside them, or added since
   the write it names, and has what a `revert` wrote trashed. That write is the last that left the

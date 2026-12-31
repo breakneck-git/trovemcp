@@ -124,8 +124,8 @@ def test_a_list_counted_from_elsewhere_since_is_told_the_one_way_that_goes(
 
     said = _refused(daemon, fake, write_id)
 
-    assert said.endswith("or set the list to start at 1 in numbers in Notion, call again, and "
-                         "set it back; nothing was written"), said
+    assert said.endswith("which did not hold it; set the list to start at 1 in numbers in "
+                         "Notion, call again, and set it back; nothing was written"), said
     del listed["list_start_index"]
     assert daemon.revert(write_id)["ok"] is True
     assert daemon.read_ok()["markdown"] == before

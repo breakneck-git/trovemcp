@@ -25,6 +25,8 @@ from trove import write_protocol
 A_REVERT_S = "any that a revert wrote among them, "
 THEIRS = "but none that someone edited, itself or a block inside it, or added since write {}, "
 EDITS = ["changed", "added", "inside"]
+LIST_WAY = ("which did not hold it; set the list to start at 1 in numbers in Notion, call again, "
+            "and set it back; ")
 
 
 def _edit(fake: FakeNotion, what: str, first: int = 0) -> str | None:
@@ -409,12 +411,27 @@ def test_the_start_of_a_list_set_at_the_repeat_of_the_revert_is_told_the_one_way
     said = _edited_at_the_repeat(daemon, fake, write_id, APPENDS,
                                  lambda: listed.update(list_start_index=4))
 
-    assert "or set the list to start at 1 in numbers in Notion, call again, and set it back" \
-        in said, said
-    assert "'before' of write" not in said, said
+    assert said.endswith(f"{LIST_WAY}0 of 2 blocks were written"), said
     del listed["list_start_index"]
     assert daemon.revert(write_id)["ok"] is True
     assert daemon.read_ok()["markdown"] == "a\n\nb\n"
+
+
+def test_the_start_of_a_list_set_at_the_repeat_of_the_revert_of_an_update_is_told_so_too(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("numbered_list_item", "one"), block("paragraph", "old")])
+    before, block_id = daemon.read_ok()["markdown"], fake.block_ids(P1)[1]
+    write_id = _write(daemon, "update_block", block_id=block_id, markdown="new\n")["write_id"]
+    listed = fake._children[P1][0]["numbered_list_item"]
+
+    said = _edited_at_the_repeat(daemon, fake, write_id, f"/v1/blocks/{block_id}$",
+                                 lambda: listed.update(list_start_index=4))
+
+    assert said.endswith(f"{LIST_WAY}nothing was written"), said
+    del listed["list_start_index"]
+    assert daemon.revert(write_id)["ok"] is True
+    assert daemon.read_ok()["markdown"] == before
 
 
 def test_a_first_request_refused_with_the_body_unread_after_is_not_said_to_be_an_edit(
@@ -465,8 +482,7 @@ def test_the_start_of_a_list_set_beside_a_part_left_before_is_told_the_one_way_t
 
     said = _refused(daemon, fake, write_id)
 
-    assert said.endswith("or set the list to start at 1 in numbers in Notion, call again, and "
-                         "set it back; nothing was written"), said
+    assert said.endswith(f"{LIST_WAY}nothing was written"), said
     del listed["list_start_index"]
     assert daemon.revert(write_id)["ok"] is True
     _back_once(daemon, fake, before, "none")
@@ -571,10 +587,6 @@ def test_a_body_unread_as_a_trash_of_a_revert_is_sent_again_is_not_said_to_be_an
     assert daemon.read_ok()["markdown"] == "a\n"
 
 
-LIST_WAY = ("read it again with read_body and write against its body_version, or set the list to "
-            "start at 1 in numbers in Notion, call again, and set it back; ")
-
-
 @pytest.mark.parametrize("met", ["as a trash is sent again", "as the body is read"])
 @pytest.mark.parametrize("wrote", ["append", "replace stopped before its trashes"])
 def test_the_start_of_a_list_set_before_a_revert_that_only_trashes_is_told_the_one_way(
@@ -601,8 +613,7 @@ def test_the_start_of_a_list_set_before_a_revert_that_only_trashes_is_told_the_o
 
     for answer in answers:
         assert (answer["ok"], answer["code"]) == (False, "version_conflict"), answer
-        assert LIST_WAY in answer["error"] and "by hand" not in answer["error"], answer
-        assert "delete_blocks" not in answer["error"], answer
+        assert "read" not in answer["error"].split(LIST_WAY)[1], answer
     assert "old 0" in daemon.read_ok()["markdown"] and "new" in daemon.read_ok()["markdown"]
     del listed["list_start_index"]
     assert daemon.revert(write_id)["ok"] is True
@@ -643,6 +654,15 @@ def test_the_start_of_a_list_set_once_a_part_of_a_revert_landed_is_told_as_the_n
 
     assert at >= 1 and (own["ok"], own["code"]) == (False, "partial_write"), own
     assert "1 of the 3 blocks were trashed" in own["error"], own
+    assert "nothing was written" not in own["error"], own
+    if not beside:
+        stand = fake.block_ids(P1)
+        left = ", ".join(stand[stand.index(listed["id"]):][:2])
+        wrote_first = "2 of 2 blocks were written, " if wrote == "replace" else ""
+        assert own["error"].endswith(
+            f"{LIST_WAY}{wrote_first}1 of the 3 blocks were trashed, 2 of the "
+            f"{wrote.split()[0]}'s left ({left})"), own
+        assert usual.endswith(f"{LIST_WAY}nothing was written"), usual
     for said in (own["error"], usual):
         assert (LIST_WAY in said) is not beside and (TO_TRASH in said) is beside, said
     named = f"block {listed['id']} has changed since the body was read" in own["error"]
@@ -651,6 +671,85 @@ def test_the_start_of_a_list_set_once_a_part_of_a_revert_landed_is_told_as_the_n
         del listed["numbered_list_item"]["list_start_index"]
         assert daemon.revert(write_id)["ok"] is True
         assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("held", [4, 2], ids=["all in one call", "in two calls"])
+@pytest.mark.parametrize("taken", [0, 1], ids=["before the first trash", "after it"])
+@pytest.mark.parametrize("wrote", ["append", "replace stopped before its trashes"])
+def test_the_start_of_a_list_is_not_said_to_be_set_back_with_a_block_to_trash_gone(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, wrote: str, taken: int,
+    held: int
+) -> None:
+    """One like it stands in its place, so that the body but for the list is as it was left; a
+    revert finds the blocks it trashes by their ids, and with the list set back would not go."""
+    monkeypatch.setattr(write_protocol, "trashes_max", lambda: held)
+    _put(fake, P1, [block("paragraph", "a"), block("paragraph", "b")])
+    new = "new 0\n\n1. new 1\n\nnew 2\n\nnew 3\n"
+    if wrote == "append":
+        write_id = _write(daemon, "append_body", markdown=new)["write_id"]
+    else:
+        fake.fail(f"/v1/blocks/{fake.block_ids(P1)[0]}$", 400, 1, method="DELETE")
+        failed = _replace(daemon, new)
+        assert failed["code"] == "partial_write", failed
+        write_id = failed["write_id"]
+    texts = [json.dumps(b) for b in fake._children[P1]]
+    made = [fake.block_ids(P1)[next(n for n, text in enumerate(texts) if f"new {k}" in text)]
+            for k in range(4)]
+    listed = next(b for b in fake._children[P1] if b["id"] == made[1])
+    like = "00000000-0000-4000-8000-000000000777"
+
+    def someone() -> None:
+        listed["numbered_list_item"]["list_start_index"] = 4
+        fake.put_children(P1, [{**b, "id": like} if b["id"] == made[2] else b
+                               for b in fake._children[P1]])
+
+    fake.fail("^/v1/blocks/[^/]+$", 429, 1, method="DELETE", after=taken, then=someone)
+
+    own = daemon.revert(write_id)
+    usual = _refused(daemon, fake, write_id)
+
+    assert (own["ok"], own["code"]) == (False, "partial_write" if taken else "version_conflict")
+    way = own["error"][own["error"].index(TO_TRASH):]
+    for said in (own["error"], usual):
+        assert said.endswith(way) and "set the list to start at 1" not in said, said
+    left = way.split("not yet trashed: ")[1].split(", ")
+    assert left == made[taken:], own
+    del listed["numbered_list_item"]["list_start_index"]
+    assert _refused(daemon, fake, write_id).endswith(way)
+    listed["numbered_list_item"]["list_start_index"] = 4
+    stand = fake.block_ids(P1)
+    _write(daemon, "delete_blocks", block_ids=[i for i in left if i in stand and i != made[1]])
+    assert fake.block_ids(P1) == [i for i in stand if i in (made[1], like) or i not in made]
+    assert daemon.read_ok()["markdown"].count("new") == 2
+
+
+@pytest.mark.parametrize(("op", "ends"), [
+    ("replace_body", "0 of 1 blocks were written"), ("update_block", "nothing was written"),
+    ("delete_blocks", "0 of the 1 blocks were trashed, 1 left ({})")])
+def test_the_start_of_a_list_set_before_a_write_is_sent_again_is_told_with_no_step_after(
+    daemon: Daemon, fake: FakeNotion, op: str, ends: str
+) -> None:
+    """A write that is no revert names the version it was read at: it is told both ways to go."""
+    _put(fake, P1, [block("numbered_list_item", "a"), block("paragraph", "b")])
+    listed, last = fake._children[P1][0]["numbered_list_item"], fake.block_ids(P1)[1]
+    asked: dict[str, dict[str, object]] = {
+        "replace_body": {"markdown": "new\n"},
+        "update_block": {"block_id": last, "markdown": "new\n"},
+        "delete_blocks": {"block_ids": [last]}}
+    call = {"op": op, "profile": "editor", "page_id": P1, **asked[op],
+            "expected_body_version": daemon.read_ok()["body_version"]}
+    fake.fail("^/v1/blocks/", 429, 1, method="DELETE" if op == "delete_blocks" else "PATCH",
+              then=lambda: listed.update(list_start_index=4))
+
+    answer = daemon.call(**call)
+
+    assert (answer["ok"], answer["code"]) == (False, "version_conflict"), answer
+    assert answer["error"].endswith(
+        "read it again with read_body and write against its body_version, or set the list to "
+        "start at 1 in numbers in Notion, call again, and set it back; "
+        + ends.format(last)), answer
+    del listed["list_start_index"]
+    assert daemon.call(**call)["ok"] is True
 
 
 def test_the_start_of_a_list_set_among_the_requests_of_a_delete_is_an_edit_as_any(

@@ -301,7 +301,7 @@ def _unappend_open(
 ) -> dict:
     waited = since.spent(client)
     with or_else(FROM_HISTORY), or_by_hand(left_by_hand(writer.whose, left)):
-        live = read_before(conn, client, journal, page_id, expected)
+        live = read_before(conn, client, journal, page_id, expected, to_trash=left[gone:])
         ours = _to_trash(live, left, gone)
     return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
                        admit=admit, dry_run=dry_run, since=since, waited=waited,
@@ -451,7 +451,7 @@ def _copy_then_trash(
     # in the body as it was read (`body_kept`), as for a replace.
     writer.old = ours
     try:
-        with body_kept(conn, client, page_id, expected, writer, live):
+        with body_kept(conn, client, page_id, expected, writer, live, revert=True):
             writer.append(page_id, blocks, {"type": "end"}, writer.tree)
         with once_sent():
             now = body_read.whole(conn, client, page_id, body_read.Reader(client, known=known))
@@ -539,7 +539,7 @@ def _trash_taken(
     `expected`; the answer of the revert, with those it left. An edit someone made, met as a
     request is sent again, is told the way the next revert will tell (`left_by_hand`)."""
     writer.until = since.at + write_protocol.CALL_SECONDS_MAX
-    with body_kept(conn, client, page_id, expected, writer, kept):
+    with body_kept(conn, client, page_id, expected, writer, kept, revert=True):
         return carried_out(conn, client, journal, page_id, [], None, writer, kept=kept,
                            edited=lambda: left_by_hand(writer.whose, writer.left()))
 

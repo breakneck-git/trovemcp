@@ -245,7 +245,8 @@ def _update_open(
         return warned(journal.dry_run(notion_request={
             "method": "PATCH", "path": f"/v1/blocks/{target['id']}", "body": sent}), changed)
     try:
-        with or_by_hand(way), body_kept(conn, client, page_id, expected, writer, live):
+        with or_by_hand(way), body_kept(conn, client, page_id, expected, writer, live,
+                                        revert=journal.reverts is not None):
             now = writer.update(target, sent)
     except (Failed, Unknown) as exc:
         # One request: a failure of it left nothing written, and no version of the body.
@@ -1184,15 +1185,17 @@ def appends(blocks: list[dict[str, Any]], of: list[dict[str, Any]] | None = None
 def read_before(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     expected: str, *, erased_by: tuple[str, str] | None = None,
+    to_trash: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """The body as read now, kept in the row as the body before it; Failed
-    version_conflict when it is not the body read at `expected`. `erased_by`
-    (the op that takes the body away, the one that does not): Refused when the
-    markdown kept is not all of the body."""
+    version_conflict when it is not the body read at `expected` (`to_trash`: as for
+    `_at_version`). `erased_by` (the op that takes the body away, the one that does not):
+    Refused when the markdown kept is not all of the body."""
     live = body_read.whole(conn, client, page_id)
     before = body.render(live)
     journal.update(before_json=canonical_json(before.markdown), version_before=before.version)
-    _at_version(conn, page_id, before, expected)
+    _at_version(conn, page_id, live, before, expected, revert=journal.reverts is not None,
+                to_trash=to_trash)
     if erased_by is not None:
         op, instead = erased_by
         carries_all(before, op, f"use {instead} or edit it in Notion")
@@ -1249,12 +1252,12 @@ class BodyChanged(Failed):
 
     def __init__(self, message: str, *, says_way: bool = False) -> None:
         super().__init__("version_conflict", message)
-        self._says_way = says_way
+        self.says_way = says_way
 
     def beside(self, way: Way | None) -> str | None:
         """The `way` by hand to say after this, None where it says one of its own: a refusal
         names one way."""
-        return None if self._says_way or way is None else _told(way)
+        return None if self.says_way or way is None else _told(way)
 
 
 class OutOfTime(Failed):
@@ -1278,33 +1281,40 @@ class EditOutOfTime(OutOfTime):
                          "for; nothing was written: call again")
 
 
-def _but_for_counting(now: body.Body, expected: str) -> bool:
-    """Whether `now` is the body at `expected` but for where a numbered list starts or what it
-    is counted in."""
-    return now.uncounted == expected
+def _but_for_counting(live: list[dict[str, Any]], now: body.Body, expected: str,
+                      to_trash: Sequence[str]) -> bool:
+    """Whether the body `live`, `now` as rendered, is the one at `expected` but for where a
+    numbered list starts or what it is counted in: with that set back the call goes on. A
+    revert finds the blocks it has still to trash (`to_trash`) by their ids: with one of them
+    gone it would not, though one like it stands in its place."""
+    there = {bare(b["id"]) for b in live}
+    return now.uncounted == expected and all(bare(i) in there for i in to_trash)
 
 
-def _at_version(conn: sqlite3.Connection, page_id: str, now: body.Body, expected: str, *,
-                told: bool = False) -> None:
-    """BodyChanged unless the body `now` of the page is the body read at `expected`: the
-    one check of the version, before the first request and before a repeat. `told`:
-    the write says itself what of it landed (`Writer.told`)."""
+def _at_version(conn: sqlite3.Connection, page_id: str, live: list[dict[str, Any]],
+                now: body.Body, expected: str, *, revert: bool, told: bool = False,
+                to_trash: Sequence[str] = ()) -> None:
+    """BodyChanged unless the body `live` of the page, `now` as rendered, is the body read at
+    `expected`: the one check of the version, before the first request and before a repeat.
+    `revert`: the write is one, called with no body_version to read anew. `told`: the write
+    says itself what of it landed (`Writer.told`). `to_trash`: as for `_but_for_counting`."""
     if now.version != expected:
         copy_behind(conn, page_id, now.version)
         why = f"the body has changed since it was read: {_READ_AGAIN}"
-        counted = _but_for_counting(now, expected)
+        counted = _but_for_counting(live, now, expected, to_trash)
         if counted:
+            again = "" if revert else f"{_READ_AGAIN}, or "
             why = ("but for where a numbered list starts or what it is counted in, the body is "
                    "as it was: that was set since, or it was read by 0.3.2 or older, which did "
-                   f"not hold it; {_READ_AGAIN}, or set the list to start at 1 in numbers in "
-                   "Notion, call again, and set it back")
+                   f"not hold it; {again}set the list to start at 1 in numbers in Notion, call "
+                   "again, and set it back")
         raise BodyChanged(why + ("" if told else "; nothing was written"), says_way=counted)
 
 
 @contextmanager
 def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expected: str,
-              writer: Writer | None = None, live: list[dict[str, Any]] | None = None,
-              ) -> Iterator[None]:
+              writer: Writer | None = None, live: list[dict[str, Any]] | None = None, *,
+              revert: bool = False) -> Iterator[None]:
     """For a write inside that erases the body read at `expected`: before each time
     a request of it is sent again (after a 429, or an answer lost), after the look
     at the place declared around it, the body is read anew, once, and what was
@@ -1317,16 +1327,21 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
     where the profile may hold nothing. A block no longer in the body may also be in
     the trash by the very request whose answer was lost. A write that names no
     block (a template's) has no `writer` and no `live`. The body is not read where the
-    call has no time left for it and the request after it (`Writer.repeat_in_time`)."""
+    call has no time left for it and the request after it (`Writer.repeat_in_time`).
+    `revert`: the write is one (`_at_version`)."""
     def look() -> None:
         if writer is not None:
             patches = int(writer.updated is not None)
             writer.repeat_in_time(write_protocol.call_seconds(
                 body_read.reads(live or [])[0], patches, 1 - patches))
         now = body_read.whole(conn, client, page_id)
+        # A revert that only trashes from here on.
+        trashing = writer is not None and writer.rest is not None
+        to_trash = writer.left() if writer is not None and trashing else []
         if writer is None or not writer.landed:
-            _at_version(conn, page_id, body.render(now), expected,
-                        told=writer is not None and writer.updated is None and writer.sent)
+            _at_version(conn, page_id, now, body.render(now), expected, revert=revert,
+                        told=writer is not None and writer.updated is None and writer.sent,
+                        to_trash=to_trash)
         # The blocks as they were but for what of the write landed: a copy of a synced block
         # it trashed the original of lists nothing.
         was = live or [] if writer is None else _without_trashed(live or [], writer)
@@ -1345,11 +1360,12 @@ def body_kept(conn: sqlite3.Connection, client: NotionClient, page_id: str, expe
                 # nothing to this).
                 left = (f", and is not written over; the body: {_READ_AGAIN}; "
                         "nothing was written")
-            if writer is not None and writer.rest is not None:
+            if trashing:
                 # The next revert reads the whole body at the version this one leaves.
                 stands, leaves = body.render(now), body.render(was).version
-                if _but_for_counting(stands, leaves):
-                    _at_version(conn, page_id, stands, leaves, told=True)
+                if _but_for_counting(now, stands, leaves, to_trash):
+                    _at_version(conn, page_id, now, stands, leaves, revert=revert, told=True,
+                                to_trash=to_trash)
             raise BodyChanged(f"block {block_id} {what}{left}")
 
     with before_repeat(client, look, also=True):
@@ -1441,6 +1457,7 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
     done = {"after_json": canonical_json(progress),
             **({} if unwritten or broke and not writer.landed else {"version_after": after})}
     said = writer.told(journal, lost=isinstance(exc, Unknown), taken=_taken(exc),
+                       says_way=isinstance(exc, BodyChanged) and exc.says_way,
                        known=(after != VERSION_UNKNOWN or away) and not changed) if told else (
                            "; nothing was written" if broke else "")
     if isinstance(exc, Unknown):
@@ -1816,10 +1833,12 @@ class Writer:
         return out
 
     def told(self, journal: Journal, *, lost: bool, known: bool,
-             taken: bool | None = True) -> str:
+             taken: bool | None = True, says_way: bool = False) -> str:
         """What the refusal says after its reason: what landed, when the answer
         of the request that failed was `lost` at least that, and the next step
-        (`then`)."""
+        (`then`), but where the reason names one itself (`says_way`, `BodyChanged`)."""
+        if says_way:
+            return f"; {self.said(lost)}"
         then = self.then(journal, known=known, lost=lost, taken=taken)
         if self.updated is not None:
             return f"; {then}"
