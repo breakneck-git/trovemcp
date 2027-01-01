@@ -1998,7 +1998,7 @@ the files put in another order, with the files Notion hosts left there.
 | `read_only_property` | Notion computes this property |
 | `sync_down` | `trove-sync` cannot be reached, is stopping, or did not answer a read or a dry run |
 | `too_many_comments` | the comments of one page or block take more requests than one call has |
-| `unknown_collection` | Trove has no such collection, the page is in none, or Trove has not read the page yet. Or the page that a write is to change, or to put something under, is in the trash and the sync has marked it as gone, which a `trash_page` of Trove's does at once; the refusal says only that the page is not in Trove. Bring it back with `restore_page` and call again; if it went there with a page above it, restore that one, and call again once the next sweep has found the page under it. Of the reverts only that of a `move_page` is refused so |
+| `unknown_collection` | Trove has no such collection, the page is in none, or Trove has not read the page yet. Or the page that a write is to change, or to put something under, is in the trash and the sync has marked it as gone, which a `trash_page` of Trove's does at once; the refusal says only that the page is not in Trove. Bring it back with `restore_page` and call again; if it went there with a page or a database above it, restore that one, a database with `restore_database`, and call again once the next sweep has found the page under it. Of the reverts only that of a `move_page` is refused so |
 | `unknown_option` | the property has no such option |
 | `unknown_property` | the collection has no such property |
 | `unsupported_type` | Trove does not write properties of this type, or the call needs a schema and `pages` has none |

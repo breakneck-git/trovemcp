@@ -204,8 +204,9 @@ README, *Upgrading*, has the steps.
   sync marks the page as gone, which a `trash_page` of Trove's does at once. From then on the
   write, an `attach_file` sent again too, is refused `unknown_collection`, as before, which says
   that the page is not in Trove, with no word of the trash: bring back with `restore_page` the
-  page, or the one above that it went there with. `read_body`, `list_comments` and a `revert`, but
-  for that of a `move_page`, answer after that too as told here.
+  page, or the one above that it went there with, and with `restore_database` a database above
+  that it went there with. `read_body`, `list_comments` and a `revert`, but for that of a
+  `move_page`, answer after that too as told here.
 - `list_comments` of a page under a page or a database in the trash is refused `body_not_kept`,
   naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
