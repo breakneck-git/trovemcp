@@ -70,11 +70,13 @@ def _says_the_way(answer: dict[str, Any], fake: FakeNotion, gone: list[str]) -> 
 
 def _calls(daemon: Daemon, clock: Clock, write_id: int, gone: list[str],
            between: Callable[[int], object] = lambda _n: None, *,
-           unread: bool | None = False, edited: bool = False, **extra: Any) -> list[dict]:
+           unread: bool | None = False, edited: bool = False, may_go: str | None = None,
+           **extra: Any) -> list[dict]:
     """The revert called until nothing is left: each brings some of `gone` back, the first of
     those left, and its row says so. `between` runs after each, given its number. `unread`: the
     body is too large to be read after them too, and the answer says so; None: by some calls.
-    `edited`: someone edited the body elsewhere, which the last answer tells."""
+    `edited`: someone edited the body elsewhere, which the last answer tells. `may_go`: the block
+    a request of the delete may send to the trash yet, which each answer tells."""
     answers: list[dict] = []
     left = gone
     while left:
@@ -85,8 +87,12 @@ def _calls(daemon: Daemon, clock: Clock, write_id: int, gone: list[str],
         if edited and not answer["left"]:
             told = answer.pop("warning")
             assert told.startswith(f"the body is not as it was before write {write_id}: "), told
-        assert answer.get("warning") == (
-            None if answer["body_version"] else _not_read(write_id, bool(answer["left"]))), answer
+        said = [] if answer["body_version"] else [_not_read(write_id, bool(answer["left"]))]
+        if may_go is not None:
+            said.append(f"one more request of write {write_id} may land yet, and send block "
+                        f"{may_go} to the trash: read_body before the next write; if it went "
+                        "there, bring it back from the page history in Notion")
+        assert answer.get("warning") == ("; ".join(said) or None), answer
         assert answer["left"] == left[answer["restored"]:], answer
         row = _row(daemon, answer["write_id"])
         assert (row["state"], row["reverts"], row["version_after"]) == (
@@ -187,7 +193,8 @@ def test_a_delete_of_the_largest_body_it_takes_killed_part_way_is_reverted(
                           op="delete_blocks", block_ids=gone[::-1])
     clock = _timed(d, fake, monkeypatch)
 
-    _calls(d, clock, write_id, gone if landed else gone[1:], unread=None, profile="wide")
+    _calls(d, clock, write_id, gone if landed else gone[1:], unread=None,
+           may_go=None if landed else gone[0], profile="wide")
 
     assert d.read_ok()["markdown"] == before
 

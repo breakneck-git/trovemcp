@@ -3142,10 +3142,10 @@ moved from the top of the workspace, or from under a block, has no revert.
 
 **A write broken off.** An `append_body` or a `delete_blocks` whose outcome is not known, for the
 answer to a request of it was lost or `trove-sync` ended in the middle, has a `revert`: it reads
-the body, tells by it what of the write landed, and takes that back. Where nothing of it landed,
-it says so. An `append_body` broken off before the answer to one of its requests came is refused
-where that request landed: the refusal names the blocks known to be its own, and the rest are
-taken out by hand. It is refused so too where someone edited the body since. For a
+the body, tells by it what of the write landed, and takes that back. Where nothing of it landed
+so far, it says so (below). An `append_body` broken off before the answer to one of its requests
+came is refused where that request landed: the refusal names the blocks known to be its own, and
+the rest are taken out by hand. It is refused so too where someone edited the body since. For a
 `delete_blocks` an edit elsewhere in the body does not matter; one that moved its blocks, or
 changed what stands at the end where they stood, does. Where one call does not read all its blocks
 in the trash, it brings back those it read; `list_writes` gives the delete as `unknown` until a
@@ -3154,9 +3154,23 @@ where the answer to the trash of an old block was lost (below). One that lost th
 new text, or that `trove-sync` ended in the middle of, has none, nor has a write that an older
 version of `trove-sync` was killed in.
 
-**After an answer that was lost.** The request may land once the call has ended. So where a
-block to send to the trash, or to take out of it, had not moved when it was last read, the call is
-`outcome_unknown` whatever ended it, and says how many moved at least. A revert of an
+**After an answer that was lost.** The request may land once the call has ended, and so may one
+that `trove-sync` was stopped at. Where nothing of an `append_body` or a `delete_blocks` stands when
+its `revert` reads the body, the `revert` is refused `invalid_value`, "did not land so far, or was
+undone since", nothing is sent, and `list_writes` goes on giving the write as `unknown`, however much
+time went by: Notion names none after which a request no longer lands. Only a write that was stopped
+before any request of it went is closed as `failed`. For a `delete_blocks` the refusal names the
+block that may go to the trash yet: once it is there, `revert` brings it back. The blocks of an
+`append_body` no `revert` takes out, for the journal does not know their ids: `read_body` before the
+next write, and where they came, `read_body` `with_ids`, then `delete_blocks` them. Where a part of
+the write landed, the `revert` takes that back, and its `warning` says that one more request of the
+write may land yet; of a `delete_blocks` it names the block, which then comes back from the page
+history in Notion. The `revert` of an `update_page`, a `trash_page` or a `restore_page` that
+`trove-sync` was stopped in says so too where the page holds what it held before: look at the page
+before the next write.
+
+Where a block to send to the trash, or to take out of it, had not moved when it was last read, the
+call is `outcome_unknown` whatever ended it, and says how many moved at least. A revert of an
 `append_body`, a `replace_body` or a `delete_blocks` that ended so does not stop the next one:
 call `revert` again with the same `write_id`. It reads the body and goes on from there, with that
 block moved since or not. Where that body is not one the first could have left, it is refused

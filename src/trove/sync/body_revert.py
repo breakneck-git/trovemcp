@@ -1106,10 +1106,17 @@ def moved_blocks(progress: Any) -> bool:
         progress.get("written") or progress.get("trashed"))
 
 
+# How the blocks of an append_body whose row names none of them are taken out of the body.
+_APPEND_BY_HAND = f"read_body with_ids, then delete_blocks {UNEDITED} the blocks the write wrote"
+
+
 def _not_told(row: sqlite3.Row, progress: dict[str, Any]) -> Refused:
     """The refusal of the revert of a write whose outcome is not known, where neither its row
     nor the body tells it (`Reverts.known`)."""
     unknown = f"write {row['id']} is unknown"
+    if row["op"] == "append_body" and not progress.get("made"):
+        return Refused("invalid_value", f"{unknown}: it may or may not have landed, and its row "
+                       f"names no block of it; nothing was sent; by hand, where it did: {_APPEND_BY_HAND}")
     if not progress.get("made"):
         return Refused("invalid_value", f"{unknown}: it may or may not have landed; look at "
                        "the page first and write what it should hold")
@@ -1202,6 +1209,25 @@ def _may_land(row: sqlite3.Row) -> bool:
     that none went (`UNSENT`)."""
     return (row["state"] == UNKNOWN or row["reason"] in (STOPPED, "not_landed")
             or broke_once_sent(row)) and not says_unsent(row)
+
+
+def may_come_yet(row: sqlite3.Row) -> str | None:
+    """What the answer of a revert says of a request of the write `row` itself, an append_body or a
+    delete_blocks a part of which landed, that may land after it; None: none can. Its outcome was
+    not known, which its row says once it is closed too (`Reverts.known`), unless all of it
+    landed: it is `done` then. Of a delete the block is named: its requests go one by one, so that is the first left.
+    One that the row names itself (`may_go`) the revert sends to the trash again, or speaks of."""
+    progress = after_of(row)
+    if says_unsent(row) or row["reason"] not in (STOPPED, "outcome_unknown"):
+        return None
+    said = f"one more request of write {row['id']} may land yet"
+    if row["op"] == "append_body":
+        return f"{said}, and put blocks of it in the body: read_body before the next write"
+    left = progress.get("left")
+    if not left or row["reason"] != STOPPED or "may_go" in progress:
+        return None
+    return (f"{said}, and send block {left[0]} to the trash: read_body before the next write; if it "
+            "went there, bring it back from the page history in Notion")
 
 
 def _was_writing(kept: dict[str, Any]) -> bool:
@@ -1368,9 +1394,11 @@ class Reverts:
         """`row` of an append_body or a delete_blocks whose outcome is not known, closed by
         what the body as read now tells of it: `done` where all of it landed, `failed` where a
         part did, with that part and the version of the body to revert it at. Where none of it
-        stands, closed `failed` and refused: there is nothing to revert. Where the body does
-        not tell, refused, the row left as it is; nothing is sent either way. A read Notion
-        fails is `Failed`, raised. A call again finds the row closed and reads nothing here.
+        stands, refused, for there is nothing to revert so far: a request of it may land yet,
+        whatever time went by, so the row is left as it is, and closed `failed` only where it
+        says itself that none went (`UNSENT`). Where the body does not tell, refused, the row
+        left as it is too; nothing is sent in any of these. A read Notion fails is `Failed`,
+        raised. A call again finds a row that was closed, and reads nothing here.
 
         A block of a delete_blocks whose trash may land yet (`may_go`) and that stands in the
         body: the row is not closed, but looked at again by the next call, and what closes it
@@ -1382,10 +1410,16 @@ class Reverts:
                          else self._known_append)(row, page_id, progress, since)
         closed = Journal(self._conn)
         closed.id = row["id"]
-        if fields is None and yet is not None:
+        if fields is None and not says_unsent(row):
+            # The requests of a delete go one by one: of one whose daemon stopped, only that for
+            # the first block that stands can be on its way.
+            first = yet or next(iter(progress.get("left") or ()), None)
+            then = ("; its blocks may come yet: read_body before the next write; where they came: "
+                    f"{_APPEND_BY_HAND}" if row["op"] == "append_body" else
+                    f"; revert it again if block {first} goes to the trash: the answer to that "
+                    "was lost" if first is not None else "")
             raise Refused("invalid_value", f"write {row['id']} did not land so far, or was undone "
-                          "since: nothing of it stands; nothing to revert; revert it again if "
-                          f"block {yet} goes to the trash: the answer to that was lost")
+                          f"since: nothing of it stands; nothing to revert{then}")
         if fields is None:
             closed.close("failed", reason="not_landed")
             raise Refused("invalid_value", f"write {row['id']} did not land, or was undone "

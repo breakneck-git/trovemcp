@@ -214,11 +214,8 @@ def test_an_append_killed_at_its_first_request(
 
     row = _row(d, write_id)
     assert answer["code"] == "invalid_value" and _sent(d) == [], answer
-    if landed:
-        assert "is unknown" in answer["error"] and row["state"] == "unknown", answer
-    else:
-        assert "did not land" in answer["error"], answer
-        assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
+    assert ("is unknown" if landed else "did not land so far") in answer["error"], answer
+    assert (row["state"], row["reason"]) == ("unknown", "daemon_stopped"), row
 
 
 def test_an_append_whose_second_answer_was_lost_and_its_body_not_read_is_reverted(
@@ -285,7 +282,7 @@ def test_a_delete_killed_at_its_last_request_is_reverted_with_an_edit_elsewhere_
     assert _row(d, write_id)["reverted_by"] is not None
 
 
-def test_a_delete_killed_before_its_first_request_landed_has_nothing_to_revert(
+def test_a_delete_killed_before_its_first_request_landed_has_nothing_to_revert_so_far(
     started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
 ) -> None:
     ids = [b["id"] for b in _five(fake)]
@@ -294,9 +291,10 @@ def test_a_delete_killed_before_its_first_request_landed_has_nothing_to_revert(
 
     answer = d.revert(write_id, profile="wide")
 
-    assert answer["code"] == "invalid_value" and "did not land" in answer["error"], answer
+    assert answer["code"] == "invalid_value" and "did not land so far" in answer["error"], answer
+    assert ids[3] in answer["error"] and ids[4] not in answer["error"], answer
     row = _row(d, write_id)
-    assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
+    assert (row["state"], row["reason"]) == ("unknown", "daemon_stopped"), row
 
 
 @pytest.mark.parametrize("changed", ["moved", "added after"])

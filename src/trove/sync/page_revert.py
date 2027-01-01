@@ -586,13 +586,17 @@ class PageReverts:
 
     def _or_not_as_before(self, u: _Undo, answer: dict) -> dict:
         """`answer`, of a revert of a body, with a warning where the body may not stay as it left
-        it, the text of a revert before it on its way yet (`Reverts.text_may_land`), and where it
+        it, a request of the write itself on its way yet (`body_revert.may_come_yet`) or the text
+        of a revert before it (`Reverts.text_may_land`), and where it
         was carried out to its end and
         the body it left is not the one before the write, by the version its row keeps: a list of
         blocks in a row may lack one, and nothing else in the row tell. The body is not looked at
         for that: where the call did not read it after, nothing is said."""
         if not answer.get("ok") or u.dry_run:
             return answer
+        own = body_revert.may_come_yet(u.row) if u.row["op"] in _TOLD_BY_BODY else None
+        if own is not None:
+            answer = body_write.and_warned(answer, own)
         late = self._reverts.text_may_land(u.row["id"])
         if late is not None:
             answer = body_write.and_warned(answer, (
@@ -1005,9 +1009,11 @@ class PageReverts:
     def _stopped(self, profile: Profile, row: sqlite3.Row) -> None:
         """A write of `_BEFORE_SENT` an earlier daemon stopped in (`close_stopped`):
         the page read, within the profile's level for its revert, to tell whether
-        it landed. Holding what it held before the write, it did not land, or was
-        undone since: the two look the same, and the row is closed `failed`.
-        Otherwise it landed, or the page was edited since: the row stays `unknown`.
+        it landed. Holding what it held before the write, it did not land so far, or was
+        undone since: the two look the same, and its request may land yet, so the row stays
+        `unknown`. It is closed `failed` only with no version before it in the row, which is
+        kept before the request goes: none went.
+        Otherwise it landed, or the page was edited since: the row stays `unknown` too.
         Refused either way: there is nothing to revert, or nothing journaled after
         the write to check a revert against. A list of 25 or more that cannot be read
         whole does not tell: `outcome_unknown`, and the row stays as it is for the
@@ -1030,6 +1036,11 @@ class PageReverts:
             raise Failed("outcome_unknown", f"write {write_id} may have landed: its daemon "
                          f"stopped in the middle of it, and {exc.message}; call again to "
                          "look at it again") from None
+        if as_before and row["version_before"] is not None:
+            raise Refused("invalid_value", f"write {write_id}: its daemon stopped in the "
+                          f"middle of it, and page {page_id} holds what it held before it: "
+                          "it did not land so far, or was undone since; nothing to revert; it may "
+                          "land yet: look at the page before the next write")
         if as_before:
             stopped = Journal(self._conn)
             stopped.id = write_id

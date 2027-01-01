@@ -118,7 +118,7 @@ def test_a_revert_of_a_stopped_write_that_landed_says_it_may_have(
     assert _row(d, write_id)["state"] == "unknown"
 
 
-def test_a_revert_of_a_stopped_write_that_did_not_land_says_so_and_closes_it_failed(
+def test_a_revert_of_a_stopped_write_that_did_not_land_so_far_says_so_and_closes_nothing(
     started: list[Daemon], short_dir: Path, fake: FakeNotion
 ) -> None:
     write_id = _stopped_after_patch(started[-1], 42)
@@ -129,10 +129,10 @@ def test_a_revert_of_a_stopped_write_that_did_not_land_says_so_and_closes_it_fai
     answer = d.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["ok"] is False and answer["code"] == "invalid_value", answer
-    assert "did not land" in answer["error"], answer
+    assert "did not land so far" in answer["error"], answer
     assert d.sent() == []
     row = _row(d, write_id)
-    assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
+    assert (row["state"], row["reason"]) == ("unknown", "daemon_stopped"), row
 
 
 def test_a_revert_of_an_append_stopped_before_its_first_request_holds_back_no_revert(
@@ -162,15 +162,19 @@ def _refused_revert(d: Daemon, write_id: int, profile: str = "editor") -> dict:
     return answer
 
 
-def _did_not_land(d: Daemon, write_id: int, answer: dict) -> None:
+def _did_not_land(d: Daemon, write_id: int, answer: dict, *, sent: bool = True) -> None:
+    """Refused as a write the page shows nothing of. Its request may land yet, so the row stays
+    as it is, unless none was `sent`."""
     assert answer["code"] == "invalid_value", answer
     # The page as before says the write is not there now, not that it never landed: a
     # write undone since looks the same.
+    so_far = " so far" if sent else ""
     assert f"write {write_id}: its daemon stopped in the middle of it" in answer["error"]
-    assert "holds what it held before it: it did not land, or was undone since; nothing to " \
-        "revert" in answer["error"], answer
+    assert f"holds what it held before it: it did not land{so_far}, or was undone since; " \
+        "nothing to revert" in answer["error"], answer
     row = _row(d, write_id)
-    assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
+    assert (row["state"], row["reason"]) == (
+        ("unknown", "daemon_stopped") if sent else ("failed", "not_landed")), row
 
 
 def _may_have_landed(d: Daemon, write_id: int, answer: dict) -> None:
@@ -263,7 +267,7 @@ def test_a_write_stopped_before_it_kept_its_version_did_not_land(
     fake.page(P1)["properties"]["Amount"]["number"] = 1  # as before the write
     d = _restart(started, short_dir, fake)
 
-    _did_not_land(d, write_id, _refused_revert(d, write_id))
+    _did_not_land(d, write_id, _refused_revert(d, write_id), sent=False)
 
 
 def test_a_stopped_write_is_read_only_within_the_level_of_its_revert(

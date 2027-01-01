@@ -80,6 +80,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   if someone had edited the body. Where someone did edit another block, the refusal says that the
   first of the blocks it names may be in the trash already, and so it does after a `revert` in
   which `trove-sync` failed, or was stopped, once it had sent the request.
+- A `revert` of an `append_body` or a `delete_blocks` whose answer was lost, or in which
+  `trove-sync` was stopped, no longer says that the write did not land where its request may land
+  yet: it is refused with "did not land so far", and the journal keeps the write as `unknown`. Once
+  the block of a `delete_blocks` is in the trash, `revert` brings it back; of an `append_body` the
+  refusal says how to take the blocks out by hand. Before, the first `revert`, a `dry_run` too,
+  closed the write as `failed`, and once the request landed each one after answered that there was
+  nothing to revert, with the block in the body, or in the trash. So it is with an `update_page`, a
+  `trash_page` and a `restore_page` in which `trove-sync` was stopped.
+- The `revert` of an `append_body` or a `delete_blocks` a part of which landed says in `warning`
+  that one more request of the write may land yet, where it may, and of a `delete_blocks` which block
+  may go to the trash. Before, the answer was `ok` with no word of it.
 - A write to a page in the trash says so whether or not the sync has marked the page gone. Once
   it had, every write but `trash_page`, `restore_page` and most reverts was refused
   `unknown_collection`, "is not in Trove". Now it is `invalid_value`, "is in the trash: restore it
