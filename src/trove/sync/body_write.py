@@ -2304,15 +2304,17 @@ class Writer:
 
     def _went_by_an_earlier(self, block_id: str, met: BodyChanged) -> bool:
         """Whether the body `met` before the trash of `block_id` is sent again is the one that
-        trash leaves, by a request of the revert before (`may_go`): nobody edited it. An edit
-        of that block itself went to the trash with it, and the body does not tell it: the
-        block is read there, and one not as it was is `BodyChanged`. So is one moved to another
-        place first, where that trash took it from, and one with blocks in it: Notion lists none
-        of a block in the trash (404), and whether someone edited those is not known."""
+        trash leaves, by a request of the revert before (`may_go`): nobody edited it. That body
+        is given only while nothing of this revert landed (`body_kept`): the block is the first.
+        An edit of that block itself went to the trash with it, and the body does not tell it:
+        the block is read there, and one not as it was is `BodyChanged`. So is one moved to
+        another place first, where that trash took it from, and one with blocks in it: Notion
+        lists none of a block in the trash (404), and whether someone edited those is not
+        known."""
         if self.may_go is None or met.live is None:
             return False
         was, without, page_id = self.may_go
-        if was["id"] != block_id or body.render(met.live).version != without:
+        if body.render(met.live).version != without:
             return False
         now = self._read_lost(block_id, "by the revert before", f"the trash of block {block_id}")
         if not now.get("in_trash"):

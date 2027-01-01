@@ -303,15 +303,17 @@ def test_a_lost_trash_that_lands_as_the_next_revert_is_told_to_wait_is_no_edit(
 
 
 NESTED = "".join(f"- new {n}\n    - under {n}\n" for n in range(3))
+ITEMS = "".join(f"- new {n}\n" for n in range(3))  # one reads the same with a block put in it
 
 
 @OPS
 @pytest.mark.parametrize("markdown, edit, told", [
     (NEW, "changed", "was edited"), (NEW, "inside", "was edited"),
+    (ITEMS, "inside", "was edited"),
     (NESTED, "changed", "was edited"), (NESTED, "inside", "is not known"),
     (NESTED, "none", "is not known")],
-    ids=["its text", "put in it", "its text, with blocks in it", "changed in it",
-         "none, with blocks in it"])
+    ids=["its text", "put in it", "put in an item", "its text, with blocks in it",
+         "changed in it", "none, with blocks in it"])
 def test_an_edit_of_the_block_itself_before_its_lost_trash_lands_is_told(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, markdown: str,
     edit: str, told: str
@@ -357,6 +359,7 @@ def test_a_block_moved_away_as_the_next_revert_is_told_to_wait_is_not_taken_for_
     answer = daemon.revert(1)
 
     assert answer["code"] == "version_conflict" and gone in answer["error"], answer
+    assert "went to the trash" not in answer["error"], answer
     assert fake.block_ids(P1) == others and gone not in fake._trashed_blocks
 
 
@@ -543,3 +546,55 @@ def test_a_dry_run_says_nothing_of_text_that_may_land_twice(
 
     assert dry["ok"] is True and "warning" not in dry, dry
     assert TWICE in daemon.revert(1)["warning"]
+
+
+@OPS
+def test_a_block_someone_trashed_as_a_revert_waits_is_an_edit_where_no_trash_was_lost(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    _written(daemon, fake, op)
+    by = _reverted(daemon, fake, monkeypatch, 1, "left")
+    first = json.loads(_row(daemon, by)["after_json"])["left"][0]
+    fake.fail(f"/blocks/{first}$", 429, 1, method="DELETE", code="rate_limited", retry_after="0",
+              then=lambda: fake._trash_block(first))
+
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "version_conflict" and first in answer["error"], answer
+    assert MAY_BE_GONE not in answer["error"], answer
+
+
+@OPS
+def test_an_equal_block_in_the_place_of_the_next_is_told_with_the_first_that_may_be_gone(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The body reads as the revert before left it, its trash of the first not carried out."""
+    _written(daemon, fake, op)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    at = fake.block_ids(P1).index(late[1].rsplit("/", 1)[1]) + 1
+    second = fake.block_ids(P1)[at]
+    fake._trash_block(second)
+    fake._children[P1].insert(at, block("paragraph", "new 1"))
+
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "version_conflict", answer
+    assert f"block {second} is no longer in the body" in answer["error"], answer
+    assert MAY_BE_GONE in answer["error"], answer
+
+
+@OPS
+def test_a_lost_trash_sent_again_and_answered_is_not_told_of_the_next_block(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The row of the revert that lost it says that it may land yet, of a block gone since."""
+    _written(daemon, fake, op)
+    _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    by = _reverted(daemon, fake, monkeypatch, 1, "left")
+    left = json.loads(_row(daemon, by)["after_json"])["left"]
+    _edit(fake, "added")
+
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "version_conflict" and left[0] in answer["error"], answer
+    assert MAY_BE_GONE not in answer["error"], answer

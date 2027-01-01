@@ -2201,24 +2201,22 @@ class Reverts:
         name it.
 
         A revert that ended by itself says whether it was writing when an answer was lost
-        (`_was_writing`): fewer blocks were `written` than it had to. The row of one whose daemon
-        stopped does not: it was to write where one after it wrote that began from the same body.
-        What a revert trashes before it writes is no block of those left: the one old block whose
-        trash the write itself lost the answer to (`unreplace`, `settle`)."""
+        (`_was_writing`). The row of one whose daemon stopped does not: it was to write where one
+        after it wrote that began from the same body. What a revert trashes before it writes is no
+        block of those left: the one old block whose trash the write itself lost the answer to
+        (`unreplace`, `settle`)."""
         wrote: list[str | bytes | None] = []  # the bodies those after this one that did began from
         for row in self._ended_reverts(write_id):
             kept = after_of(row)
             left = kept.get("left")
             if not _may_land(row):
                 pass
-            elif "written" in kept and _was_writing(kept):
-                if kept["written"] < kept["of"]:
-                    yield int(row["id"]), True, None
-            elif wrote and "written" not in kept:
-                if row["version_before"] in wrote:
-                    yield int(row["id"]), True, None
-            elif left or not wrote and left is None:
+            elif _was_writing(kept):
+                yield int(row["id"]), True, None
+            elif not wrote:
                 yield int(row["id"]), False, left[0] if left else None
+            elif row["version_before"] in wrote:
+                yield int(row["id"]), True, None
             if kept.get("written") or self._wrote_all(row):
                 wrote.append(row["version_before"])
 
@@ -2227,7 +2225,7 @@ class Reverts:
         blocks, where its row does not say how many. It wrote all, or trashed all: one that does
         both says so between the two (`copied`). Each block is some text in the markdown, so the
         body it found was the shorter one where it wrote."""
-        if row["reason"] != STOPPED or version_held(row["version_after"]) is None:
+        if row["reason"] != STOPPED:
             return False
         found, left = before_of(row), before_of(self.began(self._row(row["reverts"])))
         return isinstance(found, str) and isinstance(left, str) and len(found) < len(left)
