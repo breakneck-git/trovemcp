@@ -826,7 +826,7 @@ class PageReverts:
                 "back through its API; set it again by hand",
             )
         taken_out: list[str] = []
-        told: dict[str, bool] = {}
+        told: dict[str, dict] = {}
         answer = self._page_writes.carry_out(
             u.journal, u.page_id, u.source, u.stored, u.live, u.row["version_after"],
             # Once a call: no refusal of `_planned_before` has the schema read again.
@@ -836,18 +836,18 @@ class PageReverts:
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
             arrived=u.since.at, refuse_lost=None, back_of=write_id,
             icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
-            left=page_values.Left(u.progress.get("fields")), trash_told=told,
+            left=page_values.Left(u.progress.get("fields")), pages_told=told,
         )
         return body_write.warned(answer, taken_out)
 
-    def _in_trash_yet(self, u: _Undo, taken_out: list[str], told: dict[str, bool], name: str,
+    def _in_trash_yet(self, u: _Undo, taken_out: list[str], told: dict[str, dict], name: str,
                       pages: list[str]) -> list[str]:
         """Those of `pages` the revert puts back into the relation `name`, which held them when
         its write was done, in the trash, and did not show them. The page is at the version the
         write left, and would be had one been restored and taken out since: one out of the
         trash is not put back, and `taken_out` says so. Refused where Notion finds one no more,
-        for it would refuse the whole write; failed where it does not tell. `told`: by page,
-        whether it is in the trash, of the relations asked for before."""
+        for it would refuse the whole write; failed where it does not tell. `told`: by id,
+        the pages as Notion gave them, of the relations asked for before."""
         write_id = u.row["id"]
         by_hand = (f"put the values back by hand: update_page page_id={u.page_id} with those in "
                    f"'before' of write {write_id} (tool {LIST_WRITES})")
@@ -860,10 +860,10 @@ class PageReverts:
         out: list[str] = []
         unfound: list[str] = []
         for one in pages:
-            trashed = told.get(one)
+            page = told.get(one)
             try:
-                if trashed is None:
-                    trashed = self._places.trashed(one, arrived=u.since.at, rest=rest)
+                if page is None:
+                    page = self._places.read_once(one, arrived=u.since.at, rest=rest)
             except write_place.NoTimeToAsk as exc:
                 raise Failed(exc.code, f"{name}: the call has no time left to ask Notion whether "
                              f"page {one}, in the trash when write {write_id} was done, still "
@@ -877,9 +877,9 @@ class PageReverts:
                              f"{write_id} was done, and whether it still is could not be read: "
                              f"{exc.message}; nothing was written; revert again",
                              exc.status, answered=exc.answered) from None
-            if trashed is not None:
-                told[one] = trashed
-            (unfound if trashed is None else kept if trashed else out).append(one)
+            if page is not None:
+                told[one] = page
+            (unfound if page is None else kept if flagged_gone(page) else out).append(one)
         if unfound:
             raise Refused(
                 "invalid_value",

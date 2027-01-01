@@ -737,11 +737,17 @@ class Places:
 
     def trashed(self, page_id: str, *, arrived: float, rest: float) -> bool | None:
         """`gone`, for a caller that tells its answers apart: whether the page is in the trash,
-        None where Notion finds no such page (deleted for good, or closed to the integration:
-        it says the same of both). `Failed` where it is not told, asked as `_ask_once` asks."""
+        None where Notion finds no such page. `Failed` where it is not told (`read_once`)."""
+        page = self.read_once(page_id, arrived=arrived, rest=rest)
+        return None if page is None else flagged_gone(page)
+
+    def read_once(self, page_id: str, *, arrived: float,
+                  rest: float = write_protocol.CALL_SECONDS_MAX) -> dict | None:
+        """A page beside the one written, for what it says of itself; None where Notion finds no
+        such page (deleted for good, or closed to the integration: it says the same of both).
+        `Failed` where it is not told, asked as `_ask_once` asks."""
         try:
-            return flagged_gone(self._ask_once(
-                partial(self._client.get_page, page_id), arrived, rest))
+            return self._ask_once(partial(self._client.get_page, page_id), arrived, rest)
         except Failed as exc:
             if exc.status == 404:
                 return None

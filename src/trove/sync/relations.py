@@ -219,6 +219,16 @@ def sides(conn: sqlite3.Connection, page_ids: Iterable[str]) -> dict[str, set[st
     return out
 
 
+def linking(conn: sqlite3.Connection, source: Source, pid: str, page_id: str) -> list[str]:
+    """The pages of `source` whose relation `pid` held `page_id` when the sync last read them, in
+    the order of their ids. Those marked gone too, which keep what they held: of a page in the
+    trash, this alone tells that another is linked to it, for Notion does not show it there."""
+    return [other for other, props_json in conn.execute(
+        "SELECT id, props_json FROM pages WHERE data_source_id = ? AND instr(props_json, ?) > 0 "
+        "ORDER BY id", (source.data_source_id, json.dumps(page_id)))
+        if page_id in relation_ids(object_of(props_json) or {}, pid)]
+
+
 def database_of(conn: sqlite3.Connection, source: Source) -> str | None:
     """The database the data source of `source` is in, by its schema as last read;
     None where that does not say it."""

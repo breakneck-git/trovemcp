@@ -15,7 +15,17 @@ import time
 from collections.abc import Callable
 
 import pytest
-from daemon import DS_OTHER, DS_PEOPLE, MAIN, P1, Daemon, page_id, read_at_most
+from daemon import (
+    DS_OTHER,
+    DS_PEOPLE,
+    MAIN,
+    P1,
+    PEOPLE,
+    T11,
+    Daemon,
+    page_id,
+    read_at_most,
+)
 from fake_notion import PROPERTY_PAGE_SIZE, FakeNotion
 from support import link_hash
 from test_attach_file_property import _by_hand
@@ -593,6 +603,9 @@ def test_a_page_not_read_again_after_the_pages_in_the_trash_is_not_written(
 def test_the_page_and_its_long_lists_are_read_again_after_the_last_page_asked_for(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
+    # Else the sync has T11 as linked to P1 yet, and the revert asks about it too.
+    fake.page(T11)["properties"]["Back"]["relation"] = []
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, PEOPLE, db.utc_now())
     write, _back = _to_revert(daemon, fake, OURS, "revert")
     page = f"/v1/pages/{P1}"
 

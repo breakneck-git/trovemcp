@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from trove.errors import UnknownType
 from trove.flatten import (
@@ -567,6 +567,35 @@ def hidden_said(planned: Iterable[Planned], hidden: Mapping[str, list[str]]) -> 
     return {"warning": "Notion keeps in the relation, and does not show, its pages in the trash "
             f"({said}): a list written without them takes them out, and they are not there when "
             "restored"} if said else {}
+
+
+class LostLinks(NamedTuple):
+    """The links to pages in the trash that the lists of a write leave out, which Notion does not
+    show in them: by property id, the pages it said hold the link yet (`lost`), and those not
+    known of (`unknown`). `unasked`: how many more it was not asked about."""
+
+    lost: dict[str, list[str]]
+    unknown: dict[str, list[str]]
+    unasked: int = 0
+
+
+def lost_said(planned: list[Planned], links: LostLinks) -> list[str]:
+    """What the `warning` of a write, or of its dry run, says of `links`."""
+    def by_name(pages: Mapping[str, list[str]]) -> str:
+        return ", ".join(f"{p.name}: {', '.join(pages[p.pid])}" for p in planned if p.pid in pages)
+
+    said = []
+    if links.lost:
+        said.append("the list written takes out for good the links to these pages in the trash, "
+                    f"which Notion does not show in the relation ({by_name(links.lost)}): they are "
+                    "not there when restored, and no revert brings them back. To keep a link, "
+                    "write the list with the id of its page in it")
+    if links.unknown:
+        said.append("whether the list written takes out the links to these pages is not known, for "
+                    f"Notion did not tell ({by_name(links.unknown)})")
+    if links.unasked:
+        said.append(f"{links.unasked} more pages that may be linked so were not asked about")
+    return said
 
 
 def _compared_runs(rich: list[dict]) -> list[dict]:

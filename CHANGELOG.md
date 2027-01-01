@@ -16,6 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   copy may be behind so, after an edit of the original: a write with it is refused
   `version_conflict`, and `read_body` after it reads live. What Trove does is as before.
 
+### Added
+
+- `update_page`, `update_page_destructive` and the `revert` of an `update_page` say in `warning`
+  which links to pages in the trash the list they write to a two-way relation takes out for good.
+  Notion does not show such a page in the relation, so a list made from what `query` shows leaves
+  it out, and before, nothing told of it. `dry_run` gives the same `warning` with nothing written:
+  to keep a link, add the id of the page to the list. Trove finds the pages by the other side of
+  the relation in its database and asks Notion about each, ten at most in a call; one Notion does
+  not tell of is named as not known. The write goes on either way, and where no page may be linked
+  so it makes no more requests than before. `after` of the write in `list_writes` keeps the ids in
+  `lost_links`. README, *How writes behave*, says which links are not seen.
+
 ### Fixed
 
 - A `revert` that writes blocks anew after one before it was stopped, or lost the answer, as it

@@ -2642,9 +2642,24 @@ ends of a text.
 A list written to a relation takes the place of all it held. Notion shows no page in the trash
 there, and neither does `query`, so a list made from what `query` shows leaves such a page out:
 its link is lost for good, the page is not in the relation once it is restored, and no `revert`
-brings the link back. Trove does not look for such links before a write. Those an `update_page`,
-or the `revert` of one, sets itself are known: `warning` in the answer names them, and the `revert`
-of that write asks Notion about each ([What a revert does](#what-a-revert-does)).
+brings the link back. Before an `update_page`, an `update_page_destructive` or the `revert` of an
+`update_page` writes a two-way relation, Trove looks in its database for the pages whose other side
+of the relation holds this one and that the list leaves out, and asks Notion about each, one request
+a page, ten at most in a call. `warning` names those in the trash whose link the list takes out,
+those Notion did not tell of, and how many more were not asked about. The write is not stopped:
+`dry_run` gives the same `warning` with nothing written, and to keep a link, add the id of the page
+to the list. `lost_links` in `after` of the write (`list_writes`) keeps the ids, by the id of the
+property. Where no page may be linked so, Notion is asked for nothing more. No `warning` does not
+promise that no link is lost. Trove does not see one
+
+- of a one-way relation, which has no other side;
+- to a page of a database that is not synced, or outside its window, or closed to the integration;
+- to a page whose own list was too long to be read whole when the sync read it;
+- made after the sync last read the database of the other page.
+
+Those an `update_page`, or the `revert` of one, sets itself to a page in the trash are known:
+`warning` names them as kept, and the `revert` of that write asks Notion about each
+([What a revert does](#what-a-revert-does)).
 
 `update_page`, `add_comment`, `apply_template`, `apply_template_destructive`,
 `move_page`, `trash_page`, `restore_page` and the `revert` of a write of a page look at
@@ -2652,8 +2667,8 @@ the place of the page and the rights there before their first request, and again
 request is sent again, or sent the first time once a read of the call had to wait (a 429,
 a 5xx, a network error). `apply_template_destructive`, and `add_comment` on a block or in a
 discussion, read the page once more right before their first request. The `revert` of an
-`update_page` that asked Notion about pages in the trash looks at the page again after the last of
-them, before its first request, and so does its `dry_run`. With the place they look at
+`update_page`, and the write itself, that asked Notion about pages in the trash looks at the page
+again after the last of them, before its first request, and so does its `dry_run`. With the place they look at
 what else the write goes by: the version of the page, where the write names one, the body to
 erase, the place a page is moved to, the block a comment is on. What changed meanwhile stops
 the write. A look that had to wait itself is taken anew, three times in all at most, then the

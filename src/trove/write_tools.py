@@ -77,8 +77,10 @@ def register(tool: Register, tools: Tools) -> None:
             "names for multi_select, {start, end?, time_zone?} "
             "or null for a date, a list of page ids for a relation (the whole list replaced: a "
             "page in the trash, which query does not show there, loses its link for good when "
-            "the list leaves it out, and no revert brings it back; 'warning' names those the "
-            "write set), a list of user ids "
+            "the list leaves it out, and no revert brings it back; 'warning' names those a list "
+            "written to a two-way relation leaves out, as far as the sync knows of them, and "
+            "'dry_run' names them before anything is written: to keep a link, add the id of its "
+            "page to the list; it names those the write set too), a list of user ids "
             "or names for people (a name, whatever its case, is looked for among the users of "
             "the workspace and the people and groups in the pages Trove holds; one that no "
             "one or more than one bears is refused, invalid_value, with those who may be "
@@ -133,7 +135,9 @@ def register(tool: Register, tools: Tools) -> None:
             "Notion hosts — those of a files property its list does not name ({name, url: "
             "null} keeps one), or the page's icon: no link puts them back. A "
             "person confirms each call. There is no revert. An edit made in Notion at "
-            "the same moment is written over, as by update_page. A write that loses no "
+            "the same moment is written over, as by update_page. 'warning', in a 'dry_run' too, "
+            "names the links to pages in the trash that a list written to a two-way relation "
+            "takes out for good, as there. A write that loses no "
             "such file is refused here (invalid_value): it is update_page."
         ),
         annotations=WRITES,
