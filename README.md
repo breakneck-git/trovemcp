@@ -3079,6 +3079,7 @@ another page, not sent to the trash.
 Where the request that may land yet is one that writes blocks, the body before or those of an
 append put back, the next `revert` writes them itself, and its `warning` names the revert before:
 once that request lands its blocks are in the body a second time. `read_body` before the next write.
+Where that next one was stopped before it answered, the `warning` is in the answer of the one after.
 Where a `revert` of a `delete_blocks` stopped part-way, or its outcome is not known, `revert` with the
 `write_id` of that one goes on with it too: it brings back what is still in the trash, and does
 not undo what came back.

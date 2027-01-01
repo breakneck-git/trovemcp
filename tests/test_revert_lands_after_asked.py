@@ -427,6 +427,39 @@ def test_a_trash_sent_as_the_daemon_broke_may_be_done_by_the_next_refusal(
     assert MAY_BE_GONE in answer["error"], answer
 
 
+def _stops(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, row: int, how: str,
+           method: str) -> None:
+    """`revert` of `row`, whose first request, a `method`, is on its way yet: its daemon stopped
+    then, or its answer lost."""
+    late = _stopped_on_the_way(daemon, fake, monkeypatch, row, 1) if how == "stopped" \
+        else _lost_on_the_way(daemon, fake, monkeypatch, row, method)
+    assert late[0] == method
+
+
+@pytest.mark.parametrize("what", ["text", "trash"])
+def test_a_revert_after_two_stopped_says_whether_the_text_of_the_first_may_land(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """The second did all there was to do, and its row does not say what: the body tells."""
+    before, row = _written(daemon, fake, "append_body"), 1
+    if what == "text":
+        before = daemon.read_ok()["markdown"]
+        row = _reverted(daemon, fake, monkeypatch, 1, "done")
+    late = _stopped_on_the_way(daemon, fake, monkeypatch, row, 1)
+    assert late[0] == ("PATCH" if what == "text" else "DELETE")
+    _reverted(daemon, fake, monkeypatch, row, "stopped at its end")
+
+    answer = daemon.revert(row)
+
+    assert answer["ok"] is True and daemon.read_ok()["markdown"] == before, answer
+    if what == "trash":
+        assert "warning" not in answer, answer
+        return
+    assert f"write {row + 1}" in answer["warning"] and TWICE in answer["warning"], answer
+    fake._route(*late)
+    assert daemon.read_ok()["markdown"].count("new 0") == 2
+
+
 @OPS
 def test_a_block_trashed_on_the_page_it_was_moved_to_is_told(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
@@ -448,3 +481,47 @@ def test_a_block_trashed_on_the_page_it_was_moved_to_is_told(
     assert answer["code"] == "version_conflict", answer
     assert f"block {gone} went to the trash from another place" in answer["error"], answer
     assert MAY_BE_GONE in answer["error"], answer
+
+
+@pytest.mark.parametrize("how", ["lost", "stopped"])
+def test_no_block_is_said_to_be_in_the_trash_where_it_was_text_that_was_on_its_way(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    _written(daemon, fake, "replace_body")
+    _stops(daemon, fake, monkeypatch, 1, how, "PATCH")
+    by = _reverted(daemon, fake, monkeypatch, 1, "left")
+    left = json.loads(_row(daemon, by)["after_json"])["left"]
+    assert left and left[0] not in fake.deletes()
+    _edit(fake, "added")
+
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "version_conflict" and left[0] in answer["error"], answer
+    assert MAY_BE_GONE not in answer["error"], answer
+
+
+@pytest.mark.parametrize("how", ["lost", "stopped"])
+@pytest.mark.parametrize("edit", ["none", "added"])
+def test_the_trash_of_an_old_block_sent_before_any_text_is_told_for_what_it_was(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, edit: str, how: str
+) -> None:
+    """A replace lost the answer to its last trash; its revert sends that first, and only then
+    writes: neither a block of the replace nor text was on its way."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    was, last = daemon.read_ok(), fake.block_ids(P1)[-1]
+    fake.fail(f"^/v1/blocks/{last}$", 502, 2, method="DELETE")
+    lost = daemon.call(op="replace_body", page_id=P1, profile="editor", markdown=NEW,
+                       expected_body_version=was["body_version"])
+    assert lost["code"] == "outcome_unknown" and last in fake.block_ids(P1), lost
+    _stops(daemon, fake, monkeypatch, 1, how, "DELETE")
+    _reverted(daemon, fake, monkeypatch, 1, "left")
+    _edit(fake, edit)
+
+    answer = daemon.revert(1)
+
+    if edit == "none":
+        assert answer["ok"] is True and "warning" not in answer, answer
+        assert daemon.read_ok()["markdown"] == was["markdown"]
+        return
+    assert answer["code"] == "version_conflict" and "not yet trashed" in answer["error"], answer
+    assert MAY_BE_GONE not in answer["error"], answer

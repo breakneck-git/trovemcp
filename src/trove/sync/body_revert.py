@@ -1179,11 +1179,10 @@ def _may_land(row: sqlite3.Row) -> bool:
             or broke_once_sent(row)) and not says_unsent(row)
 
 
-def _lost_a_trash(row: sqlite3.Row, block_id: str) -> bool:
-    """Whether a trash of `block_id` by the revert `row` may land yet (`_may_land`). A row that
-    names no blocks `left` may be of this one."""
-    left = after_of(row).get("left")
-    return _may_land(row) and (left is None or list(map(bare, left[:1])) == [bare(block_id)])
+def _was_writing(kept: dict[str, Any]) -> bool:
+    """Whether the row of a revert that ended by itself, `kept` in it, says that it ended at the
+    blocks it writes (`copied`, `made`), before any trash of those left."""
+    return kept.get("copied") is not True and ("copied" in kept or "made" in kept)
 
 
 def _ended_at_a_trash(kept: dict[str, Any]) -> bool:
@@ -2187,26 +2186,51 @@ class Reverts:
         left, may land yet: one that the last sent, or one before it. Where Notion refused that
         of the last, the row of the last says nothing of it."""
         return bool(left) and any(
-            _lost_a_trash(row, left[0]) for row in self._ended_reverts(write_id))
+            not writes and (first is None or bare(first) == bare(left[0]))
+            for _, writes, first in self._on_the_way(write_id))
 
     def text_may_land(self, write_id: int) -> int | None:
         """The last revert of write `write_id` whose request to write blocks may land yet
-        (`_may_land`): beside those a revert after it wrote, they are in the body twice. None
-        with no such one.
+        (`_on_the_way`): beside those a revert after it wrote, they are in the body twice. None
+        with no such one."""
+        return next((by for by, writes, _ in self._on_the_way(write_id) if writes), None)
 
-        A revert that ended by itself says whether it was writing when an answer was lost: of
-        blocks it makes (`copied`, `made`) fewer were `written` than it had to. The row of one
-        whose daemon stopped does not: it began from the body the one after it did, and so was to
-        write where that one wrote."""
-        wrote = False  # a revert after this one did
+    def _on_the_way(self, write_id: int) -> Iterator[tuple[int, bool, str | None]]:
+        """The reverts of write `write_id` a request of which may land yet (`_may_land`), the last
+        first: whether that one writes blocks, and the block a trash is of; None: the row does not
+        name it.
+
+        A revert that ended by itself says whether it was writing when an answer was lost
+        (`_was_writing`): fewer blocks were `written` than it had to. The row of one whose daemon
+        stopped does not: it was to write where one after it wrote that began from the same body.
+        What a revert trashes before it writes is no block of those left: the one old block whose
+        trash the write itself lost the answer to (`unreplace`, `settle`)."""
+        wrote: list[str | bytes | None] = []  # the bodies those after this one that did began from
         for row in self._ended_reverts(write_id):
             kept = after_of(row)
-            if _may_land(row) and kept.get("copied") is not True and (
-                    ("copied" in kept or "made" in kept) and kept["written"] < kept["of"]
-                    if "written" in kept else wrote):
-                return int(row["id"])
-            wrote = wrote or bool(kept.get("written"))
-        return None
+            left = kept.get("left")
+            if not _may_land(row):
+                pass
+            elif "written" in kept and _was_writing(kept):
+                if kept["written"] < kept["of"]:
+                    yield int(row["id"]), True, None
+            elif wrote and "written" not in kept:
+                if row["version_before"] in wrote:
+                    yield int(row["id"]), True, None
+            elif left or not wrote and left is None:
+                yield int(row["id"]), False, left[0] if left else None
+            if kept.get("written") or self._wrote_all(row):
+                wrote.append(row["version_before"])
+
+    def _wrote_all(self, row: sqlite3.Row) -> bool:
+        """Whether the revert `row`, its daemon stopped once all was done (`_close_stopped`), wrote
+        blocks, where its row does not say how many. It wrote all, or trashed all: one that does
+        both says so between the two (`copied`). Each block is some text in the markdown, so the
+        body it found was the shorter one where it wrote."""
+        if row["reason"] != STOPPED or version_held(row["version_after"]) is None:
+            return False
+        found, left = before_of(row), before_of(self.began(self._row(row["reverts"])))
+        return isinstance(found, str) and isinstance(left, str) and len(found) < len(left)
 
     def last_revert(self, write_id: int, unkept: bool, *,
                      below: int | None = None) -> tuple[sqlite3.Row, dict[str, Any]] | None:

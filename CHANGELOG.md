@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A `revert` that writes blocks anew after one before it was stopped, or lost the answer, as it
   wrote them, says in `warning` that the request of that one may land yet and put its blocks in
-  the body a second time. Before, the answer was `ok` with no word of it.
+  the body a second time. So does one after two such, the second stopped once it had written them
+  all. Before, the answer was `ok` with no word of it.
 - Where the journal does not tell the body a `revert` left, and a `revert` of that one moved the
   body since, the refusal of the next gives the way by hand to the body before the write. Before,
   it named only blocks to trash, and what was written anew stayed beside the body.
