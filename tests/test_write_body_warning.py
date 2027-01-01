@@ -338,8 +338,10 @@ def test_a_write_that_failed_says_nothing_of_what_it_would_have_changed(
 def test_a_revert_that_writes_the_body_before_says_it_too(
     daemon: Daemon, fake: FakeNotion, dry_run: bool
 ) -> None:
-    """A row an earlier version kept, when it called such code lossless."""
+    """A row an earlier version kept, when it called such code lossless. The code comes back as
+    plain text, so the body is another than before the write, which the revert says as well."""
     _put(fake, P1, [block("code", "+", caption=[], language="python")])
+    before = daemon.read_ok()["body_version"]
     done = _replace(daemon, "new")
     assert done["ok"] is True, done
     _kept_as(daemon, done["write_id"], "python", "brainfudge")
@@ -347,7 +349,15 @@ def test_a_revert_that_writes_the_body_before_says_it_too(
     back = daemon.revert(done["write_id"], dry_run=dry_run)
 
     assert back["ok"] is True, back
-    assert back["warning"] == LANGUAGE.replace("line 3", "line 1")
+    language = LANGUAGE.replace("line 3", "line 1")
+    if dry_run:
+        assert back["warning"] == language
+        return
+    now = daemon.read_ok()
+    assert now["markdown"] == "```\n+\n```\n" and now["body_version"] != before, now
+    said, another = back["warning"].split("; the body is not as it was before write ")
+    assert said == language
+    assert another.startswith(f"{done['write_id']}: ") and "read_body" in another, back
 
 
 def test_update_block_says_the_language(daemon: Daemon, fake: FakeNotion) -> None:
