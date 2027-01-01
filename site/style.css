@@ -201,6 +201,7 @@ code{font:inherit}
 pre code>span{display:block;padding-left:2ch;text-indent:-2ch}
 details{margin-top:32px}
 details p{margin-top:4px}
+details .code+p{margin-top:14px}
 summary{display:flex;align-items:center;gap:12px;width:max-content;max-width:100%;min-height:44px;font-weight:600;text-decoration:underline;text-underline-offset:.25em;list-style:none;cursor:pointer}
 summary::-webkit-details-marker{display:none}
 summary::before{content:"";width:9px;height:9px;border:solid;border-width:0 2.5px 2.5px 0;transform:rotate(-45deg);transition:transform .16s var(--out)}
