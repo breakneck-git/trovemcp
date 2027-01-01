@@ -2894,13 +2894,15 @@ where a numbered list starts or what it is counted in, it says to set the list b
 instead. A body one call does not read comes back only from the page history in Notion.
 
 Where the answer to the request that trashes a block is lost, or `trove-sync` stops as it goes,
-the request may land later, and take with the block an edit someone made of it meanwhile. The
-next `revert` goes on, and its `warning` names the block where someone edited it, put blocks in
-it or moved it to another page first: the page history in Notion has the edit. Of a block with
+the request may land later, and take with the block an edit someone made of it meanwhile. The call
+that finds the block in the trash, the one that lost the answer itself or the next `revert`, goes
+on, and its `warning` names each such block that someone edited, put blocks in or moved to another
+page first: the page history in Notion has the edit. Of a block with
 blocks in it, unless it was edited itself, `warning` says that whether someone edited one of those is not
 known: Notion lists none of them once the block is in the trash. It says so too where the block
 cannot be read, and of one a version before this one sent there. A refusal says the same in its
-text, and so does each call after, the one refused because the write is already reverted among
+text, as that of the `revert` after `trove-sync` stopped with some of the blocks trashed and others
+not, and so does each call after, the one refused because the write is already reverted among
 them: a lost answer loses no word of it.
 
 The `revert` of a `delete_blocks` goes in parts too. A call brings back as many blocks as it has

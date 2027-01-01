@@ -140,7 +140,7 @@ from trove.notion import (
 from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
 from trove.sync import body_read, write, write_area
-from trove.sync.body_trashed import AS_READ, Gone, as_read, parent_of, patched
+from trove.sync.body_trashed import AS_READ, Gone, as_read, parent_of
 from trove.sync.pages import edited_since
 from trove.sync.write_journal import (
     UNKNOWN,
@@ -2091,7 +2091,7 @@ class Writer:
     def _going(self) -> None:
         """A request is sent now: the row that says none went is told first."""
         if not self.sent and self.unsent is not None:
-            self.unsent.sending(**patched(self.last_read()))
+            self.unsent.sending(**self.last_read())
         self.sent = True
 
     def take(self, live: list[dict[str, Any]]) -> None:
@@ -2100,10 +2100,8 @@ class Writer:
 
     def last_read(self) -> dict[str, Any]:
         """What the row is to keep before the first DELETE of a call that trashes all that is
-        left: how the last of it was read, for a daemon that stops at that one. Nothing where the
-        row keeps another not known already (`Gone.kept`)."""
-        return self._read_as(self.old[-1]) \
-            if self.rest == [] and self.old and self.gone.unsure is None else {}
+        left: how the last of it was read, for a daemon that stops at that one."""
+        return self._read_as(self.old[-1]) if self.rest == [] and self.old else {}
 
     def first_read(self) -> dict[str, Any]:
         """What the row is to keep of a call that ended at a trash: how the block whose trash may
@@ -2346,7 +2344,7 @@ class Writer:
             try:
                 taken = self._client.delete_block(block_id)
                 if self._unsure_of(block_id):
-                    self._seen(block_id, taken, just_read=True)
+                    self._seen(block_id, taken, answered=True)
             except NotionHTTPError as exc:
                 if (exc.status == 404 or exc.status == 400 and _OF_THE_TRASH.search(
                         exc.message or "")) and self._gone_already(block_id):
@@ -2361,7 +2359,7 @@ class Writer:
         def landed(lost: str) -> bool:
             now = self._read_lost(block_id, lost, f"the trash of block {block_id}")
             if now.get("in_trash"):
-                self._seen(block_id, now, just_read=not self._of_an_earlier(block_id))
+                self._seen(block_id, now)
             return bool(now.get("in_trash"))
 
         try:
@@ -2379,13 +2377,14 @@ class Writer:
         """Whether a request before this one may have taken the block of a body to the trash."""
         return self.read is not None and (self.lost is not None or self._of_an_earlier(block_id))
 
-    def _seen(self, block_id: str, now: dict[str, Any] | None, *, just_read: bool) -> None:
+    def _seen(self, block_id: str, now: dict[str, Any] | None, *,
+              answered: bool = False) -> None:
         """The block in the trash (`Gone.seen`), and what that tells in the row at once: a daemon
         stopped at the next request would lose it."""
         if self.read is not None and self.gone.seen(
                 block_id, now, as_read(self.read[bare(block_id)]), self.page,
-                just_read=just_read) and self.unsent is not None:
-            self.unsent.sending(**patched(self.gone.kept({})))
+                answered=answered) and self.unsent is not None:
+            self.unsent.sending(**self.gone.kept({}))
 
     def _gone_already(self, block_id: str) -> bool:
         """Whether a block whose trash Notion refuses, for it is in the trash or not to be found,
@@ -2403,10 +2402,9 @@ class Writer:
         if above is not None:
             raise body_read.cut_by_trash(self._client, above)
         now = as_it_is(self._client, block_id)
-        earlier = self._of_an_earlier(block_id)
-        if not now.get("in_trash") if now is not None else not earlier:
+        if not now.get("in_trash") if now is not None else not self._of_an_earlier(block_id):
             return False
-        self._seen(block_id, now, just_read=not earlier)
+        self._seen(block_id, now)
         return True
 
     def _went_by_an_earlier(self, block_id: str, met: BodyChanged) -> bool:
@@ -2421,7 +2419,7 @@ class Writer:
         now = as_it_is(self._client, block_id)
         if now is not None and not now.get("in_trash"):
             return False
-        self._seen(block_id, now, just_read=False)
+        self._seen(block_id, now)
         return True
 
     def first_may_go(self) -> bool:

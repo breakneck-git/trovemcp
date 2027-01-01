@@ -80,6 +80,7 @@ from trove.sync.body_trashed import (
     Fate,
     Gone,
     held_as_read,
+    joined,
     parent_of,
     told_by_stopped,
     told_in,
@@ -2250,10 +2251,7 @@ class Reverts:
         kept = kept_unmoved if still else kept_moved
 
         def told(keeps: dict[str, Any]) -> dict[str, str]:
-            held = held_as_read(progress)
-            return {"after_json": canonical_json(found.kept(told_by_stopped(
-                progress, keeps, blocks if blocks is not None
-                else [] if held is None else [held["id"]])))}
+            return {"after_json": canonical_json(found.kept(told_by_stopped(progress, keeps)))}
 
         after = {} if kept is None and (not in_body or not progress and not found.fates) \
             else told(progress if kept is None else kept)
@@ -2297,12 +2295,8 @@ class Reverts:
             was = held if held is not None and held["id"] == block_id \
                 else self._read_as(write_id, block_id, row_id)
             found.seen(block_id, now, was, page_id)
-        if held is not None and held["id"] in gone[:-1]:  # not known to that call either
-            found.fates[held["id"]] = Fate.NOT_KNOWN
-            found.unsure = found.unsure or held
         told = self._gone_of(since)
-        told.fates |= found.fates
-        told.unsure = found.unsure or told.unsure
+        told.fates = joined(told.fates, found.fates)
         return found
 
     def _read_as(self, write_id: int, block_id: str,
@@ -2331,10 +2325,7 @@ class Reverts:
         told: dict[str | None, Fate] = {}
         for one in [*([row] if row["op"] == "replace_body" else []),
                     *reversed(self._ended_reverts(row["id"]))]:
-            stopped = one["state"] == UNKNOWN and one["reason"] == STOPPED
-            for block_id, fate in told_in(after_of(one), ended=not stopped).items():
-                if fate is Fate.EITHER or block_id not in told:
-                    told[block_id] = fate
+            told = joined(told, told_in(after_of(one)))
         return told
 
     @staticmethod

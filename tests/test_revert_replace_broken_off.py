@@ -322,7 +322,7 @@ def test_a_revert_stopped_after_its_first_trash_is_refused_with_the_blocks_it_le
         row = _row(daemon, stopped)
         assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
         after = json.loads(row["after_json"])
-        assert after.pop("as_read")["id"] == new[0]
+        assert after.pop("edit_unsure") == [new[0]]
         assert after == json.loads(kept["after_json"])
     assert fake.block_ids(P1)[:2] == new[1:]
     # The way the first refusal names leads to the body before.
