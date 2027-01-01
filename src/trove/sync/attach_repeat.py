@@ -213,7 +213,7 @@ class Earlier:
         """The last revert of the write that was left without an outcome."""
         return next(iter(db.rows_read(
             self._conn,
-            f"SELECT * FROM writes WHERE op = 'revert' AND reverts = ? AND {WITHOUT_OUTCOME} "
+            f"SELECT * FROM writes WHERE reverts = ? AND {WITHOUT_OUTCOME} "
             "ORDER BY id DESC LIMIT 1", (write_id,))), None)
 
     def _in_place(self, row: sqlite3.Row, asked: Asked, arrived: float) -> bool:

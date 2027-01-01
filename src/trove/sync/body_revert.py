@@ -697,10 +697,18 @@ def _moved_the_body(row: sqlite3.Row) -> bool:
     moved left it as the one before did, whatever its row keeps; the blocks it had `left` stand
     for the next all the same (`Reverts._left_unmoved`). One whose daemon stopped is told by the
     body as read, with the version of it (`Reverts._close_those_stopped`): with none in its row
-    yet, by the blocks alone."""
-    if row["version_after"] is None and row["reason"] == STOPPED:
+    yet, by the blocks alone; so is one whose state cannot be read (`Reverts._ended_reverts`)."""
+    if isinstance(row["state"], bytes) or row["version_after"] is None and row["reason"] == STOPPED:
         return _names_moved(row)
     return _moved_a_block(row) or row["state"] != "failed"
+
+
+def _may_have_moved(row: sqlite3.Row) -> bool:
+    """Whether the revert `row`, which names no block it moved, may have moved one all the same,
+    its state not read: not where it says that no request of it went, nor where it left the body
+    at the version it found it at."""
+    return isinstance(row["state"], bytes) and not _names_moved(row) and not says_unsent(row) \
+        and row["version_after"] != row["version_before"]
 
 
 def _may_have_written(row: sqlite3.Row) -> bool:
@@ -945,8 +953,8 @@ class Reverts:
         if after is None or after == VERSION_UNKNOWN:
             # Closed for a daemon stopped, here or at a call before: the one `unknown`
             # left here. `_taken_up` has answered for a row with versions of its
-            # own, and for that of a delete, whose body after is never without one.
-            stopped_at = last[0]["state"] == UNKNOWN
+            # own, and for that of a delete but where its row holds no version any more.
+            stopped_at = in_body and last[0]["state"] == UNKNOWN
             raise Refused(
                 "invalid_value",
                 f"write {write_id} was reverted in part by write {by}, "
@@ -1361,12 +1369,12 @@ class Reverts:
         an append made (`took_a_row`), and leaves nothing to take up."""
         return next(self._gone_on_from(write_id, unkept, below), None)
 
-    def _gone_on_from(self, write_id: int, unkept: bool, below: int | None = None,
-                      ) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:
-        """Of the reverts of write `write_id` that moved the body (`_moved_by_reverts`) those the
-        next goes on from, the last first: the one choice of `last_revert`, whose `unkept` this
-        is, and of `began`."""
-        return ((row, kept) for row, kept in self._moved_by_reverts(write_id, below)
+    def _gone_on_from(self, write_id: int, unkept: bool, below: int | None = None, *,
+                      unread: bool = False) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:
+        """Of the reverts of write `write_id` that moved the body (`_moved_by_reverts`, whose
+        `unread` this is) those the next goes on from, the last first: the one choice of
+        `last_revert`, whose `unkept` this is, and of `began`."""
+        return ((row, kept) for row, kept in self._moved_by_reverts(write_id, below, unread=unread)
                 if unkept or "left" in kept or "copied" in kept)
 
     def _left_unmoved(self, write_id: int, below: int | None = None,
@@ -1386,26 +1394,32 @@ class Reverts:
                     else (kept["left"], version_held(row["version_after"]))
         return None
 
-    def _moved_by_reverts(self, write_id: int, below: int | None = None,
-                          ) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:
+    def _moved_by_reverts(self, write_id: int, below: int | None = None, *,
+                          unread: bool = False) -> Iterator[tuple[sqlite3.Row, dict[str, Any]]]:
         """The reverts of write `write_id` (below row `below`) that moved the body, or may have
         (`_moved_the_body`), the last first, each row with its `after_json`: those that go
-        on from one another (`left_by_reverts`)."""
-        return ((row, after_of(row)) for row in self._ended_reverts(write_id, below)
+        on from one another (`left_by_reverts`). `unread`: as for `_ended_reverts`."""
+        return ((row, after_of(row))
+                for row in self._ended_reverts(write_id, below, unread=unread)
                 if _moved_the_body(row))
 
-    def _ended_reverts(self, write_id: int, below: int | None = None) -> list[sqlite3.Row]:
-        """The reverts of write `write_id` (below row `below`) that ended, the last first.
+    def _ended_reverts(self, write_id: int, below: int | None = None, *,
+                       unread: bool = False) -> list[sqlite3.Row]:
+        """The reverts of write `write_id` (below row `below`) that ended, the last first: the
+        one choice of them. `unread`: with those that may have, their state not read
+        (`db.rows_read`). No revert goes on from such a one, and its own is refused: no refusal
+        names it as one to revert. The body it found is asked for all the same (`began`).
 
         None from before the last revert of one of them (`reverted_by`): that put
         the body as the write left it, and the revert of the write starts from the
         row of the write again, what was done before it counting for nothing, by
         the revert reverted or by one after it that failed."""
-        return db.rows_read(
+        return [row for row in db.rows_read(
             self._conn, "SELECT * FROM writes WHERE reverts = ? AND id < ? "
-            f"AND state IN ('done', 'failed', '{UNKNOWN}') AND id > ? ORDER BY id DESC",
+            "AND state NOT IN ('pending', 'refused', 'dry_run') AND id > ? ORDER BY id DESC",
             (write_id, below if below is not None else 2**63 - 1,
              self._since_reverted(write_id, below)))
+            if unread or not isinstance(row["state"], bytes)]
 
     def _since_reverted(self, write_id: int, below: int | None = None) -> int:
         """The row of the last revert of a revert of write `write_id` (below row `below`, whose
@@ -1428,7 +1442,7 @@ class Reverts:
         first = row
         if row["reverts"] is not None:
             for earlier, progress in self._gone_on_from(
-                    row["reverts"], self._made_by(row["reverts"]), row["id"]):
+                    row["reverts"], self._made_by(row["reverts"]), row["id"], unread=True):
                 if PAST_KEEP not in progress:
                     first = earlier
         return first
@@ -1438,19 +1452,11 @@ class Reverts:
         (`lost_start`): the one wording."""
         undone = row["reverts"]
         # Of all of them: past the keep a row no longer says whether it moved the body.
-        trimmed = any(map(past_keep, self._before_in_line(row)))
+        trimmed = any(map(past_keep, self._ended_reverts(undone, row["id"], unread=True)))
         return (f"write {row['id']} is one of the reverts that took write {undone} out in parts, "
                 "and " + (f"the journal row of the first is past writes_keep_days: the body write "
                           f"{undone} left is no longer kept" if trimmed else
                           f"no journal row of theirs holds the body write {undone} left"))
-
-    def _before_in_line(self, row: sqlite3.Row) -> list[sqlite3.Row]:
-        """The reverts of the write that `row` reverts, ended, that it may have gone on from."""
-        undone = row["reverts"]
-        return db.rows_read(
-            self._conn, "SELECT * FROM writes WHERE reverts = ? AND id > ? AND id < ? "
-            f"AND state IN ('done', 'failed', '{UNKNOWN}')",
-            (undone, self._since_reverted(undone, row["id"]), row["id"]))
 
     def lost_start(self, row: sqlite3.Row, began: sqlite3.Row) -> str | None:
         """The version of the body the write that `row` reverts left, where `began`,
@@ -1459,7 +1465,8 @@ class Reverts:
         past [sync] writes_keep_days: `began` then found the body at another version
         than the write left, which a row keeps past the keep. Where one of the two cannot be
         read, it is told by those reverts: each found the body as the one before left it, the
-        first as the write did, and with the rows of all of them whole that one is `began`."""
+        first as the write did, and where the row of each says whether it moved the body that one
+        is `began`."""
         if row["reverts"] is None:
             return None
         undone = row_of(self._conn, row["reverts"])
@@ -1467,8 +1474,8 @@ class Reverts:
             return None
         left, found = undone["version_after"], began["version_before"]
         if isinstance(left, bytes) or isinstance(found, bytes):
-            whole = not any(past_keep(one) or says_no_more(one)
-                            for one in self._before_in_line(row))
+            whole = not any(past_keep(one) or says_no_more(one) or _may_have_moved(one)
+                            for one in self._ended_reverts(undone["id"], row["id"], unread=True))
         else:
             whole = left == found
         return None if whole else version_held(left) or VERSION_UNKNOWN

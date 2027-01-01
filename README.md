@@ -2482,11 +2482,15 @@ not be read), and its `revert` is refused
 hand: read the body before writing again. A page in the body renamed meanwhile, by an `update_page` through Trove
 too, is such an edit: its title is part of the body. A write of a body that stopped part-way is looked at so too: where the
 body is not the one the part that landed left, its `revert` is refused, and says what
-to do by hand. The `revert` of a `replace_body` or a
-`delete_blocks` is such a write itself; an edit made inside a block that the last
-one brought back is not seen. The `body_version` of that `revert` then holds the edit, so
+to do by hand. The `revert` of a
+`delete_blocks` is such a write itself; an edit made inside a block that it
+brought back is not seen. The `body_version` of that `revert` then holds the edit, so
 the next write by it is no `version_conflict` and may erase the edit: `read_body` first, where
-someone may have edited such a block. An edit that only rewrites a web address in another form of the
+someone may have edited such a block. A `revert` that ends by sending blocks to the trash, as that of
+an `append_body` or a `replace_body` does, does not read the body after them: of an edit made as
+they go its answer has no `warning`, and its `body_version` is that of the body without the edit. The
+next write by it is refused `version_conflict`, the `revert` of that `revert` too, and the edit
+stays. An edit that only rewrites a web address in another form of the
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a character Notion leaves out of a text, is not seen as an edit: `revert` takes it away with
 the write. Those characters are U+0000 to U+0008, U+000B to U+001F, U+200B (a
@@ -2606,7 +2610,10 @@ moved from the top of the workspace, or from under a block, has no revert.
 outcome is not known does not stop the next one: call `revert` again with the same `write_id`.
 It reads the body and goes on from there, or is refused `version_conflict`, nothing sent, where
 that body is not one the first could have left. After a wait the revert of a `delete_blocks`
-does not read the body again: a block taken out of the trash twice takes no edit away.
+does not read the body again: a block taken out of the trash twice takes no edit away. Where a
+`revert` of a `delete_blocks` stopped part-way, or its outcome is not known, `revert` with the
+`write_id` of that one goes on with it too: it brings back what is still in the trash, and does
+not undo what came back.
 A revert of an `update_page` or an `update_block` is made by the next one where it did not
 land. Where all that the write changed is as it was before it, the next one is refused
 `invalid_value`: there is nothing to revert. Of any other value, and of an `update_schema`, an

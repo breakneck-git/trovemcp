@@ -275,11 +275,12 @@ class PageReverts:
         nobody is said to have made an edit. None with no such one.
 
         The first whose text cannot be read, for it does not say whether it moved that, or to
-        which version. Else, of a write that changed values (`_PUTS_VALUES`; `done`: what `row`
+        which version: not one refused, or a dry run, whose state alone tells that it did not. Else, of a write that changed values (`_PUTS_VALUES`; `done`: what `row`
         did), the last whose outcome is not known: none is done there, for `row` would be
         reverted then. `call`: the row of the revert that asks."""
         after = [one for one in chain_of(self._conn, row["id"])
-                 if one["id"] > row["id"] and one["id"] != call]
+                 if one["id"] > row["id"] and one["id"] != call
+                 and one["state"] not in ("refused", "dry_run")]
         unread = next((one["id"] for one in after if says_no_more(one) or any(
             isinstance(one[held], bytes) for held in ("state", "reason", "version_after"))), None)
         if unread is not None:

@@ -230,8 +230,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The refused `revert` of an `append_body` whose body after is not known, telling which of its blocks
   to trash by hand, leaves out one with an edit in a block inside it. Before, only a block edited
   itself was left out, or none was spoken of, and what someone had put inside one went with it.
-  Where another `revert` read the body since and trashed nothing of it, the blocks named are those
-  that one found there; before, one in the trash already might be named too.
 - The `revert` of an `append_body` or a `replace_body` whose own `revert`, stopped part-way, was
   reverted in turn, but not to the end, or reverted once more after that, names the writes to revert
   first, in their order, each until `left` is empty; after them it goes on. None of them is one that
@@ -248,6 +246,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says that the earlier one is reverted with it, and where no `revert` leads back, it names the way
   by hand. Before, these too were refused `version_conflict` as if the body had been edited, and
   named only the way by hand.
+- A request of a `revert` of an `append_body`, a `replace_body` or a `delete_blocks` whose answer was
+  lost may reach Notion late, after the next `revert` was refused at its first request: the one after
+  goes on. Before, it was refused `version_conflict` as if someone had edited the body.
 - The `revert` of a later call of a `revert` made in several no longer says that the first is past
   `writes_keep_days` where it is not: of one reverted since, it names the first call. Where the
   first is, and the body the later one left is not known, it says so. Before, it named the later

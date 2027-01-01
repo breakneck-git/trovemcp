@@ -239,11 +239,13 @@ def test_what_a_revert_found_left_after_a_trash_of_unknown_outcome_is_named_exac
 
 
 @OPS
-@pytest.mark.parametrize("held", ["as read", "unknown", None])
+@pytest.mark.parametrize("held", ["as read", "unknown", None, b"\xff\xfe{"])
 def test_a_revert_refused_at_its_first_trash_after_one_of_unknown_outcome_is_gone_on_from(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, held: str | None
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str,
+    held: str | bytes | None
 ) -> None:
-    """From the body that one read, or from the body as it is where its row holds no version."""
+    """From the body that one read, or from the body as it is where its row holds no version, or
+    one that cannot be read."""
     write_id = _new_beside_the_old(daemon, fake) if op == "replace_body" \
         else _write(daemon, op, markdown=NEW)["write_id"]
     made = fake.block_ids(P1)[-4:]
@@ -261,9 +263,10 @@ def test_a_revert_refused_at_its_first_trash_after_one_of_unknown_outcome_is_gon
     assert not set(made) & set(fake.block_ids(P1)), answer
 
 
-def _lost_then_refused(daemon: Daemon, fake: FakeNotion, op: str) -> tuple[int, list[str]]:
-    """A write, a revert of it that lost the answer to its second request, which has not landed
-    yet, and one refused at its first: it had read the body without that. The write, and the
+def _lost_then_refused(daemon: Daemon, fake: FakeNotion, op: str, *,
+                       landed: bool = False) -> tuple[int, list[str]]:
+    """A write, a revert of it that lost the answer to its second request, which has not `landed`
+    yet, or has, and one refused at its first: it had read the body after that. The write, and the
     blocks its revert has still to carry back."""
     if op == "delete_blocks":
         _put(fake, P1, [block("paragraph", f"old {n}") for n in range(5)])
@@ -274,13 +277,13 @@ def _lost_then_refused(daemon: Daemon, fake: FakeNotion, op: str) -> tuple[int, 
             else _write(daemon, op, markdown=NEW)["write_id"]
         going = fake.block_ids(P1)[-4:]
     sent = "PATCH" if op == "delete_blocks" else "DELETE"
-    _stopped_at(daemon, fake, sent, going[1], landed=False)
+    _stopped_at(daemon, fake, sent, going[1], landed=landed)
     _unknown(daemon, daemon.revert(write_id))
     _going_on(daemon, fake)
     fake.fail("^/v1/blocks/[^/]+$", 400, 1, method=sent, code="validation_error")
     assert daemon.revert(write_id)["code"] == "notion_error"
     fake.clear_failures()
-    return write_id, going[1:]
+    return write_id, going[1 + landed:]
 
 
 def _lands(daemon: Daemon, fake: FakeNotion, op: str, block_id: str) -> None:
@@ -323,6 +326,20 @@ def test_a_block_whose_trash_may_land_after_the_next_revert_was_refused_is_named
 
     assert "the first of these may be in the trash already" in said, said
     assert said.endswith(f"not yet trashed: {', '.join(left)}"), said
+
+
+def test_an_edit_in_a_block_brought_back_is_kept_where_the_next_revert_was_refused(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """That one read the body with the block back: as it read it, the body stands no more."""
+    write_id, left = _lost_then_refused(daemon, fake, "delete_blocks", landed=True)
+    _edit(fake, "itself")
+    stood = fake.block_ids(P1)
+
+    said = _refused(daemon, fake, write_id, "version_conflict")
+
+    assert said.endswith(f"what is left of the delete: {', '.join(left)}"), said
+    assert fake.block_ids(P1) == stood
 
 
 def test_a_replace_one_revert_of_which_says_not_what_it_did_is_not_told_by_the_blocks_of_another(
