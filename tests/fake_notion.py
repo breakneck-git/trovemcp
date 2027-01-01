@@ -37,6 +37,8 @@ MAX_PAGE_SIZE = 100
 # A property item list comes in pages of 100 when no page_size is asked for
 # (live Notion 2026-03-11, measured).
 PROPERTY_PAGE_SIZE = 100
+# What Notion says of an edit of a block in the trash, and of a page there (seen live).
+_ARCHIVED = "Can't edit block that is archived. You must unarchive the block before editing."
 
 
 class _Rejected(Exception):
@@ -487,8 +489,11 @@ class FakeNotion:
 
     def put_children(self, parent_id: str, blocks: list[dict]) -> None:
         """The blocks under a page or a block, in order, as `GET /v1/blocks/{id}/children`
-        lists them: each as Notion gives it, `has_children` its own to set."""
+        lists them: each as Notion gives it, `has_children` its own to set. One that was in the
+        trash is out of it: Notion lists none that is there."""
         self._children[parent_id] = list(blocks)
+        for block in blocks:
+            self._trashed_blocks.pop(block.get("id", ""), None)
 
     def limit_results(
         self, ds_id: str, limit: int, reason: str | None = "query_result_limit_reached"
@@ -838,7 +843,8 @@ class FakeNotion:
                 return 200, self._append_children(parts[1], body)
         if method == "DELETE" and len(parts) == 2 and parts[0] == "blocks":
             with self._lock:
-                return 200, self._trash_block(parts[1])
+                trashed = self._trash_block(parts[1])
+                return 200, {"parent": self._parent_in_body(parts[1]), **trashed}
         if method == "PATCH" and len(parts) == 2 and parts[0] == "blocks":
             with self._lock:
                 return 200, self._updated_answer(self._update_block(parts[1], body))
@@ -1536,8 +1542,12 @@ class FakeNotion:
 
     def _trash_block(self, block_id: str) -> dict:
         """Delete a block: out of its parent's children, `in_trash`, its own
-        children kept with it, and its parent kept for a restore."""
+        children kept with it, and its parent kept for a restore. One in the trash already is
+        refused (measured, a paragraph and a toggle, at once and a minute later), in the words
+        for a page there."""
         self._editable(block_id)
+        if block_id in self._trashed_blocks:
+            raise _invalid(_ARCHIVED)
         for parent_id, blocks in self._children.items():
             for n, block in enumerate(blocks):
                 if block["id"] == block_id:
@@ -1762,8 +1772,7 @@ class FakeNotion:
             raise _invalid("Can't edit page on block with an archived ancestor. You must "
                            "unarchive the ancestor before editing page.")
         if itself and page == target and self._pages[page]["in_trash"]:
-            raise _invalid("Can't edit block that is archived. You must unarchive the block "
-                           "before editing.")
+            raise _invalid(_ARCHIVED)
 
     def _in_trashed_block(self, block_id: str) -> bool:
         """Whether the block is in the trash, or is in a block that is. Live Notion serves both by
