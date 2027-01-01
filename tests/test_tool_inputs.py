@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from db_fixtures import NOW_DT, SyncDb, page_id, settings_for, spellings
+from test_roles_from_schema import _excluded, tools_of, undeclared
 
 from trove.catalog import Catalog
 from trove.errors import BadCondition, NothingRegistered
@@ -34,7 +35,7 @@ def tools_for(sync_db: SyncDb, timezone: str | None = None) -> Tools:
 def test_a_since_past_the_ends_of_the_calendar_is_refused(
     sync_db: SyncDb, since: str, timezone: str | None
 ) -> None:
-    with pytest.raises(BadCondition, match="since"):
+    with pytest.raises(Refused, match="^invalid_value: since "):
         tools_for(sync_db, timezone).list_writes(since=since)
 
 
@@ -65,8 +66,53 @@ def test_since_takes_the_day_words_where_takes(sync_db: SyncDb, since: str, coun
 
 @pytest.mark.parametrize("since", ["today-99999999d", "yesterday", "", 7, "2026-W42"])
 def test_a_since_that_is_no_day_is_refused_naming_since(sync_db: SyncDb, since: Any) -> None:
-    with pytest.raises(BadCondition, match="since"):
+    with pytest.raises(Refused, match="^invalid_value: since "):
         tools_for(sync_db).list_writes(since=since)
+
+
+# -- an argument that is no condition is not called one -------------------------------
+
+
+@pytest.mark.parametrize(("call", "said"), [
+    (lambda tools: tools.query("loans", order="up"), "order is asc or desc, not 'up'"),
+    (lambda tools: tools.query("loans", offset=-1), "offset is 0 or more, not -1"),
+    (lambda tools: tools.aggregate("loans", []), "group_by needs at least one field"),
+    (lambda tools: tools.aggregate("loans", ["Name", "Name"]), "group_by names Name twice"),
+], ids=["order", "offset", "group_by empty", "group_by twice"])
+def test_an_argument_out_of_its_values_is_refused_by_its_own_name(
+    sync_db: SyncDb, call: Any, said: str
+) -> None:
+    with pytest.raises(Refused) as refused:
+        call(tools_for(sync_db))
+    assert str(refused.value) == f"invalid_value: {said}"
+
+
+@pytest.mark.parametrize(("path", "said", "lacks"), [
+    ("Member.Nope", "Nope in members: no such field", "members"),
+    ("Nope.Name", "Nope in loans: no such field", "loans"),
+    ("Name.Nope", "Name is not a relation of loans", None),
+    ("Member..Name", "a path is field names joined by dots", None),
+    ("Member.Name", "Member in loans points at a database Trove does not sync", None),
+], ids=["end", "middle", "no relation", "empty name", "not synced"])
+def test_a_path_that_cannot_be_followed_is_refused_by_the_argument_it_was_given_in(
+    sync_db: SyncDb, path: str, said: str, lacks: str | None
+) -> None:
+    settings = settings_for(sync_db.path)
+    if "does not sync" in said:
+        settings = _excluded(sync_db, undeclared(settings), "members")
+    tools = tools_of(settings)
+    for named, call in {
+        "condition on": lambda: tools.query("loans", {path: 1}),
+        "sort by": lambda: tools.query("loans", sort=path),
+        "fields:": lambda: tools.query("loans", fields=["Name", path]),
+        "group_by": lambda: tools.aggregate("loans", path),
+        "value_field": lambda: tools.aggregate("loans", "Name", metric="sum", value_field=path),
+    }.items():
+        with pytest.raises(BadCondition) as refused:
+            call()
+        assert str(refused.value).startswith(f"{named} '{path}': {said}")
+        # What the copy may have to read the schema of anew for (`checked`), as before.
+        assert refused.value.lacks == lacks
 
 
 # -- limit: one refusal in every tool -----------------------------------------------

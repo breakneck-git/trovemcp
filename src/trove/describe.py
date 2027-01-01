@@ -11,7 +11,7 @@ from trove.catalog import Answer, Loaded
 from trove.db import PAGES
 from trove.domain import outside_entry
 from trove.errors import CollectionUnavailable
-from trove.flatten import CAP, Person, leaves
+from trove.flatten import CAP, Person, ids_in, leaves
 from trove.schema_map import relation_target
 from trove.settings import bare
 from trove.write_base import OPTION_KINDS
@@ -176,9 +176,7 @@ def outside_window(
             continue
         found: dict[str, None] = {}
         for item in (rests or {}).get(field, items):
-            for leaf in leaves(item.get(field)):
-                if isinstance(leaf, str) and leaf not in held:
-                    found[leaf] = None
+            found.update((each, None) for each in ids_in(item.get(field)) if each not in held)
         ids = list(found)
         marked[field] = outside_entry(ids)
     return marked
@@ -228,8 +226,9 @@ def _properties(
 ) -> dict[str, dict[str, Any]]:
     """What a writer needs of each stored property: its Notion type, the option names
     of a select, multi_select or status, and where a relation points: the Trove
-    collection of the target data source (`by_source`, by bare id), else its id. A
-    rollup that shows a relation has the collection it is followed into, if any."""
+    collection of the target data source (`by_source`, by bare id), else its id; with
+    `followed_into` where trove.toml leads it into another. A rollup that shows a
+    relation has the collection it is followed into, if any."""
     followed = answer.collection(name).relations
     out: dict[str, dict[str, Any]] = {}
     for prop_name, prop in answer.stored_properties(name).items():
@@ -244,6 +243,8 @@ def _properties(
                 ] if isinstance(options, list) else []
             elif (target := relation_target(prop)) is not None:
                 entry["target"] = by_source.get(bare(target), target)
+                if followed.get(prop_name, entry["target"]) != entry["target"]:
+                    entry["followed_into"] = followed[prop_name]
             elif kind == "rollup" and prop_name in followed:
                 entry["target"] = followed[prop_name]
         out[prop_name] = entry

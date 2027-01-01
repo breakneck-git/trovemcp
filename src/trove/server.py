@@ -52,12 +52,8 @@ from trove.db import now_utc
 from trove.describe import WINDOW_NOTE
 from trove.describe import describe as describe_database
 from trove.domain import DATE_FORMS
-from trove.errors import (
-    BadCondition,
-    CollectionUnavailable,
-    TroveError,
-)
-from trove.naming import folded, spelled
+from trove.errors import CollectionUnavailable, TroveError
+from trove.naming import LETTER, caseless, folded, spelled
 from trove.query import BODY_MIN_TEXT, BODY_TEXT_MAX, body_texts
 from trove.schema_map import BODY
 from trove.selection import aggregated
@@ -151,8 +147,8 @@ class Tools:
         body_texts({BODY: {"contains": text}}, "text")  # refused as query refuses it
         answers.check_limit(limit, 1)
         if collections is not None and not collections:
-            raise BadCondition("collections", "is empty: name one or more, or leave "
-                                              "it out to search every one")
+            raise Refused("invalid_value", "collections is empty: name one or more, or leave "
+                                           "it out to search every one")
         return answers.checked(
             self._catalog, self.access.check,
             lambda answer: _searched(answer, text, collections, limit),
@@ -406,14 +402,17 @@ def fragment(markdown: str | None, text: str) -> str | None:
     if not markdown:
         return None
     seen = spelled(visible(markdown))
-    # casefold may lengthen a character (ß → ss): find the match in the
-    # casefolded text, then where it starts and ends in the body.
+    # A letter may be longer with its case aside (ß → ss): find the match in the
+    # caseless text, then where it starts and ends in the body.
+    letters = LETTER.findall(seen)
+    lowered = [caseless(letter) for letter in letters]
     ends: list[int] = []
-    lowered, wanted = "", folded(text)
-    for char in seen:
-        lowered += char.casefold()
-        ends.append(len(lowered))
-    at = lowered.find(wanted)
+    end, wanted = 0, folded(text)
+    for letter, low in zip(letters, lowered):
+        end += len(low)
+        # Each of its characters has an end of its own, the last one that of the letter.
+        ends += range(end - len(letter) + 1, end + 1)
+    at = "".join(lowered).find(wanted)
     if at < 0:
         return None
     start = bisect_right(ends, at)
@@ -481,6 +480,7 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
     touched: list[str] = []
     hits: list[dict[str, Any]] = []
     unread: dict[str, int] = {}
+    behind: dict[str, int] = {}
     broken: dict[str, CollectionUnavailable] = {}
     rebuilt = False
     windows: dict[str, str] = {}
@@ -498,6 +498,8 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
             windows[name] = found.payload["window_start"]
         if found.body_unread:
             unread[name] = found.body_unread
+        if found.body_behind:
+            behind[name] = found.body_behind
         hits += [{"id": item["id"], "collection": name, "title": item.get(title),
                   "version": item.get("version")} for item in found.payload["items"]]
     if broken and not touched:
@@ -512,6 +514,7 @@ def _searched(answer: Answer, text: str, collections: list[str] | None,
         "items": returned,
         **({"degraded": [BODY_REBUILT]} if rebuilt else {}),
         **({"body_unread": unread} if unread else {}),
+        **({"body_behind": behind} if behind else {}),
         **({"window_start": windows, "window_note": WINDOW_NOTE} if windows else {}),
         **({"broken": {name: exc.reason for name, exc in broken.items()}} if broken else {}),
     }
@@ -952,7 +955,8 @@ def build_server(tools: Tools) -> MCPServer:
             "hold, with the JSON type of the values (null where no item has one). "
             "'properties' has the Notion type of each property, the 'options' of a select, "
             "multi_select or status, and the 'target' of a relation, or of a rollup that "
-            "shows one: the collection it leads to, else a data source id. 'coverage' is "
+            "shows one: the collection it leads to, else a data source id. 'followed_into' "
+            "beside it is the collection a condition compares by instead. 'coverage' is "
             "full, or window where only the items since 'window_start' are sure to be here. "
             "'broken' is null, or says why the collection cannot be read, and then nothing "
             "else is given of it. 'data_source_id' is its id in Notion.\n"
@@ -1022,7 +1026,8 @@ def build_server(tools: Tools) -> MCPServer:
                 f"many are listed, at most 'limit' (1 to {answers.LIMIT_MAX}).\n"
                 "\n"
                 "A page whose body the sync has not read yet matches nothing: 'body_unread' "
-                "counts them by collection. "
+                "counts them by collection. 'body_behind' counts those edited since their body was "
+                "read, where that may change the answer: they are searched by the text of before. "
                 "Of a collection kept only from a date on, older pages may be missing from the "
                 "search: 'window_start' gives that date by collection (absent when all "
                 "searched are kept whole). "
@@ -1155,7 +1160,8 @@ def build_server(tools: Tools) -> MCPServer:
                 "The body of one page as markdown. Where the sync keeps bodies "
                 "([bodies] in trove.toml), a copy that is current comes from Trove's "
                 "database with no request to Notion: 'source': 'db' and "
-                "'body_synced_at'. Notion marks no edit of this page for an edit of the original "
+                "'body_synced_at', when it was read. Notion marks no edit of this page for an edit "
+                "of the original "
                 "of a copy of a synced block in it, nor for a block another program deletes or "
                 "brings back through the API: the copy may be behind either until the weekly sweep "
                 f"('bodies_sweep_at' in {INSPECT_SYNC}). Read live, 'with_ids' too, it is current. "

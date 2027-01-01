@@ -42,6 +42,7 @@ from trove.domain import (
     Calendar,
     Reached,
     Reading,
+    apart,
     date_of,
     outside_entry,
 )
@@ -56,6 +57,7 @@ from trove.query import (
     name_in_list,
     named_by,
     names_no_id,
+    prepared,
     range_on,
     run_query,
     shown,
@@ -64,6 +66,7 @@ from trove.query import (
     with_page_ids,
     with_sorted_lists,
 )
+from trove.settings import canonical_id
 
 if TYPE_CHECKING:
     from trove.catalog import Answer
@@ -224,44 +227,49 @@ def annotate(block: dict[str, Any], *notes: Notes) -> None:
         block["degraded"] = list(dict.fromkeys([*block["degraded"], *lines]))
 
 
-def parse_path(answer: Answer, name: str, text: str) -> Path | None:
+def parse_path(
+    answer: Answer, name: str, text: str, refusal: type[BadCondition] = BadCondition
+) -> Path | None:
     """The path `text` stands for in collection `name`, or None when it is a field
     (a name with a dot in it is a field when the schema has it) or has no dot.
 
-    BadCondition for one that cannot be followed: a name the collection lacks, a name
-    in the middle that is not a relation, an empty name. A collection on the way that
+    `refusal` for one that cannot be followed: a name the collection lacks, a name
+    in the middle that is not a relation, an empty name. It is the caller's, who knows the
+    argument the path was given in. A collection on the way that
     the sync cannot read is `CollectionUnavailable`, raised by the read.
     """
     if "." not in text or answer.has_field(name, text):
         return None
     parts = text.split(".")
     if not all(parts):
-        raise BadCondition(text, "a path is field names joined by dots, none of them empty")
+        raise refusal(text, "a path is field names joined by dots, none of them empty")
     steps: list[Step] = []
     here = name
     for part in parts[:-1]:
-        _refuse_problem(answer, text, here, part)
+        _refuse_problem(answer, text, here, part, refusal)
         target = answer.collection(here).relations.get(part)
         if target is None and answer.unfollowed(here, part):
             declare = f"; {_DECLARE}" if answer.declarable(here, part) else ""
-            raise BadCondition(text, f"{part} in {here} {_nowhere(answer, here, part)}, so the "
-                                     f"path cannot go on through it{declare}")
+            raise refusal(text, f"{part} in {here} {_nowhere(answer, here, part)}, so the "
+                                f"path cannot go on through it{declare}")
         if target is None:
-            raise BadCondition(
+            raise refusal(
                 text, f"{part} is not a relation of {here}, so the path cannot go on through it"
             )
         steps.append(Step(here, part, target))
         here = target
-    _refuse_problem(answer, text, here, parts[-1])
+    _refuse_problem(answer, text, here, parts[-1], refusal)
     return Path(text, tuple(steps), here, parts[-1])
 
 
-def _refuse_problem(answer: Answer, text: str, here: str, part: str) -> None:
-    """BadCondition of the path `text` where `here` cannot answer for its field `part`."""
+def _refuse_problem(
+    answer: Answer, text: str, here: str, part: str, refusal: type[BadCondition]
+) -> None:
+    """`refusal` of the path `text` where `here` cannot answer for its field `part`."""
     problem = answer.field_problem(here, part)
     if problem:
-        raise BadCondition(text, f"{part} in {here}: {problem}",
-                           lacks=here if answer.lacks(here, part) else None)
+        raise refusal(text, f"{part} in {here}: {problem}",
+                      lacks=here if answer.lacks(here, part) else None)
 
 
 def cut_fields(answer: Answer, name: str, fields: list[str]) -> list[str]:
@@ -282,9 +290,10 @@ def narrow(
     items: list[dict[str, Any]],
     where: dict[str, Any],
     calendar: Calendar | None = None,
+    judged: bool = False,
 ) -> Narrowed:
     """The items satisfying `where`, as they are, with relations and paths read as
-    described above.
+    described above. `judged` as `run_query` takes it.
 
     The condition is run over copies that carry what the join found, so the items
     that come back are the pages themselves: a relation still holds its ids.
@@ -344,7 +353,8 @@ def narrow(
             and kinds.get(each) == "multi_select" and compared_whole(where, each)]
     if not paths and not names and not alone_here and not tags:
         return Narrowed(run_query(
-            items, where=where, collection=spec, calendar=calendar, kinds=kinds).items, index)
+            items, where=where, collection=spec, calendar=calendar, kinds=kinds,
+            judged=judged).items, index)
 
     # What a path reads depends on the ids of its first relation alone, and a field on its
     # own: items that hold the same ids share one reading, and nothing changes it.
@@ -379,7 +389,7 @@ def narrow(
         copies.append(copy)
     view = replace(spec, joined=(*spec.joined, *paths, *names, *alone_here))
     matched = run_query(
-        copies, where=where, collection=view, calendar=calendar, kinds=kinds).items
+        copies, where=where, collection=view, calendar=calendar, kinds=kinds, judged=judged).items
     kept = {c["id"] for c in matched}
     notes = replace(index.notes(), undetermined=_undetermined(matched, where, view, calendar))
     return Narrowed([item for item in items if item["id"] in kept], index, notes)
@@ -393,18 +403,28 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
     pages that hold nothing is a list with no id in it, and as empty as no list.
 
     Where the field has no names at all the ids order the items, as they are, and `degraded`
-    says why. A field of any other value is left to `run_query`."""
+    says why. A field of any other value is left to `run_query`, and so is an item with any other
+    in a rollup or a formula said to hold ids (`[sources.relations]`). In a relation or a field of
+    people another value is one of before the field held ids: no name is known of it, and
+    it stands so (`NoKey`) after the ids too, where they alone order the items."""
     if not (answer.by_id_alone(name, field_name) or _by_name(answer, name, field_name)):
         return Ordering()
+    ids_only = answer.kind(name, field_name) == "relation" or answer.holds_people(name, field_name)
     held: dict[str, list[str]] = {}
     keys: dict[str, Any] = {}
+    before = False
     for item in narrowed.items:
         value = item.get(field_name)
-        if ids := ids_in(value):
+        ids = ids_in(value)
+        if any(map(canonical_id, ids)):
             held[item["id"]] = ids
-        elif isinstance(value, list):
-            keys[item["id"]] = None
-    if not held:
+        elif all(each in (None, "") for each in leaves(value)):
+            if isinstance(value, list):
+                keys[item["id"]] = None
+        elif ids_only:
+            keys[item["id"]] = NoKey(tuple(ids or [str(value)]))
+            before = True
+    if not held and not before:
         return Ordering(keys)
     why = _no_names(answer, name, field_name)
     if why is None:
@@ -413,18 +433,22 @@ def ordering(answer: Answer, name: str, narrowed: Narrowed, field_name: str) -> 
         except CollectionUnavailable as exc:  # trove.toml leads the relation into it
             why = f"{field_name} {_closed(exc)}"
     if why is not None:
-        remedy = _remedy(answer, name, field_name)
-        return Ordering(keys, Notes(degraded=[
-            f"sort: {why}, so the items are in the order of the ids it holds"
-            + (f"; {remedy}" if remedy else "")]))
+        if held:
+            remedy = _remedy(answer, name, field_name)
+            said = ("so the items are in the order of the ids it holds"
+                    + (f"; {remedy}" if remedy else ""))
+        else:
+            said = ("and no item holds an id: those with a value of before it held ids are in "
+                    "the order of its text")
+        return Ordering(keys, Notes(degraded=[f"sort: {why}, {said}"]))
     for page_id, ids in held.items():
         names = {known.get(each) or None for each in ids}
         there = sorted(each for each in names if each is not None)
         lost = [NoKey()] if None in names else []
         keys[page_id] = (*there, *lost) if there else NoKey(tuple(ids))
     target = answer.collection(name).relations.get(field_name)
-    said = [] if target is None else [f"{target}: {each}" for each in answer.degraded(target)]
-    return Ordering(keys, Notes(degraded=said))
+    lines = [] if target is None else [f"{target}: {each}" for each in answer.degraded(target)]
+    return Ordering(keys, Notes(degraded=lines))
 
 
 def _undetermined(
@@ -435,6 +459,7 @@ def _undetermined(
 ) -> dict[str, Any] | None:
     """`{"fields": those of the condition, "count", "ids", "truncated"}` over every item
     selected, whatever part of them the answer returns; None when there is none."""
+    where = prepared(where)
     doubts = {
         item["id"]: found for item in matched
         if (found := undetermined_fields(item, where, view, calendar))
@@ -596,13 +621,15 @@ class _Index:
             return _Found(names, names, ids, unseen, untitled, lost=unseen or bool(untitled),
                           named=True)
         values: list[Any] = []
+        compared: list[Any] = []
         texts: dict[str, None] = {}
         text = self._answer.kind(path.collection, path.last) in ("title", "rich_text", "formula")
         empty = any(page.get(path.last) == "" for page in pages)
         for page in pages:
             found, whole = self._values(path, page)
             for value in found:
-                if value not in values:
+                if (mark := apart(value)) not in compared:
+                    compared.append(mark)
                     values.append(value)
             texts.update((each, None) for each in whole)
         if path.last == "id":

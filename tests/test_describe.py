@@ -153,6 +153,19 @@ def test_outside_window_gives_the_count_and_a_sample_of_twenty_ids(
     assert len(set(marked["ids"])) == 20
 
 
+def test_an_empty_text_of_before_the_field_was_a_relation_is_no_id_outside_the_window(
+    logged: Catalog, sync_db: SyncDb
+) -> None:
+    """The column was a text; the page was not read since."""
+    sync_db.put("loans", 14, Name="Not read since", raw={"p018": {
+        "id": "p018", "type": "rich_text", "rich_text": []}})
+    tools = Tools(logged)
+
+    for block in (tools.describe()["collections"]["loans"], tools.query("loans")):
+        assert block["outside_window"] == {
+            "Checkins": {"count": 1, "ids": [OLD_LOG], "truncated": False}}
+
+
 def test_the_block_names_the_collections_own_degradations(cat: Catalog, sync_db: SyncDb) -> None:
     gone = schema("members")
     del gone["properties"]["Loans"]
@@ -252,10 +265,12 @@ def test_describe_gives_what_a_writer_needs_from_the_schema(
     assert loans["properties"]["Status"] == {"type": "status", "options": ["Open", "Closed"]}
     assert loans["properties"]["Member"] == {"type": "relation", "target": "members"}
     assert loans["properties"]["Fee"] == {"type": "number"}
-    # A target the sync does not read is named by its data source id.
+    # A target the sync does not read is named by its data source id; the settings lead the
+    # relation into `members`.
     assert collections["notices"]["properties"]["Member"] == {
         "type": "relation",
         "target": "00000000-0000-4000-8000-0000000000e1",
+        "followed_into": "members",
     }
 
 
@@ -319,7 +334,8 @@ def test_a_relation_declared_into_another_collection_keeps_the_target_notion_giv
     finally:
         cat.close()
 
-    assert shape["properties"]["Member"] == {"type": "relation", "target": "members"}
+    assert shape["properties"]["Member"] == {
+        "type": "relation", "target": "members", "followed_into": "branches"}
     assert by_id and "Ladder" not in by_id
     assert (by_title, greta) == (["Ladder"], [])
 

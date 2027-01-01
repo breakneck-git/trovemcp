@@ -7,6 +7,7 @@ from trove.aggregate import aggregate
 from trove.config import Collection
 from trove.domain import Calendar
 from trove.errors import BadCondition
+from trove.write_base import Refused
 
 ITEMS: list[dict[str, Any]] = [
     {"id": "a", "Stage": "Done", "Branch": [["d1"]], "Weight": 30},
@@ -395,7 +396,7 @@ def test_the_bucket_cuts_the_date_field_of_the_pair_and_lists_in_calendar_order(
     ],
 )
 def test_a_list_that_is_not_one_or_two_distinct_fields_is_refused_before_any_row(group_by, match) -> None:
-    with pytest.raises(BadCondition, match=match):
+    with pytest.raises(Refused, match=f"^invalid_value: group_by .*{match}"):
         aggregate([], group_by=group_by)
 
 
@@ -588,3 +589,26 @@ def test_a_refusal_opens_with_the_argument_that_named_the_field(
         aggregate(items, collection=spec, **asked)
 
     assert str(refused.value).startswith(opens)
+
+
+# --- true is not 1, nor false 0 ------------------------------------------------------
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["alone", "in a list"])
+def test_true_and_1_are_groups_of_their_own_and_so_are_false_and_0(listed: bool) -> None:
+    items = [{"id": str(n), "Flag": [value] if listed else value, "Stage": "Open"}
+             for n, value in enumerate([1, True, True, True, 0, 0, False, 1.0])]
+
+    one = aggregate(items, "Flag").groups
+    pairs = aggregate(items, ["Stage", "Flag"]).groups
+
+    assert [(repr(each["key"]), each["value"]) for each in one] == [
+        ("True", 3), ("0", 2), ("1", 2), ("False", 1)]
+    assert [(repr(each["key"]["Flag"]), each["value"]) for each in pairs] == [
+        ("True", 3), ("0", 2), ("1", 2), ("False", 1)]
+
+
+def test_an_item_with_both_true_and_1_is_in_both_groups() -> None:
+    groups = aggregate([{"id": "a", "Flags": [1, True, 1, True]}], "Flags").groups
+
+    assert [(repr(each["key"]), each["value"]) for each in groups] == [("1", 1), ("True", 1)]

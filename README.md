@@ -395,7 +395,7 @@ still read from it. Declare a role only for what the schema does not say:
   refused.
   A relation needs no line here: the schema says where it points. One declared all the same
   is compared by the titles of the collection named here, while `target` in `describe` stays
-  the one Notion gives.
+  the one Notion gives, and `followed_into` beside it names the collection compared by.
 - `window_field` with `window_days`: how far back to keep the database.
 
 A formula or a rollup that gives a date is no date to Trove: a range on it is
@@ -1431,7 +1431,8 @@ alone, and a name there is refused.
 names in one item are taken in the order of the alphabet, whatever the `order`. An item of
 which no name is known comes after those with one, and an item with no value last, `asc`
 and `desc` alike. Where the field has no names at all the items are in the order of the ids,
-and `degraded` says why.
+and `degraded` says why. A value left from before the field held ids, on a page not read
+since, has no name: such an item stands after those with ids there too.
 
 What a call may ask for is bounded, and past a bound it is refused with
 `invalid_value` naming the bound: the text `search` looks for, and a
@@ -1480,9 +1481,14 @@ character or as two).
   too.
 - A file goes by its name, and `contains` takes the whole of it:
   `{"Files": {"contains": "plan.pdf"}}`.
-- A value that is no one text, such as a place, a verification or a date that a formula or a
-  rollup gives, takes `exists`, `null` and the whole object as the items give it. Write the
-  object under an operator, `eq` or `in`: alone, its keys are read as operators and refused.
+- A verification goes by its state, `verified`, `expired` or `unverified`:
+  `{"Verification": "verified"}`. A part is looked for in it as in any text, so
+  `{"contains": "verified"}` finds `unverified` too. Who verified the page, and until when, no
+  condition asks. A verification expires by the clock, which is no edit of the page: until the
+  next full pass (`full_interval_s`), or an edit, the page is found as `verified` still.
+- A value that is no one text, such as a place or a date that a formula or a rollup gives,
+  takes `exists`, `null` and the whole object as the items give it. Write the object under an
+  operator, `eq` or `in`: alone, its keys are read as operators and refused.
 - `id` is the page's id, with dashes or without, in either case, in braces or after
   `urn:uuid:`. What is no page id is refused.
 
@@ -1520,7 +1526,10 @@ counted from today: `today`, `today+7d`, `today-30d`, `start_of_week` (Monday), 
   the numbers are compared, and a month or a day written as `2026-10` or `2026-10-10` is
   refused.
 - `created_time` and `last_edited_time` equal only a whole time, as the items give it. For a day
-  use `{"on_or_after": "2026-10-21", "on_or_before": "2026-10-21"}`.
+  use `{"on_or_after": "2026-10-21", "on_or_before": "2026-10-21"}`. `contains` looks for a part
+  of its text, which is in UTC: where `[sync] timezone` is another, `degraded` says so.
+- `archived` is `false` on every page, for one in the trash is in no answer. A test that no page
+  meets, such as `{"archived": true}`, is refused: its 0 would read as an empty trash.
 
 **A relation** is compared by the titles of its pages as well as by their ids, with every
 operator but those of dates: `{"Author": {"in": ["Ada Corran", "Hal Brierley"]}}`.
@@ -1557,7 +1566,9 @@ case, where the sync keeps bodies (`[bodies]`) and their index is built; elsewhe
 refused. No other operator is taken. The body is searched as it is read: give the words as they
 are seen, not with the marks and backslashes of `read_body`. A page whose body the sync has not
 read yet is not found, not even by its title, and `degraded` counts it (`body_unread`);
-`contains` on the title finds it. `body` is always the body: a property of that name stays in
+`contains` on the title finds it. A page edited since its body was read is searched by the text of
+before, and `degraded` counts those the condition may judge otherwise by the new one
+(`body_behind`). `body` is always the body: a property of that name stays in
 the items, and `degraded` names it.
 
 **`undetermined`**, there only when it is needed, names the items kept in doubt. A negation, or
@@ -2911,7 +2922,8 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   which page the block is in: the block is in the trash, not shared or more than 16 blocks
   deep, Notion failed or limited the read, or the call had waited too long to ask.
   Such a block or page may stay in, or be missing from, `read_body` answered from the database,
-  `search` and a condition of `query` on `body` for that week or a little more.
+  `search` and a condition of `query` on `body` for that week or a little more, with nothing to
+  say so; `body_synced_at` tells when the body was read.
   So too a copy of a synced block: an edit of its original, one made through Trove
   too, marks only the original's page edited, so the copy in another page's body may be as
   far behind. Read live (a page edited since, or `with_ids`), a body is current.

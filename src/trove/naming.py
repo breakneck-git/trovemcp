@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Any
 
@@ -20,9 +21,28 @@ def spelled(name: str) -> str:
     return unicodedata.normalize("NFC", name)
 
 
+# The nine Greek letters of two marks whose capital Unicode has as two characters alone:
+# `casefold` makes of that pair another text than of the letter.
+_CAPITALS = {
+    "\u03aa\u0301": "\u0390", "\u03ab\u0301": "\u03b0", "\u1fbc\u0342": "\u1fb7",
+    "\u1fcc\u0342": "\u1fc7", "\u03aa\u0300": "\u1fd2", "\u03aa\u0342": "\u1fd7",
+    "\u03ab\u0300": "\u1fe2", "\u03ab\u0342": "\u1fe7", "\u1ffc\u0342": "\u1ff7",
+}
+_CAPITAL = re.compile("|".join(_CAPITALS))
+# One letter as `caseless` reads it: such a pair, or a character.
+LETTER = re.compile(f"{_CAPITAL.pattern}|.", re.DOTALL)
+
+
+def caseless(text: str) -> str:
+    """A text as `spelled` gives it with the case of its letters aside."""
+    if "\u0301" in text or "\u0300" in text or "\u0342" in text:
+        text = _CAPITAL.sub(lambda pair: _CAPITALS[pair[0]], text)
+    return text.casefold()
+
+
 def folded(text: str) -> str:
     """A text as a search for a part of it compares it: spelled one way, case aside."""
-    return spelled(text).casefold()
+    return caseless(spelled(text))
 
 
 def spelled_in(value: Any) -> Any:

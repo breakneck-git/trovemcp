@@ -84,7 +84,7 @@ RENDER_REV = 5
 # The version of `visible`: raised when a change to it changes the text of a
 # markdown already read, or the way an index spells it (`naming.folded`), so an index of
 # that text is built again.
-TEXT_REV = 2
+TEXT_REV = 3
 
 HEADINGS = {f"heading_{n}": n for n in (1, 2, 3, 4)}
 LIST_ITEMS = ("bulleted_list_item", "numbered_list_item", "to_do")

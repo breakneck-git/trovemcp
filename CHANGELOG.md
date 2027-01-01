@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only a call of `attach_file` told of it. So it names a field of `create_options` that the
   collection does not have, as Notion spells it: before, a name mistyped in the profile showed
   only as options refused.
+- `describe` gives `followed_into` beside the `target` of a relation that `[sources.relations]`
+  leads into another collection than Notion does: the one a condition on it is compared by.
+- `degraded` of `query` and `aggregate` with a condition on `body` counts in `body_behind` the pages
+  edited since their body was read, where the text of before decides the answer, and `search` gives
+  `body_behind`, their number by collection. Before, such a page was missed, or found by a text it
+  no longer has, with no word of it.
+- A condition takes the state of a verification: `{"Verification": "verified"}`, with `not`, `in`,
+  `not_in` and `contains` too. Before, only the whole object or `exists` was taken.
 
 ### Changed
 
@@ -75,6 +83,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open for it, until the system gave no more.
 - `list_views` waits for no write, and no write waits for it. Before, it stood in the line of
   the writes of properties, comments and schemas, and was refused `busy` after a minute there.
+- A condition on `archived` that no page meets, such as `{"archived": true}`, is refused, at the
+  end of a path too: a page in the trash is in no answer. Before, the answer was 0, which read as
+  an empty trash.
+- Where `[sync] timezone` is not UTC, `degraded` says of a `contains` on `created_time` or
+  `last_edited_time` that it looks in a text in UTC. Before, nothing told why it disagreed with a
+  range of the same day around midnight.
+- With `[bodies]` on, the sync builds the index of bodies again by itself after the update, once,
+  with no request to Notion, for the Greek letters under *Fixed*. Until it is done the index before
+  answers, and `degraded` says so. The database file may grow by that, and does not shrink after it.
+- README says that a copy of a body left behind by an edit that does not mark its page edited is
+  answered with nothing to say so until the weekly reading, and that `body_synced_at` tells when
+  it was read.
 
 ### Fixed
 
@@ -975,6 +995,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edited since, whose weekly read Notion refused, the copy came with no `body_stale` and no
   `warning`. Now the body is read live, which refuses a page closed to the integration, and
   without `[write]` the copy comes with `body_stale: true` and the error in `warning`.
+- A wrong `order`, `limit`, `offset`, `since` or `group_by`, and an empty `collections`, are refused
+  as `invalid_value`. Before, the refusal called each a condition: `condition on 'order'`. That of
+  a path that cannot be followed names its argument too: `group_by 'Member.Nope'`.
+- `outside_window` no longer counts an empty text as an entry outside the window: a page not read
+  since its text column became a relation into a collection with a window gave one.
+- A search with case aside finds the nine Greek letters of two marks, such as `ΐ`, by their
+  capitals, which Unicode has as two characters, and the capitals by them, in a field and in a body.
+- Where a field holds `true` on some pages and `1` on others, as a formula may, a condition tells
+  the two apart, and `false` from `0`, and `aggregate` puts them in groups of their own. Before,
+  each found the other, and their groups were one.
+- `sort` by a field that `[sources.relations]` names and that holds numbers or texts, not ids of
+  pages, goes by them. Before, the items came in no order.
+- `sort` by a relation or by people puts an item that holds a value left from before the field
+  held ids after those that hold ids, `asc` and `desc` alike, and where no item holds an id
+  `degraded` no longer says that they go by the ids. Before, such items came among the others.
 
 ## [0.4.0] - 2026-12-25
 

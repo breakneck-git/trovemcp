@@ -99,7 +99,7 @@ from trove.notion import (
     TOKEN_REFUSED,
     token_refused,
 )
-from trove.query import condition_fields, range_on, refuse_mistyped
+from trove.query import condition_fields, range_on, refuse_archived, refuse_mistyped
 from trove.schema_map import (
     BODY,
     DATES_BY_VALUE,
@@ -116,7 +116,7 @@ from trove.schema_map import (
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
 from trove.version import canonical_json, read_json, schema_hash, stored_version
-from trove.write_base import CALLER_MAX, cut
+from trove.write_base import CALLER_MAX, Refused, cut
 from trove.write_values import page_id_of
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
@@ -218,15 +218,19 @@ _EDITS_READ = ("SELECT min(finished_at) AS since, "
 # `body.render` is not current either (`KeptBody.current`, set in
 # `Answer.kept_body`): its version is not the one a write meets.
 _BEHIND = ("edited", "same_minute", "refresh")
+# Whether the body `b` kept of the page `p` is the one of before its last edit; it takes
+# `_BEHIND`.
+_OF_BEFORE = ("(b.page_edited_at IS NOT p.last_edited_time OR EXISTS(SELECT 1 FROM body_queue q "
+              f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})))")
 _KEPT = (
-    "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, p.last_edited_time, "
-    "b.markdown, b.body_version, b.lossless, b.page_edited_at, b.synced_at, b.too_large, "
-    "b.render_rev, "
-    "EXISTS(SELECT 1 FROM body_queue q WHERE q.page_id = p.id "
-    f"AND (q.last_error IS NOT NULL OR q.reason IN ({', '.join('?' * len(_BEHIND))}))), "
+    "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, "
+    "b.markdown, b.body_version, b.lossless, b.synced_at, b.too_large, b.render_rev, "
+    f"{_OF_BEFORE}, "
     "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id) "
     "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
 )
+_SEARCHED_BEHIND = ("SELECT p.id FROM pages p JOIN bodies b ON b.page_id = p.id "
+                    f"WHERE p.data_source_id = ? AND b.markdown IS NOT NULL AND {_OF_BEFORE}")
 
 
 # How long `inspect_sync` says that the database was made anew.
@@ -270,6 +274,19 @@ class KeptBody:
         """The error that holds the body (`body_held.held`): the page or one above is in
         the trash, and Notion gives the body empty. None otherwise."""
         return self.failed if self.failed is not None and body_held.HELD in self.failed else None
+
+
+class BodyMatches(NamedTuple):
+    """What the index of bodies answers of a collection (`Answer.body_matches`)."""
+
+    # The ids of the pages whose title or body holds each text asked for.
+    found: dict[str, frozenset[str]]
+    # Those whose body is kept with text, the only ones a body can match, and those of
+    # them kept with the text of before the last edit of the page.
+    read: frozenset[str]
+    behind: frozenset[str]
+    # Whether the index is current: one that is not may miss some (`BODY_REBUILT`).
+    current: bool
 
 
 @dataclass(frozen=True)
@@ -800,14 +817,14 @@ class Answer:
         except (OverflowError, ValueError):
             bound = None
         if bound is None:
-            raise BadCondition("since", f"expected {DATE_FORMS}, got {text!r}")
+            raise Refused("invalid_value", f"since takes {DATE_FORMS}, not {text!r}")
         moment = (bound if isinstance(bound, datetime)
                   else datetime.combine(bound, time(), tzinfo=calendar.zone))
         try:
             return db.stamp(moment)
         except OverflowError:
-            raise BadCondition(
-                "since", f"{text!r} falls outside years 1 to 9999 in UTC"
+            raise Refused(
+                "invalid_value", f"since {text!r} falls outside years 1 to 9999 in UTC"
             ) from None
 
     def runs(self, limit: int) -> list[dict[str, Any]]:
@@ -996,9 +1013,12 @@ class Answer:
                     or self.has_field(name, field_name)
                     or field_name in self.page_keys_shown(name))
 
-    def path(self, name: str, text: str) -> JoinPath | None:
-        """The path a field name stands for (join.py), None for a field."""
-        return parse_path(self, name, text)
+    def path(
+        self, name: str, text: str, refusal: type[BadCondition] = BadCondition
+    ) -> JoinPath | None:
+        """The path a field name stands for (join.py), None for a field; `refusal` for one
+        that cannot be followed."""
+        return parse_path(self, name, text, refusal)
 
     def kind(self, name: str, field_name: str) -> str | None:
         """The type of a field in Notion; a key of the page, which shadows the property
@@ -1035,7 +1055,7 @@ class Answer:
         whatever the pages hold: it would select none, and look like no such items. On
         a text it is refused when pages of the collection hold one and none is a date. So
         is a value of another type than the field's (`refuse_mistyped`), at the end of a
-        path too.
+        path too, and what `archived` is on no page (`refuse_archived`).
         """
         cached = self._current(name)
         schema = cached.schema
@@ -1049,9 +1069,11 @@ class Answer:
         if sort:
             asked.append((sort, False, False, BadSort))
         for field_name, is_condition, path_ok, refusal in asked:
-            if (path := self.path(name, field_name)) is not None:
+            if (path := self.path(name, field_name, refusal)) is not None:
                 if is_condition and not self.by_id_alone(path.collection, path.last):
                     refuse_mistyped(where, field_name, self.kind(path.collection, path.last), True)
+                    if path.last == "archived":
+                        refuse_archived(where, field_name, True)
                 if not path_ok:
                     raise refusal(
                         field_name,
@@ -1072,6 +1094,8 @@ class Answer:
                 # One compared by id alone is refused by `narrow`, which says why.
                 if is_condition and not self.by_id_alone(name, field_name):
                     refuse_mistyped(where, field_name, kind, False)
+                    if field_name == "archived":
+                        refuse_archived(where, field_name, False)
                 operator = range_on(where, field_name) if is_condition else None
                 if operator is not None:
                     _refuse_no_date(cached, field_name, kind, operator)
@@ -1158,14 +1182,10 @@ class Answer:
         """Whether this host keeps the bodies of the collection's pages."""
         return self._catalog._settings.keeps_bodies(self.source(name))
 
-    def body_matches(
-        self, name: str, texts: Iterable[str]
-    ) -> tuple[dict[str, frozenset[str]], frozenset[str], bool]:
-        """The ids of the collection's pages whose title or body holds each text,
-        the ids of those whose body is kept with text, the only ones a body
-        can match, and whether the index is current: one that is not may miss
-        some (`BODY_REBUILT`). BadCondition when this host keeps no bodies of the collection
-        or the sync has not built their index yet."""
+    def body_matches(self, name: str, texts: Iterable[str]) -> BodyMatches:
+        """The pages of the collection whose title or body holds each text. BadCondition
+        when this host keeps no bodies of the collection or the sync has not built their
+        index yet."""
         settings = self._catalog._settings
         if not settings.bodies.enabled:
             raise BadCondition(BODY, _NO_BODIES)
@@ -1180,10 +1200,12 @@ class Answer:
             # One snapshot: a body the sync reads between the searches and the list
             # of bodies kept would be a page looked into that matches nothing.
             with _snapshot(conn):
-                found = {text: body_search.matching(conn, source_id, text) for text in texts}
-                read = body_search.read(conn, source_id)
-                current = body_search.current(conn)
-            return found, read, current
+                return BodyMatches(
+                    {text: body_search.matching(conn, source_id, text) for text in texts},
+                    body_search.read(conn, source_id),
+                    frozenset(page_id for (page_id,) in conn.execute(
+                        _SEARCHED_BEHIND, (source_id, *_BEHIND))),
+                    body_search.current(conn))
 
     def body(self, page_id: str) -> KeptBody | None:
         """The body the sync keeps of the page; None where `kept_body` says why
@@ -1210,8 +1232,8 @@ class Answer:
         if source is None:
             raise NotKept("the page is not in Trove's database: it is in no collection "
                           "the sync reads, or out of its collection's window")
-        (_, gone_at, read, edited_at, markdown, version, lossless, read_at, synced_at,
-         too_large, render_rev, queued, failed) = tuple(rows[0])
+        (_, gone_at, read, markdown, version, lossless, synced_at, too_large, render_rev,
+         behind, failed) = tuple(rows[0])
         if gone_at is not None:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
                           "trashed, archived or deleted in Notion, or moved where the "
@@ -1229,7 +1251,7 @@ class Answer:
             lossless=None if lossless is None else bool(lossless),
             synced_at=synced_at,
             too_large=None if too_large is None else json.loads(too_large),
-            current=read_at == edited_at and not queued and render_rev == body.RENDER_REV,
+            current=not behind and failed is None and render_rev == body.RENDER_REV,
             failed=failed,
         )
 

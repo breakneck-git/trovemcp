@@ -1696,3 +1696,37 @@ def test_a_page_twice_in_one_answer_is_left_as_the_last(conn) -> None:
     assert page_row(conn, 1)["version"] == "Lease"
     assert rev_of(conn) == start + 1
     assert state(conn)["pages_live"] == 2
+
+
+def test_a_verification_past_its_end_is_found_as_verified_until_a_full_pass(
+    fake, conn, tmp_path
+) -> None:
+    """Notion turns it `expired` by the clock, and the page is not edited by that."""
+    fake.set_schema(DS, {
+        "Name": {"id": "title", "name": "Name", "type": "title", "title": {}},
+        "Check": {"id": "echk", "name": "Check", "type": "verification", "verification": {}}})
+    settings = replace(SETTINGS, host=replace(SETTINGS.host, db_path=tmp_path / "trove.db"))
+    client = client_for(fake)
+
+    def notion_says(state: str) -> None:
+        page = make_page(1)
+        page["properties"]["Check"] = {"id": "echk", "type": "verification", "verification": {
+            "state": state, "verified_by": None,
+            "date": {"start": T0, "end": T1, "time_zone": None}}}
+        fake.put_page(DS, page)
+
+    def found(now: str) -> list[str]:
+        tools = Tools(Catalog(settings, now=lambda: datetime.fromisoformat(now)))
+        return [state for state in ("verified", "expired")
+                if tools.query("loans", {"Check": state})["count"]]
+
+    notion_says("verified")
+    passes.full_pass(conn, client, settings, SOURCE, T0)
+    assert found(T0) == ["verified"]
+
+    notion_says("expired")
+    passes.incremental_pass(conn, client, settings, SOURCE, T2)
+    assert found(T2) == ["verified"]
+
+    passes.full_pass(conn, client, settings, SOURCE, T3)
+    assert found(T3) == ["expired"]

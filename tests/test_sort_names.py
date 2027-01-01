@@ -8,6 +8,7 @@ never the one asked for. Every id and name here is invented.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -439,3 +440,142 @@ def test_the_ids_outside_a_window_of_the_loans_ordered_are_told(sync: SyncDb) ->
 
     assert outside(sort="Checkins") == [page_id(49)]
     assert outside(sort="Name") == outside(where={"Name": "Drill"}, sort="Checkins") == []
+
+
+# -- values that are no ids in a field [sources.relations] names ----------------------
+
+
+def led(sync: SyncDb) -> Tools:
+    """`Counts`, a rollup, declared to lead to the members."""
+    settings = settings_for(sync.path)
+    return tools_of(replace(settings, sources=tuple(
+        replace(source, relations={**source.relations, "p205": "members"})
+        if source.name == "loans" else source for source in settings.sources)))
+
+
+def put_counts(sync: SyncDb, loans: dict[str, list[tuple[str, Any]]]) -> None:
+    for n, (name, values) in enumerate(loans.items(), start=11):
+        sync.put("loans", n, Name=name, raw={**crew(), **_counts(*values)})
+
+
+def text(value: str) -> tuple[str, Any]:
+    return "rich_text", [{"plain_text": value}]
+
+
+def test_numbers_in_a_field_said_to_hold_pages_are_ordered_as_numbers(sync: SyncDb) -> None:
+    put_counts(sync, {"100": [("number", 100)], "9": [("number", 9)], "none": [],
+                      "10": [("number", 10)], "null": [("number", None)]})
+
+    assert both(led(sync), "Counts") == (["9", "10", "100", "none", "null"],
+                                         ["100", "10", "9", "none", "null"])
+
+
+def test_texts_in_a_field_said_to_hold_pages_are_ordered_as_texts(sync: SyncDb) -> None:
+    put_counts(sync, {"pear": [text("pear")], "apple": [text("apple")], "blank": [text("")],
+                      "fig": [text("fig")]})
+    tools = led(sync)
+
+    assert both(tools, "Counts") == (["apple", "fig", "pear", "blank"],
+                                     ["pear", "fig", "apple", "blank"])
+    assert tools.query("loans", sort="Counts")["degraded"] == []
+
+
+def test_ids_beside_values_that_are_none_go_by_the_names(sync: SyncDb) -> None:
+    put_counts(sync, {
+        "of Zoe": [("relation", [{"id": page_id(ZOE)}])], "9": [("number", 9)],
+        "of Ada": [("relation", [{"id": page_id(ADA)}])]})
+
+    names = ordered(led(sync), "Counts")
+
+    assert names.index("of Ada") < names.index("of Zoe")
+
+
+@pytest.mark.parametrize("kind, value", [
+    ("rich_text", [{"plain_text": "written before"}]), ("number", 7), ("checkbox", False),
+    ("date", {"start": "2026-10-10", "end": None, "time_zone": None}),
+], ids=["text", "number", "checkbox", "date"])
+@pytest.mark.parametrize("field, prop", [("Member", "p003"), ("Owner", "p201")])
+@BOTH_WAYS
+def test_a_value_of_before_a_field_held_ids_stands_after_the_names(
+    sync: SyncDb, order: str, field: str, prop: str, kind: str, value: Any
+) -> None:
+    """The column was of another type, and the page has not been read since."""
+    put(sync, {"none": (), "of Ada": (ADA,), "of Zoe": (ZOE,)}, field)
+    sync.put("loans", 14, Name="of before", raw={
+        **crew(), **_counts(), prop: {"id": prop, "type": kind, kind: value}})
+
+    named = ["of Ada", "of Zoe"] if order == "asc" else ["of Zoe", "of Ada"]
+    assert ordered(tools_for(sync), field, order) == [*named, "of before", "none"]
+
+
+def put_before(sync: SyncDb, field: str, held: dict[str, tuple[int, ...]],
+               before: dict[str, tuple[str, Any]]) -> None:
+    """Loans whose `field` holds ids, and after them those not read since it was of another
+    type: by the name of the loan, that type and the value."""
+    put(sync, held, field)
+    prop = {"Member": "p003", "Owner": "p201"}[field]
+    for n, (name, (kind, value)) in enumerate(before.items(), start=30):
+        sync.put("loans", n, Name=name, raw={
+            **crew(), **_counts(), prop: {"id": prop, "type": kind, kind: value}})
+
+
+def _text(text: str) -> tuple[str, Any]:
+    return "rich_text", [{"plain_text": text}]
+
+
+# None of them in the order it is put in.
+BEFORE = {"nothing": ("number", None), "blank": _text(""), "text": _text("written before"),
+          "8": ("number", 8), "7": ("number", 7)}
+IN_ORDER = ["7", "8", "text"]
+
+
+def nameless(sync: SyncDb, field: str) -> Tools:
+    """The tools of a sync that knows no name of what the field holds."""
+    settings = settings_for(sync.path)
+    return tools_of(_excluded(sync, undeclared(settings), "members") if field == "Member"
+                    else settings)
+
+
+@pytest.mark.parametrize("field", ["Member", "Owner"])
+@BOTH_WAYS
+def test_values_of_before_stand_by_their_text_and_the_empty_ones_last(
+    sync: SyncDb, order: str, field: str
+) -> None:
+    put_before(sync, field, {"of Zoe": (ZOE,)}, BEFORE)
+
+    got = ordered(tools_for(sync), field, order)
+
+    assert got[:4] == ["of Zoe", *IN_ORDER] and set(got[4:]) == {"nothing", "blank"}
+
+
+@pytest.mark.parametrize("field", ["Member", "Owner"])
+@pytest.mark.parametrize(("order", "by_id"), [
+    ("asc", ["first", "third"]), ("desc", ["third", "first"])])
+def test_values_of_before_stand_after_the_ids_where_no_name_is_known(
+    sync: SyncDb, order: str, by_id: list[str], field: str
+) -> None:
+    put_before(sync, field, {}, BEFORE)
+    for n, name, member in ((50, "third", ADA), (51, "first", ZOE)):
+        value: Any = [page_id(member) if field == "Member" else who(member, named=False)]
+        sync.put("loans", n, **{"Name": name, "raw": {**crew(), **_counts()}, field: value})
+    tools = nameless(sync, field)
+
+    got = ordered(tools, field, order)
+
+    assert got[:5] == [*by_id, *IN_ORDER] and set(got[5:]) == {"nothing", "blank"}
+    said = tools.query("loans", sort=field, order=order)["degraded"][-1]
+    assert "so the items are in the order of the ids it holds" in said
+
+
+@BOTH_WAYS
+def test_values_of_before_with_no_id_beside_them_are_not_said_to_go_by_ids(
+    sync: SyncDb, order: str
+) -> None:
+    put_before(sync, "Member", {}, BEFORE)
+
+    answer = nameless(sync, "Member").query("loans", sort="Member", order=order)
+
+    assert [item["Name"] for item in answer["items"]][:3] == IN_ORDER
+    assert answer["degraded"][-1] == (
+        "sort: Member points at a database Trove does not sync, and no item holds an id: those "
+        "with a value of before it held ids are in the order of its text")

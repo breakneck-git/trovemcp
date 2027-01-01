@@ -383,7 +383,7 @@ def test_search_in_an_empty_list_of_collections_is_refused(two: Bodies, sync_db)
     two.put(DRILL, "spare key")
     two.read(two_kept(sync_db))
 
-    with pytest.raises(BadCondition, match="'collections': is empty"):
+    with pytest.raises(Refused, match="^invalid_value: collections is empty"):
         tools_for(sync_db, two_kept(sync_db)).search("spare", collections=[])
 
 

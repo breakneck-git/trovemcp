@@ -5,6 +5,7 @@ import pytest
 from trove.config import Collection
 from trove.errors import BadCondition
 from trove.query import condition_fields, run_query
+from trove.write_base import Refused
 
 ITEMS: list[dict[str, Any]] = [
     {"id": "a", "Name": "Sharpen the saw", "Stage": "In progress", "Labels": ["tools"]},
@@ -234,12 +235,12 @@ def test_in_with_a_string_is_refused_rather_than_matched_as_a_substring() -> Non
 
 
 def test_a_negative_limit_is_refused_rather_than_counted_from_the_end() -> None:
-    with pytest.raises(BadCondition):
+    with pytest.raises(Refused, match="^invalid_value: limit is 0 or more, not -1$"):
         run_query([{"id": "a"}, {"id": "b"}], limit=-1)
 
 
 def test_a_negative_offset_is_refused_rather_than_counted_from_the_end() -> None:
-    with pytest.raises(BadCondition):
+    with pytest.raises(Refused, match="^invalid_value: offset is 0 or more, not -1$"):
         run_query([{"id": "a"}, {"id": "b"}], offset=-1)
 
 
@@ -591,3 +592,42 @@ def test_an_operand_inside_any_of_is_folded_once_per_query_too() -> None:
     assert result.count == 500
     assert _CountingText.folds == 1
     assert type(where["any_of"][0]["Name"]["contains"]) is _CountingText
+
+
+# --- true is not 1, nor false 0 ------------------------------------------------------
+
+MIXED: list[dict[str, Any]] = [
+    {"id": "a", "Flag": True}, {"id": "b", "Flag": 1}, {"id": "c", "Flag": False},
+    {"id": "d", "Flag": 0}, {"id": "e", "Flag": None},
+]
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["alone", "in a list"])
+@pytest.mark.parametrize(("test", "found"), [
+    (True, "a"), (1, "b"), (False, "c"), (0, "d"), ({"in": [True, 0]}, "ad"), ({"not": True}, "bcde"),
+    ({"not_in": [1, False]}, "ade"), ({"exists": True}, "abcd"), ({"exists": False}, "e"),
+], ids=str)
+def test_true_and_false_are_told_from_1_and_0_where_a_field_holds_both(
+    test: Any, found: str, listed: bool
+) -> None:
+    items: list[dict[str, Any]] = [{**item, "Flag": [] if item["Flag"] is None else [item["Flag"]]}
+                                   for item in MIXED] if listed else MIXED
+    if listed and not isinstance(test, dict):
+        test = {"contains": test}
+    kept = run_query(items, {"Flag": test}).items
+
+    assert "".join(item["id"] for item in kept) == found
+    assert all(item in items for item in kept)  # as they are: nothing of the comparing is left
+
+
+def test_a_list_with_true_is_not_the_same_list_with_1() -> None:
+    items: list[dict[str, Any]] = [
+        {"id": "a", "Flags": [True, "x"]}, {"id": "b", "Flags": [1, "x"]},
+        {"id": "c", "Flags": [[False], [2]]}, {"id": "d", "Flags": [[0], [2]]}]
+
+    def found(test: Any) -> list[str]:
+        return [item["id"] for item in run_query(items, {"Flags": test}).items]
+
+    assert found([True, "x"]) == ["a"] and found([1, "x"]) == ["b"]
+    assert found({"not": [[False], [2]]}) == ["a", "b", "d"]
+    assert found({"in": [[[0], [2]], [True, "x"]]}) == ["a", "d"]
