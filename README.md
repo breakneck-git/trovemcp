@@ -96,6 +96,8 @@ To see it answer before you give it anything, take
    ```bash
    claude mcp add --scope user trove -- uvx trovemcp@0.5.0
    ```
+
+   Other clients, and one that does not find `uvx`: [Connecting a client](#connecting-a-client).
 5. **Ask** "what does trove hold?" in a new session. The answer names your databases.
 
 Then [keep the sync running](#keeping-the-sync-running) without the terminal.
@@ -234,9 +236,46 @@ stale. Generate it again to have it fresh.
    running and keeps the database in step; [run it as a
    service](#keeping-the-sync-running) to keep it going. One `trove-sync` works on a
    database at a time (see *One sync on a database*).
-5. **Add the server** as in the demo, with your `TROVE_CONFIG` and without `TROVE_DB`.
-   From PyPI the `command` is `uvx` and the `args` are `["trovemcp@0.5.0"]`. The server
-   needs no token.
+5. **Add the server** to your client: [Connecting a client](#connecting-a-client), with
+   your `TROVE_CONFIG` and without `TROVE_DB`. From a clone the command is that of the demo.
+
+### Connecting a client
+
+Any client that can start a stdio server takes the same command: `uvx` with the argument
+`trovemcp@0.5.0`. The server finds `~/.config/trove/trove.toml` by itself; for a file
+elsewhere give it `TROVE_CONFIG`. It needs no token.
+
+**Give the full path of `uvx`** to a client you do not start from a terminal, a desktop app
+above all: it may not have the `PATH` of your shell, and then the server does not start
+(`uvx: command not found`, or only that the server failed). This prints the path:
+
+```bash
+command -v uvx
+```
+
+In a client that takes JSON (Claude Desktop's `claude_desktop_config.json`, a project's
+`.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "trove": {
+      "command": "/path/to/uvx",
+      "args": ["trovemcp@0.5.0"]
+    }
+  }
+}
+```
+
+**When the server does not start**, the client may say only that the connection closed or
+timed out. The reason is one line on stderr: run the same command in a terminal, with the
+same variables, and read it.
+
+```bash
+TROVE_CONFIG=/path/to/trove.toml /path/to/uvx trovemcp@0.5.0
+```
+
+A server that can start prints nothing there and waits: end it with Ctrl-D.
 
 ### Keeping the sync running
 
