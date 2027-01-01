@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import test_attach_file_property_repeat as in_property_repeat
 import test_attach_file_repeat as in_body
-from daemon import DS_MAIN, MAIN, P1, PROFILES, Daemon
+from daemon import DS_MAIN, MAIN, P1, PROFILES, Daemon, text
 from fake_notion import FakeNotion
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
 from test_body import block
@@ -734,7 +734,8 @@ def test_what_a_revert_whose_row_cannot_be_read_may_have_left_is_laid_to_no_edit
     daemon: Daemon, fake: FakeNotion, op: str, spoiled: bool
 ) -> None:
     """The answer to the revert was lost, but it landed. With its row whole that is known of a
-    delete_blocks, whose revert goes on."""
+    delete_blocks, whose revert goes on. What another write changed is as it was before it, until
+    someone edits that."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(4)])
     ids = fake.block_ids(P1)
     if op == "update_page":
@@ -755,12 +756,26 @@ def test_what_a_revert_whose_row_cannot_be_read_may_have_left_is_laid_to_no_edit
 
     unread = (f"the journal row of write {lost['write_id']} cannot be read: whether that one left "
               "it so or someone edited it is not known")
+    if op != "delete_blocks":
+        assert answer["code"] == "invalid_value", answer
+        assert answer["error"].endswith(
+            f"nothing to revert: what write {write_id} changed is as it was before it, by write "
+            f"{lost['write_id']}, whose "
+            f"{'journal row cannot be read' if spoiled else 'outcome is not known'}, or by an "
+            "edit"), answer
+        if op == "update_page":
+            fake.page(P1)["properties"]["Amount"]["number"] = 99
+        else:
+            fake._children[P1][1]["paragraph"]["rich_text"] = text("theirs")
+        answer = daemon.revert(write_id, profile="whole")
     if not spoiled:
         assert answer["ok"] is (op == "delete_blocks") and "cannot be read" not in str(answer)
         return
     said = str(answer["error"])
     if op == "update_page":
-        assert answer["code"] == "version_conflict" and said.endswith(f"; {unread}"), answer
+        assert answer["code"] == "version_conflict" and said.endswith(
+            f"; {unread}; what was there before write {write_id} is in 'before' of it (tool "
+            "list_writes)"), answer
         return
     assert answer["code"] == "invalid_value" and "has changed" not in said, answer
     way = (f"bring back from the page history in Notion what is left of the delete: "

@@ -2605,6 +2605,11 @@ outcome is not known does not stop the next one: call `revert` again with the sa
 It reads the body and goes on from there, or is refused `version_conflict`, nothing sent, where
 that body is not one the first could have left. After a wait the revert of a `delete_blocks`
 does not read the body again: a block taken out of the trash twice takes no edit away.
+A revert of an `update_page` or an `update_block` is made by the next one where it did not
+land. Where all that the write changed is as it was before it, the next one is refused
+`invalid_value`: there is nothing to revert. Of any other value, and of an `update_schema`, an
+`update_database`, an `update_view` or a `move_page`, the refusal says that it is not known
+whether the revert before left it so or someone edited it, and nothing is sent.
 
 **What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
 file, `name` with `block_id`, or with `property` and `beside`, the files that stay. For blocks,

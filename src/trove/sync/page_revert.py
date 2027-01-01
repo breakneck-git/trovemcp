@@ -10,9 +10,9 @@ import logging
 import sqlite3
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from trove import body, db
 from trove.flatten import flatten_value, hosted, strip_file
@@ -81,6 +81,11 @@ log = logging.getLogger("trove.sync.write")
 _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
 # The writes whose revert goes by the version of the body.
 _OF_A_BODY = frozenset({"append_body", "replace_body", "delete_blocks", "update_block"})
+# The writes whose revert puts values back, and nothing else in its row tells whether it did:
+# the blocks of the other writes of a body are told by the reverts of those (`Reverts`), and what
+# goes to the trash or comes back is there or not.
+_PUTS_VALUES = frozenset({"update_page", "update_block", "move_page", "update_database",
+                          "update_schema", "update_view"})
 # How what a write of a body wrote is undone where its row does not tell its blocks from others.
 _REMOVE_BY_HAND = f"read_body and remove by hand {UNEDITED} the blocks it wrote"
 # What undoes each operation.
@@ -213,29 +218,42 @@ class PageReverts:
                           "was written: look at what it wrote and put it back by hand")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
-        with self._unread_told(row):
+        with self._unsure_told(journal, profile, row):
             return self._revert(journal, profile, request, row, since)
 
     @contextmanager
-    def _unread_told(self, row: sqlite3.Row) -> Iterator[None]:
+    def _unsure_told(self, journal: Journal, profile: Profile,
+                     row: sqlite3.Row) -> Iterator[None]:
         """What the revert of write `row`, of whatever kind, finds other than that one left it is
-        not laid to an edit where the row of a write after it in its chain cannot be read: that
-        one may have left it so (`_unread_after`). What a page changed under way is refused by is
-        not of it: the page was as the write left it as the call came."""
+        not laid to an edit where a revert after it in its chain may have left it so
+        (`_unsure_after`): what the write changed is looked at then (`_stands`). As it was before
+        the write, nothing is left to revert; as the write left it, the edit is of something
+        else, and is said as it is; else the two are not told apart. What a page changed under
+        way is refused by is not of it: the page was as the write left it as the call came."""
         try:
             yield
         except (Refused, BodyChanged, ChangedSince) as exc:
-            of_body = self._done_op(row) in _OF_A_BODY
+            done = self._done_op(row)
+            of_body = done in _OF_A_BODY
             # Of a body, a Refused is of what the row of the write itself does not say.
             if exc.code != "version_conflict" or isinstance(exc, Refused) == of_body:
                 raise
-            unread = self._unread_after(row)
-            if unread is None:
+            unsure = self._unsure_after(row, done, journal.id)
+            if unsure is None:
                 raise
-            why = (f"the journal row of write {unread} cannot be read: whether that one left it "
-                   "so or someone edited it is not known")
+            by, lost, why = unsure
+            stands = self._stands(profile, row, done, exc)
+            if stands == "as left":
+                raise
+            if stands == "as before":
+                raise Refused(
+                    "invalid_value",
+                    f"nothing to revert: what write {row['id']} changed is as it was before it, "
+                    f"by write {by}, {lost}, or by an edit") from None
             if not of_body:
-                raise Refused(exc.code, f"{exc.message}; {why}") from None
+                held = f"; what was there before write {row['id']} is in 'before' of it " \
+                    f"(tool {LIST_WRITES})" if done in _PUTS_VALUES else ""
+                raise Refused(exc.code, f"{exc.message}; {why}{held}") from None
             raise Refused(
                 "invalid_value",
                 f"the body is not as write {row['id']} left it, nor as a revert the journal tells "
@@ -250,13 +268,64 @@ class PageReverts:
             return body_write.update_by_hand(progress["block_id"], row["id"])
         return self._reverts.way_by_hand(row)[1]
 
-    def _unread_after(self, row: sqlite3.Row) -> int | None:
-        """The first row of the chain of `row` made after it that does not say whether it moved
-        what the write did, or to which version, for its text cannot be read; None with no such
-        one."""
-        return next((one["id"] for one in chain_of(self._conn, row["id"]) if one["id"] > row["id"]
-                     and (says_no_more(one) or any(isinstance(one[held], bytes) for held in (
-                         "state", "reason", "version_after")))), None)
+    def _unsure_after(self, row: sqlite3.Row, done: str,
+                      call: int | None) -> tuple[int, str, str] | None:
+        """The write of the chain of `row`, one made after it, that may have moved what that one
+        did with no word of it in the journal; what is not known of it; and the same as the reason
+        nobody is said to have made an edit. None with no such one.
+
+        The first whose text cannot be read, for it does not say whether it moved that, or to
+        which version. Else, of a write that changed values (`_PUTS_VALUES`; `done`: what `row`
+        did), the last whose outcome is not known: none is done there, for `row` would be
+        reverted then. `call`: the row of the revert that asks."""
+        after = [one for one in chain_of(self._conn, row["id"])
+                 if one["id"] > row["id"] and one["id"] != call]
+        unread = next((one["id"] for one in after if says_no_more(one) or any(
+            isinstance(one[held], bytes) for held in ("state", "reason", "version_after"))), None)
+        if unread is not None:
+            return unread, "whose journal row cannot be read", (
+                f"the journal row of write {unread} cannot be read: whether that one left it so "
+                "or someone edited it is not known")
+        last = next((one for one in reversed(after) if not says_unsent(one) and (
+            one["state"] in ("pending", UNKNOWN) or broke_once_sent(one))), None)
+        if done not in _PUTS_VALUES or last is None:
+            return None
+        return last["id"], "whose outcome is not known", (
+            f"the outcome of write {last['id']}, a revert of write {last['reverts']}, is not "
+            "known, nor whether that one left it so or someone edited it")
+
+    def _stands(self, profile: Profile, row: sqlite3.Row, done: str,
+                exc: Refused | Failed) -> Literal["as before", "as left"] | None:
+        """How what write `row` changed stands now, by its values: all of them as before the
+        write, or all as it left them. None where neither, where one of them could not be read
+        whole, or of a write whose values are not compared. `exc`: what its revert was refused
+        by, raised again where the values are not what it is about."""
+        if done == "update_block":
+            if not isinstance(exc, BodyChanged) or exc.live is None:
+                return None
+            if exc.says_way:  # the body is as it was but for how a list is counted
+                raise exc
+            found = body_write.found_block(exc.live, after_of(row)["block_id"], None)
+            # What the block held after the write is in no row.
+            return "as before" if found is not None \
+                and body.own(found[0]) == (before_of(row), True) else None
+        held = page_values.read_record(row) if done == "update_page" else None
+        if held is None:
+            return None
+        source, _stored = self._places.stored(row["target_id"], gone_too=True)
+        try:
+            page = self._places.allow_held(profile, REVERSE_LEVEL[done], source, row["target_id"])
+            read = self._page_writes.read_whole(page)
+        except Refused:  # it is not where it was: no revert of its values moved it
+            raise exc from None
+        except Failed:
+            return None
+        if page_values.stand(page, read, *held):
+            return "as before"
+        left = after_of(row)
+        return "as left" if isinstance(left.get("properties"), dict) and page_values.stand(
+            page, read, {pid: left["properties"].get(pid) for pid in held[0]},
+            left.get("icon", page_values.KEEP)) else None
 
     def _revert(self, journal: Journal, profile: Profile, request: dict, row: sqlite3.Row,
                 since: body_write.Came) -> dict:
@@ -397,7 +466,9 @@ class PageReverts:
         journal.note(collection=source.name)
         with (self._places.held(profile, REVERSE_LEVEL[reverse], source,
                                 page_id) as (live, admit),
-              self._reverts.reverted_in_turn(journal, row, page_id, since=since)):
+              # A block has one revert that landed at a time: none below it is to go first.
+              nullcontext() if reverse == "update_block"
+              else self._reverts.reverted_in_turn(journal, row, page_id, since=since)):
             journal.reverts = write_id
             dry_run: bool = request["dry_run"]
             if reverse == TAKE_OFF:

@@ -267,6 +267,14 @@ def icon_as(page: dict, icon: Any) -> bool:
     return _one_emoji(strip_file(page.get("icon"))) == _one_emoji(strip_file(icon))
 
 
+def stand(page: dict, read: Read, held: Mapping[str, Any], icon: Any) -> bool:
+    """Whether `page`, `read` now, holds the properties `held` by id, and the `icon` but for
+    `KEEP`, as a row of the journal does (`record`): not where one could not be read whole."""
+    whole, incomplete = read
+    return all(pid not in incomplete and unchanged(prop, whole.get(pid))
+               for pid, prop in held.items()) and (icon is KEEP or icon_as(page, icon))
+
+
 def _one_emoji(icon: Any) -> Any:
     if not isinstance(icon, dict) or icon.get("type") != "emoji":
         return icon

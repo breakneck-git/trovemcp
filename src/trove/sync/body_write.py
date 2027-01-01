@@ -779,7 +779,7 @@ def or_by_hand(way: Way | None) -> Iterator[None]:
     except BodyChanged as exc:
         if (told := exc.beside(way)) is None:
             raise
-        raise BodyChanged(f"{exc.message}: {told}") from None
+        raise BodyChanged(f"{exc.message}: {told}", live=exc.live) from None
 
 
 @contextmanager
@@ -1208,11 +1208,14 @@ _READ_AGAIN = "read it again with read_body and write against its body_version"
 class BodyChanged(Failed):
     """The body, or a block of it still to trash, is not as the write read it:
     someone else's edit is in it, or a request of the write itself landed late. The body after such a write is not read for
-    its row (`ended`): a revert would take the edit for what the write left."""
+    its row (`ended`): a revert would take the edit for what the write left. `live`: the body
+    as read, where it is not the one expected."""
 
-    def __init__(self, message: str, *, says_way: bool = False) -> None:
+    def __init__(self, message: str, *, says_way: bool = False,
+                 live: list[dict[str, Any]] | None = None) -> None:
         super().__init__("version_conflict", message)
         self.says_way = says_way
+        self.live = live
 
     def beside(self, way: Way | None) -> str | None:
         """The `way` by hand to say after this, None where it says one of its own: a refusal
@@ -1268,7 +1271,8 @@ def _at_version(conn: sqlite3.Connection, page_id: str, live: list[dict[str, Any
                    "as it was: that was set since, or it was read by 0.3.2 or older, which did "
                    f"not hold it; {again}set the list to start at 1 in numbers in Notion, call "
                    "again, and set it back")
-        raise BodyChanged(why + ("" if told else "; nothing was written"), says_way=counted)
+        raise BodyChanged(why + ("" if told else "; nothing was written"), says_way=counted,
+                          live=live)
 
 
 @contextmanager
