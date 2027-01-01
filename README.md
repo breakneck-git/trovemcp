@@ -1450,8 +1450,10 @@ on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `list_writes`); the first item comes whatever its size. In the list of `list_writes` a
 `before` or `after` of more than 2,000 characters is `null`, with
 `before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
-`list_writes(id=...)` answers that row with both whole. One that is spoiled in the database, so
-that it cannot be read, is missing from the row; a long one is `null` in the list with
+`list_writes(id=...)` answers that row with both whole. One stored as more than 100,000
+characters is not read for the list: it is `null` with `before_cut` whatever it would show, and
+`before_chars` is the length of what is stored. One that is spoiled in the database, so
+that it cannot be read, is missing from the row; one so long is `null` in the list with
 `before_cut` all the same, and missing by `id`. Once a start of `trove-sync` has dropped it, it
 is `null`, as where the write kept nothing.
 

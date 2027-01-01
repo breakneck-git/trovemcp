@@ -23,7 +23,7 @@ from db_fixtures import NOW_DT, SyncDb, page_id, settings_for
 from support import empty_fake  # noqa: F401 - fixture
 from test_body_search import Bodies, kept, kept_settings  # noqa: F401 - fixtures
 
-from trove.catalog import Catalog
+from trove.catalog import PARSED_CHARS_MAX, Catalog
 from trove.server import Tools
 from trove.version import canonical_json
 from trove.write_base import Refused
@@ -150,9 +150,74 @@ def test_a_long_before_is_left_out_of_the_list_and_says_how_long(sync_db: SyncDb
 
     assert row["before"] is None
     assert row["before_cut"] is True
-    assert row["before_chars"] == len(canonical_json(BIG))
+    assert row["before_chars"] == len(json.dumps(BIG))
     assert row["after"] == SMALL
     assert "after_cut" not in row
+
+
+def test_what_the_list_does_not_show_does_not_count_against_the_bound(
+    sync_db: SyncDb,
+) -> None:
+    """A row keeps for Trove each property of the page as the write left it, and a row an
+    older version wrote may hold the signed link of a file: neither is answered."""
+    held = {f"p{n:03}": "f" * 20 for n in range(100)}
+    icon = {"type": "file", "file": {"url": "https://example.test/" + "s" * 3000}}
+    journal(sync_db, {"icon": icon}, {**SMALL, "fields": held})
+
+    row = tools_for(sync_db).list_writes()["writes"][0]
+
+    assert row["before"] == {"icon": {"type": "file", "file": {}}}
+    assert row["after"] == SMALL
+    assert not {"before_cut", "after_cut", "before_chars", "after_chars"} & set(row)
+
+
+def test_a_long_after_says_how_long_what_it_would_show_is(sync_db: SyncDb) -> None:
+    journal(sync_db, SMALL, {**BIG, "fields": {"p001": "f" * 100}})
+
+    row = tools_for(sync_db).list_writes()["writes"][0]
+
+    assert row["after"] is None
+    assert row["after_cut"] is True
+    assert row["after_chars"] == len(json.dumps(BIG))
+
+
+def sized(chars: int, letter: str) -> dict[str, str]:
+    """An object of `chars` characters of JSON as answered, filled with `letter`."""
+    return {"text": letter * (chars - len(json.dumps({"text": ""})))}
+
+
+@pytest.mark.parametrize("letter", ["v", "ж"], ids=["latin", "not escaped as answered"])
+def test_a_value_of_exactly_the_bound_is_shown_and_one_longer_is_not(
+    sync_db: SyncDb, letter: str
+) -> None:
+    exact = sized(WRITE_VALUE_CHARS_MAX, letter)
+    journal(sync_db, exact, sized(WRITE_VALUE_CHARS_MAX + 1, letter))
+
+    row = tools_for(sync_db).list_writes()["writes"][0]
+
+    assert row["before"] == exact
+    assert (row["after"], row["after_chars"]) == (None, WRITE_VALUE_CHARS_MAX + 1)
+
+
+def test_a_stored_text_past_the_bound_of_reading_is_left_out_unread(sync_db: SyncDb) -> None:
+    """What it would show is short, but is not looked for: the length told is of the text
+    as the row holds it. One of exactly the bound is read, and measured as ever."""
+    def held(chars: int) -> dict[str, Any]:
+        rest = len(canonical_json({**SMALL, "fields": {"text": ""}}))
+        return {**SMALL, "fields": {"text": "f" * (chars - rest)}}
+
+    past, at = held(PARSED_CHARS_MAX + 1), held(PARSED_CHARS_MAX)
+    assert (len(canonical_json(past)), len(canonical_json(at))) == (PARSED_CHARS_MAX + 1,
+                                                                    PARSED_CHARS_MAX)
+    [one, two] = [journal(sync_db, SMALL, after)[0] for after in (past, at)]
+
+    rows = {row["id"]: row for row in tools_for(sync_db).list_writes()["writes"]}
+
+    assert rows[one]["after"] is None
+    assert (rows[one]["after_cut"], rows[one]["after_chars"]) == (True, PARSED_CHARS_MAX + 1)
+    assert rows[two]["after"] == SMALL
+    whole = tools_for(sync_db).list_writes(id=one)["writes"][0]
+    assert whole["after"] == SMALL
 
 
 def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
@@ -167,13 +232,18 @@ def test_the_row_asked_for_by_id_comes_whole(sync_db: SyncDb) -> None:
     assert two != one
 
 
+@pytest.mark.parametrize("more", [0, WRITE_VALUE_CHARS_MAX, PARSED_CHARS_MAX],
+                         ids=["short", "long", "too long to read"])
 @pytest.mark.parametrize("spoiled", [
-    '{"p002": {"type": "sta', "[" * 200_000, '{"p002": "\\ud800"}', '{"icon": {"type": ["file"]}}',
-], ids=["cut short", "too deep", "half a character", "a file of no type"])
+    '{"p002": {"type": "sta', "[" * 50_000, '{"p002": "\\ud800"}', '{"icon": {"type": ["file"]}}',
+    '{"cover": {"type": {"file": 1}}}',
+], ids=["cut short", "too deep", "half a character", "a file whose type is a list",
+        "a file whose type is an object"])
 def test_a_row_that_cannot_be_read_comes_without_what_it_held(
-    sync_db: SyncDb, spoiled: str
+    sync_db: SyncDb, spoiled: str, more: int
 ) -> None:
     """The rows beside it come as ever."""
+    spoiled = spoiled[0] + " " * more + spoiled[1:]
     [older, one, newer] = journal(sync_db, SMALL, SMALL, n=3)
     sync_db.conn.execute("UPDATE writes SET before_json = ? WHERE id = ?", (spoiled, one))
     sync_db.conn.commit()
@@ -183,6 +253,11 @@ def test_a_row_that_cannot_be_read_comes_without_what_it_held(
 
     assert [(row["id"], row.get("before")) for row in listed if row["id"] != one] == [
         (newer, SMALL), (older, SMALL)]
+    [there] = [row for row in listed if row["id"] == one]
+    if len(spoiled) > PARSED_CHARS_MAX:  # left out unread
+        assert (there["before"], there["before_chars"]) == (None, len(spoiled))
+    else:
+        assert "before" not in there and "before_cut" not in there
     assert "before" not in alone and alone["after"] == SMALL
     assert alone["op"] == "update_page" and alone["state"] == "done"
 

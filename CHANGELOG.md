@@ -800,7 +800,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `outcome_unknown`. Before, it was sent again and that image was lost, the answer `ok`.
 - The `revert` of an `update_page` or a `trash_page` goes on where a property was added to the
   collection since, or left it, and that of a `create_page` or a `restore_page` where one was added
-  and is empty. Before, each was refused `version_conflict` though nobody edited the page. The
+  and is empty, as a verification is that says `unverified` and names no date and nobody.
+  Before, each was refused `version_conflict` though nobody edited the page. The
   refusal names the property that stops it, one the write did not set too. The `revert` of a write
   made by 0.4.0 or older is still refused.
 - The `revert` of an `update_page` is refused `version_conflict` where a property it would put back
@@ -979,7 +980,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   100 ms, where some 10 were the most.
 - `list_writes` answers no `path_hash` and no `namesakes` of an `attach_file` or its `revert`:
   hashes that only the same file sent again is looked for by. The journal keeps them. A long
-  `before` or `after` is left out of the list by the length of what is answered.
+  `before` or `after` is left out of the list by the length of what is answered, and that is the
+  length `before_chars` or `after_chars` gives.
+- The list of `list_writes` does not read a `before` or an `after` stored as more than 100,000
+  characters: it is `null` with `before_cut` or `after_cut`, and the length given is that of what
+  is stored. Before, fifty such rows took seconds to show none of them. By `id` the row comes whole.
 - An `attach_file` or a `revert` that an error in `trove-sync` ended says "nothing was written by
   this call": an earlier one, its answer lost, may have landed. Before, it said "nothing was
   written".

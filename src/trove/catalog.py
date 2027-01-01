@@ -115,7 +115,7 @@ from trove.schema_map import (
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
-from trove.version import canonical_json, read_json, schema_hash, stored_version
+from trove.version import read_json, schema_hash, stored_version
 from trove.write_base import CALLER_MAX, Refused, cut
 from trove.write_values import page_id_of
 
@@ -178,6 +178,9 @@ _GONE_UNCHECKED = ("COALESCE((SELECT r.gone_unchecked FROM sync_runs r WHERE r.k
 _STATES = (f"SELECT {', '.join(_STATE_COLUMNS)}, {db.SCHEMA_AT} AS schema_at, "
            f"{db.BEHIND_SCHEMA} AS behind_schema, {db.GONE_AT} AS gone_at, "
            f"{_GONE_UNCHECKED} AS gone_unchecked FROM sync_state")
+# The longest `before_json` or `after_json` the list of `list_writes` reads: a row holds up to
+# megabytes, and reading and stripping fifty such takes seconds to show nothing of them.
+PARSED_CHARS_MAX = 100_000
 # What `inspect_sync` and `list_writes` answer of a row, by name: a column a newer schema
 # adds is no key of the answer. Each is in the file from `db.MIN_READ_SCHEMA` on.
 _RUN_COLUMNS = (
@@ -759,9 +762,12 @@ class Answer:
         raw property objects the row holds as JSON, by `strip_record`: a row an older
         version wrote may not be cleaned yet; `after` without what a row keeps for the
         daemon (`answered_after`). `row_id` is that row alone, `before_id` the rows older
-        than that one. A `before` or `after` of more than `value_chars` characters, counted as
-        answered, is None, with `<key>_cut` and `<key>_chars`; one that cannot be read as JSON
-        is left out. Of any other text the bytes that are no UTF-8 are shown as U+FFFD."""
+        than that one. A `before` or `after` that is more than `value_chars` characters of JSON
+        as answered is None, with `<key>_cut` and `<key>_chars`; one that cannot be read
+        as JSON is left out. Of any other text the bytes that are no UTF-8 are shown as U+FFFD.
+        With `value_chars`, one stored as more than `PARSED_CHARS_MAX`
+        characters is not read at all: it is None and cut whatever it would show or hold,
+        and `<key>_chars` is the length of the stored text."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -794,14 +800,20 @@ class Answer:
             for key in ("before", "after"):
                 raw = item.pop(f"{key}_json")
                 answered = answered_after if key == "after" else strip_record
-                try:
-                    item[key] = None if raw is None else answered(read_json(raw))
-                except (ValueError, RecursionError):
-                    continue  # what it said is lost, and the other rows are not
-                # Counted as answered: the row may hold more.
-                if value_chars is not None and raw is not None and len(raw) > value_chars \
-                        and (chars := len(canonical_json(item[key]))) > value_chars:
+                if raw is not None and value_chars is not None and len(raw) > PARSED_CHARS_MAX:
+                    value, chars = None, len(raw)
+                else:
+                    try:
+                        value = None if raw is None else answered(read_json(raw))
+                    except (ValueError, RecursionError):
+                        continue  # what it said is lost, and the other rows are not
+                    # Measured as it is sent (`answers.as_json`), not as the row holds it.
+                    chars = (0 if value is None or value_chars is None
+                             else len(json.dumps(value, ensure_ascii=False)))
+                if value_chars is not None and chars > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": chars})
+                else:
+                    item[key] = value
             out.append(item)
         return out
 

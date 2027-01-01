@@ -246,14 +246,19 @@ def named(pids: Iterable[str], names: Mapping[str, str], page: dict) -> list[str
 
 def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
     """Whether a page property holds what Notion gives one nobody filled in; `known`: the
-    property in the schema. A status is given an option then (`given_option`)."""
+    property in the schema. A status is given an option then (`given_option`). A verification,
+    which each page of a wiki database has, is given the state "unverified", with no date and
+    nobody who verified."""
     kind = prop.get("type")
     value = prop.get(kind) if isinstance(kind, str) else None
     if value is None or value is False or value in ("", []):
         return True
-    if kind == "verification":  # of each page of a wiki database
-        return bool(value.get("state") == "unverified")
-    given = given_option(known) if kind == "status" else None
+    if kind not in ("verification", "status") or not isinstance(value, Mapping):
+        return False  # one that is no object is not what Notion sends: somebody's value
+    if kind == "verification":
+        return (value.get("state") == "unverified" and not value.get("date")
+                and not value.get("verified_by"))
+    given = given_option(known)
     return given is not None and is_option(value, given)
 
 
@@ -452,6 +457,8 @@ def look_told(look: Any) -> Any:
     if kind == "emoji":
         return kind, unicodedata.normalize("NFC", held or "").replace("\ufe0f", "")
     told = (held.get("id") or held.get("url")) if isinstance(held, dict) else None
+    if kind == "custom_emoji" and isinstance(told, str):
+        told = bare(told)
     return (kind, told) if told else look
 
 

@@ -795,6 +795,35 @@ def test_update_page_keeps_an_icon_notion_hosts_when_it_writes_no_icon(
     assert "icon" not in fake.patches()[0][1]
 
 
+def _badge(badge: int, signed: str, dashed: bool = True) -> dict:
+    own = f"00000000-0000-4000-8000-0000000000e{badge}"
+    return {"type": "custom_emoji", "custom_emoji": {
+        "id": own if dashed else own.replace("-", ""), "name": "badge",
+        "url": f"https://example.test/badge.png?signature={signed}"}}
+
+
+@pytest.mark.parametrize("badge, dashed, goes",
+                         [(1, True, True), (1, False, True), (2, True, False)],
+                         ids=["the same, its link signed anew", "its id without dashes",
+                              "another"])
+def test_a_custom_emoji_is_told_by_its_id_when_a_revert_is_reverted(
+    daemon: Daemon, fake: FakeNotion, badge: int, dashed: bool, goes: bool
+) -> None:
+    fake.page(P1)["icon"] = _badge(1, "first")
+    done = daemon.call(profile="editor", page_id=P1, expected_version=daemon.version(P1),
+                       icon="🌱")
+    assert done["ok"] is True, done
+    back = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    assert back["ok"] is True, back
+    fake.page(P1)["icon"] = _badge(badge, "second", dashed)
+
+    again = daemon.call(op="revert", profile="editor", write_id=back["write_id"])
+
+    assert again["ok"] is goes, again
+    if not goes:
+        assert again["code"] == "version_conflict" and "icon" in again["error"], again
+
+
 def test_revert_of_a_write_that_replaced_an_icon_notion_hosts_is_refused(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
