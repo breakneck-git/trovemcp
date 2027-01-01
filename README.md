@@ -2646,7 +2646,8 @@ brings the link back. Before an `update_page`, an `update_page_destructive` or t
 `update_page` writes a two-way relation, Trove looks in its database for the pages whose other side
 of the relation holds this one and that the list leaves out, and asks Notion about each, one request
 a page, ten at most in a call. `warning` names those in the trash whose link the list takes out,
-those Notion did not tell of, and how many more were not asked about. The write is not stopped:
+those Notion did not tell of, those it was not asked about because the call had no time left or a
+request before failed, and how many more there are past the ten. The write is not stopped:
 `dry_run` gives the same `warning` with nothing written, and to keep a link, add the id of the page
 to the list. `lost_links` in `after` of the write (`list_writes`) keeps the ids, by the id of the
 property. Where no page may be linked so, Notion is asked for nothing more. No `warning` does not

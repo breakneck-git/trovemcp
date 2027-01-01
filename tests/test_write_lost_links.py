@@ -40,6 +40,8 @@ A, B, C = (page_id(n) for n in (201, 202, 203))
 MANY = [page_id(300 + n) for n in range(30)]
 FOR_GOOD = "for good"
 NOT_KNOWN = "not known"
+NOT_TOLD = "Notion did not tell"
+NOT_ASKED = "Notion was not asked"
 
 
 def _passes(d: Daemon) -> None:
@@ -263,7 +265,9 @@ def test_after_a_429_no_more_pages_are_asked_for(daemon: Daemon, fake: FakeNotio
 
     assert _asked(daemon, [A, B, C]) == [A, B], answer
     assert _named(answer, FOR_GOOD, [A, B, C]) == [A], answer
-    assert _named(answer, NOT_KNOWN, [A, B, C]) == [B, C], answer
+    assert _named(answer, NOT_TOLD, [A, B, C]) == [B], answer
+    assert _named(answer, NOT_ASKED, [A, B, C]) == [C], answer
+    assert NOT_KNOWN in _part(answer, NOT_TOLD) and NOT_KNOWN in _part(answer, NOT_ASKED)
 
 
 def test_past_a_page_refused_the_others_are_asked_for(daemon: Daemon, fake: FakeNotion) -> None:
@@ -287,7 +291,8 @@ def test_with_no_time_left_the_page_is_not_asked_for_and_the_write_goes_on(
 
     answer = _write(daemon, Owner=[B])
 
-    assert _named(answer, NOT_KNOWN, [A, B]) == [A] and not _part(answer, FOR_GOOD), answer
+    assert _named(answer, NOT_ASKED, [A, B]) == [A] and NOT_KNOWN in answer["warning"], answer
+    assert not _part(answer, FOR_GOOD) and not _part(answer, NOT_TOLD), answer
     assert _asked(daemon, [A]) == [] and _ids(_prop(fake, P1, "Owner")) == [B]
 
 
@@ -328,20 +333,141 @@ def test_a_page_linked_by_another_relation_is_not_asked_for(
     assert _asked(daemon, [A, B]) == [A] and _named(answer, FOR_GOOD, [A, B]) == [A], answer
 
 
+def test_a_page_of_another_database_with_a_property_of_the_same_id_is_not_asked_for(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """An id of a property is its database's own: `xbck` is the other side in example_people
+    alone."""
+    _linked(daemon, fake, A, B)
+    fake.set_schema(DS_MAIN, main_schema() | {"After": {
+        "id": "xbck", "name": "After", "type": "relation", "relation": {
+            "data_source_id": DS_MAIN, "type": "single_property", "single_property": {}}}})
+    fake.page(P2)["properties"]["After"] = {
+        "id": "xbck", "type": "relation", "relation": [{"id": P1}], "has_more": False}
+    _passes(daemon)
+    _trash(daemon, fake, A, P2)
+
+    answer = _write(daemon, Owner=[B])
+
+    assert daemon.props(P2)["xbck"]["relation"] == [{"id": P1}]
+    assert _asked(daemon, [A, P2]) == [A] and _named(answer, FOR_GOOD, [A, P2]) == [A], answer
+
+
+def _spoiled(**back: Any) -> bytes:
+    return json.dumps({"xbck": {"id": "xbck", "type": "relation", **back}}).encode()
+
+
+# Rows that hold the id of P1 and cannot be read, or not the relation in them.
+SPOILED = {
+    "cut short": b'{"xbck": "%s"' % P1.encode(),
+    "cut at the id": b'{"xbck": {"relation": [{"id": "%s' % P1.encode(),
+    "a list": json.dumps([P1]).encode(),
+    "the property a text": json.dumps({"xbck": P1}).encode(),
+    "the relation a text": _spoiled(relation=P1),
+    "a list of texts": _spoiled(relation=[P1]),
+    "the relation an object": _spoiled(relation={"id": P1}),
+    "an id that is none": _spoiled(relation=[{"id": [P1]}]),
+    "no relation in it": _spoiled(related=[{"id": P1}]),
+    "no UTF-8": _spoiled(relation=[{"id": P1}])[:-1] + b', "n": "\xff"}',
+}
+
+
+def _spoil(d: Daemon, page: str, held: bytes, kind: str = "TEXT") -> None:
+    assert d.conn.execute(f"UPDATE pages SET props_json = CAST(? AS {kind}) WHERE id = ?",
+                          (held, page)).rowcount == 1
+    d.conn.commit()
+
+
+@pytest.mark.parametrize("dry", [True, False])
+@pytest.mark.parametrize("held", SPOILED.values(), ids=SPOILED)
+def test_a_page_whose_row_cannot_be_read_is_asked_about_with_the_others(
+    daemon: Daemon, fake: FakeNotion, held: bytes, dry: bool
+) -> None:
+    """A full pass does not read a page in the trash anew, so its row stays spoiled."""
+    _linked(daemon, fake, A, B, C)
+    _trash(daemon, fake, A, C)
+    _passes(daemon)
+    _spoil(daemon, A, held)
+    _passes(daemon)
+    daemon.mark = len(fake.requests)
+
+    answer = _write(daemon, Owner=[B], dry_run=dry)
+
+    assert _asked(daemon, [A, B, C])[:2] == [A, C]
+    assert _named(answer, FOR_GOOD, [A, B, C]) == [A, C], answer
+    assert not _part(answer, NOT_KNOWN)
+
+
+def test_a_page_whose_row_is_kept_as_bytes_is_asked_about(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _linked(daemon, fake, A, B)
+    _trash(daemon, fake, A)
+    _spoil(daemon, A, _spoiled(relation=[{"id": P1}]), "BLOB")
+
+    assert _named(_write(daemon, Owner=[B]), FOR_GOOD, [A, B]) == [A]
+
+
+@pytest.mark.parametrize("held", SPOILED.values(), ids=SPOILED)
+def test_a_live_page_whose_row_cannot_be_read_is_asked_about_and_not_told_of(
+    daemon: Daemon, fake: FakeNotion, held: bytes
+) -> None:
+    _linked(daemon, fake, A, B)
+    _trash(daemon, fake, A)
+    _spoil(daemon, T11, held)
+
+    answer = _write(daemon, Owner=[B])
+
+    assert _asked(daemon, [T11, A]) == [T11, A]
+    assert _named(answer, FOR_GOOD, [A, B, T11]) == [A] and T11 not in answer["warning"], answer
+
+
+@pytest.mark.parametrize("back", [{"xbck": {"type": "relation", "relation": []}}, {}],
+                         ids=["an empty list", "read before it had the relation"])
+def test_a_row_with_the_id_elsewhere_than_in_the_relation_is_not_asked_about(
+    daemon: Daemon, fake: FakeNotion, back: dict
+) -> None:
+    """Another field holds it, spoiled: that one is none to read here."""
+    _linked(daemon, fake, A, B)
+    _trash(daemon, fake, A)
+    _spoil(daemon, T11, json.dumps({**back, "xoth": P1}).encode())
+
+    assert _named(_write(daemon, Owner=[B]), FOR_GOOD, [A]) == [A]
+    assert _asked(daemon, [T11]) == []
+
+
 def test_of_more_than_ten_pages_the_rest_are_a_number(daemon: Daemon, fake: FakeNotion) -> None:
-    """Of two relations together, a page both lose asked for once."""
+    """Of two relations together, a page both lose asked for once, and counted once."""
     people = MANY[:13]
     _linked(daemon, fake, *people)
-    _second_relation(daemon, fake, "dual_property", *people[:2])
+    _second_relation(daemon, fake, "dual_property", *people[:2], people[12])
     _trash(daemon, fake, *people)
 
     answer = _write(daemon, Owner=[], Helper=[])
 
     assert _asked(daemon, people) == people[:10]
     assert _named(answer, FOR_GOOD, people) == people[:10], answer
-    assert "3 more" in answer["warning"]
+    assert "3 more" in answer["warning"] and answer["warning"].endswith("(Owner, Helper)"), answer
     assert not any(one in answer["warning"] for one in people[10:])
     assert _after(daemon, answer)["lost_links"] == {"eown": people[:10], "ehlp": people[:2]}
+
+
+def test_where_only_the_rest_are_left_to_tell_of_the_words_stand_alone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The ten asked about are found no more; of the rest, the number and the relation."""
+    people = MANY[:13]
+    _linked(daemon, fake, *people, C)
+    _trash(daemon, fake, *people)
+    for one in people:
+        fake.delete(one)
+
+    answer = _write(daemon, Owner=[C])
+
+    assert _asked(daemon, people) == people[:10]
+    assert answer["warning"] == (
+        "whether the list written takes out the links to 3 more pages is not known, for Notion "
+        "is asked about 10 pages at most in a call (Owner)")
 
 
 def test_two_relations_share_the_ten(daemon: Daemon, fake: FakeNotion) -> None:
@@ -357,7 +483,8 @@ def test_two_relations_share_the_ten(daemon: Daemon, fake: FakeNotion) -> None:
     answer = _write(daemon, Owner=[], Helper=[])
 
     assert _after(daemon, answer)["lost_links"] == {"eown": people[:6], "ehlp": people[6:10]}
-    assert _asked(daemon, people) == people[:10] and "2 more" in answer["warning"], answer
+    assert _asked(daemon, people) == people[:10], answer
+    assert "2 more" in answer["warning"] and answer["warning"].endswith("(Helper)"), answer
 
 
 def test_a_one_way_relation_is_neither_asked_about_nor_told_of(
@@ -438,6 +565,22 @@ def test_the_live_pages_of_a_long_list_are_not_asked_about(
 
     assert _asked(daemon, MANY) == [MANY[29]]
     assert _named(answer, FOR_GOOD, MANY) == [MANY[29]], answer
+
+
+def test_a_list_that_is_not_read_whole_stops_the_write_and_no_page_is_asked_about(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.cut_long_lists()
+    _linked(daemon, fake, *MANY)
+    _trash(daemon, fake, MANY[29])
+    version = daemon.version(P1)
+    fake.fail(f"^/v1/pages/{P1}/properties/eown", 403, times=1, method="GET")
+
+    refused = daemon.call(profile="editor", page_id=P1, expected_version=version,
+                          properties={"Owner": MANY[:2]})
+
+    assert refused["ok"] is False and daemon.sent() == [], refused
+    assert _asked(daemon, MANY) == []
 
 
 def test_a_dry_run_gives_the_warning_of_the_write(daemon: Daemon, fake: FakeNotion) -> None:

@@ -24,9 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it out, and before, nothing told of it. `dry_run` gives the same `warning` with nothing written:
   to keep a link, add the id of the page to the list. Trove finds the pages by the other side of
   the relation in its database and asks Notion about each, ten at most in a call; one Notion does
-  not tell of is named as not known. The write goes on either way, and where no page may be linked
-  so it makes no more requests than before. `after` of the write in `list_writes` keeps the ids in
-  `lost_links`. README, *How writes behave*, says which links are not seen.
+  not tell of, or was not asked about, is named as not known. The write goes on either way, and
+  where no page may be linked so it makes no more requests than before. `after` of the write in
+  `list_writes` keeps the ids in `lost_links`. README, *How writes behave*, says which links are
+  not seen.
 
 ### Fixed
 

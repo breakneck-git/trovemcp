@@ -48,7 +48,7 @@ from trove.sync.write_journal import (
     sweep_after,
     whether_landed,
 )
-from trove.sync.write_place import Places, parent_of
+from trove.sync.write_place import NoTimeToAsk, Places, parent_of
 from trove.version import CAPPED, canonical_json, normalize_whole, stored_version
 from trove.write_base import Refused
 from trove.write_values import Planned, hosted_names, landed, with_kept
@@ -110,11 +110,6 @@ def patch_page(client: NotionClient, page_id: str, body: dict) -> dict:
             raise
         raise NotionHTTPError(exc.status, exc.code, _linkless(exc.message or "", files),
                               exc.advice) from None
-
-
-# How many pages at most one write asks Notion for, to tell whether it takes out a link to one
-# in the trash.
-_LINKS_ASKED_MAX = 10
 
 
 def _links_back(page: dict | None, back: str, page_id: str) -> bool | None:
@@ -225,7 +220,7 @@ class PageWrites:
             look_anew()
             asked = self._client.asked()
             planned = planner(schema, live, page.get("icon"))
-        links = page_values.LostLinks({}, {}) if flagged_gone(page) else self._links_lost(
+        links = page_values.LostLinks({}, {}, {}, {}) if flagged_gone(page) else self._links_lost(
             page_id, planned, schema, read, pages_told or {}, arrived)
         if self._client.asked() != asked:
             # Notion was asked about pages in the trash, which takes a while.
@@ -398,7 +393,7 @@ class PageWrites:
         """The links to pages in the trash that the lists of `planned` take out. `read`, the page
         before the write, does not show them: the other side of each two-way relation, as the
         sync keeps it, tells which pages may be linked so. That may be behind, so each page is
-        asked for, `_LINKS_ASKED_MAX` in all, but those in `told`, and none more once Notion does
+        asked for, `LINKS_ASKED_MAX` in all, but those in `told`, and none more once Notion does
         not answer. Nothing is asked where no page may be linked."""
         whole, incomplete = read
         relation_of = by_id(schema.get("properties") or {})
@@ -423,24 +418,32 @@ class PageWrites:
         every = list(dict.fromkeys(one for _pid, _back, pages in linked for one in pages))
         to_ask = [one for one in every if one not in told]
         given: dict[str, dict | None] = dict(told)
-        for one in to_ask[:_LINKS_ASKED_MAX]:
+        refused: set[str] = set()
+        for one in to_ask[:page_values.LINKS_ASKED_MAX]:
             try:
                 given[one] = self._places.read_once(one, arrived=arrived)
+            except NoTimeToAsk:
+                break
             except Failed as exc:
+                refused.add(one)
                 if exc.status is None:
                     break
-        unasked = set(to_ask[_LINKS_ASKED_MAX:])
+        rest = set(to_ask[page_values.LINKS_ASKED_MAX:])
 
-        lost: dict[str, list[str]] = {}
-        unknown: dict[str, list[str]] = {}
+        links = page_values.LostLinks({}, {}, {}, {})
         for pid, back, pages in linked:
             for one in pages:
-                if one in unasked:
-                    continue
-                holds = _links_back(given[one], back, page_id) if one in given else None
-                if holds is not False:
-                    (unknown if holds is None else lost).setdefault(pid, []).append(one)
-        return page_values.LostLinks(lost, unknown, len(unasked))
+                if one in given:
+                    holds = _links_back(given[one], back, page_id)
+                    if holds is False:
+                        continue
+                    into = links.untold if holds is None else links.lost
+                elif one in refused:
+                    into = links.untold
+                else:
+                    into = links.rest if one in rest else links.unasked
+                into.setdefault(pid, []).append(one)
+        return links
 
     def _after_patch(
         self,

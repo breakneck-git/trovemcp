@@ -569,14 +569,21 @@ def hidden_said(planned: Iterable[Planned], hidden: Mapping[str, list[str]]) -> 
             "restored"} if said else {}
 
 
+# How many pages at most one write asks Notion for, to tell whether it takes out a link to one
+# in the trash.
+LINKS_ASKED_MAX = 10
+
+
 class LostLinks(NamedTuple):
     """The links to pages in the trash that the lists of a write leave out, which Notion does not
-    show in them: by property id, the pages it said hold the link yet (`lost`), and those not
-    known of (`unknown`). `unasked`: how many more it was not asked about."""
+    show in them. By property id, the pages it said hold the link yet (`lost`), and those it is
+    not known of: Notion did not tell (`untold`), it was not asked, for want of time or after a
+    request that failed (`unasked`), or they are past `LINKS_ASKED_MAX` (`rest`)."""
 
     lost: dict[str, list[str]]
-    unknown: dict[str, list[str]]
-    unasked: int = 0
+    untold: dict[str, list[str]]
+    unasked: dict[str, list[str]]
+    rest: dict[str, list[str]]
 
 
 def lost_said(planned: list[Planned], links: LostLinks) -> list[str]:
@@ -590,11 +597,17 @@ def lost_said(planned: list[Planned], links: LostLinks) -> list[str]:
                     f"which Notion does not show in the relation ({by_name(links.lost)}): they are "
                     "not there when restored, and no revert brings them back. To keep a link, "
                     "write the list with the id of its page in it")
-    if links.unknown:
-        said.append("whether the list written takes out the links to these pages is not known, for "
-                    f"Notion did not tell ({by_name(links.unknown)})")
+    unknown = "whether the list written takes out the links to {} is not known, for Notion "
+    if links.untold:
+        said.append(unknown.format("these pages") + f"did not tell ({by_name(links.untold)})")
     if links.unasked:
-        said.append(f"{links.unasked} more pages that may be linked so were not asked about")
+        said.append(unknown.format("these pages") + "was not asked: the call had no time left, or "
+                    f"a request before failed ({by_name(links.unasked)})")
+    if links.rest:
+        count = len({one for pages in links.rest.values() for one in pages})
+        names = ", ".join(p.name for p in planned if p.pid in links.rest)
+        said.append(unknown.format(f"{count} more page{'s' if count > 1 else ''}")
+                    + f"is asked about {LINKS_ASKED_MAX} pages at most in a call ({names})")
     return said
 
 
