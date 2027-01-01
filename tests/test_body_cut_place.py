@@ -187,11 +187,11 @@ def test_a_page_in_the_trash_and_in_another_collection_the_profile_holds_is_told
     assert daemon.sent() == []
 
 
-def test_a_page_gone_whose_place_nothing_tells_is_not_said_to_be_in_the_trash_for_sure(
+def test_a_page_notion_finds_no_more_is_its_404_with_no_word_of_the_trash(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """Its body is listed empty, and the page itself is not given any more: so it is of one
-    the integration may not read too."""
+    """Its body is listed empty, and the page itself is not given any more: deleted for good, or
+    closed to the integration. Its database in the trash changes nothing of it."""
     _ready(fake)
     database = database_of(DS_MAIN)
     fake.set_parent(P2, {"type": "data_source_id", "data_source_id": DS_MAIN,
@@ -207,10 +207,8 @@ def test_a_page_gone_whose_place_nothing_tells_is_not_said_to_be_in_the_trash_fo
 
     answer = send()
 
-    assert answer.get("code") == "body_not_kept", answer
-    assert (f"{P2}, the page or one above it, is in the trash, or the integration has no access "
-            "to the page any more: ") in answer["error"], answer
-    assert "give the integration access" in answer["error"], answer
+    assert answer.get("code") == "notion_error" and "HTTP 404" in answer["error"], answer
+    assert "trash" not in answer["error"], answer
     assert daemon.sent() == []
 
 
