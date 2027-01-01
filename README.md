@@ -1828,12 +1828,12 @@ hold too.
 **`{"body": {"contains": "text"}}`** keeps the pages whose title or body holds the text, ignoring
 case, where the sync keeps bodies (`[bodies]`) and their index is built; elsewhere it is
 refused. No other operator is taken. The body is searched as it is read: give the words as they
-are seen, not with the marks and backslashes of `read_body`. A page whose body the sync has not
-read yet is not found, not even by its title, and `degraded` counts it (`body_unread`);
-`contains` on the title finds it. A page edited since its body was read is searched by the text of
-before, and `degraded` counts those the condition may judge otherwise by the new one
-(`body_behind`). `body` is always the body: a property of that name stays in
-the items, and `degraded` names it.
+are seen, not with the marks and backslashes of `read_body`. The text of a synced block, the
+original or a copy, is not searched. A page whose body the sync has not read yet is not found,
+not even by its title, and `degraded` counts it (`body_unread`); `contains` on the title finds it.
+A page edited since its body was read is searched by the text of before, and `degraded` counts
+those the condition may judge otherwise by the new one (`body_behind`). `body` is always the body:
+a property of that name stays in the items, and `degraded` names it.
 
 **`undetermined`**, there only when it is needed, names the items kept in doubt. A negation, or
 `{"exists": true}` on a path, keeps an item though a link of it leads to a page the database
@@ -3204,9 +3204,7 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   Such a block or page may stay in, or be missing from, `read_body` answered from the database,
   `search` and a condition of `query` on `body` for that week or a little more, with nothing to
   say so; `body_synced_at` tells when the body was read.
-  So too a copy of a synced block: an edit of its original, one made through Trove
-  too, marks only the original's page edited, so the copy in another page's body may be as
-  far behind. Read live (a page edited since, or `with_ids`), a body is current.
+  Read live (a page edited since, or `with_ids`), a body is current.
   `read_body` then answers from that copy
   while the page has not been edited since, the sync is not behind and its last read of
   the body did not fail, and reads live otherwise; with the daemon down, with no
@@ -3223,6 +3221,13 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   requests spent on the bodies of
   a collection, and how many bodies they read, add up in its `sync_runs` row of kind
   `bodies`, one an hour.
+  The text of a synced block, the original or a copy, is not shown by `read_body`, read live
+  too: `<!-- notion:synced_block <id> -->` stands in its place. Nor is it found by `search` or a
+  condition of `query` on `body`. So no older text of a copy is ever shown or found. What may be
+  behind, until the body is read again a week after its last read, is the `body_version` of a page
+  that holds a copy: an edit of the original, one made through Trove too, marks only the
+  original's page edited. A write with that version is refused `version_conflict`; `read_body`
+  then reads the page live, and a write with the version it gives goes through.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
   the pages whose title or body holds the text (3 characters or more, case
   aside), found by a full-text index of the text as it is read, without the

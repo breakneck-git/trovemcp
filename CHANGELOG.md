@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README and the descriptions of `read_body`, `search` and a condition on `body` say what Trove
+  does with a synced block. Its text, in the original or a copy, is not shown by `read_body`, which
+  gives `<!-- notion:synced_block <id> -->` in its place, and is not found. Before, they said that
+  a copy may show an older text for up to a week. Only the `body_version` of a page that holds a
+  copy may be behind so, after an edit of the original: a write with it is refused
+  `version_conflict`, and `read_body` after it reads live. What Trove does is as before.
+
 ## [0.5.0] - 2027-01-01
 
 Three tools have new names, `inspect_sync`, `list_writes` and `list_comments`: change them in

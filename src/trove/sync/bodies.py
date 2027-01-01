@@ -134,7 +134,8 @@ TRY_MAX_S = REQUEST_S + 1
 # or a database under it renamed (a page made there does). An edit of a nested block moves it.
 # So does a block of the top level a person deletes in the app; one in a toggle was not
 # tried. An edit of a synced block moves that of the page of the original, not of the page
-# that holds a copy.
+# that holds a copy: of that one only `body_version` is behind till then, for the text of a
+# synced block, the original or a copy, is not rendered (`body.to_read`).
 SWEEP_S = 7 * 24 * 3600
 # The bodies due for that are looked for no more often than this: each look reads the
 # whole of `bodies`, its text too, in a transaction that keeps every other write waiting.
