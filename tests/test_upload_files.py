@@ -8,6 +8,7 @@ file iCloud keeps in the cloud, which no user can set.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import pwd
@@ -108,6 +109,27 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (home / "reports" / "sub" / "b.pdf").write_bytes(b"%PDF")
     monkeypatch.setenv("HOME", str(home))
     return home
+
+
+@pytest.fixture(params=["this system", "Linux"])
+def told_by(request: pytest.FixtureRequest, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The name of an open file as this system tells it, and as `/proc` of Linux does: with
+    ` (deleted)` after that of `a.txt` once the name is deleted or is another file's."""
+    if request.param == "this system":
+        return
+    if sys.platform == "linux":
+        pytest.skip("this system is Linux")
+    getpath = fcntl.F_GETPATH
+
+    def readlink(link: str) -> str:
+        fd = int(link.removeprefix("/proc/self/fd/"))
+        path, held = home / "reports" / "a.txt", os.stat(fd)
+        if stat.S_ISREG(held.st_mode) and not (
+                path.exists() and os.path.samestat(held, path.stat())):
+            return f"{path} (deleted)"
+        return os.fsdecode(fcntl.fcntl(fd, getpath, bytes(1024)).split(b"\0")[0])
+    monkeypatch.delattr("fcntl.F_GETPATH")
+    monkeypatch.setattr(os, "readlink", readlink)
 
 
 def _read(path: str | Path, *folders: str, limit: int = LIMIT) -> Upload:
@@ -501,12 +523,15 @@ def test_a_file_moved_to_another_folder_as_it_was_opened_is_refused(
     assert "was moved as it was read: call again" in said and "hidden" not in said
 
 
-@pytest.mark.parametrize("since", ["replaced", "deleted"])
+@pytest.mark.usefixtures("told_by")
+@pytest.mark.parametrize("since", ["replaced", "deleted", "deleted, with a link elsewhere"])
 def test_a_file_that_is_gone_once_it_is_open_is_refused(
     home: Path, once_open: Callable[..., None], since: str
 ) -> None:
     path = home / "reports" / "a.txt"
-    once_open("a.txt", path.unlink if since == "deleted"
+    if since.endswith("elsewhere"):
+        os.link(path, home / "private" / "a.txt")
+    once_open("a.txt", path.unlink if since != "replaced"
               else lambda: os.replace(home / "private" / "key.txt", path))
     assert "was deleted or replaced as it was read: call again" in _refused("invalid_value", path)
 
@@ -628,6 +653,7 @@ def test_a_file_that_changes_while_it_is_read_is_refused(
     assert "changed" in _refused("invalid_value", path)
 
 
+@pytest.mark.usefixtures("told_by")
 def test_a_file_replaced_while_it_is_read_is_the_one_that_was_opened(
     home: Path, at_look: Callable[..., None]
 ) -> None:

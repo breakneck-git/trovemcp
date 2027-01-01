@@ -48,6 +48,8 @@ FIELD_NAME_MAX = 100
 _PATH_MAX_BYTES = 4096
 # What `F_GETPATH` of macOS fills: `MAXPATHLEN`.
 _GETPATH_BYTES = 1024
+# What Linux puts after the name of an open file once the name is deleted or is another file's.
+_NAME_GONE = " (deleted)"
 # `SF_DATALESS` of macOS' sys/stat.h, which Python's `stat` lacks: the file is
 # listed, and its bytes are still in iCloud.
 _DATALESS = 0x40000000
@@ -129,11 +131,10 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
     try:
         fd, at = _opened(path, folder, Path(*parts[:depth]), names)
         try:
-            st = os.fstat(fd)
-            if st.st_nlink == 0:
-                raise Refused("invalid_value", f"{path!r} was deleted or replaced as it was "
-                                               "read: call again")
             names = _known(path, fd, names, at)
+            st = os.fstat(fd)
+            if st.st_nlink == 0:  # macOS tells the name it had
+                raise _gone(path)
             block = block_of(path, names)
             data = _bytes(path, fd, st, limit)
         finally:
@@ -275,6 +276,10 @@ def _opened(path: str, folder: Directory, at: Path, names: Sequence[str]
     return fd, told
 
 
+def _gone(path: str) -> Refused:
+    return Refused("invalid_value", f"{path!r} was deleted or replaced as it was read: call again")
+
+
 def _told(path: str, fd: int) -> Path | None:
     """The path the system knows the open file or folder by; None where it has no way to
     tell, Refused where it has one and does not tell."""
@@ -285,6 +290,8 @@ def _told(path: str, fd: int) -> Path | None:
                 fcntl.fcntl(fd, getpath, bytes(_GETPATH_BYTES)).split(b"\0")[0]))
         with suppress(FileNotFoundError):  # no /proc
             return Path(os.readlink(f"/proc/self/fd/{fd}"))
+    except FileNotFoundError:  # macOS, where another link to the file is left
+        raise _gone(path) from None
     except OSError:
         raise Refused("invalid_value", f"{path!r}: the system does not tell the name of the "
                                        "file, as where its path is too long") from None
@@ -294,13 +301,16 @@ def _told(path: str, fd: int) -> Path | None:
 def _known(path: str, fd: int, names: Sequence[str], at: Path | None) -> tuple[str, ...]:
     """The names the system knows the open file by, composed (NFC): as many, from the
     last, as the `names` it was opened by from the folder the system knew as `at`. Those
-    themselves where the system has no way to tell; Refused where what is above them is that
-    folder no more: a folder on the way is judged by its name too."""
+    themselves where the system has no way to tell; Refused where the name is the file's no
+    more, or what is above them is that folder no more: a folder on the way is judged by its
+    name too."""
     told = _told(path, fd)
     if told is None or at is None:
         known = tuple(names)
     elif told.parts[:-len(names)] != at.parts:
         raise Refused("forbidden", f"{path!r} was moved as it was read: call again")
+    elif told.name.endswith(_NAME_GONE):
+        raise _gone(path)
     else:
         known = told.parts[-len(names):]
     return tuple(unicodedata.normalize("NFC", name) for name in known)
