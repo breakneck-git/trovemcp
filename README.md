@@ -2663,8 +2663,10 @@ ends of a text.
 
 A list written to a relation takes the place of all it held. Notion shows no page in the trash
 there, and neither does `query`, so a list made from what `query` shows leaves such a page out:
-its link is lost for good, the page is not in the relation once it is restored, and no `revert`
-brings the link back. Before an `update_page`, an `update_page_destructive` or the `revert` of an
+its link is lost, and the page is not in the relation once it is restored. The `revert` of that write
+puts the link back only where `warning` named it as taken out: no `revert` brings back one it did not
+name, or named as not known, nor one an `update_page_destructive` took out, for that has no `revert`.
+Before an `update_page`, an `update_page_destructive` or the `revert` of an
 `update_page` writes a two-way relation, Trove looks in its database for the pages whose other side
 of the relation holds this one and that the list leaves out, and asks Notion about each, one request
 a page, ten at most in a call. `warning` names those in the trash whose link the list takes out,
@@ -3008,7 +3010,7 @@ others: call it with `dry_run` first.
 
 | The write | Its revert | Level |
 |---|---|---|
-| `update_page` | puts back the values and the icon, formatting included; a relation keeps its links to pages in the trash, as told below; refused where the answer has `not_as_asked` | `write` |
+| `update_page` | puts back the values and the icon, formatting included; a relation keeps its links to pages in the trash, and gets back those the write took out, as told below; refused where the answer has `not_as_asked` | `write` |
 | `create_page`, `restore_page` | sends the page to the trash; refused where its fields, body, icon or cover are not those the write left | `delete` |
 | `trash_page` | brings the page back | `delete` |
 | `append_body` | sends the blocks it made to the trash | `write`, and more for blocks that hold a page or a database |
@@ -3031,8 +3033,9 @@ and found it so already changed nothing: its `revert` is refused, a revert's own
 the tool that does it all the same.
 
 **Links to pages in the trash.** The `revert` of an `update_page`, or of the `revert` of one, asks
-Notion about each page that `warning` named in the answer to the write, before it writes anything,
-one request a page, a page named in two relations too:
+Notion about each page that `warning` named in the answer to the write as kept in a relation or as
+taken out of it, before it writes anything, one request a page, a page named in two relations too.
+Of a page the write kept:
 
 - It is in the trash still: its link goes back with the list, one the write itself added too, for
   Trove cannot tell which were there before. Where that makes more than 100 pages, the `revert` is
@@ -3049,6 +3052,19 @@ one request a page, a page named in two relations too:
   60 such requests, less one for every two pages in the trash. Revert again later. If it ends the
   same way then, put the values back by hand, `update_page` with those in `before` of the write
   (`list_writes`): the links to pages in the trash are then lost for good.
+
+Of a page whose link the write took out, by the ids in `lost_links` in `after` of the write:
+
+- It is in the trash still, or out of it and not in the relation: its link goes back with the list,
+  for it was the write that took it out.
+- Notion finds no such page, or has it in another database now: its link is not put back, `warning`
+  names it, and the rest of the `revert` goes on.
+- The list before and the pages the write kept leave no room for it in the 100 pages a relation
+  takes: the same.
+- Notion does not tell, or the call has no time left to ask: `notion_error`, with nothing written, as
+  above. By hand, add the ids in `lost_links` to the list: one left out is lost for good.
+
+A write journaled before `lost_links` was kept is reverted without them.
 
 Asking takes a while, so the page is then read again, its lists of 25 or more too, before anything is
 written. A page edited meanwhile, or moved, stops the `revert`: `version_conflict`, or `forbidden`

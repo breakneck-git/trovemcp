@@ -428,10 +428,14 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
       for key, bad in (("fields", 5), ("fields.x", 5), ("icon", 5), ("cover", "x"))),
     (_texts, "after", "fields", 5, "fields"),
     (_texts, "after", "fields.x", 5, "fields"),
-    # The pages in the trash a relation kept, by its id, and the properties not as asked.
+    # The pages in the trash a relation kept, and those whose link the write took out, by its
+    # id, and the properties not as asked.
     (_others, "after", "in_trash", True, "in_trash"),
     (_others, "after", "in_trash", {"eown": 5}, "in_trash"),
     (_others, "after", "in_trash", {"eown": ["no id"]}, "in_trash"),
+    (_others, "after", "lost_links", True, "lost_links"),
+    (_others, "after", "lost_links", {"eown": 5}, "lost_links"),
+    (_others, "after", "lost_links", {"eown": ["no id"]}, "lost_links"),
     (_others, "after", "not_as_asked", 5, "not_as_asked"),
     (_others, "after", "not_as_asked", [5], "not_as_asked"),
     (_created, "after", "left_as", 5, "left_as"),

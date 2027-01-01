@@ -202,9 +202,11 @@ _FILE = _Holds({}, {
 # What tells the page as the write left it (`page_values.Left`).
 _LEFT: Mapping[str, Form | _ById] = {
     "fields": _ById(is_text), "icon": is_image, "cover": is_image}
-# `in_trash`: by property, the pages in the trash a relation kept and did not show.
+# By property, pages in the trash: `in_trash`, those a relation kept and did not show;
+# `lost_links`, those whose link the list written took out.
 _WRITTEN: Mapping[str, Form | _ById] = {
-    **_PAGE, "fields": _LEFT["fields"], "in_trash": _ById(are_ids), "not_as_asked": is_texts}
+    **_PAGE, "fields": _LEFT["fields"], "in_trash": _ById(are_ids),
+    "lost_links": _ById(are_ids), "not_as_asked": is_texts}
 _VIEW = {"name": _is_view_name,
          **{key: _is_null_or(kind) for key, kind in VIEW_CLEARED.items()}}
 _HOLDS: Mapping[str, _Holds] = {

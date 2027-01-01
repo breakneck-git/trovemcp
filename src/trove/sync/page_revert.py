@@ -13,7 +13,7 @@ from collections.abc import Callable, Container, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from trove import body, db, write_protocol
 from trove.flatten import flatten_value, hosted
@@ -26,6 +26,7 @@ from trove.sync import (
     body_write,
     held_row,
     page_values,
+    relations,
     write_place,
     writes_admin,
 )
@@ -151,6 +152,19 @@ class _Undo:
     # A write whose last trash may land yet: what closes its row once it has
     # (`Reverts.replaced`, `Reverts.known`).
     settle: Callable[[str], None] | None = None
+
+
+class _Unshown(NamedTuple):
+    """The pages in the trash when a write was done that the revert may link again in the relation
+    `name`, which points to the data source `target`: those it held and did not show (`kept`), and
+    those whose link the list of the write took out (`lost`). `room`: how many pages the relation
+    takes beside those the revert puts back in any case."""
+
+    name: str
+    target: str
+    kept: list[str]
+    lost: list[str]
+    room: int
 
 
 class PageReverts:
@@ -825,62 +839,63 @@ class PageReverts:
                 f"write {write_id} replaced an icon Notion hosts: Notion cannot bring it "
                 "back through its API; set it again by hand",
             )
-        taken_out: list[str] = []
-        told: dict[str, dict] = {}
+        left_out: list[str] = []
+        told: dict[str, dict | None] = {}
         answer = self._page_writes.carry_out(
             u.journal, u.page_id, u.source, u.stored, u.live, u.row["version_after"],
             # Once a call: no refusal of `_planned_before` has the schema read again.
             lambda schema, live, icon_now: _planned_before(
                 before, schema, live, u.progress.get("in_trash") or {},
-                partial(self._in_trash_yet, u, taken_out, told)),
+                u.progress.get("lost_links") or {}, partial(self._linked_again, u, left_out, told)),
             profile=u.profile, level=REVERSE_LEVEL[u.reverse], icon=icon, dry_run=u.dry_run,
             arrived=u.since.at, refuse_lost=None, back_of=write_id,
             icon_left=icon if icon is page_values.KEEP else u.progress.get("icon"),
             left=page_values.Left(u.progress.get("fields")), pages_told=told,
         )
-        return body_write.warned(answer, taken_out)
+        return body_write.warned(answer, left_out)
 
-    def _in_trash_yet(self, u: _Undo, taken_out: list[str], told: dict[str, dict], name: str,
-                      pages: list[str]) -> list[str]:
-        """Those of `pages` the revert puts back into the relation `name`, which held them when
-        its write was done, in the trash, and did not show them. The page is at the version the
-        write left, and would be had one been restored and taken out since: one out of the
-        trash is not put back, and `taken_out` says so. Refused where Notion finds one no more,
-        for it would refuse the whole write; failed where it does not tell. `told`: by id,
-        the pages as Notion gave them, of the relations asked for before."""
-        write_id = u.row["id"]
+    def _linked_again(self, u: _Undo, left_out: list[str], told: dict[str, dict | None],
+                      pages: _Unshown) -> list[str]:
+        """Those of `pages` the revert puts back into their relation. Notion is asked for each.
+
+        The page is at the version the write left, and would be had one it kept been restored and
+        taken out since: such a one out of the trash is not put back. Where Notion finds one it
+        kept no more, the revert is refused, for it would refuse the whole write. One whose link
+        the write took out is put back in the trash or out of it: nobody else took it out. Found
+        no more, or in another data source than the relation points to, it is left out, as it is
+        with no room for it. `left_out` is told of each page not put back; failed where Notion
+        does not tell. `told`: by id, the pages as Notion gave them, None for one it does not find,
+        of the relations asked for before."""
+        write_id, name = u.row["id"], pages.name
         by_hand = (f"put the values back by hand: update_page page_id={u.page_id} with those in "
-                   f"'before' of write {write_id} (tool {LIST_WRITES})")
+                   f"'before' of write {write_id} (tool {LIST_WRITES})"
+                   + (", and in the list of a relation the ids in 'lost_links' of its 'after' too"
+                      if u.progress.get("lost_links") else ""))
         # After a page is asked for: the look at the page of the write, which reads no more than
         # the call did so far, and one request that hangs. The PATCH and the page read back have
         # no time of their own: past it the write is done and its row whole, the answer late.
         rest = REQUEST_S + write_protocol.call_seconds(
             self._client.asked() - u.since.asked - len(told))
-        kept: list[str] = []
-        out: list[str] = []
-        unfound: list[str] = []
-        for one in pages:
-            page = told.get(one)
+        for one in (*pages.kept, *pages.lost):
+            if one in told:
+                continue
             try:
-                if page is None:
-                    page = self._places.read_once(one, arrived=u.since.at, rest=rest)
+                told[one] = self._places.read_once(one, arrived=u.since.at, rest=rest)
             except write_place.NoTimeToAsk as exc:
                 raise Failed(exc.code, f"{name}: the call has no time left to ask Notion whether "
                              f"page {one}, in the trash when write {write_id} was done, still "
                              "is: there are many such pages, the page has long lists, which are "
                              "read whole, or Notion is slow or other writes were waited for; "
                              "nothing was written; revert again later; if it ends the same way "
-                             f"then, {by_hand}, and the links to pages in the trash are lost for "
-                             "good") from None
+                             f"then, {by_hand}, and the links to pages in the trash that the list "
+                             "leaves out are lost for good") from None
             except Failed as exc:
                 raise Failed(exc.code, f"{name}: page {one} was in the trash when write "
                              f"{write_id} was done, and whether it still is could not be read: "
                              f"{exc.message}; nothing was written; revert again",
                              exc.status, answered=exc.answered) from None
-            if page is not None:
-                told[one] = page
-            (unfound if page is None else kept if flagged_gone(page) else out).append(one)
-        if unfound:
+
+        if unfound := [one for one in pages.kept if told[one] is None]:
             raise Refused(
                 "invalid_value",
                 f"{name}: Notion finds no page {', '.join(unfound)}, which the relation linked "
@@ -888,10 +903,27 @@ class PageReverts:
                 "closed to the integration, and Notion would refuse the whole revert; nothing "
                 f"was written; open it to the integration and revert again, or {by_hand}, and the "
                 "link to it is lost for good")
-        if out:
-            taken_out.append(f"{name}: {', '.join(out)} not put back: in the trash when write "
-                             f"{write_id} was done, restored and taken out of the relation since")
-        return kept
+        kept = [one for one in pages.kept if flagged_gone(told[one] or {})]
+        # A `Source` of its own: the relation may point to one that is synced no more.
+        target = Source(pages.name, pages.target)
+        there = [one for one in pages.lost
+                 if relations.home_of(self._conn, told[one] or {}, (target,))]
+        room = max(0, pages.room - len(kept))
+
+        def leave(ids: list[str], why: str) -> None:
+            if ids:
+                left_out.append(f"{name}: {', '.join(ids)} not put back: {why}")
+
+        leave([one for one in pages.kept if one not in kept],
+              f"in the trash when write {write_id} was done, restored and taken out of the "
+              "relation since")
+        leave([one for one in pages.lost if one not in there],
+              f"write {write_id} took the link out, and Notion has no such page now in the "
+              "database the relation points to: it was deleted for good, closed to the "
+              "integration or moved")
+        leave(there[room:], f"write {write_id} took the link out, and a relation takes at most "
+              f"{RELATION_MAX} pages")
+        return [*kept, *there[:room]]
 
     def _undo_flip(self, u: _Undo) -> dict:
         """The page into the trash, or out of it."""
@@ -1077,15 +1109,15 @@ def _files_came(raw: Any, now: Any) -> list[Any]:
 
 
 def _planned_before(before: Mapping[str, Any], schema: dict, live: dict,
-                    hidden: Mapping[str, list[str]],
-                    in_trash_yet: Callable[[str, list[str]], list[str]]) -> list[Planned]:
+                    hidden: Mapping[str, list[str]], lost: Mapping[str, list[str]],
+                    linked_again: Callable[[_Unshown], list[str]]) -> list[Planned]:
     """The values a revert writes: the raw objects a row holds from before its write, each
     in its type's write form, the files Notion hosts as the page holds them now (`live`).
     `hidden`: by property id, the pages in the trash that a relation held after the write and
     did not show (`page_values.otherwise`). Whether it held them before is not known, and a list
-    without them would lose the link for good, so those `in_trash_yet`, asked with the name of the
-    relation, go with it. `version_conflict` where the page has no such property now, or one of
-    another type."""
+    without them would lose the link for good. `lost`: those whose link the write took out
+    (`page_values.LostLinks`). Of both, those `linked_again` go with the list.
+    `version_conflict` where the page has no such property now, or one of another type."""
     names, known = names_by_id(schema), by_id(schema.get("properties") or {})
     planned = []
     for pid, raw in before.items():
@@ -1106,12 +1138,15 @@ def _planned_before(before: Mapping[str, Any], schema: dict, live: dict,
                           f"before the write ({', '.join(map(repr, came))}): the revert would "
                           "lose them; undo the write by hand")
         shown = {bare(one["id"]) for one in raw.get("relation") or []}
-        unseen = [one for one in hidden.get(pid) or [] if bare(one) not in shown]
-        if unseen and (kept := in_trash_yet(name, unseen)):
-            raw = {**raw, "relation": [*(raw.get("relation") or []), *({"id": i} for i in kept)]}
+        kept, taken = ([one for one in held.get(pid) or [] if bare(one) not in shown]
+                       for held in (hidden, lost))
+        if (kept or taken) and (again := linked_again(_Unshown(
+                name, str(((known.get(pid) or {}).get("relation") or {}).get("data_source_id")),
+                kept, taken, RELATION_MAX - len(shown)))):
+            raw = {**raw, "relation": [*(raw.get("relation") or []), *({"id": i} for i in again)]}
             if (count := len({one["id"] for one in raw["relation"]})) > RELATION_MAX:
                 raise Refused("invalid_value", f"{name}: {count} pages to put back with those in "
-                              f"the trash that Notion does not show ({', '.join(kept)}), and a "
+                              f"the trash that Notion does not show ({', '.join(again)}), and a "
                               f"relation takes at most {RELATION_MAX}; nothing was written")
         planned.append(with_kept(restore(pid, name, raw, known.get(pid)), now)[0])
     return planned

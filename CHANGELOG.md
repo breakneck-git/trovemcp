@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `update_page`, `update_page_destructive` and the `revert` of an `update_page` say in `warning`
-  which links to pages in the trash the list they write to a two-way relation takes out for good.
+  which links to pages in the trash the list they write to a two-way relation takes out.
   Notion does not show such a page in the relation, so a list made from what `query` shows leaves
   it out, and before, nothing told of it. `dry_run` gives the same `warning` with nothing written:
   to keep a link, add the id of the page to the list. Trove finds the pages by the other side of
@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where no page may be linked so it makes no more requests than before. `after` of the write in
   `list_writes` keeps the ids in `lost_links`. README, *How writes behave*, says which links are
   not seen.
+- The `revert` of an `update_page`, or of the `revert` of one, puts back the links to pages in the
+  trash that the write took out of a relation, by its `lost_links`, whether the page is in the trash
+  yet or was restored since. It asks Notion about each, one request a page. One deleted for good,
+  closed to the integration or moved to another database, or one past the 100 pages a relation
+  takes, is named in `warning`, and the rest goes back without it. Where Notion does not tell of
+  one, nothing is written: `notion_error`, revert again. A link the write did not name as taken out
+  is not put back, nor one of an `update_page_destructive`, which has no revert. A write journaled
+  before `lost_links` was kept is reverted as before. README, *What a revert does*, tells it all.
 
 ### Changed
 

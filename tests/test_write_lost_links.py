@@ -1,5 +1,5 @@
 """A write of a two-way relation whose list leaves out a page in the trash takes the link to it
-out for good, and Notion does not show such a page there. The other side of the relation, as the
+out, and Notion does not show such a page there. The other side of the relation, as the
 sync keeps it, tells which pages may be linked so, and Notion is asked about each: `warning`
 names those whose link the write takes out, in a dry run too, and those not known of.
 
@@ -8,7 +8,6 @@ Notion is the fake on 127.0.0.1; every id and value is invented.
 
 from __future__ import annotations
 
-import copy
 import json
 from collections.abc import Iterable
 from typing import Any
@@ -447,7 +446,7 @@ def test_of_more_than_ten_pages_the_rest_are_a_number(daemon: Daemon, fake: Fake
 
     assert _asked(daemon, people) == people[:10]
     assert _named(answer, FOR_GOOD, people) == people[:10], answer
-    assert "3 more" in answer["warning"] and answer["warning"].endswith("(Owner, Helper)"), answer
+    assert "3 more" in answer["warning"] and "(Owner, Helper); " in answer["warning"], answer
     assert not any(one in answer["warning"] for one in people[10:])
     assert _after(daemon, answer)["lost_links"] == {"eown": people[:10], "ehlp": people[:2]}
 
@@ -467,7 +466,8 @@ def test_where_only_the_rest_are_left_to_tell_of_the_words_stand_alone(
     assert _asked(daemon, people) == people[:10]
     assert answer["warning"] == (
         "whether the list written takes out the links to 3 more pages is not known, for Notion "
-        "is asked about 10 pages at most in a call (Owner)")
+        "is asked about 10 pages at most in a call (Owner); no revert brings back a link lost so: "
+        "the journal does not keep it")
 
 
 def test_two_relations_share_the_ten(daemon: Daemon, fake: FakeNotion) -> None:
@@ -484,7 +484,7 @@ def test_two_relations_share_the_ten(daemon: Daemon, fake: FakeNotion) -> None:
 
     assert _after(daemon, answer)["lost_links"] == {"eown": people[:6], "ehlp": people[6:10]}
     assert _asked(daemon, people) == people[:10], answer
-    assert "2 more" in answer["warning"] and answer["warning"].endswith("(Helper)"), answer
+    assert "2 more" in answer["warning"] and "(Helper); " in answer["warning"], answer
 
 
 def test_a_one_way_relation_is_neither_asked_about_nor_told_of(
@@ -667,27 +667,3 @@ def test_an_edit_made_while_notion_is_asked_stops_the_write(
                           properties={"Owner": [B]})
 
     assert refused.get("code") == "version_conflict" and daemon.sent() == [], refused
-
-
-@pytest.mark.parametrize("spoiled", [
-    None, [], "x", {"eown": "x"}, {"eown": [1]}, {"": None}])
-def test_a_row_without_the_key_or_with_a_spoiled_one_is_reverted_as_before(
-    daemon: Daemon, fake: FakeNotion, spoiled: Any
-) -> None:
-    """None: the row of a write before the key was kept."""
-    _linked(daemon, fake, A, B)
-    _trash(daemon, fake, A)
-    write = _write(daemon, Owner=[])["write_id"]
-    (row,) = [row for row in daemon.writes() if row["id"] == write]
-    after = json.loads(row["after_json"])
-    assert after.pop("lost_links") == {"eown": [A]}
-    if spoiled is not None:
-        after["lost_links"] = copy.deepcopy(spoiled)
-    daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
-                        (json.dumps(after), write))
-    daemon.conn.commit()
-
-    answer = daemon.revert(write)
-
-    assert answer["ok"] is True and "warning" not in answer, answer
-    assert _ids(_prop(fake, P1, "Owner")) == [B]

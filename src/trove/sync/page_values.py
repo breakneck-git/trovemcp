@@ -586,17 +586,20 @@ class LostLinks(NamedTuple):
     rest: dict[str, list[str]]
 
 
-def lost_said(planned: list[Planned], links: LostLinks) -> list[str]:
-    """What the `warning` of a write, or of its dry run, says of `links`."""
+def lost_said(planned: list[Planned], links: LostLinks, has_revert: bool) -> list[str]:
+    """What the `warning` of a write, or of its dry run, says of `links`. `has_revert`: whether
+    the write can be reverted, which puts back those `lost`; the row keeps no others."""
     def by_name(pages: Mapping[str, list[str]]) -> str:
         return ", ".join(f"{p.name}: {', '.join(pages[p.pid])}" for p in planned if p.pid in pages)
 
     said = []
     if links.lost:
-        said.append("the list written takes out for good the links to these pages in the trash, "
-                    f"which Notion does not show in the relation ({by_name(links.lost)}): they are "
-                    "not there when restored, and no revert brings them back. To keep a link, "
-                    "write the list with the id of its page in it")
+        said.append(f"the list written takes out {'' if has_revert else 'for good '}the links to "
+                    "these pages in the trash, which Notion does not show in the relation "
+                    f"({by_name(links.lost)}): they are not there when restored"
+                    + (". The revert of this write puts them back, but for a page deleted for good "
+                       "by then" if has_revert else ", and no revert brings them back")
+                    + ". To keep a link, write the list with the id of its page in it")
     unknown = "whether the list written takes out the links to {} is not known, for Notion "
     if links.untold:
         said.append(unknown.format("these pages") + f"did not tell ({by_name(links.untold)})")
@@ -608,6 +611,8 @@ def lost_said(planned: list[Planned], links: LostLinks) -> list[str]:
         names = ", ".join(p.name for p in planned if p.pid in links.rest)
         said.append(unknown.format(f"{count} more page{'s' if count > 1 else ''}")
                     + f"is asked about {LINKS_ASKED_MAX} pages at most in a call ({names})")
+    if links.untold or links.unasked or links.rest:
+        said.append("no revert brings back a link lost so: the journal does not keep it")
     return said
 
 
