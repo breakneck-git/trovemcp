@@ -197,10 +197,9 @@ README, *Upgrading*, has the steps.
 - Read from Notion, the body of a page that is in the trash itself is refused `body_not_kept`,
   naming what to restore, by `read_body`, `list_comments`, a write of the body and the `revert` of
   one, and `read_body` answers the copy of the sync, where it keeps one, with a `warning`. Before,
-  the code was
-  `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error` still for a page
-  deleted for good or not shared with the integration. The page is looked at only after such a 404,
-  and where it is out of the trash by then its body is asked for once more.
+  the code was `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error`
+  still for a page deleted for good or not shared with the integration. The page is looked at only
+  after such a 404, and where it is out of the trash by then its body is asked for once more.
 - `list_comments` of a page under a page or a database in the trash is refused `body_not_kept`,
   naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
@@ -330,8 +329,9 @@ README, *Upgrading*, has the steps.
   refused `invalid_value`, "is in the trash: restore it first", and says that it may be a page or a
   database above it that is to be restored. Before, the request was sent all the same: a change
   went into the trashed page, or Notion's own error came back. Where the page is in the trash
-  before its body is read, the call is refused `body_not_kept`, as `read_body` is. `apply_template`,
-  `attach_file` and an `add_comment` with no `anchor` do not read the body.
+  before its body is read, the call is refused `body_not_kept`, as `read_body` is where the sync
+  keeps no copy to give. `apply_template`, `attach_file` and an `add_comment` with no `anchor` do
+  not read the body.
 - The `revert` of a `create_page` or a `restore_page` whose page a person has put in the trash since
   says `ok`, with the page where it is, `in_trash` true before and after in `diff` and `inside`
   empty. Before, it was refused `notion_error`, HTTP 404: Notion does not give the body of a page in
