@@ -2075,7 +2075,9 @@ What can be sent:
   by a link elsewhere that leads into the folder is not taken;
 - under a name whose extension is in [Notion's
   list](https://developers.notion.com/guides/data-apis/working-with-files-and-media), up to 900
-  bytes long, or 100 characters in a property, an emoji counted as two;
+  bytes long, or 100 characters in a property, an emoji counted as two. On an exFAT or FAT32
+  disk under macOS the name may go in the case the call gave it, not the one on the disk: so
+  `A.TXT` and `a.txt`, one file there, may become two in Notion;
 - of at most 20 MiB, or what your Notion plan takes if that is less: 5 MiB on the free one. A
   property holds at most 100 files.
 
