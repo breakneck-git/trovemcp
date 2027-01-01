@@ -2211,8 +2211,10 @@ the files put in another order, with the files Notion hosts left there.
 
 A refusal with a code begins with it: `<code>: <what is wrong>`. Some refusals of
 `query`, `aggregate` and the other reading tools have no code, only text for people. Nor
-has a write refused because the server cannot read the database. New codes may come: take
-one you do not know for a refusal.
+has a write refused because the server cannot read the database. Nor has a call of a tool that
+is not offered: it is answered `Unknown tool: <name>`, as a name Trove never had; a write tool
+alone is refused with a code, `forbidden`, while the profile file cannot be used. New codes may
+come: take one you do not know for a refusal.
 
 `outside_window`: the page is older than the window of its collection
 (`window_days`), so Trove does not hold it, and nothing was written. The message names
