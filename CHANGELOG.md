@@ -181,8 +181,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body was read, and out of what the profile holds too, is refused `forbidden`, as for any page the
   profile does not hold, with no word of the trash. The place of the page is looked at before the
   trash is told of, only where the body was cut by the trash. Where Notion finds the page no more,
-  the refusal is `body_not_kept`, and says that it is in the trash or that the integration has no
-  access to it any more.
+  deleted for good or closed to the integration, the refusal is `notion_error`, with HTTP 404, and
+  has no word of the trash.
 - The body of a page that is in the trash itself is refused `body_not_kept`, naming what to restore,
   by `read_body`, `list_comments`, a write of the body and the `revert` of one, and `read_body`
   answers the copy of the sync, where it keeps one, with a `warning`. Before, the code was
@@ -995,7 +995,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be checked. Both the server and `trove-sync` are to be updated for it.
 - `read_body` of a page deleted for good, or closed to the integration, whose body Notion gives
   empty is refused `notion_error`, with the `404` in its words, and so is `list_comments`. Before,
-  it was taken for one in the trash: the copy was given, or the refusal said to restore the page.
+  `read_body` took it for one in the trash: the copy was given, or the refusal said to restore the
+  page. `list_comments` answered `ok` without the comments on its blocks and no word of them, or
+  that the anchor matches no block.
 - `read_body` no longer gives as current a copy that the sync could not read again. Of a page not
   edited since, whose weekly read Notion refused, the copy came with no `body_stale` and no
   `warning`. Now the body is read live, which refuses a page closed to the integration, and
