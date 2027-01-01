@@ -425,3 +425,26 @@ def test_a_trash_sent_as_the_daemon_broke_may_be_done_by_the_next_refusal(
 
     assert answer["ok"] is False and left[0] in answer["error"], answer
     assert MAY_BE_GONE in answer["error"], answer
+
+
+@OPS
+def test_a_block_trashed_on_the_page_it_was_moved_to_is_told(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The lost trash of it found it there: someone moved it as the next revert waited."""
+    _written(daemon, fake, op)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    gone = late[1].rsplit("/", 1)[1]
+    others = [b for b in fake.block_ids(P1) if b != gone]
+
+    def lands() -> None:
+        _moved(fake, gone, ANOTHER_PAGE, trashed=False)
+        fake._route(*late)
+
+    fake.fail(late[1], 429, 1, method="DELETE", code="rate_limited", retry_after="0", then=lands)
+    answer = daemon.revert(1)
+
+    assert fake._trashed_from[gone] == ANOTHER_PAGE and fake.block_ids(P1) == others
+    assert answer["code"] == "version_conflict", answer
+    assert f"block {gone} went to the trash from another place" in answer["error"], answer
+    assert MAY_BE_GONE in answer["error"], answer

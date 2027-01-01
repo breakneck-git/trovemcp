@@ -468,6 +468,13 @@ def parent_of(block: Mapping[str, Any]) -> tuple[str, str]:
     return kind, str(parent.get(kind) or "")
 
 
+def gone_from_elsewhere(block: Mapping[str, Any], parent_id: str) -> str | None:
+    """What is said of a `block` in the trash that went there from another place than
+    `parent_id`, where it stood: moved there before; None: from that one."""
+    return None if bare(parent_of(block)[1]) == bare(parent_id) else (
+        f"block {block['id']} went to the trash from another place")
+
+
 def by_parent(back: list[str], siblings: dict[str, list[str]]) -> dict[str, list[str]]:
     """The blocks `back` out of the trash under the parent each stood in (`siblings`),
     in their order; no parent with none."""
@@ -2013,8 +2020,8 @@ class Writer:
         # (`_twice`): it may land yet. None with none lost, and once it landed.
         self.lost: str | None = None
         # A revert: the first block it trashes as read, where the trash of it a revert before
-        # sent may land as this one runs, and the version of the body without that block.
-        self.may_go: tuple[dict[str, Any], str] | None = None
+        # sent may land as this one runs, the version of the body without that block, and the page.
+        self.may_go: tuple[dict[str, Any], str, str] | None = None
         # Whether that request takes a block out of the trash, not to it.
         self.takes_out = False
         # The block Notion refused to send to the trash, where it would refuse it again.
@@ -2300,15 +2307,19 @@ class Writer:
         trash leaves, by a request of the revert before (`may_go`): nobody edited it. An edit
         of that block itself went to the trash with it, and the body does not tell it: the
         block is read there, and one not as it was is `BodyChanged`. So is one whose blocks
-        inside it are not listed there, for what Notion lists in the trash is not known."""
+        inside it are not listed there, for what Notion lists in the trash is not known, and one
+        moved to another place first, where that trash took it from."""
         if self.lost is not None or self.may_go is None or met.live is None:
             return False
-        was, without = self.may_go
+        was, without, page_id = self.may_go
         if was["id"] != block_id or body.render(met.live).version != without:
             return False
         now = self._read_lost(block_id, "by the revert before", f"the trash of block {block_id}")
         if not now.get("in_trash"):
             return False
+        if moved := gone_from_elsewhere(now, page_id):
+            raise BodyChanged(f"{moved}: someone moved it there before the trash of it that the "
+                              "revert before sent was carried out")
         try:
             if body_read.holds_body(now):
                 self.repeat_in_time(write_protocol.call_seconds(body_read.reads([was])[0]))

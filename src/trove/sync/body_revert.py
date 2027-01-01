@@ -106,6 +106,7 @@ from trove.sync.body_write import (
     finished,
     fits_one_call,
     found_block,
+    gone_from_elsewhere,
     guarded,
     inside_copy,
     kept_before,
@@ -315,8 +316,8 @@ def _in_their_place(client: NotionClient, block_ids: list[str], siblings: dict[s
             if parent_id and bare(parent_id) != bare(under[bare(block_id)]):
                 return looked, f"block {block_id} is {elsewhere(kind, parent_id)}", True
             return looked, f"block {block_id} is neither in the body nor in the trash", False
-        if bare(parent_of(block)[1]) != bare(under[bare(block_id)]):
-            return looked, f"block {block_id} went to the trash from another place", False
+        if gone := gone_from_elsewhere(block, under[bare(block_id)]):
+            return looked, gone, False
         since.looked[block_id] = block
         looked.append(block)
     return looked, None, False
@@ -667,7 +668,7 @@ def _unappend_open(
         ours = _to_trash(live, left, gone)
     if first_may_go and ours[:1] == left[:1]:
         was = next(b for b in live if b["id"] == ours[0])
-        writer.may_go = was, body.render([b for b in live if b is not was]).version
+        writer.may_go = was, body.render([b for b in live if b is not was]).version, page_id
     return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
                        admit=admit, dry_run=dry_run, since=since, waited=waited,
                        written=written)

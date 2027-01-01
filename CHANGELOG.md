@@ -30,9 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blocks to trash.
 - A `revert` told by Notion to wait, as the request to trash a block that the `revert` before it
   had lost the answer to was carried out, goes on. Before, it was refused `version_conflict`, as
-  if someone had edited the body. Where someone did, that block or any other, the refusal says that
-  the first of the blocks it names may be in the trash already, and so it does after a `revert` in
-  which `trove-sync` failed once it had sent the request.
+  if someone had edited the body. Where someone did, that block or any other, or moved that block
+  to another page and the request trashed it there, the refusal says that the first of the blocks
+  it names may be in the trash already, and so it does after a `revert` in which `trove-sync`
+  failed once it had sent the request.
 
 ## [0.5.0] - 2027-01-01
 
