@@ -2894,6 +2894,12 @@ connection Trove writes with, and one a person made before the body was read, wh
 edited the page after it in the same minute; and what a person wrote in a page they brought back
 themselves between Trove's last look at it and its request.
 
+After any other `delete_blocks` the body is not read again, unless it cannot be told whether a
+block went to the trash: its `body_version` is that of the body read before the write, without
+the blocks it trashed. An edit someone made elsewhere in the body meanwhile is not in it: the
+next write by that `body_version`, or the `revert`, is refused `version_conflict`, and the edit
+stays.
+
 After an `update_block`, or its `revert`, the body is not read again: its `body_version` is reckoned from the
 body read before the write and the block as Notion answered it. Where that block is not
 as the write left it, the answer has `body_version` null and the same `warning`, and the
