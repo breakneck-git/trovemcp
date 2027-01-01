@@ -1113,6 +1113,8 @@ the account that runs `trove-sync`.
    (umask 077 && sqlite3 /path/to/damaged/trove.db .recover | sqlite3 /path/to/damaged/recovered.db)
    ```
 
+   It may print `defensive off`: that is a setting of `sqlite3`, not an error.
+
    ```bash
    sqlite3 /path/to/damaged/recovered.db "SELECT count(*), min(created_at), max(created_at) FROM writes;"
    ```
