@@ -455,6 +455,7 @@ class PageCreates:
             journal, earlier, request_hash, made="page", made_id=earlier["target_id"] or None,
             done=done, send=send, look=look,
             other=lambda: self._create_instead(journal, profile, earlier, create), known=known,
+            ahead_s=self._client.clock_ahead_s,
         ), create.changed
 
     def _create_instead(
@@ -559,7 +560,7 @@ class PageCreates:
         went (`UNSENT`) is a `failed` one, and only `again_unsent` makes it `pending`
         again, no longer saying so: the row it posts into says nothing of it."""
         journal.keeps_lost_at = False
-        journal.lost_at = None
+        journal.lost = None
         journal.under(create.api["parent"])
         try:
             with before_repeat(self._client, lambda: self._allow_parent(profile, create),
@@ -641,7 +642,9 @@ class PageCreates:
         page = self._whole(found, create, lost)
         body_told, differs = self._not_as_asked(create, page, body_plain, body_kept)
         return _Found(page, listed_at[found["id"]],
-                      tuple(held_to_asked(page, differs, journal.lost_at, "page")), body_told,
+                      tuple(held_to_asked(
+                          page, differs, journal.lost_at(self._client.clock_ahead_s()),
+                          "page")), body_told,
                       read_since=True)
 
     def _not_as_asked(self, create: _Create, page: dict, body_plain: str | None,

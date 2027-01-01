@@ -1,0 +1,354 @@
+"""The clock of this machine set between the calls of a create_page or an add_comment.
+
+`test_write_clock_ahead.py` has a clock that is off, and one set before a repeat. Here it is set
+before a lost request is sent again, before a later daemon ends the row, or after the last answer
+of Notion's that told of it: what another write made is never answered as this one's. Every id,
+name and value is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any, NamedTuple
+
+import pytest
+from daemon import DS_MAIN, P1, Daemon, text
+from fake_notion import FakeNotion
+from test_write_clock_ahead import (
+    COMMENT,
+    DAY,
+    PAGE,
+    Clock,
+    _comment_ids,
+    _comment_lost,
+    _page_lost,
+    clock,  # noqa: F401 - a fixture
+)
+from test_write_create import create, created_ids
+
+from trove import db
+from trove.sync import write_journal
+
+
+class Op(NamedTuple):
+    asked: dict[str, Any]
+    lose: Callable[..., dict[str, Any]]
+    call: Callable[..., dict[str, Any]]
+    made: Callable[[FakeNotion], list[str]]
+    names: str
+
+
+def _page_lost_once_looked(daemon: Daemon, fake: FakeNotion, *, landed: bool = True,
+                           **asked: Any) -> dict[str, Any]:
+    """As `_page_lost`, but what an earlier call may have made can be looked for first."""
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=landed,
+              then=lambda: fake.fail("/query$", 500, times=99, method="POST"))
+    lost = create(daemon, **asked)
+    fake.clear_failures()
+    assert lost["code"] == "outcome_unknown", lost
+    return lost
+
+
+OPS = {
+    "create_page": Op(PAGE, _page_lost_once_looked, lambda d, **a: create(d, **a), created_ids, "id"),
+    "add_comment": Op(COMMENT, _comment_lost, lambda d, **a: d.call(**a), _comment_ids,
+                      "comment_id"),
+}
+
+
+@pytest.fixture(params=list(OPS))
+def op(request: pytest.FixtureRequest) -> Op:
+    return OPS[request.param]
+
+
+def _with_key(op: Op, key: str) -> dict[str, Any]:
+    return {**op.asked, "idempotency_key": key}
+
+
+def _b_is_not_given_what_a_made(daemon: Daemon, fake: FakeNotion, clock: Clock,  # noqa: F811
+                                op: Op, first: dict[str, Any]) -> None:
+    """Another call made none and lost its answer: its repeat is not answered with the one of
+    `first`, and makes none."""
+    clock.notion += timedelta(seconds=20)
+    op.lose(daemon, fake, landed=False, **_with_key(op, "b"))
+    clock.notion += timedelta(minutes=25)
+
+    again = op.call(daemon, **_with_key(op, "b"))
+
+    assert again["code"] == "ambiguous_retry", again
+    assert f"another write {first['write_id']} left without an outcome" in again["error"]
+    assert len(op.made(fake)) == 1
+
+
+def _edited(fake: FakeNotion, op: Op) -> str:
+    """A person edits the one made."""
+    (made,) = op.made(fake)
+    if op.names == "id":
+        fake.page(made)["properties"]["Name"]["title"] = text("Edited")
+    else:
+        fake.comments()[0]["rich_text"] = text("Edited")
+    return made
+
+
+def _another_makes_one(daemon: Daemon, op: Op) -> None:
+    """Another program with the same token."""
+    if op.names == "id":
+        daemon.client.create_page({"parent": {"data_source_id": DS_MAIN},
+                                   "properties": {"Name": {"title": text("Another")}}})
+    else:
+        daemon.client.create_comment({"parent": {"page_id": P1}, "rich_text": text("Another")})
+
+
+@pytest.mark.parametrize(("opened", "again", "now"), [
+    (600, 0, 0), (DAY, 0, 0), (600, 0, 600), (0, -600, 600), (-600, -600, -600), (0, 600, 0)])
+def test_what_a_write_sent_again_by_another_clock_made_is_not_taken(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op,  # noqa: F811
+    opened: int, again: int, now: int
+) -> None:
+    clock.runs_ahead(opened)
+    op.lose(daemon, fake, landed=False, **_with_key(op, "a"))
+    clock.notion += timedelta(hours=25)
+    clock.runs_ahead(again)
+    first = op.lose(daemon, fake, **_with_key(op, "a"))
+    clock.runs_ahead(now)
+
+    _b_is_not_given_what_a_made(daemon, fake, clock, op, first)
+
+
+@pytest.mark.parametrize(("opened", "ended", "now"), [
+    (600, 0, 0), (0, -600, -600), (600, -600, -600), (600, 0, 600), (0, -600, 600)])
+def test_what_a_write_ended_by_the_next_daemon_made_is_not_taken(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op,  # noqa: F811
+    opened: int, ended: int, now: int
+) -> None:
+    clock.runs_ahead(opened)
+    first = op.lose(daemon, fake, **_with_key(op, "a"))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'pending', reason = NULL, "
+                            "finished_at = NULL WHERE id = ?", (first["write_id"],))
+    clock.notion += timedelta(seconds=20)
+    clock.runs_ahead(ended)
+    assert write_journal.close_stopped(daemon.conn) == 1
+    clock.runs_ahead(now)
+
+    _b_is_not_given_what_a_made(daemon, fake, clock, op, first)
+
+
+@pytest.mark.parametrize(("told", "since", "now"), [
+    (600, 0, 0), (DAY, 0, 0), (0, 600, 600), (0, -600, -600), (600, 0, 600), (-600, 0, -600)])
+def test_what_a_write_made_by_a_clock_no_answer_told_of_is_not_taken(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op,  # noqa: F811
+    told: int, since: int, now: int
+) -> None:
+    """The clock was set between the last answer and the call."""
+    clock.runs_ahead(told)
+    clock.ahead_s = since
+    first = op.lose(daemon, fake, **_with_key(op, "a"))
+    clock.runs_ahead(now)
+
+    _b_is_not_given_what_a_made(daemon, fake, clock, op, first)
+
+
+@pytest.mark.parametrize("unsent", [False, True])
+@pytest.mark.parametrize(("opened", "again"), [(600, 0), (DAY, 0), (0, -600), (600, -600)])
+def test_one_sent_again_by_another_clock_and_edited_since_is_still_its_own(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op,  # noqa: F811
+    opened: int, again: int, unsent: bool
+) -> None:
+    clock.runs_ahead(opened)
+    first = op.lose(daemon, fake, landed=False, **op.asked)
+    if unsent:  # a bug ended it before its request went
+        with daemon.conn:
+            daemon.conn.execute(
+                "UPDATE writes SET state = 'failed', reason = 'RuntimeError', after_json = "
+                "json_set(after_json, '$.unsent', json('true')) WHERE id = ?",
+                (first["write_id"],))
+    clock.notion += timedelta(hours=25)
+    clock.runs_ahead(again)
+    op.lose(daemon, fake, **op.asked)
+    made = _edited(fake, op)
+    clock.notion += timedelta(minutes=5)
+
+    answer = op.call(daemon, **op.asked)
+
+    assert answer["ok"] is True and answer["not_as_asked"], answer
+    assert op.made(fake) == [answer[op.names]] == [made]
+    (row,) = daemon.writes()
+    assert row["state"] == "done"
+
+
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("sent_again", [False, True])
+def test_one_another_made_after_a_clock_behind_was_set_right_is_not_taken(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op,  # noqa: F811
+    sent_again: bool, told: bool
+) -> None:
+    """The clock was ten minutes behind; the one another made is of eight after the loss."""
+    clock.runs_ahead(-600)
+    if sent_again:
+        op.lose(daemon, fake, landed=False, **op.asked)
+        clock.notion += timedelta(hours=25)
+    if told:
+        clock.runs_ahead(0)
+    else:
+        clock.ahead_s = 0
+    op.lose(daemon, fake, landed=False, **op.asked)
+    clock.notion += timedelta(minutes=8)
+    _another_makes_one(daemon, op)
+    clock.notion += timedelta(minutes=25)
+
+    again = op.call(daemon, **op.asked)
+
+    assert again["code"] == "ambiguous_retry" and len(op.made(fake)) == 1, again
+
+
+def test_a_row_sent_again_keeps_both_clocks(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op  # noqa: F811
+) -> None:
+    """Its `created_at` stays that of the first clock, by which the first one is looked for."""
+    clock.runs_ahead(600)
+    op.lose(daemon, fake, landed=False, **op.asked)
+    clock.notion += timedelta(hours=1)
+    clock.runs_ahead(0)
+    op.lose(daemon, fake, landed=False, **op.asked)
+
+    (row,) = daemon.writes()
+    kept = json.loads(row["after_json"])
+    assert (kept["clock_ahead_s"], kept["clock_ahead_again_s"]) == (600, 0)
+
+
+@pytest.mark.parametrize("seconds", [600, DAY])
+def test_a_daemon_just_started_hears_the_time_before_it_looks_for_a_page(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, seconds: int  # noqa: F811
+) -> None:
+    """The row tells nothing of the clock, nor did any answer yet."""
+    clock.ahead_s = seconds
+    _page_lost(daemon, fake, **PAGE)
+    daemon.client._ahead_s = 0.0
+    daemon.service._page_creates._bot_id = None
+    clock.notion += timedelta(minutes=2)
+
+    again = create(daemon, **PAGE)
+
+    assert again["ok"] is True and created_ids(fake) == [again["id"]], again
+
+
+def test_what_a_write_of_an_earlier_version_made_is_not_taken(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op  # noqa: F811
+) -> None:
+    """Its row says nothing of the clock."""
+    clock.runs_ahead(600)
+    first = op.lose(daemon, fake, **_with_key(op, "a"))
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, "
+                            "'$.clock_ahead_s') WHERE id = ?", (first["write_id"],))
+
+    _b_is_not_given_what_a_made(daemon, fake, clock, op, first)
+
+
+def _broke_once_sent(daemon: Daemon, write_id: int) -> None:
+    """As a daemon ends the row that broke once the request went."""
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET state = 'failed', reason = ? WHERE id = ?",
+                            (write_journal.landed_then_failed(RuntimeError()), write_id))
+
+
+def _days_later_trimmed(daemon: Daemon, clock: Clock) -> int:  # noqa: F811
+    """Three days on, [sync] writes_keep_days of one: how many rows lost their bodies."""
+    clock.notion += timedelta(days=3)
+    cut = db.stamp(clock.here() - timedelta(days=1))
+    return write_journal.trim_past_keep(daemon.conn, cut, db.utc_now())
+
+
+def test_what_a_write_with_no_key_made_is_not_taken_once_its_row_is_past_the_keep(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op  # noqa: F811
+) -> None:
+    """The row, `failed` once its request went, is trimmed, and the clock was set right since."""
+    clock.runs_ahead(600)
+    first = op.lose(daemon, fake, **{**op.asked, "idempotency_key": None})
+    _broke_once_sent(daemon, first["write_id"])
+    clock.notion += timedelta(seconds=20)
+    op.lose(daemon, fake, landed=False, **_with_key(op, "b"))
+    clock.runs_ahead(0)
+    assert _days_later_trimmed(daemon, clock) == 1
+
+    again = op.call(daemon, **_with_key(op, "b"))
+
+    assert again["code"] == "ambiguous_retry", again
+    assert f"another write {first['write_id']} left without an outcome" in again["error"]
+
+
+def test_a_row_with_a_key_that_broke_once_sent_keeps_both_clocks_past_the_keep(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op  # noqa: F811
+) -> None:
+    """By them its own, edited since, is found days later."""
+    clock.runs_ahead(600)
+    op.lose(daemon, fake, landed=False, **op.asked)
+    clock.notion += timedelta(hours=25)
+    clock.runs_ahead(-600)
+    lost = op.lose(daemon, fake, **op.asked)
+    _broke_once_sent(daemon, lost["write_id"])
+    made = _edited(fake, op)
+
+    assert _days_later_trimmed(daemon, clock) == 0
+    (row,) = daemon.writes()
+    kept = json.loads(row["after_json"])
+    assert (kept["clock_ahead_s"], kept["clock_ahead_again_s"]) == (600, -600)
+    answer = op.call(daemon, **op.asked)
+
+    assert answer["ok"] is True and answer["not_as_asked"], answer
+    assert op.made(fake) == [answer[op.names]] == [made]
+
+
+def test_one_edited_since_is_still_its_own_though_the_clock_ran_ahead_after(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op  # noqa: F811
+) -> None:
+    clock.runs_ahead(0)
+    op.lose(daemon, fake, **op.asked)
+    made = _edited(fake, op)
+    clock.notion += timedelta(minutes=5)
+    clock.runs_ahead(600)
+
+    answer = op.call(daemon, **op.asked)
+
+    assert answer["ok"] is True and answer["not_as_asked"], answer
+    assert op.made(fake) == [answer[op.names]] == [made]
+
+
+def test_what_the_first_request_made_is_found_though_it_was_listed_only_later(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op  # noqa: F811
+) -> None:
+    """The look before the request was sent again did not see it, and the clock was set since."""
+    clock.runs_ahead(DAY)
+    sent = clock.notion
+    op.lose(daemon, fake, landed=False, **op.asked)
+    clock.notion += timedelta(hours=25)
+    clock.runs_ahead(0)
+    op.lose(daemon, fake, landed=False, **op.asked)
+    _another_makes_one(daemon, op)
+    (made,) = op.made(fake)
+    one = fake.page(made) if op.names == "id" else fake.comments()[0]
+    one["created_time"] = sent.strftime("%Y-%m-%dT%H:%M:00.000Z")
+    clock.notion += timedelta(minutes=5)
+
+    answer = op.call(daemon, **op.asked)
+
+    assert answer["ok"] is True and op.made(fake) == [answer[op.names]] == [made], answer
+
+
+@pytest.mark.parametrize("held", [None, "spoiled", "[1]"])
+def test_a_row_that_cannot_keep_the_clock_is_sent_again_all_the_same(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: Op, held: str | None  # noqa: F811
+) -> None:
+    clock.runs_ahead(0)
+    lost = op.lose(daemon, fake, landed=False, **op.asked)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (held, lost["write_id"]))
+    clock.notion += timedelta(minutes=5)
+
+    again = op.call(daemon, **op.asked)
+
+    assert again["ok"] is True and op.made(fake) == [again[op.names]], again

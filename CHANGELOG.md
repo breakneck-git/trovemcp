@@ -62,9 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page read that page once more, where the rights of the profile do not already need it read.
 - `create_page` and `add_comment` called again with their `idempotency_key` after a lost answer
   find what the first call made however far the clock of the host is from Notion's, and where it
-  was set in between. Before, with a clock more than two minutes ahead, a second page or comment
-  was made; with one that far behind, the page of another lost call could be answered as this
-  one's.
+  was set in between, but for a clock that was set after Notion's last answer before the call and
+  set again before the repeat. Before, with a clock more than two minutes ahead, a second
+  page or comment was made; with one that far behind, or set back in between, the page or comment
+  of another lost call could be answered as this one's. Where the clock leaves open whose it is,
+  the repeat is refused `ambiguous_retry`.
 
 ## [0.5.0] - 2027-01-01
 

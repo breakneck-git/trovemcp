@@ -215,7 +215,7 @@ class _Post(NamedTuple):
             self.journal.update(idempotency_key=None)
             raise self.refused
         self.journal.keeps_lost_at = False
-        self.journal.lost_at = None
+        self.journal.lost = None
         try:
             with before_repeat(self.client, self._on_page, also=True):
                 made = self.client.create_comment(self.payload)
@@ -339,7 +339,7 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     return retry_keyed(
         post.journal, earlier, request_hash, made="comment", made_id=None,
         done=partial(_done, earlier), send=post.send, look=look,
-        other=lambda: _instead(conn, client, earlier, bot, post),
+        other=lambda: _instead(conn, client, earlier, bot, post), ahead_s=client.clock_ahead_s,
     )
 
 
@@ -408,7 +408,7 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
         return None
     differs = [] if as_compared(body.plain_of(found.get("rich_text") or [])) \
         == as_compared(body.plain_of(_text_asked(text).rich)) else ["text"]
-    return found, held_to_asked(found, differs, journal.lost_at, "comment")
+    return found, held_to_asked(found, differs, journal.lost_at(client.clock_ahead_s()), "comment")
 
 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,
