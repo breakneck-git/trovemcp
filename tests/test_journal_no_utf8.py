@@ -21,6 +21,7 @@ import test_attach_file_property_repeat as in_property_repeat
 import test_attach_file_repeat as in_body
 from daemon import DS_MAIN, MAIN, P1, P2, PROFILES, Daemon, text
 from fake_notion import FakeNotion
+from test_append_body import journaled_revert
 from test_attach_file import _sent as _sent_file
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
 from test_body import block
@@ -30,6 +31,7 @@ from test_revert_attach_file import _unknown as _unknown_revert
 from test_revert_by_hand_walked import BUT_THEIRS, NEW, _edit, _told_by, _walk
 from test_revert_edited_by_hand import _refused, _write
 from test_revert_of_a_reverted_revert import _reverted
+from test_revert_replace_in_place import _row
 
 from trove import db, write_protocol
 from trove.catalog import Catalog
@@ -734,6 +736,63 @@ def test_the_way_by_hand_past_a_version_not_read_is_by_the_body_the_reverts_afte
     _walk(daemon, fake, said, 1, NEW)
     theirs = "" if edit == "none" else "theirs\n\n"
     assert daemon.read_ok()["markdown"] == theirs + before
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_list_counted_from_elsewhere_is_told_so_past_a_row_that_cannot_be_read(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Set back, the revert goes on: no way by hand is needed."""
+    _put(fake, P1, [block("paragraph", "old")])
+    before = daemon.read_ok()["markdown"]
+    new = "new 0\n\nnew 1\n\n1. new 2\n\nnew 3\n"
+    write_id = int(_write(daemon, op, markdown=new)["write_id"])
+    by = _reverted(daemon, fake, monkeypatch, write_id, "left")
+    listed = next(b for b in fake._children[P1] if b["type"] == "numbered_list_item")
+    listed["numbered_list_item"]["list_start_index"] = 4
+    _spoil(daemon, by, "reason")
+
+    said = _refused(daemon, fake, write_id)
+
+    assert "set the list to start at 1" in said and "cannot be read" not in said, said
+    del listed["numbered_list_item"]["list_start_index"]
+    assert daemon.revert(write_id)["ok"] is True
+    assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_revert_that_left_no_version_moved_nothing_though_its_row_says_no_more(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Its daemon stopped before a request of it landed, and the next one closed it so."""
+    before = _broken(daemon, fake, monkeypatch, op, ((1, "left"),))
+    row = _row(daemon, 2)
+    stopped = journaled_revert(
+        daemon, 1, "failed", reason="not_landed", after_json=row["after_json"],
+        version_before=row["version_after"])
+    _says_nothing(daemon, stopped, "no UTF-8")
+
+    answer = daemon.revert(1)
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == before
+
+
+def test_a_done_revert_whose_row_holds_nothing_may_have_left_the_body_so(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither what it did nor the version it left is in its row: done, it kept both."""
+    before = _broken(daemon, fake, monkeypatch, "replace_body", ((1, "left"),))
+    _says_nothing(daemon, 2, "gone")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_after = NULL WHERE id = 2")
+    _edit(fake, "added")
+
+    said = _refused(daemon, fake, 1, "invalid_value")
+
+    assert "the journal row of write 2 cannot be read" in said, said
+    _walk(daemon, fake, said, 1, NEW)
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{before}"
 
 
 @pytest.mark.parametrize("op", ["append_body", "replace_body"])
