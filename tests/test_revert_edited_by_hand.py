@@ -7,7 +7,6 @@ text is invented.
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 import pytest
@@ -260,7 +259,7 @@ def test_a_body_left_unknown_whose_first_row_is_past_the_keep_names_no_row_for_i
         "kept; read_body, and bring it back from the page history in Notion"), said
 
 
-def test_a_call_of_a_revert_that_was_itself_reverted_names_the_first_of_its_calls(
+def test_a_call_of_a_revert_gone_on_from_since_names_the_first_of_its_calls(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_id, _before_it, after = _replaced(daemon, fake, old=2, new=12)
@@ -272,14 +271,12 @@ def test_a_call_of_a_revert_that_was_itself_reverted_names_the_first_of_its_call
         calls.append(answer["write_id"])
     priced(monkeypatch, 100)
     assert len(calls) >= 3
-    assert daemon.revert(calls[-1])["ok"] is True
     _theirs(fake)
 
     said = _refused(daemon, fake, calls[1])
 
     assert KEPT_NO_MORE not in said, said
-    named = re.findall(r"replace_body with 'before' of write (\d+)", said)
-    assert named == [str(calls[0])], said
+    assert f"the body before is in 'before' of write {calls[0]} (tool list_writes)" in said, said
     assert _before(daemon, calls[0]) == after
 
 

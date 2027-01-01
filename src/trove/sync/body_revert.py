@@ -964,12 +964,14 @@ class Reverts:
     def reverted_in_turn(self, journal: Journal, row: sqlite3.Row, page_id: str, *,
                          since: Came) -> Iterator[None]:
         """The revert of write `row` inside, refused as the body is not as the write or its
-        reverts left it: where those reverts were reverted in turn it is so though nobody edited
-        the body, and the refusal names those to revert first (`_first`), after which this one
-        goes on. That is said only of the body the last of them left, from which the first
-        named goes on. Edited since, or that body not known, the reverts lead nowhere, and
-        the way is by hand, to the body before the write (`Reverts.by_hand`). Where the body
-        came to be as the write left it, no matter how, the revert inside goes on."""
+        reverts left it: where reverts made since moved it on, those of `row` reverted in turn
+        or, `row` a revert itself, others of the write it reverted or of one above, it is so
+        though nobody edited the body, and the refusal names those to revert (`_back_before`),
+        this one last or undone with the last. That is said only of the body the last of them
+        left, from which the first named goes on. Edited since, or that body not known, the
+        reverts lead nowhere, and the way is by hand, to the body before `row`
+        (`Reverts.by_hand`). Where the body came to be as the write left it, no matter how, the
+        revert inside goes on."""
         try:
             yield
         except _Astray as exc:  # a row this call read before is gone since
@@ -990,22 +992,27 @@ class Reverts:
 
     def _told_in_turn(self, journal: Journal, row: sqlite3.Row, page_id: str, *,
                       since: Came) -> None:
-        """The refusal of the revert of write `row` whose reverts were reverted in turn
-        (`reverted_in_turn`), raised; nothing where they were not."""
+        """The refusal of the revert of write `row` that other reverts are to go before, or in
+        place of (`reverted_in_turn`), raised; nothing where there are none."""
         astray = None
         try:
-            first = self._first(row["id"], page_id, since=since)
+            named = self._back_before(row, page_id, since=since)
         except _Astray as exc:
-            first, astray = [], exc
-        if not first and astray is None:
-            return
+            named, astray = [], exc
+        if named == [row["id"]]:
+            return  # it goes on, or nothing but an edit keeps it from that
         lost, way = self.way_by_hand(row)
-        turned = f"the reverts of write {row['id']} were reverted in turn"
+        turned = f"the reverts of write {row['id']} were reverted in turn" \
+            if named[-1:] == [row["id"]] or row["reverts"] is None else \
+            f"reverts made since write {row['id']} have moved the body on"
         if astray is not None:
             raise Refused("invalid_value", f"{turned}, by write {astray.write_id}, and the "
                           f"{astray.why}; nothing was written: {way}") from None
-        assert first[0] is not None
-        lowest = self._row(first[0])
+        if not named:
+            raise Refused("invalid_value", f"{turned}, and none of them leads back to it; "
+                          f"nothing was written: {way}") from None
+        assert named[0] is not None
+        lowest = self._row(named[0])
         try:
             left, version, gone = self.left_of_a_body(
                 lowest, self.began(lowest), page_id, "revert", since=since)
@@ -1020,27 +1027,105 @@ class Reverts:
             last = self.last_revert(lowest["id"], False)
             assert last is not None
             raise BodyChanged(
-                f"the body has changed since write {last[0]['id']}, the last by which "
-                f"{turned} and whose outcome is not known; nothing was written: {way}"
+                f"the body has changed since write {last[0]['id']}, whose outcome is not "
+                f"known, and {turned}; nothing was written: {way}"
             ) from None
-        with or_by_hand(way):
-            live = read_before(self._conn, self._client, journal, page_id, version,
-                               to_trash=(left or [])[gone:])
-            _to_trash(live, left or [], gone)
+        unsure = self.put_back_unknown(lowest["id"])
+        try:
+            with or_by_hand(way):
+                live = read_before(self._conn, self._client, journal, page_id, version,
+                                   to_trash=(left or [])[gone:])
+                _to_trash(live, left or [], gone)
+        except BodyChanged:
+            if unsure is None:
+                raise
+            raise Refused("invalid_value", f"{turned}, the last by write {unsure}, and "
+                          f"{NOT_KNOWN}; nothing was written: {way}") from None
         if lost is not None:  # The last of the reverts named would have none to put back.
             raise Refused("invalid_value",
                           f"{turned}; {lost}; nothing was written: {way}") from None
-        named = ", then ".join(
-            ITS_LAST if n is None else f"write {n}" for n in [*first, row["id"]])
-        raise Refused("invalid_value", f"{turned}, and this one does not go on from what they "
-                      f"left; nothing was written: revert {named}, each again until its "
-                      "answer names no block in 'left'") from None
+        told = ", then ".join(ITS_LAST if n is None else f"write {n}" for n in named)
+        raise Refused(
+            "invalid_value", f"{turned}, and this one does not go on from what they left; "
+            f"nothing was written: revert {told}, {'each ' if len(named) > 1 else ''}again "
+            "until its answer names no block in 'left'"
+            + ("" if named[-1] == row["id"] else f"; that undoes write {row['id']} as well")
+        ) from None
 
     def _row(self, write_id: int) -> sqlite3.Row:
         row = row_of(self._conn, write_id)
         if row is None:
             raise _Astray(write_id, "journal holds no row of that one")
         return row
+
+    def _undone_with_a_later(self, row: sqlite3.Row) -> None:
+        """Refused where a later call of the revert that `row` is one of was reverted to its end
+        since: that brought back the body the first of them had found, with what `row` did
+        undone, though its own row is not marked so."""
+        for by, later in db.rows_read(
+                self._conn, "SELECT reverted_by, id FROM writes WHERE "
+                "reverts = ? AND id > ? AND reverted_by IS NOT NULL ORDER BY reverted_by "
+                "LIMIT 1", (row["reverts"], row["id"])):
+            raise Refused(
+                "invalid_value",
+                f"write {row['id']} is already reverted by write {by}, as write {later}, which "
+                f"went on from it, was; nothing was written: revert write {by} to do both again"
+            ) from None
+
+    def _back_before(self, row: sqlite3.Row, page_id: str, *, since: Came) -> list[int | None]:
+        """The writes to revert, in this order, for what `row` did to be undone, the last of
+        them `row` or one it is undone with; none: no reverts lead there. None among them: the
+        write the revert of the one before it makes (`ITS_LAST`).
+
+        Of a revert that none of its own keeps from it, that is for the body to be as the write it
+        reverted left it: a later call of it (`_in_force`) took up what it had left and is
+        reverted in its place. Where the body has moved on above that write, it is first to be as
+        that call left it."""
+        first, undone = self._first(row["id"], page_id, since=since), row["reverts"]
+        if undone is None or first:
+            return [*first, row["id"]]
+        self._undone_with_a_later(row)
+        last = self._in_force(undone)
+        if last is None:
+            return [row["id"]]
+        chain = chain_of(self._conn, undone)
+        standing = self._standing(chain[0]["id"], page_id, since=since)
+        if undone in standing:
+            return self._down_to(undone, page_id, since=since)
+        by = last[0]["id"]
+        left = self._first(by, page_id, since=since) if by in standing \
+            else self._left_as(by, standing, page_id, since=since)
+        if left is None:
+            # One that failed says no more, past the keep, whether it moved the body on.
+            unsaid = any(one["state"] == "failed" and past_keep(one) for one in chain)
+            return [row["id"]] if unsaid else []
+        return [*left, by]
+
+    def _standing(self, write_id: int, page_id: str, *, since: Came) -> set[int]:
+        """The write `write_id`, the first of its chain, and those below it that the body stands
+        by as it is: the last revert in force of each, or, with none, the one that put the body
+        back as that one left it (`_since_reverted`)."""
+        standing: set[int] = set()
+        while write_id and write_id not in standing:
+            standing.add(write_id)
+            self._closed_below(write_id, page_id, since=since)
+            last = self._in_force(write_id)
+            write_id = self._since_reverted(write_id) if last is None else last[0]["id"]
+        return standing
+
+    def _left_as(self, write_id: int, standing: set[int], page_id: str, *, since: Came,
+                 ) -> list[int | None] | None:
+        """The writes to revert, in this order, for the body to be as `write_id` left it
+        (`standing`: those it stands by now); None: no reverts lead there. A revert that undid
+        another to its end left the body as the write that one reverted had."""
+        while write_id not in standing:
+            undone = self._row(self._row(write_id)["reverts"])
+            above = undone["reverts"]
+            # A revert is made after what it reverts: only a row spoiled says otherwise.
+            if above is None or above >= write_id or undone["reverted_by"] != write_id:
+                return None
+            write_id = above
+        return self._down_to(write_id, page_id, since=since)
 
     def _first(self, write_id: int, page_id: str, *, since: Came) -> list[int | None]:
         """The writes below write `write_id` to revert, in this order, before its own revert
@@ -1091,13 +1176,14 @@ class Reverts:
         return last
 
     def _closed_below(self, write_id: int, page_id: str, *, since: Came) -> None:
-        """The reverts of `write_id`, itself one, whose daemon stopped, closed: those of any other
-        write its own revert has closed by now (`left_by_reverts`)."""
+        """The reverts of `write_id`, a write of a body or a revert, whose daemon stopped, closed
+        as its own revert would (`left_by_reverts`)."""
         row = self._row(write_id)
-        if row["reverts"] is not None:
+        if row["op"] in ("append_body", "replace_body") or row["reverts"] is not None:
             began = self.began(row)
+            made = None if self.begun_anew(write_id) else after_of(row).get("made")
             self._close_those_stopped(
-                write_id, page_id, None, row["version_after"],
+                write_id, page_id, made, row["version_after"],
                 self.lost_start(row, began) or began["version_before"],
                 since=since, in_body=True)
 

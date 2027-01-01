@@ -242,6 +242,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer on the page, or left a second copy of the text there. Where someone did edit the body
   since, or the body the last of those reverts left is not known, it names the way by hand to the
   body before the write.
+- So does the `revert` of an earlier call of a `revert` made in several, and of a `revert` after which
+  the write above was reverted anew: it names the later call to revert in its place, which undoes
+  both, and what to revert before that one. Where the later call was reverted to its end already, it
+  says that the earlier one is reverted with it, and where no `revert` leads back, it names the way
+  by hand. Before, these too were refused `version_conflict` as if the body had been edited, and
+  named only the way by hand.
 - The `revert` of a later call of a `revert` made in several no longer says that the first is past
   `writes_keep_days` where it is not: of one reverted since, it names the first call. Where the
   first is, and the body the later one left is not known, it says so. Before, it named the later

@@ -2438,7 +2438,9 @@ empty. Between the calls the page holds both bodies. Where such a `revert`, stop
 `left` was empty, was itself reverted to the end, `left` empty, that of the write starts anew. Where
 that was not carried to its end, or was itself reverted, that of the write is refused
 `invalid_value` and names the writes to `revert` first, in their order; one that is not made yet is
-named by the answer that will hold its `write_id`. A `revert` that does not go on says
+named by the answer that will hold its `write_id`. The `revert` of an earlier call of a `revert`
+made in several is refused so too: the later call is the one to `revert`, which undoes both. A
+`revert` that does not go on says
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it, those a `revert` wrote among them, but not

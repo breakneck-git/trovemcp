@@ -1,0 +1,218 @@
+"""The `revert` of a `revert` the body has moved on from by later reverts, of the same write or of
+one above it, nobody having edited it: the refusal names those to revert, and done word for word
+they bring back the body that the one asked had found. Notion is the fake on 127.0.0.1; every id
+and text is invented.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from daemon import P1, Daemon
+from fake_notion import FakeNotion
+from test_body import block
+from test_read_body import _put
+from test_revert_by_hand_walked import _edit, _walk
+from test_revert_edited_by_hand import _refused, _write
+from test_revert_of_a_reverted_revert import CHANGED, OPS, _follow, _reverted
+from test_revert_replace_in_place import _row
+from test_revert_taken_up import _stopped_at, _unknown
+from test_write_place_repeat import _going_on
+
+Reverts = tuple[tuple[int, str], ...]
+OLD = [f"old {n}" for n in range(5)]
+NEW = "\n\n".join(f"new {n}" for n in range(8)) + "\n"
+
+# The reverts of a write, each by the row it reverts (1: the write) and how it ended, and the
+# row asked: calls of one revert after it, or reverts of a write above it, moved the body since.
+MOVED_ON: list[tuple[Reverts, int]] = [
+    (((1, "broken"), (1, "done")), 2),
+    (((1, "broken"), (1, "left")), 2),
+    (((1, "left"), (1, "broken")), 2),
+    (((1, "left"), (1, "left"), (1, "done")), 2),
+    (((1, "left"), (1, "left"), (1, "done")), 3),
+    (((1, "left"), (1, "left"), (1, "left")), 2),
+    # The later call was reverted in part.
+    (((1, "broken"), (1, "left"), (3, "left")), 2),
+    (((1, "broken"), (1, "left"), (3, "broken")), 2),
+    # The later call, or what reverted it, was stopped once all was done.
+    (((1, "left"), (1, "stopped at its end")), 2),
+    (((1, "left"), (1, "left"), (3, "stopped at its end")), 2),
+    # The later call ended the revert of the first, and was reverted in part.
+    (((1, "left"), (2, "left"), (2, "done"), (4, "broken")), 3),
+    # The revert asked was done, and the write reverted anew.
+    (((1, "left"), (2, "done"), (1, "broken")), 3),
+    (((1, "left"), (2, "done"), (1, "done")), 3),
+    (((1, "left"), (2, "done"), (1, "left"), (1, "left")), 3),
+    (((1, "left"), (2, "done"), (1, "left"), (4, "broken")), 3),
+    (((1, "left"), (2, "left"), (2, "done"), (1, "left")), 3),
+    (((1, "left"), (2, "left"), (2, "done"), (1, "left")), 4),
+    (((1, "left"), (2, "left"), (3, "done"), (2, "done"), (1, "left")), 5),
+    (((1, "left"), (2, "left"), (2, "done"), (1, "stopped at its end")), 3),
+    # The call that took up the one asked stands on what undid the first of them.
+    (((1, "done"), (2, "done"), (3, "broken"), (3, "done")), 4),
+    (((1, "stopped at its end"), (1, "done"), (3, "left"), (3, "done"),
+      (5, "stopped at its end")), 4),
+]
+
+
+def _asked(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str,
+           reverts: Reverts, new: str = NEW) -> list[str]:
+    """The write and its `reverts`: the body before the write, and as each left it, by row."""
+    _put(fake, P1, [block("paragraph", text) for text in OLD])
+    bodies = [daemon.read_ok()["markdown"]]
+    assert _write(daemon, op, markdown=new)["write_id"] == 1
+    bodies.append(daemon.read_ok()["markdown"])
+    for row, ended in reverts:
+        assert _reverted(daemon, fake, monkeypatch, row, ended) == len(bodies)
+        bodies.append(daemon.read_ok()["markdown"])
+    return bodies
+
+
+@OPS
+@pytest.mark.parametrize(("reverts", "asked"), MOVED_ON, ids=lambda case: str(case) if isinstance(
+    case, int) else ", ".join(f"{ended} of {row}" for row, ended in case))
+def test_what_moved_the_body_on_is_named_and_ends_at_the_body_the_revert_asked_had_found(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, reverts: Reverts,
+    asked: int
+) -> None:
+    bodies = _asked(daemon, fake, monkeypatch, op, reverts)
+
+    said = _refused(daemon, fake, asked, "invalid_value")
+
+    assert "has changed" not in said and "by hand" not in said, said  # nobody edited it
+    assert (f"reverts made since write {asked} have moved the body on" in said) is (
+        f"; that undoes write {asked} as well" in said), said
+    _follow(daemon, said, asked)
+    assert daemon.read_ok()["markdown"] == bodies[reverts[asked - 2][0]]
+
+
+@OPS
+@pytest.mark.parametrize("what", ["added", "changed"])
+@pytest.mark.parametrize(("reverts", "asked"), [
+    (((1, "broken"), (1, "done")), 2), (((1, "broken"), (1, "left")), 2),
+    (((1, "left"), (2, "done"), (1, "broken")), 3)], ids=["done", "left", "above"])
+def test_an_edit_since_is_told_the_way_by_the_body_the_revert_asked_had_found_and_is_kept(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, what: str,
+    reverts: Reverts, asked: int
+) -> None:
+    bodies = _asked(daemon, fake, monkeypatch, op, reverts)
+    _edit(fake, what)
+
+    said = _refused(daemon, fake, asked)
+
+    assert CHANGED in said, said
+    _walk(daemon, fake, said, asked, f"{bodies[0]}\n{NEW}")
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{bodies[reverts[asked - 2][0]]}"
+
+
+@OPS
+@pytest.mark.parametrize("edited", [False, True], ids=["no edit", "an edit"])
+@pytest.mark.parametrize(("reverts", "by"), [
+    (((1, "broken"), (1, "done"), (3, "done")), 4),
+    (((1, "left"), (1, "left"), (1, "done"), (4, "done")), 5),
+    (((1, "broken"), (1, "left"), (3, "done"), (1, "left"), (5, "done")), 4)],
+    ids=["two calls", "three calls", "and the write reverted anew"])
+def test_a_call_whose_later_one_was_reverted_to_the_end_is_told_as_reverted_with_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, reverts: Reverts,
+    by: int, edited: bool
+) -> None:
+    bodies = _asked(daemon, fake, monkeypatch, op, reverts)
+    assert bodies[by] == bodies[1]  # what the revert of write 2 would have brought back
+    if edited:
+        _edit(fake, "added")
+
+    said = _refused(daemon, fake, 2, "invalid_value")
+
+    assert f"write 2 is already reverted by write {by}, " in said and "changed" not in said, said
+
+
+def test_a_call_reverted_in_part_after_a_later_one_was_to_the_end_is_not_told_as_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reverts of the later call left the body once more as the call asked had, and its own
+    revert went on from there."""
+    bodies = _asked(daemon, fake, monkeypatch, "append_body", (
+        (1, "done"), (2, "done"), (3, "left"), (3, "done"), (5, "done"), (6, "left"), (4, "left"),
+        (8, "broken at once")),
+        "new 0\n\nnew 1\n\nnew 2\n\nnew 3\n")
+
+    _follow(daemon, _refused(daemon, fake, 4, "invalid_value"), 4)
+
+    assert daemon.read_ok()["markdown"] == bodies[3]
+
+
+def test_after_a_later_call_was_put_back_with_its_answer_lost_the_body_is_said_to_be_not_known(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The blocks of the append are back in the body, but the journal does not hold that."""
+    _asked(daemon, fake, monkeypatch, "append_body", ((1, "left"), (1, "done")))
+    fake.fail("/children$", 502, 1, method="PATCH", applied=True,
+              then=lambda: fake.fail("/children$", 500, 9, method="GET"))
+    lost = daemon.revert(3)
+    fake.clear_failures()
+    assert lost["code"] == "outcome_unknown", lost
+
+    said = _refused(daemon, fake, 2, "invalid_value")
+
+    assert f"have moved the body on, the last by write {lost['write_id']}, and " in said, said
+    assert "has changed" not in said, said
+
+
+def test_a_call_of_a_revert_ended_by_another_since_is_not_told_to_be_reached_by_reverts(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write 5 was reverted, but not by write 7 alone: the body is not put back as it found it."""
+    new = "new 0\n\nnew 1\n\nnew 2\n\nnew 3\n"
+    bodies = _asked(daemon, fake, monkeypatch, "append_body", (
+        (1, "stopped at its end"), (1, "done"), (3, "left"), (4, "left"), (5, "stopped at its end"),
+        (5, "done"), (4, "done")), new)
+
+    said = _refused(daemon, fake, 7, "invalid_value")
+
+    assert "none of them leads back" in said, said
+    _walk(daemon, fake, said, 6, f"{bodies[0]}\n{new}")
+    assert daemon.read_ok()["markdown"] == bodies[5]
+
+
+@OPS
+@pytest.mark.parametrize("edited", [False, True], ids=["no edit", "an edit"])
+def test_with_the_body_the_reverts_do_not_lead_back_to_the_way_is_by_hand(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, edited: bool
+) -> None:
+    """The revert asked undid one that had begun to undo the first call; the second call then took
+    up what the first left, and the revert of it brings back the body before both."""
+    bodies = _asked(daemon, fake, monkeypatch, op, (
+        (1, "left"), (2, "broken at once"), (3, "done"), (1, "done")))
+    if edited:
+        _edit(fake, "added")
+
+    said = _refused(daemon, fake, 4, "invalid_value")
+
+    assert "none of them leads back" in said and "has changed" not in said, said
+    _walk(daemon, fake, said, 4, f"{bodies[0]}\n{NEW}")
+    assert daemon.read_ok()["markdown"] == ("theirs\n\n" if edited else "") + bodies[3]
+
+
+@OPS
+@pytest.mark.parametrize("edited", [False, True], ids=["no edit", "an edit"])
+def test_after_a_later_call_of_unknown_outcome_the_body_as_read_now_tells_whether_it_was_edited(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, edited: bool
+) -> None:
+    bodies = _asked(daemon, fake, monkeypatch, op, ((1, "left"),))
+    left = json.loads(_row(daemon, 2)["after_json"])["left"]
+    _stopped_at(daemon, fake, "DELETE", left[1], landed=True)
+    lost = _unknown(daemon, daemon.revert(1))
+    _going_on(daemon, fake)
+    if edited:
+        _edit(fake, "added")
+
+    said = _refused(daemon, fake, 2, "version_conflict" if edited else "invalid_value")
+
+    if edited:
+        assert f"the body has changed since write {lost['id']}, " in said, said
+        _walk(daemon, fake, said, 2, f"{bodies[0]}\n{NEW}")
+    else:
+        _follow(daemon, said, 2)
+    assert daemon.read_ok()["markdown"] == ("theirs\n\n" if edited else "") + bodies[1]

@@ -84,7 +84,7 @@ def _reverted(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
             daemon.read_ok()["body_version"], answer
     assert answer["ok"] is (ended in ("left", "done", "stopped at its end")), answer
     if answer["ok"]:
-        assert bool(answer["left"]) is (ended == "left"), answer
+        assert bool(answer.get("left")) is (ended == "left"), answer
     if ended == "stopped at its end":  # its row as it stood before it was closed
         with daemon.conn:
             daemon.conn.execute(
@@ -109,15 +109,19 @@ def _all_reverted(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPa
 
 
 def _follow(daemon: Daemon, said: str, write_id: int) -> None:
-    """What `said` says to revert, done to the letter, `write_id` the last."""
-    way = re.search(rf"; nothing was written: revert ((?:(?:write \d+|{ITS_LAST}), then )+write \d+)"
-                    r", each again until its answer names no block in 'left'$", said)
+    """What `said`, the refusal of the revert of `write_id`, says to revert, done to the letter:
+    that one is the last of them, or is said to be undone with the last."""
+    one = rf"(?:write \d+|{ITS_LAST})"
+    way = re.search(rf"; nothing was written: revert ({one}(?:, then {one})*), (each )?again until "
+                    r"its answer names no block in 'left'(?:; that undoes write (\d+) as well)?$",
+                    said)
     assert way is not None, said
     named = way[1].split(", then ")
-    assert named[-1] == f"write {write_id}" and named[0] != ITS_LAST, said
+    assert named[0] != ITS_LAST and bool(way[2]) is (len(named) > 1), said
+    assert (way[3] or named[-1].removeprefix("write ")) == str(write_id), said
     answer: dict = {}
-    for one in named:
-        row = answer["write_id"] if one == ITS_LAST else int(one.removeprefix("write "))
+    for name in named:
+        row = answer["write_id"] if name == ITS_LAST else int(name.removeprefix("write "))
         for _call in range(9):
             answer = daemon.revert(row)
             assert answer["ok"] is True, (row, said, answer)
@@ -296,17 +300,18 @@ def test_a_body_put_back_by_hand_since_blocks_were_left_is_reverted_by_the_block
     assert daemon.read_ok()["markdown"] == ""
 
 
-def test_an_earlier_revert_is_told_what_was_written_anew_by_the_rows_before_it(
+def test_what_was_written_anew_is_told_by_the_first_call_of_the_revert_that_was_undone(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A later one of the same write was reverted since: the blocks that wrote have their text in
-    the row of the first, which that later one went on from."""
+    """The later call of it was reverted, and the body edited since: the blocks that wrote have
+    their text in the row of the first call, which the later one went on from."""
     write_id = _new_beside_the_old(daemon, fake)
     first = _reverted(daemon, fake, monkeypatch, write_id, "left")
     second = _reverted(daemon, fake, monkeypatch, write_id, "done")
-    _reverted(daemon, fake, monkeypatch, second, "done")
+    anew = _reverted(daemon, fake, monkeypatch, second, "done")
+    _edit(fake, "added")
 
-    said = _refused(daemon, fake, first)
+    said = _refused(daemon, fake, anew)
 
     assert f"any that a revert wrote among them (their text is in 'before' of write {first};" \
         in said, said
