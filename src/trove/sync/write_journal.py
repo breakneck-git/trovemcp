@@ -1243,11 +1243,13 @@ class Journal:
     def sending(self, **learnt: Any) -> None:
         """A request of the write goes now: the row no longer says none has
         (`UNSENT`), whatever else its `after_json` keeps, and keeps `learnt` too.
-        Written before the request, so a row that still says so sent none."""
+        Written before the request, so a row that still says so sent none. One that keeps
+        nothing yet, as that of a replace_body till it ends, keeps `learnt` from now on."""
         with write.transaction(self._conn):
             self._conn.execute(
-                "UPDATE writes SET after_json = json_patch(json_remove(after_json, ?), ?) "
-                "WHERE id = ? AND json_type(after_json) = 'object'",
+                "UPDATE writes SET after_json = json_patch("
+                "json_remove(COALESCE(after_json, '{}'), ?), ?) "
+                "WHERE id = ? AND json_type(COALESCE(after_json, '{}')) = 'object'",
                 (f"$.{UNSENT}", canonical_json(learnt), self.id))
 
     def sent_none(self) -> str | None:

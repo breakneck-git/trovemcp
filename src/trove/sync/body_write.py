@@ -1082,7 +1082,7 @@ def after_read(
     writer.there = {bare(b["id"]) for b in live}
     if replace:
         writer.old = [b["id"] for b in live]
-        writer.take(live)
+        writer.take(live, journal)
     if request["dry_run"]:
         first = body.next_request(blocks)
         return journal.dry_run(blocks=writer.of, **({"trash": len(writer.old)} if replace else {}),
@@ -2054,6 +2054,8 @@ class Writer:
         # that took no body to trash blocks of, a delete_blocks (they come back with any edit of
         # them) or a revert of an attach_file (it reads its block again itself).
         self.read: dict[str, dict[str, Any]] | None = None
+        # The row of that call, told of those at once (`_seen`).
+        self.row: Journal | None = None
         self.gone = Gone()
         # Whether that request takes a block out of the trash, not to it.
         self.takes_out = False
@@ -2094,14 +2096,16 @@ class Writer:
             self.unsent.sending(**self.last_read())
         self.sent = True
 
-    def take(self, live: list[dict[str, Any]]) -> None:
-        """The body `live` as read: how each block of its top level was."""
+    def take(self, live: list[dict[str, Any]], row: Journal) -> None:
+        """The body `live` as read: how each block of its top level was. `row`: that of the call."""
         self.read = {bare(block["id"]): block for block in live}
+        self.row = row
 
     def last_read(self) -> dict[str, Any]:
-        """What the row is to keep before the first DELETE of a call that trashes all that is
-        left: how the last of it was read, for a daemon that stops at that one."""
-        return self._read_as(self.old[-1]) if self.rest == [] and self.old else {}
+        """What the row of a revert is to keep before its first DELETE: how the last block the
+        call is to trash was read, for a daemon that stops at that one. Nothing while it writes
+        (`rest` None): it has sent none of them there."""
+        return self._read_as(self.old[-1]) if self.rest is not None and self.old else {}
 
     def first_read(self) -> dict[str, Any]:
         """What the row is to keep of a call that ended at a trash: how the block whose trash may
@@ -2380,11 +2384,16 @@ class Writer:
     def _seen(self, block_id: str, now: dict[str, Any] | None, *,
               answered: bool = False) -> None:
         """The block in the trash (`Gone.seen`), and what that tells in the row at once: a daemon
-        stopped at the next request would lose it."""
+        stopped at the next request would lose it. A database busy or locked is logged, not
+        raised, as for `_keep_landed`: a body is not left half written for words."""
         if self.read is not None and self.gone.seen(
                 block_id, now, as_read(self.read[bare(block_id)]), self.page,
-                answered=answered) and self.unsent is not None:
-            self.unsent.sending(**self.gone.kept({}))
+                answered=answered) and self.row is not None:
+            try:
+                self.row.sending(**self.gone.kept({}))
+            except sqlite3.OperationalError:
+                log.exception("body write %s: what went to the trash with block %s could not be "
+                              "kept", self.row.id, block_id)
 
     def _gone_already(self, block_id: str) -> bool:
         """Whether a block whose trash Notion refuses, for it is in the trash or not to be found,

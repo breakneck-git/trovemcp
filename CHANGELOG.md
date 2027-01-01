@@ -62,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not known, as of a block with blocks in it, which Notion does not list there; and each call
   after says it again, one refused as already reverted among them. So does the call that lost the
   answer itself, and each such block is named where one call lost several answers. Before, the
-  answer was `ok` with no word of it. So it is after a `replace_body` whose last request was lost.
+  answer was `ok` with no word of it. So it is after a `replace_body` whose last request was lost,
+  and after one in which `trove-sync` stopped once it had lost an answer.
 - A `revert` whose block to trash went there by such a request as the `revert` ran goes on. Before,
   it was refused with Notion's words that the block is archived, and only a third one ended it.
 - A `revert` that writes blocks anew after one before it was stopped, or lost the answer, as it

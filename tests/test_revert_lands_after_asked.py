@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -35,9 +36,10 @@ def _written(daemon: Daemon, fake: FakeNotion, op: str, markdown: str = NEW) -> 
 
 
 def _stopped_on_the_way(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
-                        row: int, nth: int) -> tuple[Any, ...]:
-    """`revert` of `row`, its daemon stopped with the `nth` of its requests that change a block
-    on the way: that request."""
+                        row: int, nth: int,
+                        call: Callable[[], object] | None = None) -> tuple[Any, ...]:
+    """`revert` of `row`, or another `call`, its daemon stopped with the `nth` of its requests that
+    change a block on the way: that request."""
     real, held = fake._route, list[tuple[Any, ...]]()
     seen = 0
     journal = sqlite3.connect(":memory:", check_same_thread=False)
@@ -57,7 +59,7 @@ def _stopped_on_the_way(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.Mo
 
     with monkeypatch.context() as going:
         going.setattr(fake, "_route", route)
-        daemon.revert(row)
+        daemon.revert(row) if call is None else call()
     journal.backup(daemon.conn)  # as the rows stood when the daemon stopped
     journal.close()
     write_journal.close_stopped(daemon.conn)

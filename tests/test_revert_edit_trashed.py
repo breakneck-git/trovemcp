@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from collections.abc import Callable, Collection
 from typing import Any
 
@@ -23,6 +24,7 @@ from test_revert_replace_in_place import _row
 from test_write_moved_then_trashed import ANOTHER_PAGE, _moved
 
 from trove import write_protocol
+from trove.sync.write_journal import Journal
 
 EDITED, MOVED = "someone edited block {}", "someone moved block {}"
 NOT_KNOWN = "whether someone edited block {}"
@@ -690,6 +692,163 @@ def test_a_block_whose_answer_was_lost_is_told_past_the_stop_of_the_daemon_in_th
     assert sorted({*named}) == sorted(told if lands else []), stopped
     for key in ("edit_trashed", "edit_unsure"):
         assert len({*stopped.get(key, [])}) == len(stopped.get(key, [])), stopped
+
+
+@pytest.mark.parametrize("edit", EDITS)
+@pytest.mark.parametrize("count", [2, 3], ids=["at the last block", "before it"])
+@pytest.mark.parametrize("lands", [True, False], ids=["it lands", "it does not"])
+def test_a_replace_that_lost_an_answer_tells_of_that_block_past_the_stop_of_its_daemon(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, edit: str, count: int,
+    lands: bool
+) -> None:
+    """Its daemon stopped with the trash of the second block on its way."""
+    nested, told = EDITS[edit]
+    _before, call = _to_trash(daemon, fake, "the replace", count, nested)
+    real, first = fake._route, list[str]()
+
+    def route(method: str, path: str, query: Any, body: Any) -> Any:
+        if method == "DELETE" and not first:
+            first.append(path.rsplit("/", 1)[1])
+            _by_someone(fake, edit, first[0])
+            real(method, path, query, body)
+            raise _Rejected(502, "bad_gateway", "no answer")
+        return real(method, path, query, body)
+
+    with monkeypatch.context() as going:
+        going.setattr(fake, "_route", route)
+        late = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 3, call)  # the PATCH is one
+    assert late[0] == "DELETE" and not late[1].endswith(first[0])
+    assert _row(daemon, 1)["reason"] == "daemon_stopped"
+    if lands:
+        fake._route(*late)
+
+    for _ in range(2):
+        answer = daemon.revert(1)
+        assert answer["ok"] is False and "may have gone to the trash" in answer["error"], answer
+        _names(answer, {} if told is None else
+               {first[0]: NOT_KNOWN if told == NOT_KNOWN else EITHER})
+
+
+def test_a_replace_that_lost_no_answer_keeps_nothing_in_its_row_till_it_ends(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nor does it write to the journal at any of its requests: the row stands as it was."""
+    _before, call = _to_trash(daemon, fake, "the replace", 3, True)
+    real, rows = fake._route, list[tuple[Any, ...]]()
+
+    def route(method: str, path: str, query: Any, body: Any) -> Any:
+        if method in ("PATCH", "DELETE"):
+            rows.append(tuple(daemon.writes()[0]))
+        return real(method, path, query, body)
+
+    monkeypatch.setattr(fake, "_route", route)
+    updates = list[str]()
+
+    def told(name: str) -> None:
+        kept = getattr(Journal, name)
+
+        def write(*given: Any, **fields: Any) -> Any:
+            updates.append(name)
+            return kept(*given, **fields)
+
+        monkeypatch.setattr(Journal, name, write)
+
+    for name in ("update", "sending"):
+        told(name)
+
+    assert call()["ok"] is True
+
+    assert len(rows) == 4 and len(set(rows)) == 1, rows
+    assert updates == ["update"]  # the body it read
+
+
+@EVERY_OP
+def test_a_journal_that_cannot_keep_what_went_with_a_block_does_not_end_the_call_half_way(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """It is words alone: the answer has them, and the row once it is closed."""
+    before, call = _to_trash(daemon, fake, op, 4, True)
+    real = Journal.sending
+
+    def sending(journal: Journal, **learnt: Any) -> None:
+        if "edit_unsure" in learnt:
+            raise sqlite3.OperationalError("database is locked")
+        real(journal, **learnt)
+
+    monkeypatch.setattr(Journal, "sending", sending)
+
+    answer, first, late = _two_lost(fake, monkeypatch, call, "that in it changed")
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == ("new\n" if op == "the replace" else before)
+    told = {first: NOT_KNOWN, late[1].rsplit("/", 1)[1]: NOT_KNOWN}
+    _names(answer, told)
+    _names(daemon.revert(1), told)
+
+
+@pytest.mark.parametrize("edit", ["none", "changed"])
+def test_how_the_last_block_of_a_call_that_leaves_more_was_read_tells_an_edit_of_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    """A revert in several calls, its daemon stopped at the last trash of the first of them."""
+    _to_trash(daemon, fake, "append_body", 4, False)
+    with monkeypatch.context() as in_parts:
+        in_parts.setattr(write_protocol, "trashes_max", lambda: 2)
+        late = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 2)
+    gone = late[1].rsplit("/", 1)[1]
+    assert gone == fake.block_ids(P1)[1]
+    _by_someone(fake, edit, gone)
+    fake._route(*late)
+
+    answer = daemon.revert(1)
+
+    _names(answer, {gone: EDITED} if edit == "changed" else {})
+
+
+def test_the_revert_of_a_replace_by_nothing_has_no_block_to_trash(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    assert _write(daemon, "replace_body", markdown="")["ok"] and fake.block_ids(P1) == []
+
+    _tells(daemon.revert(1), None, "")
+
+    assert daemon.read_ok()["markdown"] == "old\n"
+
+
+@pytest.mark.parametrize("edit", ["none", "changed"])
+def test_a_block_told_not_known_leaves_the_last_to_be_told_past_the_stop_of_the_daemon(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    """The replace lost the answer to a trash, which lands as its revert sends that one again; the
+    revert writes the body before, and its daemon stops at the last block to trash."""
+    _before, call = _to_trash(daemon, fake, "the replace", 2, [0])
+    late = _lost(fake, monkeypatch, call)
+    first, last = late[1].rsplit("/", 1)[1], fake.block_ids(P1)[-1]
+    _at_the_delete(fake, monkeypatch, late, lambda: fake._route(*late))
+    after = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 4)
+    assert after[0] == "DELETE" and after[1].endswith(last)
+    _by_someone(fake, edit, last)
+    fake._route(*after)
+
+    answer = daemon.revert(1)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    _names(answer, {first: NOT_KNOWN, **({last: EDITED} if edit == "changed" else {})})
+
+
+def test_a_block_trashed_by_hand_as_a_stopped_revert_wrote_is_not_told_as_its_own(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It had sent no trash by then: what someone did to the last of the blocks is theirs."""
+    _to_trash(daemon, fake, "replace_body", 3, False)
+    last = fake.block_ids(P1)[-1]
+    late = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 1)
+    assert late[0] == "PATCH"
+    _by_someone(fake, "changed", last)
+    fake._trash_block(last)
+
+    _names(daemon.revert(1), {})
 
 
 @EVERY_OP

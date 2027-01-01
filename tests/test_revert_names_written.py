@@ -457,6 +457,35 @@ def test_a_revert_killed_as_it_wrote_is_told_of_once_its_request_lands(
     _walked(daemon, fake, said, NEW)
 
 
+def test_a_revert_with_blocks_to_trash_alone_is_told_of_with_care_and_takes_no_one_elses(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The blocks before the replace all stood, so its revert was to write none; killed at its
+    first trash, its row does not say so."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    fake.fail(TRASHES, 400, 1, method="DELETE", code="validation_error")
+    part = _replace(started[-1], NEW)
+    assert part["code"] == "partial_write", part
+    write_id = part["write_id"]
+    daemon, killed = _killed(started, short_dir, fake, "DELETE", TRASHES, 1, False,
+                             op="revert", write_id=write_id)
+    last = _done(daemon.revert(write_id))
+    assert _row(daemon, killed)["after_json"] == "{}"
+    assert _after(daemon, last)["written"] == 0
+    theirs = block("paragraph", "theirs")
+    fake.put_children(P1, [*fake._children[P1], theirs])
+
+    said = _refused(daemon, fake, last)
+
+    assert "any that a revert wrote among them (their text is in 'before' of write " \
+        f"{write_id}; {SAME_TEXT})" in said, said
+    back = re.search(r"'before' of write (\d+) \(tool list_writes\)", said)
+    assert back is not None, said
+    _walk(daemon, fake, said, int(back[1]), NEW)
+    assert fake.block_ids(P1)[0] == theirs["id"]
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{_before(daemon, int(back[1]))}"
+
+
 @pytest.mark.parametrize(("op", "at"), [
     ("an append", "its first trash"), ("an append", "its read"), ("a replace", "its read")])
 def test_a_revert_killed_that_wrote_no_block_is_not_said_to_have(

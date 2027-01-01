@@ -684,7 +684,7 @@ def _unappend_open(
         waited, live, _pace = read_on(conn, client, journal, page_id, expected, since,
                                       to_trash=left[gone:])
         ours = _to_trash(live, left, gone)
-    writer.take(live)
+    writer.take(live, journal)
     if first_may_go and ours[:1] == left[:1]:
         _first_may_go(writer, live, ours[0])
     return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
@@ -713,7 +713,7 @@ def _unreplace_open(
         edited = partial(broken_off, part_by, journal.reverts, way)
     with or_else(FROM_HISTORY), or_by_hand(edited):
         waited, live, pace = read_on(conn, client, journal, page_id, expected, since)
-    writer.take(live)
+    writer.take(live, journal)
     put_back = None if row_out is None else _row_out(live, request["markdown"], row_out)
     if put_back is not None:
         row, position = put_back

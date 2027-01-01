@@ -2905,7 +2905,10 @@ known: Notion lists none of them once the block is in the trash. It says so too 
 cannot be read, and of one a version before this one sent there. A refusal says the same in its
 text, as that of the `revert` after `trove-sync` stopped with some of the blocks trashed and others
 not, and so does each call after, the one refused because the write is already reverted among
-them: a lost answer loses no word of it.
+them. Two cases of a `replace_body` say less. Where `trove-sync` stopped as it trashed the blocks
+before the write, the `revert` is refused and names the blocks whose answers were lost before that;
+of the one it stopped at it says only that an edit may have gone to the trash. And of a block a
+version before this one sent there, which the row does not name, the first `revert` alone tells.
 
 The `revert` of a `delete_blocks` goes in parts too. A call brings back as many blocks as it has
 time for, from the first, and names the rest in `left`: call `revert` on the same `write_id`
