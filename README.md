@@ -2176,6 +2176,8 @@ the files put in another order, with the files Notion hosts left there.
   stays.
 - Where Notion's answer to such a list is lost and the page does not hold what was sent, or held
   it all before the write too, the call is `outcome_unknown` and the list is not sent again.
+- One case Trove cannot tell: Notion's answer was lost, the write did not land, and a person
+  brought the property to just what was sent. The call then says it is done.
 - A property is written as a whole list, by `attach_file` and by `revert` too. A list whose answer
   was lost may land late, and it takes out the files added since it was made: after
   `outcome_unknown` see that all of them are there.
