@@ -9,6 +9,7 @@ the same database. Every id and text is invented.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -47,7 +48,9 @@ def _killed(daemons: list[Daemon], root: Path, fake: FakeNotion, method: str, pa
     to `path` came to Notion, `landed` or not, and the row of the write."""
     version = daemons[-1].read_ok()["body_version"]
     daemons[-1].close()
+    # pytest puts the directory of the tests on its own path: the child is given that path.
     child = subprocess.Popen([sys.executable, "-c", _CHILD, str(root), fake.base_url],
+                             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
                              stdout=subprocess.PIPE, text=True)
 
     def kill() -> None:
