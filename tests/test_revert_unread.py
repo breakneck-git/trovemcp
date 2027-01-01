@@ -31,9 +31,8 @@ from test_revert_append_put_back import _past_keep
 from test_update_block import _update
 from test_write_trash_revert import PROFILES_2
 
-from trove import body, write_protocol
+from trove import write_protocol
 from trove.catalog import Catalog
-from trove.sync import body_read
 from trove.sync.write_journal import trim_past_keep
 
 BODY = f"^/v1/blocks/{P1}/children"
@@ -601,32 +600,21 @@ def test_the_revert_of_a_delete_blocks_whose_body_after_was_not_read_says_so(
 # -- the way by hand beside a revert made in several calls --
 
 
-def _taken_out_in_two(daemon: Daemon, fake: FakeNotion,
-                      monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
-    """An append of three blocks, its revert R1 that stopped at one block, and R2 that took the
-    rest; the row of R2 made to say that the body after it was not read. A revert that only
-    trashes reads no body after, so the row is written here."""
-    _paragraphs(fake, "kept")
-    wrote = _append(daemon, "a\n\nb\n\nc\n")["write_id"]
-    monkeypatch.setattr(write_protocol, "trashes_max", lambda: 1)
-    first = daemon.revert(wrote)
-    monkeypatch.undo()
-    second = daemon.revert(wrote)
-    assert first["left"] and second["ok"] and not second["left"], (first, second)
-    with daemon.conn:
-        daemon.conn.execute(
-            "UPDATE writes SET version_after = 'unknown', after_json = "
-            "json_set(after_json, '$.left_as', ?) WHERE id = ?",
-            (body.kept_as(body_read.tree(daemon.conn, daemon.client, P1)), second["write_id"]))
+def _part_twice_unread(daemon: Daemon, fake: FakeNotion) -> tuple[int, int]:
+    """R1 wrote a part of the body before and broke off, R2 wrote it whole and could not read it
+    back, and the body was edited since; the rows of R1 and R2."""
+    wrote, first, _before = _part_broken_off(daemon, fake)
+    second = _unread(fake, lambda: daemon.revert(wrote), reads=5)
+    assert "left_as" in _after(daemon, second["write_id"]), second
     fake.put_children(P1, [*fake._children[P1], block("paragraph", "mine")])
     return first["write_id"], second["write_id"]
 
 
 def test_the_way_by_hand_of_a_revert_in_two_calls_names_the_row_of_the_first(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
     """The body before the revert is whole in that row alone."""
-    first, second = _taken_out_in_two(daemon, fake, monkeypatch)
+    first, second = _part_twice_unread(daemon, fake)
 
     said = _refused(daemon, second)
 
@@ -634,9 +622,9 @@ def test_the_way_by_hand_of_a_revert_in_two_calls_names_the_row_of_the_first(
 
 
 def test_the_way_by_hand_does_not_name_a_first_row_past_the_keep(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
-    first, second = _taken_out_in_two(daemon, fake, monkeypatch)
+    first, second = _part_twice_unread(daemon, fake)
     _past_keep(daemon, first)
 
     said = _refused(daemon, second)

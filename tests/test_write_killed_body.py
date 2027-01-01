@@ -498,21 +498,19 @@ def test_an_append_whose_second_answer_was_lost_and_its_body_read_is_reverted(
     assert daemon.read_ok()["markdown"] == before
 
 
-def test_an_append_killed_whose_row_does_not_keep_the_body_it_left_is_refused(
-    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+def test_an_append_whose_last_answer_was_lost_after_it_landed_and_its_body_read_is_refused(
+    daemon: Daemon, fake: FakeNotion
 ) -> None:
+    """Its row keeps no body left to tell the block of that request by."""
     _put(fake, P1, [block("paragraph", "kept")])
-    d, write_id = _killed(started, short_dir, fake, "PATCH", APPENDS, 2, False,
-                          op="append_body", markdown=TEXT)
-    with d.conn:
-        d.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.left_as') "
-                       "WHERE id = ?", (write_id,))
-    d.mark = len(fake.requests)
+    fake.fail(APPENDS, 502, 1, method="PATCH", after=1, applied=True)
+    lost = _append(daemon, TEXT)
+    daemon.mark = len(fake.requests)
 
-    answer = d.revert(write_id, profile="wide")
+    answer = daemon.revert(lost["write_id"])
 
     assert answer["code"] == "invalid_value" and "100 of 101" in answer["error"], answer
-    assert _sent(d) == []
+    assert daemon.sent() == []
 
 
 def test_a_delete_killed_that_landed_whole_is_kept_as_done_with_no_reason(
