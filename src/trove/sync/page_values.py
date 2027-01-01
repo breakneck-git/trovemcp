@@ -11,11 +11,13 @@ import hashlib
 import json
 import sqlite3
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import cache
 from typing import Any, NamedTuple
 
+from trove.api_limits import REQUEST_BYTES_MAX, check_size
 from trove.errors import UnknownType
 from trove.flatten import (
     READ_ONLY_TYPES,
@@ -32,6 +34,7 @@ from trove.flatten import (
 from trove.settings import bare
 from trove.sync.pages import by_id, flagged_gone, names_by_id, props_as_read
 from trove.sync.write_journal import Failed, before_of
+from trove.tool_names import LIST_WRITES
 from trove.version import (
     CAPPED,
     canonical_json,
@@ -39,16 +42,26 @@ from trove.version import (
     normalize_writable,
     page_version,
 )
-from trove.write_base import Refused, kept_text, left_out, line_breaks, option_key
+from trove.write_base import (
+    TEXT_MAX,
+    Refused,
+    kept_text,
+    left_out,
+    line_breaks,
+    option_key,
+)
 from trove.write_values import (
     LINES,
+    RELATION_MAX,
     Planned,
     given_option,
+    hosted_names,
     is_option,
     landed,
     plain,
     plan,
     resolve,
+    restore,
     with_kept,
 )
 
@@ -503,14 +516,16 @@ def _as_left(page: dict, key: str, left: Any) -> bool:
                             and bool(look_told(page.get(key)) == look_told(left)))
 
 
-def icon_as_left(page: dict, left: Any, write_id: int | None) -> None:
+def icon_as_left(page: dict, left: Any, write_id: int | None, beside: str = "") -> None:
     """`version_conflict` where the page's icon is not `left`, the one write `write_id` being
     reverted put there (`KEEP`: it wrote none): someone changed it since. So is one Notion
-    hosts, whatever `left` says: no write puts one there, and no link puts it back."""
+    hosts, whatever `left` says: no write puts one there, and no link puts it back. `beside`:
+    what the way by hand needs beside the values before."""
     if not _as_left(page, "icon", left):
         raise Refused("version_conflict", f"the icon was changed after write {write_id}, and the "
                       "revert does not write over it; nothing was written; undo the write by "
-                      "hand")
+                      "hand" + (f": the values before it are in 'before' of write {write_id} "
+                                f"(tool {LIST_WRITES}){beside}" if beside else ""))
 
 
 def found_as(planned: Planned, prop: dict | None) -> bool:
@@ -586,19 +601,127 @@ class LostLinks(NamedTuple):
     rest: dict[str, list[str]]
 
 
-def lost_said(planned: list[Planned], links: LostLinks, has_revert: bool) -> list[str]:
-    """What the `warning` of a write, or of its dry run, says of `links`. `has_revert`: whether
-    the write can be reverted, which puts back those `lost`; the row keeps no others."""
+class Unshown(NamedTuple):
+    """The pages in the trash when a write was done that the revert may link again in the relation
+    `pid`, named `name`, which points to the data source `target`: those it held and did not show
+    (`kept`), and those whose link the list of the write took out (`lost`). `room`: how many pages
+    the relation takes beside those the revert puts back in any case."""
+
+    pid: str
+    name: str
+    target: str
+    kept: list[str]
+    lost: list[str]
+    room: int
+
+    def room_beside(self, kept: Collection[str]) -> int:
+        """How many of `lost` the relation takes beside those of `kept` that go back."""
+        return max(0, self.room - len(kept))
+
+
+def files_came(raw: Any, now: Any) -> list[Any]:
+    """The names of the files Notion hosts that a property holds `now` and did not in `raw`."""
+    return list((Counter(hosted_names(now)) - Counter(hosted_names(raw))).elements())
+
+
+def planned_before(before: Mapping[str, Any], schema: dict, live: dict,
+                   hidden: Mapping[str, list[str]], lost: Mapping[str, list[str]],
+                   linked_again: Callable[[Unshown], list[str]], way: str) -> list[Planned]:
+    """The values a revert writes: the raw objects a row holds from before its write, each
+    in its type's write form, the files Notion hosts as the page holds them now (`live`).
+    `hidden`: by property id, the pages in the trash that a relation held after the write and
+    did not show (`otherwise`). Whether it held them before is not known, and a list
+    without them would lose the link for good. `lost`: those whose link the write took out
+    (`LostLinks`). Of both, those `linked_again` go with the list.
+    `version_conflict` where the page has no such property now, or one of another type. `way`:
+    the one by hand (`by_hand`), for values that no request puts back."""
+    names, known = names_by_id(schema), by_id(schema.get("properties") or {})
+    planned = []
+    for pid, raw in before.items():
+        if not isinstance(raw, dict) or not isinstance(raw.get("type"), str):
+            raise Refused("invalid_value", f"the journal holds no value of {pid} to put back")
+        name, now = names.get(pid, f"property {pid}"), live.get(pid)
+        if now is None:
+            raise Refused("version_conflict", f"{name} is not among the properties of the page "
+                          "now: it was deleted, or it links to a database the integration has no "
+                          "access to; nothing was written")
+        if now["type"] != raw["type"]:
+            raise Refused("version_conflict", f"{name} was of type {raw['type']} and is of type "
+                          f"{now['type']} now; nothing was written")
+        # The version a write left is of the page read after it: a file put there as the
+        # write landed is in it, and does not stop the revert by that.
+        if came := files_came(raw, now):
+            raise Refused("version_conflict", f"{name} holds files Notion hosts that it did not "
+                          f"before the write ({', '.join(map(repr, came))}): the revert would "
+                          "lose them; undo the write by hand")
+        shown = {bare(one["id"]) for one in raw.get("relation") or []}
+        kept, taken = ([one for one in held.get(pid) or [] if bare(one) not in shown]
+                       for held in (hidden, lost))
+        if (kept or taken) and (again := linked_again(Unshown(
+                pid, name,
+                str(((known.get(pid) or {}).get("relation") or {}).get("data_source_id")),
+                kept, taken, RELATION_MAX - len(shown)))):
+            raw = {**raw, "relation": [*(raw.get("relation") or []), *({"id": i} for i in again)]}
+            if (count := len({one["id"] for one in raw["relation"]})) > RELATION_MAX:
+                raise Refused("invalid_value", f"{name}: {count} pages to put back with those in "
+                              f"the trash that Notion does not show ({', '.join(again)}), and a "
+                              f"relation takes at most {RELATION_MAX}; nothing was written; {way}")
+        try:
+            back = restore(pid, name, raw, known.get(pid))
+        except Refused as exc:
+            raise Refused(exc.code, f"{exc.message}; nothing was written; {way}") from None
+        planned.append(with_kept(back, now)[0])
+    return planned
+
+
+def request_of(planned: Iterable[Planned], icon: Any) -> dict[str, Any]:
+    """The body of the PATCH that writes `planned` and, but for `KEEP`, the `icon`."""
+    properties = {p.pid: {p.kind: p.api} for p in planned}
+    return {**({"properties": properties} if properties else {}),
+            **({} if icon is KEEP else {"icon": icon})}
+
+
+def goes_back(before: Mapping[str, Any], icon: Any, schema: dict, live: dict,
+              lost: Mapping[str, list[str]], hidden: Mapping[str, list[str]]) -> bool:
+    """Whether the revert of a write may put back the values `before` it and the `icon`
+    (`KEEP`: the write sets none), with the links it takes out (`lost`) and those to pages in the
+    trash the relations hold after it (`hidden`): what refuses them in the revert is asked here.
+    `live`: the properties of the page before the write."""
+    def all_there(pages: Unshown) -> list[str]:
+        return [*pages.kept, *pages.lost[:pages.room_beside(pages.kept)]]
+
+    try:
+        planned = planned_before(before, schema, live, hidden, lost, all_there, way="")
+        check_size("", request_of(planned, icon))
+    except Refused:
+        return False
+    return True
+
+
+def by_hand(page_id: str, write_id: int, beside: str) -> str:
+    """The way by hand back to the values before write `write_id`, where they are more than one
+    request or one value of it takes, and what does not go back so. `beside`: what of the links the
+    write took out the values before do not show."""
+    return (f"put the values back by hand: update_page page_id={page_id} with those in 'before' "
+            f"of write {write_id} (tool {LIST_WRITES}){beside}, in several calls where one is too "
+            f"large; a call takes at most {REQUEST_BYTES_MAX} bytes, {RELATION_MAX} pages in a "
+            f"relation and {TEXT_MAX} characters in a text, with no formatting: what is past that "
+            "goes back only in Notion")
+
+
+def lost_said(planned: list[Planned], links: LostLinks, brings_back: bool) -> list[str]:
+    """What the `warning` of a write, or of its dry run, says of `links`. `brings_back`: whether
+    the revert of the write puts back those `lost`; the row keeps no others."""
     def by_name(pages: Mapping[str, list[str]]) -> str:
         return ", ".join(f"{p.name}: {', '.join(pages[p.pid])}" for p in planned if p.pid in pages)
 
     said = []
     if links.lost:
-        said.append(f"the list written takes out {'' if has_revert else 'for good '}the links to "
+        said.append(f"the list written takes out {'' if brings_back else 'for good '}the links to "
                     "these pages in the trash, which Notion does not show in the relation "
                     f"({by_name(links.lost)}): they are not there when restored"
                     + (". The revert of this write puts them back, but for a page deleted for good "
-                       "by then" if has_revert else ", and no revert brings them back")
+                       "by then" if brings_back else ", and no revert brings them back")
                     + ". To keep a link, write the list with the id of its page in it")
     unknown = "whether the list written takes out the links to {} is not known, for Notion "
     if links.untold:

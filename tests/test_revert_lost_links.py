@@ -14,8 +14,10 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from daemon import DS_PEOPLE, P1, Daemon, page_id, person_page
+from daemon import DS_PEOPLE, P1, Daemon, page_id, person_page, text
 from fake_notion import FakeNotion
+from test_check_on_read import add_field
+from test_update_edited_since import _once_written
 from test_write_lost_links import (
     A,
     B,
@@ -32,7 +34,9 @@ from test_write_lost_links import (
 )
 
 from trove import write_protocol
+from trove.api_limits import REQUEST_BYTES_MAX, wire
 from trove.notion import REQUEST_S
+from trove.write_base import TEXT_MAX
 from trove.write_values import RELATION_MAX
 
 PAGE = f"^/v1/pages/{P1}$"
@@ -162,6 +166,46 @@ def test_a_page_not_there_to_link_is_named_and_the_rest_goes_back(
     said = _said(done)
     assert A in said and B not in said and "Owner" in said and f"write {write}" in said, done
     assert _shown(fake, B) == [B, C]
+
+
+@pytest.mark.parametrize("dry", [True, False])
+@pytest.mark.parametrize("status", [403, 400])
+def test_a_page_refused_is_asked_for_once_and_told_of_in_one_phrase(
+    daemon: Daemon, fake: FakeNotion, status: int, dry: bool
+) -> None:
+    """The sync has A as linked yet, so the look for the links the revert itself takes out comes
+    upon it again."""
+    write = _lost(daemon, fake, C, trash=(A, B), to=[])
+    _refused(status)(fake)
+
+    done = daemon.revert(write, dry_run=dry)
+
+    gone = (f"Owner: {A} not put back: write {write} took the link out, and Notion gives no such "
+            "page now in the database the relation points to: it was deleted for good, closed to "
+            "the integration or moved")
+    in_trash = "" if dry else (
+        "Notion keeps in the relation, and does not show, its pages in the trash "
+        f"(Owner: {B}): a list written without them takes them out, and they are not there when "
+        "restored; ")
+    assert done["warning"] == in_trash + gone, done
+    page, patch = ("GET", f"/v1/pages/{P1}"), [] if dry else [
+        ("PATCH", f"/v1/pages/{P1}"), ("GET", f"/v1/pages/{P1}"), ("GET", f"/v1/pages/{C}")]
+    assert daemon.sent(writes_only=False) == [
+        page, ("GET", f"/v1/pages/{A}"), ("GET", f"/v1/pages/{B}"), page, *patch]
+
+
+def test_a_page_moved_and_in_the_trash_is_told_of_in_one_phrase(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """In its new database it has no such relation, which alone would be a link not known of."""
+    write = _lost(daemon, fake, B, to=[])
+    fake.set_parent(A, {"type": "data_source_id", "data_source_id": page_id(999)})
+    del fake.page(A)["properties"]["Back"]
+
+    done = daemon.revert(write)
+
+    assert done["ok"] is True and A in _said(done), done
+    assert done["warning"].count(A) == 1 and "is not known" not in done["warning"], done
 
 
 def test_where_none_of_the_pages_is_there_the_list_before_goes_back(
@@ -380,6 +424,38 @@ def test_a_page_of_two_relations_found_no_more_is_asked_for_once_and_named_for_b
     assert _held(fake) == _held(fake, "Helper") == [B]
 
 
+@pytest.mark.parametrize("dry", [True, False])
+def test_a_page_of_two_relations_refused_is_asked_for_once_and_named_for_both(
+    daemon: Daemon, fake: FakeNotion, dry: bool
+) -> None:
+    write = _of_two(daemon, fake)
+    _refused(403)(fake)
+
+    done = daemon.revert(write, dry_run=dry)
+
+    assert done["ok"] is True and _asked(daemon, [A]) == [A], done
+    for name in ("Owner", "Helper"):
+        assert done["warning"].count(f"{name}: {A} not put back") == 1, done
+    assert done["warning"].count(A) == 2, done
+
+
+def test_a_page_refused_is_told_of_for_the_relation_whose_link_the_row_does_not_name(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Of Owner the row tells that the write took the link out; of Helper nobody knows, and one
+    refusal is the answer for both."""
+    write = _of_two(daemon, fake)
+    _spoil(daemon, write, lambda after: after["lost_links"].pop("ehlp"))
+    _refused(403)(fake)
+
+    done = daemon.revert(write)
+
+    assert done["ok"] is True and _asked(daemon, [A]) == [A], done
+    assert _said(done).startswith(f"Owner: {A}") and "Helper" not in _said(done), done
+    assert f"(Helper: {A})" in _said(done, "is not known"), done
+    assert done["warning"].count(A) == 2, done
+
+
 def test_a_page_found_no_more_that_one_relation_kept_stops_the_revert_of_both(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
@@ -416,6 +492,7 @@ def test_a_page_refused_that_one_relation_kept_stops_the_revert_of_both(
     assert failed.get("code") == "notion_error" and daemon.sent() == [], failed
     for word in (f"{kept}: page {A}", "revert again", "by hand", "'lost_links'"):
         assert word in failed["error"], failed
+    assert _asked(daemon, [A]) == [A], failed
 
 
 # -- the most a relation takes --
@@ -436,6 +513,21 @@ def test_past_the_most_a_relation_takes_the_page_is_named_and_the_rest_goes_back
 
     assert done["ok"] is True and A in _said(done) and str(RELATION_MAX) in _said(done), done
     assert _shown(fake, A) == people
+
+
+def test_past_the_most_a_link_made_anew_in_the_trash_is_kept_by_the_row_of_the_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Another client linked A again: this revert is the one that takes that link out."""
+    write, _people = _full(daemon, fake, RELATION_MAX, A)
+    _prop(fake, P1, "Owner")["relation"] = [{"id": A}]
+    _prop(fake, A, "Back")["relation"] = [{"id": P1}]
+
+    done = daemon.revert(write)
+
+    assert done["ok"] is True and A in _said(done), done
+    assert A in _said(done, "takes out the links"), done
+    assert _after(daemon, done)["lost_links"] == {"eown": [A]}
 
 
 def test_the_last_place_of_a_relation_goes_to_the_first_page(
@@ -664,3 +756,307 @@ def test_of_links_not_known_of_it_is_said_that_no_revert_brings_them_back(
     assert "is not known" in answer["warning"] and BRINGS not in answer["warning"], answer
     assert answer["warning"].count(UNKNOWN_LOST) == 1, answer
     assert "lost_links" not in _after(daemon, answer)
+
+
+# -- a write whose revert is sure to be refused --
+
+
+def _takes_out_a(d: Daemon, fake: FakeNotion, by: str, **fields: Any) -> Callable[..., dict]:
+    """What makes the write that takes out of Owner, which shows B, the link to A, in the trash:
+    an update_page that writes `fields` too, or the revert of one that did."""
+    if by == "update_page":
+        _linked(d, fake, A, B)
+        _trash(d, fake, A)
+        return lambda **more: d.call(
+            op="update_page", profile="editor", page_id=P1, expected_version=d.version(P1),
+            properties={"Owner": [], **fields}, allow_flatten=True, **more)
+    fake.put_page(DS_PEOPLE, person_page(203, []))
+    _linked(d, fake, B)
+    write = _write(d, Owner=[C], **fields)["write_id"]
+    # Linked by another client while A is in the trash: P1 does not show it.
+    fake.put_page(DS_PEOPLE, person_page(201, [P1]))
+    _passes(d)
+    _trash(d, fake, A)
+    _prop(fake, P1, "Owner")["relation"].append({"id": A})
+    return lambda **more: d.revert(write, **more)
+
+
+def _promised_to_none(d: Daemon, answer: dict) -> None:
+    """The answer says that the link to A is lost for good, and its row keeps the id."""
+    assert answer["ok"] is True and A in _said(answer, "takes out for good"), answer
+    assert NO_REVERT in answer["warning"] and BRINGS not in answer["warning"], answer
+    assert _after(d, answer)["lost_links"] == {"eown": [A]}
+
+
+def _told_before(write: Callable[..., dict]) -> dict:
+    """The answer of the write, whose dry run said of the links what it says."""
+    dry = write(dry_run=True)
+    answer = write()
+    assert dry["warning"] == answer["warning"], (dry, answer)
+    return answer
+
+
+def _by_hand(answer: dict, error: str, *, links: bool = True) -> None:
+    """The refusal tells the way by hand, and what does not go back by it."""
+    for word in ("nothing was written", f"update_page page_id={P1}",
+                 f"'before' of write {answer['write_id']}", f"{REQUEST_BYTES_MAX} bytes",
+                 f"{RELATION_MAX} pages",
+                 f"{TEXT_MAX} characters", "no formatting", "only in Notion"):
+        assert word in error, error
+    assert ("'lost_links'" in error) is links, error
+
+
+def _refused_for_good(d: Daemon, answer: dict) -> str:
+    d.mark = len(d.fake.requests)
+    for dry in (True, False):
+        refused = d.revert(answer["write_id"], dry_run=dry)
+        assert refused.get("ok") is not True and d.sent() == [], refused
+    error: str = refused["error"]
+    return error
+
+
+BY = pytest.mark.parametrize("by", ["update_page", "revert"])
+
+
+@BY
+def test_of_a_write_not_as_asked_no_revert_is_promised_and_the_way_by_hand_has_the_links(
+    daemon: Daemon, fake: FakeNotion, by: str
+) -> None:
+    """A person wrote another field as the write landed: no revert writes over that."""
+    write = _takes_out_a(daemon, fake, by, Amount=5)
+    edited = _once_written(fake, lambda: _prop(fake, P1, "Amount").update(number=77))
+
+    answer = write()
+
+    assert edited and answer["not_as_asked"] == ["Amount"], answer
+    _promised_to_none(daemon, answer)
+    error = _refused_for_good(daemon, answer)
+    for word in ("Amount held another value", f"update_page page_id={P1}",
+                 f"'before' of write {answer['write_id']}", "'lost_links'"):
+        assert word in error, error
+    (row,) = [row for row in daemon.writes() if row["id"] == answer["write_id"]]
+    before = _ids(json.loads(row["before_json"])["properties"]["eown"])
+    _write(daemon, Owner=[*before, *_after(daemon, answer)["lost_links"]["eown"]])
+    assert _shown(fake, A) == sorted([A, *before])
+
+
+def test_the_refusal_of_a_write_that_took_no_link_out_names_no_lost_links(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _once_written(fake, lambda: _prop(fake, P1, "Amount").update(number=77))
+
+    answer = _write(daemon, Amount=5)
+
+    assert answer["not_as_asked"] == ["Amount"] and "warning" not in answer, answer
+    assert _refused_for_good(daemon, answer).endswith(
+        f"those before it are in 'before' of write {answer['write_id']} (tool list_writes)")
+
+
+def _with_an_icon(d: Daemon) -> dict:
+    return d.call(op="update_page", profile="editor", page_id=P1, expected_version=d.version(P1),
+                  properties={"Owner": []}, icon="\N{SEEDLING}")
+
+
+@pytest.mark.parametrize("theirs", [
+    {"type": "file", "file": {"url": "https://files.example/a.png?sig=1",
+                              "expiry_time": "2026-10-17"}},
+    {"type": "emoji", "emoji": "\N{CACTUS}"}], ids=["an upload", "an emoji"])
+def test_an_icon_uploaded_as_the_write_landed_leaves_no_revert_to_promise(
+    daemon: Daemon, fake: FakeNotion, theirs: dict
+) -> None:
+    _linked(daemon, fake, A, B)
+    _trash(daemon, fake, A)
+    edited = _once_written(fake, lambda: fake.page(P1).update(icon=theirs))
+
+    answer = _with_an_icon(daemon)
+
+    assert edited and "not_as_asked" not in answer, answer
+    if theirs["type"] == "file":
+        _promised_to_none(daemon, answer)
+        error = _refused_for_good(daemon, answer)
+        for word in ("the icon was changed", "undo the write by hand",
+                     f"'before' of write {answer['write_id']}", "'lost_links'"):
+            assert word in error, error
+        return
+    assert BRINGS in answer["warning"], answer
+    assert daemon.revert(answer["write_id"])["ok"] is True and _shown(fake, A) == [A, B]
+
+
+def test_an_icon_changed_before_the_request_goes_again_names_the_links_as_well(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _linked(daemon, fake, A, B)
+    _trash(daemon, fake, A)
+    write = _with_an_icon(daemon)["write_id"]
+    fake.fail(PAGE, 429, times=1, method="PATCH", retry_after="0", then=lambda: fake.page(
+        P1).update(icon={"type": "emoji", "emoji": "\N{CACTUS}"}))
+
+    refused = daemon.revert(write)
+
+    assert refused.get("code") == "version_conflict", refused
+    for word in ("the icon was changed", f"'before' of write {write}", "'lost_links'"):
+        assert word in refused["error"], refused
+
+
+def test_with_no_link_taken_out_the_refusal_over_an_icon_is_as_it_was(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write = _with_an_icon(daemon)["write_id"]
+    fake.page(P1)["icon"] = {"type": "emoji", "emoji": "\N{CACTUS}"}
+
+    refused = daemon.revert(write)
+
+    assert refused["code"] == "version_conflict", refused
+    assert refused["error"].endswith("nothing was written; undo the write by hand"), refused
+
+
+def test_an_icon_the_write_did_not_touch_does_not_stop_its_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.page(P1)["icon"] = {"type": "file", "file": {
+        "url": "https://files.example/a.png?sig=1", "expiry_time": "2026-10-17"}}
+    write = _takes_out_a(daemon, fake, "update_page")
+
+    answer = write()
+
+    assert BRINGS in answer["warning"], answer
+    assert daemon.revert(answer["write_id"])["ok"] is True and _shown(fake, A) == [A, B]
+
+
+def _runs(count: int) -> list[dict]:
+    """A text of `count` stretches, each of other formatting than the one before."""
+    return [one for n in range(count) for one in text(f"{n} ", bold=n % 2 == 0)]
+
+
+@pytest.mark.parametrize("runs", [100, 101])
+def test_a_text_longer_than_a_write_takes_leaves_no_revert_to_promise(
+    daemon: Daemon, fake: FakeNotion, runs: int
+) -> None:
+    """A person may have written one so long; no request puts it back. By hand it goes back
+    without its formatting."""
+    _prop(fake, P1, "Notes")["rich_text"] = _runs(runs)
+
+    answer = _told_before(_takes_out_a(daemon, fake, "update_page", Notes="short"))
+
+    if runs == 100:
+        assert BRINGS in answer["warning"], answer
+        assert daemon.revert(answer["write_id"])["ok"] is True and _shown(fake, A) == [A, B]
+        return
+    _promised_to_none(daemon, answer)
+    error = _refused_for_good(daemon, answer)
+    assert "Notes: " in error and "101 text objects" in error, error
+    _by_hand(answer, error)
+    plain = "".join(f"{n} " for n in range(runs))
+    _write(daemon, Notes=plain, Owner=[B, *_after(daemon, answer)["lost_links"]["eown"]])
+    assert _shown(fake, A) == [A, B]
+
+
+@pytest.mark.parametrize("live", [RELATION_MAX - 1, RELATION_MAX])
+def test_more_pages_than_a_relation_takes_leave_no_revert_to_promise(
+    daemon: Daemon, fake: FakeNotion, live: int
+) -> None:
+    """With C, in the trash, which the write kept there."""
+    people = [page_id(400 + n) for n in range(live)]
+    fake.cut_long_lists()
+    _linked(daemon, fake, A, C, *people)
+    _trash(daemon, fake, A, C)
+
+    answer = _write(daemon, Owner=[C])
+
+    if live == RELATION_MAX:
+        _promised_to_none(daemon, answer)
+        error = _refused_for_good(daemon, answer)
+        assert f"{RELATION_MAX + 1} pages to put back" in error, error
+        _by_hand(answer, error)
+        return
+    assert BRINGS in answer["warning"], answer
+    assert daemon.revert(answer["write_id"])["ok"] is True
+
+
+@pytest.mark.parametrize("live", [RELATION_MAX, RELATION_MAX + 1])
+def test_a_list_before_longer_than_a_relation_takes_leaves_no_revert_to_promise(
+    daemon: Daemon, fake: FakeNotion, live: int
+) -> None:
+    """A person linked them all; Notion takes no such list in a request."""
+    people = [page_id(400 + n) for n in range(live)]
+    fake.cut_long_lists()
+    _linked(daemon, fake, A, *people)
+    _trash(daemon, fake, A)
+
+    answer = _told_before(lambda **more: daemon.call(
+        op="update_page", profile="editor", page_id=P1, expected_version=daemon.version(P1),
+        properties={"Owner": []}, **more))
+
+    if live == RELATION_MAX:
+        assert daemon.revert(answer["write_id"])["ok"] is True
+        return
+    _promised_to_none(daemon, answer)
+    error = _refused_for_good(daemon, answer)
+    assert f"Owner: {live} pages to put back" in error, error
+    _by_hand(answer, error)
+
+
+def test_a_field_new_to_the_page_leaves_no_revert_to_promise(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The page held nothing of it, and the journal has no value to put back."""
+    add_field(fake, "Term")
+
+    answer = _told_before(_takes_out_a(daemon, fake, "update_page", Term=7))
+
+    assert daemon.props(P1)["enew"]["number"] == 7
+    _promised_to_none(daemon, answer)
+    assert "holds no value of enew" in _refused_for_good(daemon, answer)
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_values_before_of_more_than_a_request_leave_no_revert_to_promise(
+    daemon: Daemon, fake: FakeNotion, over: int
+) -> None:
+    """Counted with the icon and the link to A, which go back with them: to the byte."""
+    def held(last: int) -> None:
+        _prop(fake, P1, "Notes")["rich_text"] = [
+            one for content in (*["\u0436" * 2000] * 99, "x" * last) for one in text(content)]
+        _passes(daemon)
+
+    def write(**more: Any) -> dict:
+        return daemon.call(
+            op="update_page", profile="editor", page_id=P1, expected_version=daemon.version(P1),
+            properties={"Owner": [], "Notes": "short", "Name": "short"}, icon="\N{SEEDLING}",
+            allow_flatten=True, **more)
+
+    _linked(daemon, fake, A, B)
+    _prop(fake, P1, "Name")["title"] = text("\u0436" * 40_000)
+    fake.page(P1)["icon"] = {"type": "external", "external": {
+        "url": "https://example.com/" + "i" * 200}}
+    _trash(daemon, fake, A)
+    held(1)
+    first = write()["write_id"]
+    size = len(wire(daemon.revert(first, dry_run=True)["notion_request"]["body"]))
+    assert 0 < REQUEST_BYTES_MAX - size < 1900, size
+    assert daemon.revert(first)["ok"] is True
+    held(1 + REQUEST_BYTES_MAX - size + over)
+
+    answer = _told_before(write)
+
+    if over:
+        _promised_to_none(daemon, answer)
+        error = _refused_for_good(daemon, answer)
+        assert f"is {REQUEST_BYTES_MAX + 1} bytes" in error, error
+        _by_hand(answer, error)
+        return
+    assert BRINGS in answer["warning"], answer
+    assert daemon.revert(answer["write_id"])["ok"] is True and _shown(fake, A) == [A, B]
+
+
+def test_with_no_link_taken_out_the_way_by_hand_names_no_lost_links(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _prop(fake, P1, "Notes")["rich_text"] = _runs(101)
+    _passes(daemon)
+    answer = daemon.call(
+        op="update_page", profile="editor", page_id=P1, expected_version=daemon.version(P1),
+        properties={"Notes": "short"}, allow_flatten=True)
+
+    assert answer["ok"] is True and "warning" not in answer, answer
+    _by_hand(answer, _refused_for_good(daemon, answer), links=False)

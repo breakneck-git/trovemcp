@@ -27,11 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Notion does not tell of one, nothing is written: `notion_error`, which says to revert again and,
   where that ends the same way, how to put the values back by hand. A link the write did not name
   as taken out is not put back, nor one of an `update_page_destructive`, which has no revert. A
-  write journaled before `lost_links` was kept is reverted as before. README, *What a revert does*,
-  tells it all.
+  write journaled before `lost_links` was kept is reverted as before. Where the `revert` of the
+  write is sure to be refused, `warning` says that no revert brings the links back: where its answer
+  has `not_as_asked`, where someone uploaded an icon as the write set one, where the page had no
+  such property before the write, or where the values before are more than one request takes.
+  `dry_run` says so too, of all that the page tells before the write. The refusal, where it tells of
+  a way by hand, names `lost_links` beside `before`. README, *What a revert does*, tells it all.
 
 ### Changed
 
+- The `revert` of an `update_page` refused for values before that no request puts back (a relation
+  of more than 100 pages, a text in more than 100 pieces, more than 500 KB in all) tells the way by
+  hand, and what does not go back by it. Before, of a relation or a text it told none.
 - README and the descriptions of `read_body`, `search` and a condition on `body` say what Trove
   does with a synced block. Its text, in the original or a copy, is not shown by `read_body`, which
   gives `<!-- notion:synced_block <id> -->` in its place, and is not found. Before, they said that

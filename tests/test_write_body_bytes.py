@@ -359,7 +359,7 @@ def test_the_revert_of_fields_longer_than_one_request_says_where_their_text_is(
     error = _refused_unsent(daemon, daemon.revert(updated["write_id"]), "invalid_value")
 
     assert str(TROVE_BYTES_LIMIT) in error, error
-    assert f"the text before is in 'before' of write {updated['write_id']}" in error, error
+    assert f"with those in 'before' of write {updated['write_id']}" in error, error
 
 
 # -- half of a character ---------------------------------------------------------------

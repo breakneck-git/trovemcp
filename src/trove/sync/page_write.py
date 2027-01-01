@@ -11,13 +11,20 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import SplitResult, parse_qsl, unquote
 
 from trove import body as body_blocks
 from trove import db, sources
 from trove.api_limits import check_size
-from trove.flatten import capped, link_path, signed_link, strip_file, strip_volatile
+from trove.flatten import (
+    capped,
+    hosted,
+    link_path,
+    signed_link,
+    strip_file,
+    strip_volatile,
+)
 from trove.notion import (
     NotionClient,
     NotionHTTPError,
@@ -124,6 +131,21 @@ def _links_back(page: dict | None, back: str, page_id: str) -> bool | None:
     return None if back not in props or capped(props[back]) else False
 
 
+class PagesAsked(NamedTuple):
+    """What a call has of the pages beside the one it writes, each asked for once. `given`: by
+    id, as Notion gave them, None for one it finds no more. `refused`: by id, how it refused
+    them, which does not say that they are gone. `left_out`: by property id, those `warning`
+    says already that the list goes without."""
+
+    given: dict[str, dict | None]
+    refused: dict[str, Failed]
+    left_out: dict[str, list[str]]
+
+    @classmethod
+    def none(cls) -> PagesAsked:
+        return cls({}, {}, {})
+
+
 class PageWrites:
     """The PATCH of a page and what every write of one does after it. One for the
     daemon: the writes that make, move and revert pages go through the same."""
@@ -153,8 +175,10 @@ class PageWrites:
         refuse_lost: Callable[[list[str]], None] | None,
         back_of: int | None = None,
         icon_left: Any = page_values.KEEP,
+        links_beside: str = "",
+        way: str = "",
         left: page_values.Left | None = None,
-        pages_told: Mapping[str, dict | None] | None = None,
+        pages: PagesAsked | None = None,
     ) -> dict:
         """GET, the version, the planned values, PATCH and the write-through of a
         change of properties; `planner(schema, live, icon_now)` makes the values
@@ -168,13 +192,15 @@ class PageWrites:
         when the call came. The body of the page above
         holds the title of this one in its version: it is read anew after a write that gives
         another (`Journal.under`). `icon_left`: the icon that write left, where it wrote one:
-        another there, at any look, is `version_conflict`, for no version covers the icon.
+        another there, at any look, is `version_conflict`, for no version covers the icon, which
+        names `links_beside` with the values before (`page_values.icon_as_left`). `way`: the one
+        by hand back to them (`page_values.by_hand`), where they are too large for one request.
         `left`: the properties that write left, where `expected` is the version it left: the
         page is held to the version the first look finds it at, where only properties that came
-        or left since tell the two apart. `pages_told`: by id, the pages Notion gave in this
-        call beside the one written, None for one it finds no more, filled by `planner`. The
-        links to pages in the trash that the write takes out are looked for before it
+        or left since tell the two apart. `pages`: what `planner` asked Notion for, filled by
+        it. The links to pages in the trash that the write takes out are looked for before it
         (`_links_lost`), and `warning` names them, in a dry run too."""
+        pages = pages or PagesAsked.none()
         schema = json.loads(stored["schema_json"] or "{}")
         stored_props = json.loads(stored["props_json"])
         live = by_id(page["properties"])
@@ -222,9 +248,7 @@ class PageWrites:
             asked = self._client.asked()
             planned = planner(schema, live, page.get("icon"))
         links = page_values.LostLinks({}, {}, {}, {}) if flagged_gone(page) else self._links_lost(
-            page_id, planned, schema, read, pages_told or {}, arrived)
-        links_said = page_values.lost_said(
-            planned, links, has_revert=refuse_lost is not None or back_of is not None)
+            page_id, planned, schema, read, pages, arrived)
         if self._client.asked() != asked:
             # Notion was asked about pages in the trash, which takes a while.
             look_anew()
@@ -233,21 +257,34 @@ class PageWrites:
             raise in_trash(page_id)
         if refuse_lost is not None:
             refuse_lost(page_values.icon_lost(icon, page.get("icon")))
-        page_values.icon_as_left(page, icon_left, back_of)
+        page_values.icon_as_left(page, icon_left, back_of, links_beside)
         whole = page_values.check_cut(page, planned, read)
-        body: dict[str, Any] = {}
-        if planned:
-            body["properties"] = {p.pid: {p.kind: p.api} for p in planned}
-        if icon is not page_values.KEEP:
-            body["icon"] = icon
+        body = page_values.request_of(planned, icon)
         if not body:
             raise Refused("invalid_value", "nothing to write")
-        with nullcontext() if back_of is None else body_write.kept_before(back_of):
+        try:
             check_size("what is to be written to the page", body)
+        except Refused as exc:
+            if back_of is None:
+                raise
+            raise Refused(exc.code, f"{exc.message}; {way}") from None
         # A list of 25 or more goes in whole, as read before the write: a revert
         # puts back every member, not the 25 the page shows.
         before = strip_volatile({p.pid: whole.get(p.pid, live.get(p.pid)) for p in planned})
         diff = {p.name: [page_values.flat(before[p.pid]), p.flat] for p in planned}
+
+        def goes_back(hidden: Mapping[str, list[str]]) -> bool:
+            """Whether the revert of this write may put back what its row keeps
+            (`page_values.goes_back`), `hidden` being the pages in the trash its relations hold."""
+            return page_values.goes_back(
+                before, icon_before if "icon" in body else page_values.KEEP, schema, live,
+                links.lost, hidden)
+
+        icon_before = page.get("icon")  # with its link, which the row does not keep
+        # Before the PATCH, by all but `hidden`, which alone is added after it. An
+        # update_page_destructive, with neither of the two, has no revert.
+        brings_back = bool(links.lost) and (
+            refuse_lost is not None or back_of is not None) and goes_back({})
 
         # What the page held goes into the row before anything is sent: a write
         # that lands and a process that dies after it can still be undone.
@@ -265,7 +302,7 @@ class PageWrites:
             return body_write.warned(
                 journal.dry_run(version=version, notion_request=notion_request, diff=diff,
                                 **page_values.made_key(page_values.to_make(planned))),
-                links_said)
+                page_values.lost_said(planned, links, brings_back))
 
         above = self._places.above(journal, arrived)
 
@@ -278,8 +315,6 @@ class PageWrites:
                 above.at(parent_of(seen))
 
         name_above(page)
-        icon_before = page.get("icon")  # with its link, which the row does not keep
-
         sent_again = False
 
         def all_in_trash(pages: Iterable[str]) -> bool:
@@ -363,7 +398,7 @@ class PageWrites:
             if refuse_lost is not None:
                 refuse_lost(page_values.icon_lost(icon, seen.get("icon")))
             if not lost:
-                page_values.icon_as_left(seen, icon_left, back_of)
+                page_values.icon_as_left(seen, icon_left, back_of, links_beside)
             page_values.check_cut(seen, planned, read)
             now_held = by_id(seen["properties"])
             files_as_held(now_held)
@@ -385,19 +420,21 @@ class PageWrites:
                                   once=journal.sends_list)
         with journal.failed_once_sent():
             return self._after_patch(
-                journal, page_id, source, schema, stored, names, planned, diff, patched,
-                "icon" in body, arrived, pages_told or {}, links, links_said,
+                journal, page_id, source, schema, stored, names, planned, before, diff, patched,
+                "icon" in body, arrived, pages.given, links,
+                goes_back if brings_back else None,
             )
 
     def _links_lost(
         self, page_id: str, planned: list[Planned], schema: dict, read: page_values.Read,
-        told: Mapping[str, dict | None], arrived: float,
+        asked: PagesAsked, arrived: float,
     ) -> page_values.LostLinks:
         """The links to pages in the trash that the lists of `planned` take out. `read`, the page
         before the write, does not show them: the other side of each two-way relation, as the
         sync keeps it, tells which pages may be linked so. That may be behind, so each page is
-        asked for, `LINKS_ASKED_MAX` in all, but those in `told`, and none more once Notion does
-        not answer. Nothing is asked where no page may be linked."""
+        asked for, `LINKS_ASKED_MAX` in all, but those `asked` has, and none more once Notion does
+        not answer. Nothing is asked where no page may be linked. One `asked` says is left out of
+        a list, and not known to be linked there, is not named again."""
         whole, incomplete = read
         relation_of = by_id(schema.get("properties") or {})
         linked: list[tuple[str, str, list[str]]] = []
@@ -419,9 +456,8 @@ class PageWrites:
             linked.append((p.pid, back, pages))
 
         every = list(dict.fromkeys(one for _pid, _back, pages in linked for one in pages))
-        to_ask = [one for one in every if one not in told]
-        given: dict[str, dict | None] = dict(told)
-        refused: set[str] = set()
+        given, refused = dict(asked.given), set(asked.refused)
+        to_ask = [one for one in every if one not in given and one not in refused]
         for one in to_ask[:page_values.LINKS_ASKED_MAX]:
             try:
                 given[one] = self._places.read_once(one, arrived=arrived)
@@ -445,6 +481,8 @@ class PageWrites:
                     into = links.untold
                 else:
                     into = links.rest if one in rest else links.unasked
+                if into is links.untold and one in asked.left_out.get(pid, ()):
+                    continue
                 into.setdefault(pid, []).append(one)
         return links
 
@@ -457,21 +495,25 @@ class PageWrites:
         stored: sqlite3.Row,
         names: Mapping[str, str],
         planned: list[Planned],
+        before: dict,
         diff: dict,
         patched: dict,
         icon_written: bool,
         arrived: float,
         pages_told: Mapping[str, dict | None],
         links: page_values.LostLinks,
-        links_said: list[str],
+        goes_back: Callable[[Mapping[str, list[str]]], bool] | None,
     ) -> dict:
         """Take the page in, close the row, answer. What is read after the PATCH may hold an
         edit made since: a value not as asked is named (`not_as_asked`), and `diff` tells the
         one asked. `arrived`: when the call came. A page Notion said is in the trash
         (`pages_told`) is not asked for again, for a long call has no time left for it: one
         restored since is shown by the relation, and one restored and taken out of it in these
-        seconds is taken for one in the trash yet. `links`: those the write took out,
-        `links_said` what `warning` says of them."""
+        seconds is taken for one in the trash yet. `links`: those the write took out.
+        `goes_back`: whether the revert may put back what the write took out, by the pages in the
+        trash its relations hold; None where no link went, or it is sure to be refused by what
+        was there before. `warning` promises the links back only where neither that refuses it
+        nor what the page is read to hold now: a value not as asked, an icon Notion hosts."""
         result, read, fresh = self.taken_in(
             journal, page_id, source, schema, stored, planned, patched)
 
@@ -485,6 +527,9 @@ class PageWrites:
                          else page_values.flat(after_live.get(p.pid))] for p in planned}
         shown, version_after = page_values.shown(page_id, result, names,
                                                  page_values.version_of(read))
+        icon_after = result.get("icon") if icon_written else page_values.KEEP
+        brings_back = (goes_back is not None and not otherwise and not hosted(icon_after)
+                       and goes_back(hidden))
         answer = body_write.warned({
             "ok": True,
             "write_id": journal.id,
@@ -495,13 +540,13 @@ class PageWrites:
             **page_values.made_key(page_values.to_make(planned)),
             **({"not_as_asked": otherwise} if otherwise else {}),
             **page_values.hidden_said(planned, hidden),
-        }, links_said)
+        }, page_values.lost_said(planned, links, brings_back))
         # Last: a row is done only once its answer is made.
         journal.end(
             "done",
             after_json=canonical_json({**page_values.record(
                 {p.pid: after_live.get(p.pid) for p in planned},
-                strip_file(result.get("icon")) if icon_written else page_values.KEEP,
+                strip_file(icon_after) if icon_written else page_values.KEEP,
                 page_values.to_make(planned),
             ), "fields": page_values.fields_of(read),
                 **({"not_as_asked": otherwise} if otherwise else {}),

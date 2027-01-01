@@ -2666,6 +2666,12 @@ there, and neither does `query`, so a list made from what `query` shows leaves s
 its link is lost, and the page is not in the relation once it is restored. The `revert` of that write
 puts the link back only where `warning` named it as taken out: no `revert` brings back one it did not
 name, or named as not known, nor one an `update_page_destructive` took out, for that has no `revert`.
+Nor does it where that `revert` is sure to be refused: where the answer has `not_as_asked`, where
+someone uploaded an icon as the write set one, where the page had no such property before the write,
+or where what it held is more than one request takes, of 500 KB, of a text or of a relation.
+`warning` says then that no revert brings the link back, and so does `dry_run` of all that the page
+tells before the write. To put it back by hand, write the list with the ids in `lost_links` beside
+those of `before` (`list_writes`).
 Before an `update_page`, an `update_page_destructive` or the `revert` of an
 `update_page` writes a two-way relation, Trove looks in its database for the pages whose other side
 of the relation holds this one and that the list leaves out, and asks Notion about each, one request
@@ -3034,13 +3040,12 @@ the tool that does it all the same.
 
 **Links to pages in the trash.** The `revert` of an `update_page`, or of the `revert` of one, asks
 Notion about each page that `warning` named in the answer to the write as kept in a relation or as
-taken out of it, before it writes anything, one request a page, a page named in two relations too;
-only one that Notion refuses to give (403, 400) is asked for again.
+taken out of it, before it writes anything, one request a page, a page named in two relations too.
 Of a page the write kept:
 
 - It is in the trash still: its link goes back with the list, one the write itself added too, for
   Trove cannot tell which were there before. Where that makes more than 100 pages, the `revert` is
-  refused.
+  refused, as told below.
 - It is out of the trash, and the relation does not show it: someone took it out of the relation
   since. It is not put back, and `warning` names it.
 - Notion finds no such page: it was deleted for good, or closed to the integration. Notion would
@@ -3077,6 +3082,14 @@ shows it again. The `dry_run` looks again too, and is refused the same.
 
 A page that was restored, taken out of the relation and put in the trash again, alone or with its
 database, cannot be told from one that never left the trash: its link comes back.
+
+**Values no request puts back.** A person may have written more than a request takes: a relation of
+more than 100 pages, a text of more than 100 texts of their own marks or link, fields of more than
+500 KB in all. The `revert` of an `update_page` over such is refused `invalid_value` whole, with
+nothing written, and tells the way by hand: `update_page` with the values in `before` of the write
+and, for the list of a relation, the ids in `lost_links` of its `after` too, in several calls where
+one is too large. So go back 100 pages of a relation and a text of up to 200,000 characters with no
+formatting, a call being of 500 KB at most. What is past that goes back only in Notion.
 
 **What goes to the trash along with a page.** The pages and databases inside it go too, as they
 are now, with what people wrote in them since. A linked view of a database that stands elsewhere
