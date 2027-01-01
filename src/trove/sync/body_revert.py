@@ -175,6 +175,8 @@ NOT_KNOWN = "the body it left is not known"
 # Of blocks told by their text alone.
 SAME_TEXT = ("only the page history in Notion tells one from a block someone added with the same "
              "text")
+# The blocks the row of a write does not name beside those it does (`named_by`).
+UNANSWERED = "those of a request whose answer its row does not hold"
 _BRING_ONE_BACK = "bring a block back"
 # Where a delete_blocks has no revert, or its revert no way on, for the blocks
 # it sent to the trash: the one wording of every refusal that says so.
@@ -1273,28 +1275,35 @@ def names_all_made(row: sqlite3.Row) -> bool:
 
 def _may_have_written_more(row: sqlite3.Row) -> bool:
     """Whether the write `row` of a body may have written blocks by a request whose answer it did
-    not get, which may land yet: its row says nothing of these."""
-    return broke_once_sent(row) or row["reason"] in _NOT_ANSWERED
+    not get, which may land yet: its row says nothing of these. None did where it has the answer
+    for each block it was to write."""
+    progress = after_of(row)
+    return (broke_once_sent(row) or row["reason"] in _NOT_ANSWERED) \
+        and not ("of" in progress and progress.get("written") == progress["of"])
 
 
-def names_all_it_may_have_made(row: sqlite3.Row) -> bool:
-    """Whether `made` of the row of a write of a body names every block that one may have written at
-    the top level: the rule for what a refusal says of it. Not the one the revert of an append goes
-    by (`names_all_made`, of the answers alone): that one checks the body by its version, and by
-    this rule would refuse an append that lost an answer, whose revert takes out what it made."""
-    return names_all_made(row) and not _may_have_written_more(row)
+class Named(NamedTuple):
+    """The `key` of `after` under which a row names the blocks its write wrote at the top level,
+    None for none; `whole`: all of them, else but for `UNANSWERED`."""
+
+    key: str | None
+    whole: bool
 
 
-def named_by(row: sqlite3.Row) -> str | None:
-    """The key of `after` under which the row of a write of a body names every block that wrote
-    at the top level: the one rule for what a refusal says of whose a block is. None where
-    it does not name all of them, or what it holds there is no list of blocks."""
-    if names_all_it_may_have_made(row):
-        return "made"
+def named_by(row: sqlite3.Row) -> Named:
+    """What the row of a write of a body names of the blocks that wrote at the top level: the one
+    rule for what a refusal says of whose a block is. No key where an answer did not say which
+    they were, or what the row holds there is no list of blocks.
+
+    Not the rule the revert of an append goes by (`names_all_made`, of the answers alone): that
+    one checks the body by its version, and by this rule would refuse an append that lost an
+    answer, whose revert takes out what it made."""
     after = after_of(row)
+    if names_all_made(row):
+        return Named("made", not _may_have_written_more(row))
     held = after.get(WRITTEN_IDS)
-    return WRITTEN_IDS if held and are_blocks(held) and after.get("written_whole", True) is True \
-        else None
+    whole = bool(held) and are_blocks(held) and after.get("written_whole", True) is True
+    return Named(WRITTEN_IDS if whole else None, whole)
 
 
 def _of_writes(ids: Sequence[int]) -> str:
@@ -1314,7 +1323,9 @@ def _may_have_written(row: sqlite3.Row) -> bool:
     (`versions`), and for one its daemon broke after (`broke_once_sent`). With no such count, that
     of a call under way or of one whose daemon stopped says only that no request went (`UNSENT`);
     so does one past the keep, or it says nothing at all. Of one whose state or whose `after_json`
-    cannot be read (`says_no_more`) it is not known."""
+    cannot be read (`says_no_more`) it is not known. A revert whose daemon stopped and that a later
+    one closed, the body not moved by then (`not_landed`), may have sent blocks that come yet, but
+    for one with `left` in its row: that one had blocks to trash and none to write."""
     if row["state"] in ("refused", "dry_run") or says_unsent(row):
         return False
     progress = after_of(row)
@@ -1322,7 +1333,8 @@ def _may_have_written(row: sqlite3.Row) -> bool:
             or says_no_more(row) or isinstance(row["state"], bytes):
         return True
     return row["state"] == UNKNOWN and "versions" not in progress or "written" not in progress and (
-        row["state"] == "pending" or row["reason"] == STOPPED)
+        row["state"] == "pending" or row["reason"] == STOPPED
+        or row["reason"] == "not_landed" and "left" not in progress)
 
 
 def _gone(kept: dict[str, Any], version: str, left: list[str]) -> int:
@@ -2649,20 +2661,23 @@ class Reverts:
         row of a revert that found the body as the replace left it, at a version both rows hold,
         and by it one edited since is told in any case. A body with an edit made among
         the requests of the replace is at none: its version is `unknown` (`body_write.finished`).
-        With no block written (`_may_have_written`), nothing is said."""
+        An append that lost an answer names the rest, and only of the blocks of that request does
+        the journal hold nothing. With no block written (`_may_have_written`), nothing is said."""
         first = chain[0]
         if first["op"] not in ("append_body", "replace_body") or not _may_have_written(first):
             return ""
         left = version_held(first["version_after"])
-        key = named_by(first)
-        if key is None and names_all_made(first):
-            left = None  # the body without what may have come since: its text is in no row
+        key, whole = named_by(first)
         found = next((row["id"] for row in chain if row["reverts"] == first["id"]
                       and left not in (None, VERSION_UNKNOWN) and row["version_before"] == left
                       and isinstance(before_of(row), str)), None)
         text = None if found is None else f"their text is in 'before' of write {found}"
         if key == "made":
             told = "'made' in 'after' of it names them"
+            if not whole:
+                told = (f"{told}{'' if text is None else f', {text}'}, but for {UNANSWERED}: the "
+                        "journal does not hold the text of these, only the page history in Notion "
+                        "tells one from a block someone added, and one in doubt stays")
         elif key is not None:
             told = "; ".join(filter(None, (_names_them(key, [first["id"]]), text)))
         elif text is not None:
@@ -2687,7 +2702,8 @@ class Reverts:
         undone = {row["reverts"] for row in wrote}
         by_key: dict[str | None, list[int]] = {}
         for row in wrote:
-            by_key.setdefault(named_by(row), []).append(row["id"])
+            key, whole = named_by(row)
+            by_key.setdefault(key if whole else None, []).append(row["id"])
         unnamed = by_key.pop(None, [])
         held, lost = set(), False
         for row in map(by_id.__getitem__, undone):

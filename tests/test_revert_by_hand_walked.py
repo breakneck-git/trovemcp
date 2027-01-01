@@ -35,7 +35,10 @@ NAMES = (r"'(?:made|written_ids)' in 'after' of write \d+(?: and of write \d+)* 
          r"\(list_writes id=\d+(?:, id=\d+)*\)")
 OF_THE_FIRST = (
     r"(?:any that write (?P<first>\d+) itself wrote among them \((?:(?P<made>'made' in 'after' of "
-    rf"it names them)|(?P<ids>{NAMES})|(?:{NAMES}; )?their text is in 'before' of write "
+    r"it names them)(?:, their text is in 'before' of write \d+)?(?P<but>, but for those of a "
+    r"request whose answer its row does not hold: the journal does not hold the text of these, only "
+    r"the page history in Notion tells one from a block someone added, and one in doubt stays)?|"
+    rf"(?P<ids>{NAMES})|(?:{NAMES}; )?their text is in 'before' of write "
     rf"(?P<found>\d+)(?:{SAME_TEXT})?|(?P<lost>the journal does not "
     r"hold their text: only the page history in Notion tells one from a block someone added, and "
     r"one in doubt stays))\), )?")
@@ -102,7 +105,7 @@ def _walk(daemon: Daemon, fake: FakeNotion, said: str, row: int, wrote: str) -> 
     def texts(*bodies: str) -> set[str]:
         return {text.strip() for body in bodies for text in body.split("\n\n")}
 
-    ours = texts(*(_before(daemon, n) for n in rows), *([wrote] if told["lost"] else []))
+    ours = texts(*(_before(daemon, n) for n in rows), *([wrote] if told["lost"] or told["but"] else []))
 
     def no_one_elses(held: dict, known: set[str]) -> bool:
         return held["paragraph"]["rich_text"][0]["plain_text"] in known \

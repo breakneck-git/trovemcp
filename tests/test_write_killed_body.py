@@ -48,7 +48,9 @@ def _killed(daemons: list[Daemon], root: Path, fake: FakeNotion, method: str, pa
             nth: int, landed: bool, **request: object) -> tuple[Daemon, int]:
     """The daemon started after another process was killed as its `nth` request of `method`
     to `path` came to Notion, `landed` or not, and the row of the write."""
-    version = daemons[-1].read_ok()["body_version"]
+    if request["op"] != "revert":  # which is given the write, and no page
+        request |= {"page_id": P1,
+                    "expected_body_version": daemons[-1].read_ok()["body_version"]}
     daemons[-1].close()
     # pytest puts the directory of the tests on its own path: the child is given that path.
     child = subprocess.Popen([sys.executable, "-c", _CHILD, str(root), fake.base_url],
@@ -63,8 +65,7 @@ def _killed(daemons: list[Daemon], root: Path, fake: FakeNotion, method: str, pa
         assert child.stdout is not None and child.stdout.readline() == "ready\n"
         fake.fail(path, 502, 1, method=method, after=nth - 1, applied=landed, then=kill)
         try:
-            Daemon.call(daemons[-1], profile="wide", page_id=P1,
-                        expected_body_version=version, **request)
+            Daemon.call(daemons[-1], profile="wide", **request)
         except (OSError, ValueError):
             pass  # the socket of a process killed answers nothing
         assert child.wait(timeout=20) == -9

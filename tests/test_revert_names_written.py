@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,17 +24,21 @@ from test_revert_edited_by_hand import _before, _refused, _write
 from test_revert_lands_after_asked import _stopped_on_the_way
 from test_revert_replace_broken_off import APPENDS
 from test_revert_replace_in_place import _replace, _row, _to_the_end
+from test_write_killed_body import _killed
+from test_write_stopped import started  # noqa: F401 - a fixture
 
 from trove import write_protocol
 from trove.catalog import Catalog
 from trove.notion import WriteUncertain
 from trove.server import Tools
+from trove.sync import body_write
 from trove.sync.write_journal import Journal, close_stopped
 
 NAMES = re.compile(r"'(made|written_ids)' in 'after' of (write \d+(?: and of write \d+)*) names "
                    r"them \(list_writes id=\d+(?:, id=\d+)*\)")
 SAME_TEXT = "only the page history in Notion tells one from a block someone added with the same text"
 NOT_HELD = "the journal does not hold their text"
+UNANSWERED = "those of a request whose answer its row does not hold"
 LONG = "".join(f"new {n}\n\n" for n in range(102))
 
 
@@ -281,7 +286,7 @@ def test_blocks_made_by_a_request_with_no_answer_are_never_said_to_be_named(
 
 @pytest.mark.parametrize("asked", [1, 3])
 @pytest.mark.parametrize("how", ["lost", "stopped"])
-def test_an_append_that_lost_an_answer_is_not_said_to_name_all_it_made(
+def test_an_append_that_lost_an_answer_names_all_but_what_that_request_wrote(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str, asked: int
 ) -> None:
     """Its second request lands after the reverts that closed its row by the first."""
@@ -316,12 +321,14 @@ def test_an_append_that_lost_an_answer_is_not_said_to_name_all_it_made(
 
     said = _refused(daemon, fake, asked)
 
-    assert "'made' in 'after' of it" not in said and NOT_HELD in said, said
+    assert ("'made' in 'after' of it names them, their text is in 'before' of write 2, but for "
+            f"{UNANSWERED}: the journal does not hold the text of these, only the page history in "
+            "Notion tells") in said and NOT_HELD not in said, said
     _walked(daemon, fake, said, LONG)
 
 
 @pytest.mark.parametrize("op", ["an append", "the revert of its revert"])
-def test_by_hand_all_the_blocks_go_of_a_write_that_failed_once_its_request_landed(
+def test_by_hand_the_blocks_of_a_request_whose_answer_was_lost_are_told_from_those_named(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     _put(fake, P1, [block("paragraph", "old")])
@@ -345,7 +352,133 @@ def test_by_hand_all_the_blocks_go_of_a_write_that_failed_once_its_request_lande
 
     said = _refused(daemon, fake, broken["write_id"], code="invalid_value")
 
-    assert '"made"' not in said and said.endswith("the blocks it wrote"), said
+    assert said.endswith(f'the blocks "made" in the row\'s `after` names, and {UNANSWERED}, which '
+                         "only the page history in Notion tells"), said
+
+
+def _broke_after_its_last_answer(daemon: Daemon, fake: FakeNotion,
+                                 monkeypatch: pytest.MonkeyPatch, op: str) -> int:
+    """A write of 102 blocks that failed once Notion had answered each request of it."""
+    _put(fake, P1, [block("paragraph", "old")])
+    if op != "an append":
+        undone = _done(daemon.revert(_done(_append(daemon, LONG))))
+
+    def broke(*_given: Any, **_fields: Any) -> dict:
+        raise RuntimeError("broke")
+
+    with monkeypatch.context() as away:
+        away.setattr(body_write, "finished", broke)
+        broken = _append(daemon, LONG) if op == "an append" else daemon.revert(undone)
+    assert broken["code"] == "partial_write", broken
+    kept = _after(daemon, broken["write_id"])
+    assert (kept["written"], kept["of"]) == (102, 102), kept
+    return int(broken["write_id"])
+
+
+@pytest.mark.parametrize("op", ["an append", "the revert of its revert"])
+def test_a_write_that_failed_once_all_of_it_was_answered_names_all_it_made(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    write_id = _broke_after_its_last_answer(daemon, fake, monkeypatch, op)
+    made = _after(daemon, write_id)["made"]
+
+    said = _refused(daemon, fake, write_id, code="invalid_value")
+
+    assert said.endswith('the blocks "made" in the row\'s `after` names'), said
+    for at in range(0, len(made), 60):
+        _write(daemon, "delete_blocks", block_ids=made[at:at + 60])
+    assert daemon.read_ok()["markdown"] == "old\n"
+
+
+@pytest.mark.parametrize("kept", [
+    {"of": None}, {"of": None, "written": None}, {"of": "x"}, {"written": "x"},
+    {"of": "x", "written": "x"}, {"of": [1]}, {"written": True}],
+    ids=["no of", "neither", "of a text", "written a text", "both a text", "of a list",
+         "written a flag"])
+def test_a_row_whose_counts_are_gone_or_spoiled_is_not_said_to_name_all(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, kept: dict[str, Any]
+) -> None:
+    write_id = _broke_after_its_last_answer(daemon, fake, monkeypatch, "an append")
+    held = {key: value for key, value in {**_after(daemon, write_id), **kept}.items()
+            if value is not None}
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(held), write_id))
+
+    said = _refused(daemon, fake, write_id, code="invalid_value")
+
+    spoiled = [key for key in kept if kept[key] is not None]
+    assert ("cannot be reverted" if spoiled else UNANSWERED) in said, said
+    assert not said.endswith("names"), said
+
+
+# -- a revert whose daemon was killed, closed by the next as one that moved nothing -------
+
+CHILDREN = rf"^/v1/blocks/{P1}/children$"
+TRASHES = "^/v1/blocks/[^/]+$"
+
+
+def _broken_off_and_undone(daemon: Daemon, fake: FakeNotion, write_id: int) -> int:
+    """The revert of `write_id`, which put an append back, broken off, and the revert of that."""
+    fake.fail(TRASHES, 400, 1, method="DELETE", after=2, code="validation_error")
+    broken = daemon.revert(write_id)
+    assert broken["code"] == "partial_write", broken
+    return _done(daemon.revert(broken["write_id"]))
+
+
+@pytest.mark.parametrize("op", ["a replace", "an append"])
+def test_a_revert_killed_as_it_wrote_is_told_of_once_its_request_lands(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    """The next revert found the body as it was and closed the row with nothing in it; the blocks
+    come after, and no row names them."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    write_id = _done((_replace if op == "a replace" else _append)(started[-1], NEW))
+    undone = write_id if op == "a replace" else _done(started[-1].revert(write_id))
+    daemon, killed = _killed(started, short_dir, fake, "PATCH", CHILDREN, 1, False,
+                             op="revert", write_id=undone)
+    late = next(r for r in reversed(fake.requests) if r[0] == "PATCH")
+    last = _done(daemon.revert(undone))
+    row = _row(daemon, killed)
+    assert (row["state"], row["reason"], row["after_json"]) == ("failed", "not_landed", "{}")
+    named = [write_id, last]
+    if op == "an append":
+        named.append(last := _broken_off_and_undone(daemon, fake, last))
+    was = set(fake.block_ids(P1))
+    daemon.client.append_block_children(P1, late[2])
+    came = set(fake.block_ids(P1)) - was
+    assert came and came <= _not_named(daemon, fake)
+
+    said = _refused(daemon, fake, last)
+
+    assert sorted({write_id, *_named(daemon, said)}) == named, said
+    assert f"but for those of write {killed}; their text is in 'before' of" in said, said
+    assert SAME_TEXT in said, said
+    _walked(daemon, fake, said, NEW)
+
+
+@pytest.mark.parametrize(("op", "at"), [
+    ("an append", "its first trash"), ("an append", "its read"), ("a replace", "its read")])
+def test_a_revert_killed_that_wrote_no_block_is_not_said_to_have(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, op: str, at: str  # noqa: F811
+) -> None:
+    """Its row says that it had blocks to trash alone (`left`), or that no request of it went."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    write_id = _done((_replace if op == "a replace" else _append)(started[-1], NEW))
+    method, path = ("DELETE", TRASHES) if at == "its first trash" else ("GET", CHILDREN)
+    daemon, killed = _killed(started, short_dir, fake, method, path, 1, False,
+                             op="revert", write_id=write_id)
+    last = _done(daemon.revert(write_id))
+    row = _row(daemon, killed)
+    assert (row["state"], row["reason"]) == ("failed", "not_landed"), dict(row)
+    assert {"left", "unsent"} & _after(daemon, killed).keys(), dict(row)
+    if op == "an append":
+        last = _broken_off_and_undone(daemon, fake, _done(daemon.revert(last)))
+    _same_text_added(fake, "old 1")
+
+    said = _refused(daemon, fake, last)
+
+    assert SAME_TEXT not in said and f"of write {killed}" not in said, said
 
 
 def test_an_append_notion_refused_part_way_names_all_it_made(

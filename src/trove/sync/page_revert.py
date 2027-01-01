@@ -208,9 +208,12 @@ class PageReverts:
             if self._reverts.lost_start(row, began) is not None:
                 return f"{self._reverts.no_start(row)}; read_body, and {BRING_BACK}"
             return self._before_by_hand(row, began)
-        if body_revert.names_all_it_may_have_made(row):
-            return (f'read_body with_ids, then delete_blocks {UNEDITED} the blocks "made" in '
-                    f"{ROW_AFTER} names")
+        key, whole = body_revert.named_by(row)
+        if key is not None:
+            way = (f'read_body with_ids, then delete_blocks {UNEDITED} the blocks "made" in '
+                   f"{ROW_AFTER} names")
+            return way if whole else (f"{way}, and {body_revert.UNANSWERED}, which only the page "
+                                      "history in Notion tells")
         # `made` is not all it made, or (an older row) not only that
         return _REMOVE_BY_HAND
 
