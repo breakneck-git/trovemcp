@@ -73,9 +73,9 @@ from trove.sync.write_journal import (
     before_repeat,
     by_type,
     clock_kept,
+    clock_off,
     dry_run_keyed,
     failure,
-    held_to_asked,
     in_trash,
     kept_by_key,
     key_checked,
@@ -339,7 +339,7 @@ def _again(conn: sqlite3.Connection, client: NotionClient, earlier: sqlite3.Row,
     return retry_keyed(
         post.journal, earlier, request_hash, made="comment", made_id=None,
         done=partial(_done, earlier), send=post.send, look=look,
-        other=lambda: _instead(conn, client, earlier, bot, post), ahead_s=client.clock_ahead_s,
+        other=lambda: _instead(conn, client, earlier, bot, post), ahead_s=partial(clock_off, client),
     )
 
 
@@ -376,13 +376,13 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     One that another add_comment on `on` left without an outcome may have made
     (`open_before`) is `Ambiguous`, else a comment is answered as another's and the
     text asked is never sent. The one found is then held to the plain text of `text`,
-    the markdown asked (`held_to_asked`): with what it holds not as asked, or None. A
+    the markdown asked (`Journal.held_to_asked`): with what it holds not as asked, or None. A
     text this version does not read is not known to be the one it holds: `text`.
     Notion lists only unresolved comments: one resolved since is not found."""
     try:
         # First: a daemon that has just started learns by the answer how far its clock is off.
         me = bot()
-        since = journal.made_from(client.clock_ahead_s())
+        since = journal.look_from(clock_off(client))
         listed = list(_listed(client, on, body_read.Reader(client)))
     except (Failed, body_read.OutOfGets, NotionHTTPError, NotionUnavailable, RateLimited,
             NotionIncomplete, Stopped) as exc:
@@ -401,14 +401,14 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
             f"AND COALESCE({says('block_id')}, target_id) = ? "
             f"AND {says('comment_id')} IS NULL ORDER BY id",
             (journal.id, on),
-        ), datetime.fromisoformat(found["created_time"]), client.clock_ahead_s())
+        ), datetime.fromisoformat(found["created_time"]), clock_off(client))
 
     found = one_made(candidates, open_other, "comment")
     if found is None:
         return None
     differs = [] if as_compared(body.plain_of(found.get("rich_text") or [])) \
         == as_compared(body.plain_of(_text_asked(text).rich)) else ["text"]
-    return found, held_to_asked(found, differs, journal.lost_at(client.clock_ahead_s()), "comment")
+    return found, journal.held_to_asked(found, differs, clock_off(client), "comment")
 
 
 def read_comments(conn: sqlite3.Connection, client: NotionClient, page_id: str,

@@ -270,9 +270,10 @@ def test_a_row_keeps_how_far_the_clock_was_only_where_it_was_far(
 
 
 @pytest.mark.parametrize("value", ["soon", None, 1.5, True, 10**12, [600]])
+@pytest.mark.parametrize("key", ["clock_ahead_s", "clock_ahead_again_s"])
 @pytest.mark.parametrize("op", ["create_page", "add_comment"])
 def test_another_lost_write_whose_row_is_spoiled_may_have_made_it(
-    daemon: Daemon, fake: FakeNotion, clock: Clock, op: str, value: Any
+    daemon: Daemon, fake: FakeNotion, clock: Clock, op: str, key: str, value: Any
 ) -> None:
     """How far its clock was cannot be read, so when it was sent cannot be told."""
     clock.runs_ahead(600)
@@ -280,8 +281,8 @@ def test_another_lost_write_whose_row_is_spoiled_may_have_made_it(
     first = lose(daemon, fake, landed=False, **{**asked, "idempotency_key": "other"})
     with daemon.conn:
         daemon.conn.execute(
-            "UPDATE writes SET after_json = json_set(after_json, '$.clock_ahead_s', json(?)) "
-            "WHERE id = ?", (json.dumps(value), first["write_id"]))
+            "UPDATE writes SET after_json = json_set(after_json, ?, json(?)) "
+            "WHERE id = ?", (f"$.{key}", json.dumps(value), first["write_id"]))
     clock.notion += timedelta(hours=2)
     lose(daemon, fake, **asked)
     clock.notion += timedelta(minutes=2)

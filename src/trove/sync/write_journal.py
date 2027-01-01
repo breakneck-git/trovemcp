@@ -154,18 +154,19 @@ class Unknown(Exception):
 
 class Ambiguous(Exception):
     """More than one page (or comment: `made`) could be the one a lost POST made,
-    or the one page could be `other`'s, another write left without an outcome:
-    nothing is made, the row stays `unknown`."""
+    or the one page could be `other`'s, another write left without an outcome, or one made
+    `before` the call: nothing is made, the row stays `unknown`."""
 
     def __init__(self, ids: list[str], other: int | None = None, made: str = "page",
-                 not_as_asked: list[str] | None = None) -> None:
+                 not_as_asked: list[str] | None = None, *, before: bool = False) -> None:
         super().__init__(", ".join(ids))
         self.ids = ids
         self.other = other
         self.made = made
         # The one found holds this not as asked, and was made too late to be the
-        # lost POST's (`held_to_asked`).
+        # lost POST's, or maybe `before` it (`Journal.held_to_asked`).
         self.not_as_asked = not_as_asked
+        self.before = before
 
 
 def landed_then_failed(exc: BaseException) -> str:
@@ -209,11 +210,18 @@ CLOCK_AHEAD_AGAIN = "clock_ahead_again_s"
 _CLOCK_AHEAD_MAX_S = 10**10
 
 
-def clock_kept(client: NotionClient) -> dict[str, int]:
-    """What a row opened now keeps of the clock (`CLOCK_AHEAD`): nothing where no answer told
-    of it, nor where it is as good as right, for `LOOK_BACK` covers that."""
+def clock_off(client: NotionClient) -> float:
+    """How many seconds the clock of this machine is ahead of Notion's now, as a row keeps it
+    and as its times are read by: zero where no answer told of it, and where it is as good as
+    right, for `LOOK_BACK` covers that."""
     ahead = client.clock_ahead_s()
-    return {CLOCK_AHEAD: round(ahead)} if abs(ahead) > CLOCK_AHEAD_OK_S else {}
+    return ahead if abs(ahead) > CLOCK_AHEAD_OK_S else 0.0
+
+
+def clock_kept(client: NotionClient) -> dict[str, int]:
+    """What a row opened now keeps of the clock (`CLOCK_AHEAD`): nothing where it is right."""
+    ahead = clock_off(client)
+    return {CLOCK_AHEAD: round(ahead)} if ahead else {}
 
 
 def _is_clock_ahead(held: Any) -> bool:
@@ -235,10 +243,9 @@ def _clock_ahead(row: sqlite3.Row, *, ended: bool = False) -> float | None:
 def made_from(row: sqlite3.Row, ahead_s: float) -> datetime | None:
     """The earliest time Notion may give what a request of the row made: `LOOK_BACK` before it
     was opened, cut to the minute as Notion cuts its own. By Notion's clock: that of this
-    machine was ahead by what the row keeps, or by `ahead_s`, what it is by now, whichever is
-    more. It may have been set since, or the row opened before any answer told of it, and to
-    look too far back may end in `Ambiguous`, where to look too little makes a second one.
-    None where the row does not tell its time."""
+    machine was ahead by what the row keeps, or by `ahead_s`, whichever is more: it may have
+    been set since, or the row opened before any answer told of it. None where the row does
+    not tell its time."""
     opened, ahead = moment_of(row["created_at"]), _clock_ahead(row)
     if opened is None or ahead is None:
         return None
@@ -291,8 +298,8 @@ def latest_end(row: sqlite3.Row, moment: datetime | None, ahead_s: float) -> dat
 
 def earliest_end(row: sqlite3.Row, ahead_s: float) -> datetime | None:
     """When the row ended by Notion's clock, for the row's own look, which must not take what
-    another made later (`held_to_asked`): by what the row keeps, and where that says the clock
-    was behind, no further behind than it is now. None where it is not known."""
+    another made later (`Journal.held_to_asked`): by what the row keeps, and where that says
+    the clock was behind, no further behind than it is now. None where it is not known."""
     moment, ahead = ended_at(row), _clock_ahead(row, ended=True)
     return None if moment is None or ahead is None else \
         moment - timedelta(seconds=max(ahead, min(ahead_s, 0.0)))
@@ -372,19 +379,6 @@ def made_since(conn: sqlite3.Connection, row_id: int | None, listed: Iterable[di
         f"AND replace({named}, '-', '') COLLATE NOCASE IN (SELECT value FROM json_each(?))",
         tuple(args))}
     return [one for one in made if bare(one["id"]) not in theirs]
-
-
-def held_to_asked(found: dict, not_as_asked: list[str], lost_at: datetime | None,
-                  made: str) -> list[str]:
-    """What `found`, the one candidate of a lost POST, holds not as asked, where it
-    may still be the one made: a person may have edited it since. One that holds
-    something not as asked and was made more than `LOOK_BACK` after the POST lost
-    its answer (`lost_at`, when its row ended; None, not known) is another's
-    of the same token: `Ambiguous`, nothing is taken and nothing made. Notion gives
-    its time cut to the minute, down: it was made no sooner."""
-    if not_as_asked and lost_long_before(lost_at, datetime.fromisoformat(found["created_time"])):
-        raise Ambiguous([found["id"]], made=made, not_as_asked=not_as_asked)
-    return not_as_asked
 
 
 def key_checked(key: Any) -> str | None:
@@ -589,8 +583,9 @@ PAST_KEEP = "past_writes_keep_days"
 # Of `after_json`, what a row keeps past the keep: ids, no body, that a call with
 # the key of a done row answers again (`retry_keyed`), that no request of it went, and how far
 # the clock was, by which a look of another write tells whether a `failed` row with no key may
-# have made what it found (`open_before`). One with a key that is not done is not trimmed
-# (`_TRIMMABLE`), and no other says `CLOCK_AHEAD_AGAIN`.
+# have made what it found (`open_before`). Not `CLOCK_AHEAD_AGAIN`: a row with a key that is not
+# done is not trimmed (`_TRIMMABLE`), and one that says it and has none lost the key as Notion
+# refused its last request, or it was not sent: no look goes by such a row (`WITHOUT_OUTCOME`).
 _KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked", UNSENT,
                    CLOCK_AHEAD)
 # The key of the row of an attach_file into a files property that says its file was told by
@@ -1046,7 +1041,7 @@ class Journal:
         # call sends a POST of its own.
         self.keeps_lost_at = False
         # A taken row as it was, `unknown` or `failed`, until this call sends a POST of its own:
-        # none went after it ended (`lost_at`).
+        # none went after it ended (`held_to_asked`).
         self.lost: sqlite3.Row | None = None
         # Whether a request of the row went before this call took it up: all but
         # one a bug ended before any went (`UNSENT`).
@@ -1070,9 +1065,8 @@ class Journal:
             return f"see whether the {what} was made before making it again"
         return write_protocol.look_first(what) + late
 
-    def made_from(self, ahead_s: float) -> datetime:
-        """The earliest time Notion may give what a request of the open row made (`made_from`,
-        which see for `ahead_s`). A row whose time cannot be read is never taken up
+    def _made_from(self, ahead_s: float) -> datetime:
+        """`made_from` of the open row. A row whose time cannot be read is never taken up
         (`refuse_unread_time`)."""
         (row,) = db.rows_read(
             self._conn, "SELECT id, created_at, after_json FROM writes WHERE id = ?", (self.id,))
@@ -1080,11 +1074,35 @@ class Journal:
         assert since is not None
         return since
 
-    def lost_at(self, ahead_s: float) -> datetime | None:
-        """When the lost POST of the taken row lost its answer, by Notion's clock: what a
-        candidate made later is held to (`held_to_asked`). None where it is not known, or the
-        POST is of this call. `ahead_s`: as `earliest_end` takes it."""
-        return None if self.lost is None else earliest_end(self.lost, ahead_s)
+    def look_from(self, ahead_s: float) -> datetime:
+        """From when on what a request of the open row made is looked for, the clock `ahead_s`
+        ahead of Notion's now (`clock_off`): by what the row keeps of it, by now, and by a
+        right one, whichever is the earliest. To look too far back may end in `Ambiguous`
+        (`held_to_asked`), where to look too little makes a second one."""
+        return self._made_from(max(ahead_s, 0.0))
+
+    def held_to_asked(self, found: dict, not_as_asked: list[str], ahead_s: float,
+                      made: str) -> list[str]:
+        """What `found`, the one candidate of the lost POST of the row, holds not as asked,
+        where it may still be the one made: a person may have edited it since. Else it is
+        `Ambiguous`, nothing is taken and nothing made. `ahead_s`: as `look_from` takes it.
+
+        It may be one of before the call, of another program with the token, where only one of
+        the clocks `look_from` goes by finds it: where the clock is ahead now, one a right
+        clock would not have found, unless it is all as asked; where it is behind now, and was
+        as the row was opened, any that such a clock would not.
+
+        One that holds something not as asked and was made more than `LOOK_BACK` after the POST
+        lost its answer is another's. When that was is not known where the POST is of this
+        call (`lost`), or the row does not tell it (`earliest_end`). Notion gives the time of
+        `found` cut to the minute, down: it was made no sooner."""
+        at = datetime.fromisoformat(found["created_time"])
+        if (not_as_asked or ahead_s < 0) and at < self._made_from(min(ahead_s, 0.0)):
+            raise Ambiguous([found["id"]], made=made, not_as_asked=not_as_asked, before=True)
+        lost_at = None if self.lost is None else earliest_end(self.lost, ahead_s)
+        if not_as_asked and lost_long_before(lost_at, at):
+            raise Ambiguous([found["id"]], made=made, not_as_asked=not_as_asked)
+        return not_as_asked
 
     def again(self, ahead_s: float) -> None:
         """The taken row, whose lost request made nothing, is `pending` again: its request goes

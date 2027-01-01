@@ -2254,10 +2254,21 @@ call made. It looks for a page in the collection that has the name now: where th
 that name to another collection since the first call, the page is not found and a second one is
 made. It is found however far the clock of the host is from Notion's, and where the clock was set
 between the calls: the daemon goes by the time in Notion's answers. Where that leaves open
-whether another call that lost its answer made what is found, the retry is refused
-`ambiguous_retry`, and nothing is made. One case is left: a clock that was set after the last
-answer of Notion's before the call, ahead or back, and set again before the retry; then a second
-one may be made, or another's answered as this one's. An `attach_file` needs none: call it again with the same file, and it looks for
+whether another call that lost its answer made what is found, or another program with the same
+token before the call, the retry is refused `ambiguous_retry`, and nothing is made. So while the
+clock is off, or once it was set, a retry may be refused for a page or comment that such a
+program made in as many minutes before the call as the clock was off. What is left:
+
+- a clock that was set after the last answer of Notion's before the call, ahead or back: a
+  second one may be made, or another's answered as this one's;
+- one that such a program made in those minutes with all that the call asked, where the clock
+  has been set ahead since the call: it is taken for the one the call made;
+- where the call made none, one that such a program made in the two minutes before it, or as
+  many more as the clock was behind then and is no longer, or after it until two minutes past
+  the lost answer: it is taken too, and the answer names what differs
+  ([below](#how-writes-behave)).
+
+An `attach_file` needs none: call it again with the same file, and it looks for
 that file first ([above](#files-from-this-machine)). Where
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it
@@ -2371,7 +2382,8 @@ naming what differs (`not_as_asked`, say `["Name", "body"]`, or `["text"]`); a
 page's revert does not trash it (`version_conflict`, with `trash_page` as the way).
 One that does not and was made more than two minutes after the answer was lost is
 another's: the call is refused `ambiguous_retry`, nothing is made, and a new key
-makes it. `not_as_asked` also names a field of the page that the call did not set and that
+makes it. One that by the clock may be of before the call is refused so too
+([above](#refusal-codes)): look at it before you use a new key. `not_as_asked` also names a field of the page that the call did not set and that
 is filled in by then, whenever the page was made: that alone does not make it another's.
 Where Notion's answer came, it names a relation or a people list of 25 or more alone: the
 answer holds 25 of it, and a person may have edited it before Trove read the rest. One whose rest

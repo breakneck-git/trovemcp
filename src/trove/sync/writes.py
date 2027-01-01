@@ -28,7 +28,9 @@ made again, more is `ambiguous_retry`; so is one another create left without an
 outcome may have made. The one taken is held to what was asked: what it holds not
 as asked is named (`not_as_asked`) and leaves its body version unknown, so its
 revert does not trash it; one that holds it and was made too long after the answer
-was lost is another's, `ambiguous_retry` (`held_to_asked`). A POST whose answer was lost is never
+was lost is another's, `ambiguous_retry`, and one that may be of before the call, where
+the clock was set since, is answered so too (`Journal.held_to_asked`). A POST whose
+answer was lost is never
 sent again in the same call: a page just made may not be listed yet. Another
 request with the key of a row done is `idempotency_mismatch`; of a row left
 without an outcome, the same look: found, that page, answered as that row asked
@@ -730,7 +732,15 @@ class WriteService:
                            journal.end("failed", reason=exc.reason))
         except _Ambiguous as exc:
             write_id = journal.end(UNKNOWN, reason="ambiguous_retry")
-            if exc.not_as_asked is not None:
+            if exc.before:
+                differs = (f", and it is not what was asked ({', '.join(exc.not_as_asked)})"
+                           if exc.not_as_asked else "")
+                why = (f"write {write_id} lost its answer, and {exc.made} {exc} could be the "
+                       f"one it made, or one made before the call by another program with the "
+                       f"token: the clock of this host is off or was set since{differs}; nothing is "
+                       f"made: look at the {exc.made}, and only where it is not the one asked "
+                       f"for, retry with a new idempotency_key")
+            elif exc.not_as_asked is not None:
                 why = (f"write {write_id} lost its answer, and {exc.made} {exc}, made by "
                        f"the same token since, is not what it asked "
                        f"({', '.join(exc.not_as_asked)}): it was made after the answer was "

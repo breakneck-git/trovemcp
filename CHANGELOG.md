@@ -66,7 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   set again before the repeat. Before, with a clock more than two minutes ahead, a second
   page or comment was made; with one that far behind, or set back in between, the page or comment
   of another lost call could be answered as this one's. Where the clock leaves open whose it is,
-  the repeat is refused `ambiguous_retry`.
+  the repeat is refused `ambiguous_retry`: so it may be, while the clock is off or once it was
+  set, for a page or comment that another program with the same token made in as many minutes
+  before the call as the clock was off. One that it made then with all that the call asked is
+  still taken for the one the call made, where the clock has been set ahead since.
 
 ## [0.5.0] - 2027-01-01
 

@@ -57,9 +57,9 @@ from trove.sync.write_journal import (
     by_itself,
     by_type,
     clock_kept,
+    clock_off,
     dry_run_keyed,
     failure,
-    held_to_asked,
     kept_by_key,
     key_checked,
     key_mismatch,
@@ -455,7 +455,7 @@ class PageCreates:
             journal, earlier, request_hash, made="page", made_id=earlier["target_id"] or None,
             done=done, send=send, look=look,
             other=lambda: self._create_instead(journal, profile, earlier, create), known=known,
-            ahead_s=self._client.clock_ahead_s,
+            ahead_s=partial(clock_off, self._client),
         ), create.changed
 
     def _create_instead(
@@ -627,7 +627,7 @@ class PageCreates:
         try:
             # First: a daemon that has just started learns by the answer how far its clock is off.
             me = self.bot()
-            since = journal.made_from(self._client.clock_ahead_s())
+            since = journal.look_from(clock_off(self._client))
             candidates = made_since(self._conn, journal.id, listed(since), me, since,
                                     op="create_page", named="target_id", indexed=True)
         except (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete,
@@ -642,9 +642,8 @@ class PageCreates:
         page = self._whole(found, create, lost)
         body_told, differs = self._not_as_asked(create, page, body_plain, body_kept)
         return _Found(page, listed_at[found["id"]],
-                      tuple(held_to_asked(
-                          page, differs, journal.lost_at(self._client.clock_ahead_s()),
-                          "page")), body_told,
+                      tuple(journal.held_to_asked(
+                          page, differs, clock_off(self._client), "page")), body_told,
                       read_since=True)
 
     def _not_as_asked(self, create: _Create, page: dict, body_plain: str | None,
@@ -716,7 +715,7 @@ class PageCreates:
             f"AND id != ? AND collection = ? AND {WITHOUT_OUTCOME} "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),
-        ), datetime.fromisoformat(page["created_time"]), self._client.clock_ahead_s())
+        ), datetime.fromisoformat(page["created_time"]), clock_off(self._client))
 
     def _whole(self, page: dict, create: _Create, lost: str) -> dict:
         """The page found with the lists it was asked to hold whole: one of 25 or
@@ -794,7 +793,7 @@ class PageCreates:
         with journal.failed_once_sent():
             if found.read_since:
                 # Told of the page only once it is taken: a field filled in does not say that
-                # the page is another's (`held_to_asked`).
+                # the page is another's (`Journal.held_to_asked`).
                 with body_write.in_time(self._client, journal):
                     filled = self._filled_since(create, page)
                 found = found._replace(not_as_asked=tuple(dict.fromkeys(
