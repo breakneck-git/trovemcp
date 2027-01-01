@@ -713,10 +713,11 @@ Two things to know of one:
 - **More than 10,000 rows created in the same minute**, as an import may make them,
   cannot all be had: Notion gives no way to the rest of them. The other rows are
   read, but each full pass of that database ends in an error that names the minute
-  (`full_error` in `inspect_sync`), and pages deleted from it are not noticed. Where no pass
-  of it has gone through yet, as on a new installation, edits to the rows that can be
-  read come with the full passes alone, every `full_interval_s`; one read whole before
-  gets them so too. A window
+  (`full_error` in `inspect_sync`), and pages deleted from it are not noticed. Edits to
+  the rows that can be read come with the full passes alone, every `full_interval_s`. A
+  row of that minute past the first 10,000 is missing; one read before the minute had so
+  many stays as it was then, and its edits do not come. For as long as that lasts, answers
+  that read the database say `stale: true`, and `warning` says why. A window
   ([above](#keeping-only-the-recent-part-of-a-database)) that leaves fewer than 10,000
   rows of that minute lets the pass through.
 - **A full pass of it takes long**: about 2 minutes for 10,000 rows. That is an
