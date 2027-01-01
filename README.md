@@ -2443,10 +2443,13 @@ made in several is refused so too: the later call is the one to `revert`, which 
 `revert` that does not go on says
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
-`delete_blocks` the blocks that stood before it, those a `revert` wrote among them, but not
-those that someone else edited, themselves or a block inside them, or added once the write the
-refusal names began. Where a `revert` wrote blocks, or may have, the refusal names the writes
-whose `before` holds their text, and says so where `list_writes` no longer holds it: a block that
+`delete_blocks` the blocks that stood before it, those the write itself and a `revert` wrote
+among them, but not those that someone else edited, themselves or a block inside them, or added
+once the write the refusal names began. The refusal says what tells the blocks of the write: `made`
+in `after` of an `append_body`, `before` of a `revert` that found the body as a `replace_body` left
+it, or only the page history in Notion, and then a block in doubt stays. Where a `revert` wrote
+blocks, or may have, the refusal names the writes whose `before` holds their text, and says so
+where `list_writes` no longer holds it: a block that
 someone added with the same text only the page history in Notion tells apart. Do not go by
 `before` of any other write: one made after an edit holds the edit too. Where `append_body`
 refuses even the smallest piece of it with `body_too_large`, only the page history in Notion

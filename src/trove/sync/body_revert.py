@@ -135,6 +135,9 @@ from trove.write_base import Refused
 UNEDITED = "those nobody edited since, themselves or a block inside them, of"
 # What a refusal says of a revert that keeps no version of the body it left.
 NOT_KNOWN = "the body it left is not known"
+# Of blocks told by their text alone.
+SAME_TEXT = ("only the page history in Notion tells one from a block someone added with the same "
+             "text")
 # Of the writes a refusal names to revert: the one made by the revert of the one named before it.
 ITS_LAST = "the write its last answer names in 'write_id'"
 
@@ -718,14 +721,23 @@ def _may_have_moved(row: sqlite3.Row, found: str | bytes | None) -> bool:
         isinstance(row["state"], bytes) or isinstance(at, str) and isinstance(found, str))
 
 
+def names_all_made(row: sqlite3.Row) -> bool:
+    """Whether the row of a write of a body names every block that made at the top level (`made`):
+    not where an answer did not say which those were, nor where the row failed before rows said
+    whether it was so (`made_whole`)."""
+    progress = after_of(row)
+    return isinstance(progress.get("made"), list) \
+        and bool(progress.get("made_whole", row["state"] == "done"))
+
+
 def _may_have_written(row: sqlite3.Row) -> bool:
-    """Whether the write `row` is a revert that wrote a block, or may have. Its row says how many
+    """Whether the write `row` of a body wrote a block, or may have. Its row says how many
     landed, `written`, but for a request whose answer was lost, and for one its daemon broke
     after (`broke_once_sent`). With no such count, that of a call under way or of one whose
     daemon stopped says only that no request went (`UNSENT`); so does one past the keep, or it
     says nothing at all. Of one whose state or whose `after_json` cannot be read (`says_no_more`)
     it is not known."""
-    if row["reverts"] is None or row["state"] in ("refused", "dry_run") or says_unsent(row):
+    if row["state"] in ("refused", "dry_run") or says_unsent(row):
         return False
     progress = after_of(row)
     if past_keep(row) or progress.get("written") or broke_once_sent(row) \
@@ -1542,14 +1554,39 @@ class Reverts:
         what they did is in none of that text, and stays where it stands. It is counted from the
         first write of the chain, the one that a revert undoes in the end, and from its
         beginning: a write may end, `done`, with a block in the body that someone added among its
-        requests. What it wrote and what the reverts below it did is no one's edit: left, it
-        would stand there twice (`_of_reverts`)."""
+        requests. What it wrote (`_of_the_first`) and what the reverts below it did
+        (`_of_reverts`) is no one's edit: left, it would stand there twice."""
         chain = chain_of(self._conn, began)
         return (f"append_body {what} at the end, in pieces if it is long, then delete_blocks the "
                 f"blocks that stood before it (read_body with_ids names them), "
-                f"{self._of_reverts(chain)}but none that someone else edited, itself or a block "
-                f"inside it, or added once write {chain[0]['id']} began, in several calls if there "
-                f"are many; where {REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
+                f"{self._of_the_first(chain)}{self._of_reverts(chain)}"
+                f"but none that someone else edited, itself or a block inside it, or added once "
+                f"write {chain[0]['id']} began, in several calls if there are many; "
+                f"where {REFUSES_ANY} of it with body_too_large, {FROM_HISTORY}")
+
+    @staticmethod
+    def _of_the_first(chain: list[sqlite3.Row]) -> str:
+        """What the way by hand says of the blocks the first write of the `chain`, no revert,
+        wrote itself: by what one who did not make it tells them. An append keeps their ids. A
+        replace keeps neither those nor their text: it is in the row of a revert that found the
+        body as the replace left it, at a version both rows hold. A body with an edit made among
+        the requests of the replace is at none: its version is `unknown` (`body_write.finished`).
+        With no block written (`_may_have_written`), nothing is said."""
+        first = chain[0]
+        if first["op"] not in ("append_body", "replace_body") or not _may_have_written(first):
+            return ""
+        left = version_held(first["version_after"])
+        found = next((row["id"] for row in chain if row["reverts"] == first["id"]
+                      and left not in (None, VERSION_UNKNOWN) and row["version_before"] == left
+                      and isinstance(before_of(row), str)), None)
+        if names_all_made(first):
+            told = "'made' in 'after' of it names them"
+        elif found is not None:
+            told = f"their text is in 'before' of write {found}; {SAME_TEXT}"
+        else:
+            told = ("the journal does not hold their text: only the page history in Notion tells "
+                    "one from a block someone added, and one in doubt stays")
+        return f"any that write {first['id']} itself wrote among them ({told}), "
 
     def _of_reverts(self, chain: list[sqlite3.Row]) -> str:
         """What the way by hand says of the blocks the reverts of the `chain` wrote: by which rows
@@ -1572,8 +1609,7 @@ class Reverts:
             f"write {n}" for n in sorted(held))
             + (", but for some whose text the journal no longer holds" if lost else "")
             if held else "the journal no longer holds their text")
-        return (f"any that a revert wrote among them ({told}; only the page history in Notion "
-                "tells one from a block someone added with the same text), ")
+        return f"any that a revert wrote among them ({told}; {SAME_TEXT}), "
 
     def _made_by(self, write_id: int) -> bool:
         """Whether the row of write `write_id` keeps the blocks it made by their

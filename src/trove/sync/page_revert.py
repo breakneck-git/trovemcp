@@ -178,7 +178,7 @@ class PageReverts:
             if self._reverts.lost_start(row, began) is not None:
                 return f"{self._reverts.no_start(row)}; read_body, and {BRING_BACK}"
             return self._before_by_hand(row, began)
-        if progress.get("made_whole", row["state"] == "done"):
+        if body_revert.names_all_made(row):
             return (f'read_body with_ids, then delete_blocks {UNEDITED} the blocks "made" in '
                     f"{ROW_AFTER} names")
         # `made` is not all it made, or (an older row) not only that
@@ -516,7 +516,7 @@ class PageReverts:
             # The blocks it made are kept by an append, and by the revert that put
             # back the row a revert of one took out (`body_revert.unreplace`).
             if made is not None and not self._reverts.begun_anew(write_id):
-                if not progress.get("made_whole", row["state"] == "done"):
+                if not body_revert.names_all_made(row):
                     # A row that failed before `made_whole` was kept may list blocks
                     # after the new ones: the answer to a put not at the end names them.
                     raise Refused(

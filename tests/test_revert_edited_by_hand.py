@@ -134,12 +134,14 @@ def test_a_list_counted_from_elsewhere_since_is_told_the_one_way_that_goes(
 
 
 def _in_pieces(said: str, write_id: int) -> None:
-    """The way in pieces, no revert having written a block."""
+    """The way in pieces after a replace, no revert having written a block."""
     assert (f"read_body, then replace_body with 'before' of write {write_id} (tool list_writes), "
             "any edit of the body carried over into it; where replace_body refuses that, "
             "append_body 'before' at the end, in pieces if it is long, then delete_blocks the "
-            "blocks that stood before it (read_body with_ids names them), but none that "
-            "someone else edited, itself or a block inside it, or added once write "
+            "blocks that stood before it (read_body with_ids names them), any that write "
+            f"{write_id} itself wrote among them (the journal does not hold their text: only the "
+            "page history in Notion tells one from a block someone added, and one in doubt stays), "
+            "but none that someone else edited, itself or a block inside it, or added once write "
             f"{write_id} began, in several calls if there are many; "
             "where append_body refuses even the smallest piece") in said, said
 
