@@ -7,15 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- README and the descriptions of `read_body`, `search` and a condition on `body` say what Trove
-  does with a synced block. Its text, in the original or a copy, is not shown by `read_body`, which
-  gives `<!-- notion:synced_block <id> -->` in its place, and is not found. Before, they said that
-  a copy may show an older text for up to a week. Only the `body_version` of a page that holds a
-  copy may be behind so, after an edit of the original: a write with it is refused
-  `version_conflict`, and `read_body` after it reads live. What Trove does is as before.
-
 ### Added
 
 - `update_page`, `update_page_destructive` and the `revert` of an `update_page` say in `warning`
@@ -28,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where no page may be linked so it makes no more requests than before. `after` of the write in
   `list_writes` keeps the ids in `lost_links`. README, *How writes behave*, says which links are
   not seen.
+
+### Changed
+
+- README and the descriptions of `read_body`, `search` and a condition on `body` say what Trove
+  does with a synced block. Its text, in the original or a copy, is not shown by `read_body`, which
+  gives `<!-- notion:synced_block <id> -->` in its place, and is not found. Before, they said that
+  a copy may show an older text for up to a week. Only the `body_version` of a page that holds a
+  copy may be behind so, after an edit of the original: a write with it is refused
+  `version_conflict`, and `read_body` after it reads live. What Trove does is as before.
 
 ### Fixed
 
