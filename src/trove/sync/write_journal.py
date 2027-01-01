@@ -584,9 +584,10 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
 
 def says_no_more(row: sqlite3.Row) -> bool:
     """Whether what the revert `row` did is lost with its `after_json`: spoiled in the file, left
-    as `null` by a start since (`rewrite.spoiled_write`), or none where every revert that ended so
-    keeps one: done, or with the version of the body it left. One refused before its first
-    request, by an older daemon, has none and says all by that."""
+    as `null` by a start since (`rewrite.spoiled_write`), or none where every revert of a body
+    that ended so keeps one: done, or with the version of the body it left. One refused before its
+    first request, by an older daemon, has none and says all by that; so does one done that has
+    nothing to keep, of a `create_view`: it has no revert, and no other asks this of it."""
     if row["after_json"] is not None:
         return object_of(row["after_json"]) is None
     return row["state"] == "done" or row["version_after"] is not None
