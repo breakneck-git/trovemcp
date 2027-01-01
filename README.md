@@ -288,7 +288,7 @@ A server that can start prints nothing there and waits: end it with Ctrl-D.
 codex mcp add trove -- /path/to/uvx trovemcp@0.5.0
 ```
 
-Variables go before the name, as in `codex mcp add --env TROVE_PROFILE=example-editor trove
+Put variables before the `--`, as in `codex mcp add --env TROVE_PROFILE=example-editor trove
 -- …`. The command writes this to `~/.codex/config.toml`, where you can write it by hand
 too:
 
@@ -1036,7 +1036,7 @@ integration of its own and let it read Notion from the start.
    that it does not start again at the next login: `launchctl bootout
    gui/$(id -u)/com.example.trove-sync` and delete its `.plist`, or `systemctl --user
    disable --now trove-sync`.
-2. **Make a copy** of the database and of the files beside it ([Backing up](#backing-up)).
+2. **Make a copy** of the database and of what goes with it ([Backing up](#backing-up)).
    Made before the stop, it may lack the last writes.
 3. **On the new machine** make the directory and `env`, as in step 2 of the
    [quick start](#quick-start). Put the copy where `db_path` says, under that name, and
@@ -1050,8 +1050,8 @@ integration of its own and let it read Notion from the start.
 5. **Start `trove-sync`**, see `full pass done` in its log, then
    [add the server](#connecting-a-client) to the clients. `list_writes` shows the writes
    made on the old machine, and `revert` undoes them as before.
-6. Once all works, delete the database and `env` on the old machine: they hold the same
-   private data.
+6. Once all works, delete the database, `env` and the copy of step 2 on the old machine, and
+   that copy wherever else you put it on the way: they hold the same private data.
 
 ## A damaged database
 
@@ -2220,8 +2220,9 @@ A refusal with a code begins with it: `<code>: <what is wrong>`. Some refusals o
 `query`, `aggregate` and the other reading tools have no code, only text for people. Nor
 has a write refused because the server cannot read the database. Nor has a call of a tool that
 is not offered: it is answered `Unknown tool: <name>`, as a name Trove never had; a write tool
-alone is refused with a code, `forbidden`, while the profile file cannot be used. New codes may
-come: take one you do not know for a refusal.
+alone is refused with a code while the profile file cannot be used: `config_invalid` under
+`TROVE_PROFILE`, `forbidden` without it. New codes may come: take one you do not know for a
+refusal.
 
 `outside_window`: the page is older than the window of its collection
 (`window_days`), so Trove does not hold it, and nothing was written. The message names
@@ -2907,11 +2908,12 @@ connection Trove writes with, and one a person made before the body was read, wh
 edited the page after it in the same minute; and what a person wrote in a page they brought back
 themselves between Trove's last look at it and its request.
 
-After any other `delete_blocks` the body is not read again, unless it cannot be told whether a
-block went to the trash: its `body_version` is that of the body read before the write, without
-the blocks it trashed. An edit someone made elsewhere in the body meanwhile is not in it: the
-next write by that `body_version`, or the `revert`, is refused `version_conflict`, and the edit
-stays.
+After a `delete_blocks` that took neither the last children of a block nor the original of a
+synced block whose copy stays on the page, the body is not read again, unless it cannot be told
+whether a block went to the trash: its `body_version` is that of the body read before the write,
+without the blocks it trashed. An edit someone made elsewhere in the body meanwhile is not in
+it: the next write by that `body_version`, or the `revert`, is refused `version_conflict`, and
+the edit stays.
 
 After an `update_block`, or its `revert`, the body is not read again: its `body_version` is reckoned from the
 body read before the write and the block as Notion answered it. Where that block is not
