@@ -15,6 +15,7 @@ from fake_notion import FakeNotion, _Rejected
 from test_append_body import journaled_revert
 from test_body import block
 from test_read_body import _put
+from test_revert_by_hand_walked import _walk
 from test_revert_edited_by_hand import _refused, _write
 from test_revert_of_a_reverted_revert import OPS, _follow, _reverted
 from test_revert_replace_in_place import _row
@@ -170,13 +171,13 @@ TWICE = "a second time"
 
 
 def _lost_on_the_way(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
-                     row: int) -> tuple[Any, ...]:
-    """`revert` of `row`, the answer to its first PATCH of a block lost and that request not
+                     row: int, lost: str = "PATCH") -> tuple[Any, ...]:
+    """`revert` of `row`, the answer to its first request `lost` and that request not
     carried out yet, its daemon going on: that request."""
     real, held = fake._route, list[tuple[Any, ...]]()
 
     def route(method: str, path: str, query: Any, body: Any) -> Any:
-        if method == "PATCH" and not held:
+        if method == lost:
             held.append((method, path, query, body))
             raise _Rejected(502, "bad_gateway", "no answer")
         return real(method, path, query, body)
@@ -236,3 +237,37 @@ def test_a_revert_after_one_whose_text_cannot_land_any_more_says_nothing(
 
     assert answer["ok"] is True and "warning" not in answer, answer
     assert daemon.read_ok()["markdown"] == before
+
+
+@OPS
+@pytest.mark.parametrize("reverts, asked", [
+    (((1, "left"), (1, "lost"), (2, "left")), 1),
+    (((1, "left"), (1, "lost"), (2, "left"), (4, "left")), 1),
+    (((1, "left"), (1, "lost"), (2, "left"), (4, "done")), 1),
+    (((1, "left"), (1, "done"), (3, "done"), (4, "left"), (2, "left")), 4)],
+    ids=lambda case: str(case) if isinstance(case, int) else
+    ", ".join(f"{ended} of {row}" for row, ended in case))
+def test_what_the_reverts_of_an_earlier_call_wrote_since_is_no_edit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str,
+    reverts: tuple[tuple[int, str], ...], asked: int
+) -> None:
+    """The body stood as the earlier call had left it, a trash after that not carried out or what
+    it took put back and taken again, and that call was reverted: the refusal names the way past
+    what that wrote."""
+    _written(daemon, fake, op)
+    stood = {1: "old 0\n\nold 1\n\nold 2\n"}
+    for row, ended in reverts:
+        stood[len(stood) + 1] = daemon.read_ok()["markdown"]
+        if ended == "lost":
+            _lost_on_the_way(daemon, fake, monkeypatch, row, "DELETE")
+        else:
+            _reverted(daemon, fake, monkeypatch, row, ended)
+
+    said = _refused(daemon, fake, asked, "invalid_value")
+
+    assert "has changed" not in said, said  # nobody edited it
+    if "by hand" in said or "'before' of write" in said:
+        _walk(daemon, fake, said, asked, NEW)
+    else:
+        _follow(daemon, said, asked)
+    assert daemon.read_ok()["markdown"] == stood[asked]

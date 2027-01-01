@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Where the journal does not tell the body a `revert` left, and a `revert` of that one moved the
   body since, the refusal of the next gives the way by hand to the body before the write. Before,
   it named only blocks to trash, and what was written anew stayed beside the body.
+- A `revert` of a write whose earlier `revert` was itself reverted since, the body having come to
+  be as that one left it, says which to revert first, or gives the way by hand to the body before
+  the write. Before, it said that the body had changed, which nobody had done, and named only
+  blocks to trash.
 
 ## [0.5.0] - 2027-01-01
 

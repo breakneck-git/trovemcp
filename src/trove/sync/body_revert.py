@@ -1864,7 +1864,15 @@ class Reverts:
         reverted left it: a later call of it (`_in_force`) took up what it had left and is
         reverted in its place. Where the body has moved on above that write, it is first to be as
         that call left it. Where the body is so already, `row` is undone
-        (`_undone_with_a_later`)."""
+        (`_undone_with_a_later`).
+
+        A revert of a call the body does not stand by any more may have moved it all the same
+        (`_from_the_side`): that call is reverted first, and then the write it is of. Of any
+        other none leads back: what the call wrote anew are other blocks than those left."""
+        side = self._from_the_side(row, page_id, since=since)
+        if side is not None:
+            return [*self._first(side["id"], page_id, since=since), side["id"], row["id"]] \
+                if side["reverts"] == row["id"] else []
         first, undone = self._first(row["id"], page_id, since=since), row["reverts"]
         if undone is None or first:
             return [*first, row["id"]]
@@ -1893,6 +1901,26 @@ class Reverts:
             unsaid = any(one["state"] == "failed" and past_keep(one) for one in chain)
             return [row["id"]] if unsaid else []
         return [*left, by]
+
+    def _from_the_side(self, row: sqlite3.Row, page_id: str, *, since: Came) -> sqlite3.Row | None:
+        """The revert, of a write the body stands by (`_standing`), that it does not stand by
+        itself, though one below it was the last to move the body: the body read then as that one
+        had left it, a trash by one after it on its way yet, or what that had taken put back and
+        taken again. None with no such one, or with `row` it or below it."""
+        chain = chain_of(self._conn, row["id"])
+        standing = self._standing(chain[0]["id"], page_id, since=since)
+        moved = [one[0] for one in map(self._in_force, (one["id"] for one in chain)) if one]
+        side = max(moved, key=lambda one: one["id"], default=None)
+        if side is None or side["id"] in standing:
+            return None
+        while side["reverts"] not in standing:
+            side = self._row(side["reverts"])
+        above = row
+        while above["id"] != side["id"]:
+            if above["reverts"] is None:
+                return side
+            above = self._row(above["reverts"])
+        return None
 
     def _standing(self, write_id: int, page_id: str, *, since: Came) -> set[int]:
         """The write `write_id`, the first of its chain, and those below it that the body stands
