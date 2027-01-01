@@ -39,6 +39,7 @@ from trove.sync.body_revert import (
     Reverts,
     moved_blocks,
 )
+from trove.sync.body_trashed import MAY_HAVE_GONE
 from trove.sync.body_write import BodyChanged, ListSet
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PagesAsked, PageWrites
@@ -86,6 +87,8 @@ _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
 _TOLD_BY_BODY = frozenset({"append_body", "delete_blocks"})
 # The writes whose revert goes by the version of the body.
 _OF_A_BODY = frozenset({"append_body", "replace_body", "delete_blocks", "update_block"})
+# Those a revert of which sends blocks to the trash for good.
+_TRASHES = frozenset({"append_body", "replace_body"})
 # The writes whose revert puts values back, and nothing else in its row tells whether it did:
 # the blocks of the other writes of a body are told by the reverts of those (`Reverts`), and what
 # goes to the trash or comes back is there or not.
@@ -245,8 +248,22 @@ class PageReverts:
                           "was written: look at what it wrote and put it back by hand")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
-        with self._unsure_told(journal, profile, row, since.at):
-            return self._revert(journal, profile, request, row, since)
+        try:
+            with self._unsure_told(journal, profile, row, since.at):
+                answer = self._revert(journal, profile, request, row, since)
+        except (Refused, Failed) as exc:
+            said = self._went_too(row, since)
+            if said is not None and exc.code != "forbidden":
+                exc.message = f"{exc.message}; {said}"
+            raise
+        return body_write.gone_told(answer, self._went_too(row, since))
+
+    def _went_too(self, row: sqlite3.Row, since: body_write.Came) -> str | None:
+        """What is said of blocks of the write `row` that went to the trash with an edit, found by
+        this call or told by the rows of those before it; None: nothing."""
+        if self._done_op(row) not in _TRASHES:
+            return None
+        return since.gone.words(self._reverts.told_before(row))
 
     @contextmanager
     def _unsure_told(self, journal: Journal, profile: Profile,
@@ -472,7 +489,8 @@ class PageReverts:
             raise Refused(
                 "invalid_value",
                 f"write {write_id} is unknown: it may or may not have landed; look at the "
-                f"{target_name(row['target_kind'])} first and write what it should hold",
+                f"{target_name(row['target_kind'])} first and write what it should hold"
+                + (f"; {MAY_HAVE_GONE}" if done == "replace_body" else ""),
             )
         if past_keep(row):
             raise Refused("invalid_value", f"journal row {write_id} past writes_keep_days: "

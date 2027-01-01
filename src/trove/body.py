@@ -718,6 +718,11 @@ def _alone(block: Mapping[str, Any]) -> dict[str, Any]:
     return {**block, "children": [], "has_children": False}
 
 
+def own_version(block: Mapping[str, Any]) -> str:
+    """The version of the content of a block alone, whatever is in it."""
+    return _digest([_normal(_alone(block))])
+
+
 def alike(sent: Sequence[Mapping[str, Any]], read: Sequence[Mapping[str, Any]]) -> bool:
     """Whether the blocks `read` from Notion are those `sent` to it, in order, each
     with its children: what moves the version of a body (`_normal`) tells them apart,

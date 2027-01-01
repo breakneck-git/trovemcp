@@ -137,7 +137,7 @@ def test_a_revert_stopped_with_the_body_written_back_is_named_by_the_one_it_reve
 def test_a_trash_that_lands_as_the_next_revert_sends_it_again_is_no_edit(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """Notion says to that one that there is no such block: it is in the trash by then."""
+    """Notion refuses that one: the block is in the trash by then."""
     before = _written(daemon, fake, op)
     real, held = fake._route, list[tuple[Any, ...]]()
 
@@ -308,10 +308,10 @@ ITEMS = "".join(f"- new {n}\n" for n in range(3))  # one reads the same with a b
 
 @OPS
 @pytest.mark.parametrize("markdown, edit, told", [
-    (NEW, "changed", "was edited"), (NEW, "inside", "was edited"),
-    (ITEMS, "inside", "was edited"),
-    (NESTED, "changed", "was edited"), (NESTED, "inside", "is not known"),
-    (NESTED, "none", "is not known")],
+    (NEW, "changed", "someone edited"), (NEW, "inside", "someone edited"),
+    (ITEMS, "inside", "someone edited"),
+    (NESTED, "changed", "someone edited"), (NESTED, "inside", "whether someone edited"),
+    (NESTED, "none", "whether someone edited")],
     ids=["its text", "put in it", "put in an item", "its text, with blocks in it",
          "changed in it", "none, with blocks in it"])
 def test_an_edit_of_the_block_itself_before_its_lost_trash_lands_is_told(
@@ -320,11 +320,10 @@ def test_an_edit_of_the_block_itself_before_its_lost_trash_lands_is_told(
 ) -> None:
     """The body without that block reads the same: the edit went to the trash with it. Notion
     does not list the blocks in it there: an edit of those, or that there was none, is not
-    known, and the revert after goes on."""
+    known. The revert goes on."""
     before = _written(daemon, fake, op, markdown)
     late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
     gone = late[1].rsplit("/", 1)[1]
-    others = [b for b in fake.block_ids(P1) if b != gone]
 
     def lands() -> None:
         _edit(fake, edit, fake.block_ids(P1).index(gone))
@@ -334,13 +333,8 @@ def test_an_edit_of_the_block_itself_before_its_lost_trash_lands_is_told(
               then=lands)
     answer = daemon.revert(1)
 
-    assert answer["code"] == "version_conflict", answer
-    assert f"block {gone} " in answer["error"] and told in answer["error"], answer
-    assert ("was edited" in answer["error"]) is (told == "was edited"), answer
-    assert MAY_BE_GONE in answer["error"], answer
-    assert fake.block_ids(P1) == others
-    again = daemon.revert(1)
-    assert again["ok"] is True and again["left"] == [], again
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert answer["warning"].startswith(f"{told} block {gone}"), answer
     assert daemon.read_ok()["markdown"] == before
 
 
@@ -444,10 +438,9 @@ def test_a_block_trashed_on_the_page_it_was_moved_to_is_told(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     """The lost trash of it found it there: someone moved it as the next revert waited."""
-    _written(daemon, fake, op)
+    before = _written(daemon, fake, op)
     late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
     gone = late[1].rsplit("/", 1)[1]
-    others = [b for b in fake.block_ids(P1) if b != gone]
 
     def lands() -> None:
         _moved(fake, gone, ANOTHER_PAGE, trashed=False)
@@ -456,10 +449,30 @@ def test_a_block_trashed_on_the_page_it_was_moved_to_is_told(
     fake.fail(late[1], 429, 1, method="DELETE", code="rate_limited", retry_after="0", then=lands)
     answer = daemon.revert(1)
 
-    assert fake._trashed_from[gone] == ANOTHER_PAGE and fake.block_ids(P1) == others
-    assert answer["code"] == "version_conflict", answer
-    assert f"block {gone} went to the trash from another place" in answer["error"], answer
+    assert fake._trashed_from[gone] == ANOTHER_PAGE
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert answer["warning"].startswith(f"someone moved block {gone} to another place"), answer
+    assert daemon.read_ok()["markdown"] == before
+
+
+@OPS
+def test_a_refusal_after_a_revert_stopped_part_way_says_the_first_block_left_may_be_gone(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The daemon stopped with its second trash on the way, which lands after that refusal."""
+    _written(daemon, fake, op)
+    wrote = fake.block_ids(P1)[3 if op == "append_body" else 0:]
+    # The revert of the replace writes the body before first.
+    late = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 2 if op == "append_body" else 3)
+    left = [b for b in fake.block_ids(P1) if b in wrote]
+    assert late[:2] == ("DELETE", f"/v1/blocks/{left[0]}") and left == wrote[1:], late
+
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "invalid_value" and ", ".join(left) in answer["error"], answer
     assert MAY_BE_GONE in answer["error"], answer
+    fake._route(*late)
+    assert left[0] in fake._trashed_blocks
 
 
 @pytest.mark.parametrize("how", ["lost", "stopped"])

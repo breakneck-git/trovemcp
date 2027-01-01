@@ -21,6 +21,7 @@ from test_write_daemon import _wait_for_request
 
 from trove import body, write_protocol
 from trove.sync import body_read, body_write, writes
+from trove.sync.body_trashed import MAY_HAVE_GONE, as_read
 from trove.sync.write_journal import LANDED_THEN_FAILED, STOPPED
 
 
@@ -866,16 +867,18 @@ def test_the_rest_of_a_revert_an_earlier_daemon_left_pending_is_refused_with_its
             "version_after = NULL, finished_at = NULL WHERE id = ?", (stopped["write_id"],))
     assert fake.block_ids(P1)[1:] == made[4:]
 
-    for named, maybe in ((made[4:], False), (made[3:], True)):
+    for named in (made[4:], made[3:]):
         answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
         assert answer["code"] == "invalid_value", answer
         assert (f"by write {stopped['write_id']}, which was stopped before or while it sent "
                 "to the trash the blocks of the append") in answer["error"], answer
         assert "could not be read" not in answer["error"], answer
-        assert answer["error"].endswith(
-            f"of the append's blocks not yet trashed: {', '.join(named)}"), answer
-        assert ("may be in the trash already" in answer["error"]) is maybe, answer
+        # Its row does not say how the last one gone was read.
+        assert (f"of the append's blocks not yet trashed: {', '.join(named)}; "
+                f"whether someone edited block {made[3]}, or a block in it") in answer["error"], \
+            answer
+        assert "may be in the trash already" in answer["error"], answer
     row = next(r for r in daemon.writes() if r["id"] == stopped["write_id"])
     assert (row["state"], row["version_after"]) == ("unknown", "unknown")
     assert fake.deletes() == made  # the second of the stopped revert's, refused
@@ -935,7 +938,7 @@ def test_a_revert_left_pending_after_one_whose_body_after_is_not_known_is_not_lo
             "the trash already, and how many is not known without a read of the body: "
             "read_body with_ids first, and trash only those that stand in the body "
             "(delete_blocks refuses a block that is not in the body), and with none of them "
-            "in the body nothing is left to trash; to trash by hand "
+            f"in the body nothing is left to trash; {MAY_HAVE_GONE}; to trash by hand "
             ) in answer["error"], answer
     assert answer["error"].endswith(
         f"of the append's blocks not yet trashed: {', '.join(made[3:])}"), answer
@@ -978,10 +981,12 @@ def _all_trashed_by_a_stopped_revert(daemon: Daemon, fake: FakeNotion,
     first = daemon.call(op="revert", profile="editor", write_id=write_id)
     assert first["ok"] is True and first["left"] == made[3:], first
     priced(monkeypatch, 100)
+    last = as_read(daemon.client.get_block(made[-1]))
     with daemon.conn:  # as the row stands while the call is under way
         daemon.conn.execute(
-            "UPDATE writes SET state = 'pending', reason = NULL, after_json = NULL, "
-            "version_after = NULL, finished_at = NULL WHERE id = ?", (first["write_id"],))
+            "UPDATE writes SET state = 'pending', reason = NULL, after_json = ?, "
+            "version_after = NULL, finished_at = NULL WHERE id = ?",
+            (json.dumps({"as_read": last}), first["write_id"]))
     for block_id in made[3:]:
         fake._trash_block(block_id)
     return write_id, first["write_id"], after
@@ -1154,7 +1159,8 @@ def test_a_revert_of_an_append_stopped_after_some_of_its_trashes_is_refused_as_b
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
     assert answer["code"] == "invalid_value", answer
-    assert answer["error"].endswith(f"of the append's blocks not yet trashed: {made[4]}"), answer
+    assert (f"of the append's blocks not yet trashed: {made[4]}; "
+            f"whether someone edited block {made[3]}, or a block in it") in answer["error"], answer
     row = next(r for r in daemon.writes() if r["id"] == stopped)
     assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
     assert next(r for r in daemon.writes() if r["id"] == write_id)["reverted_by"] is None

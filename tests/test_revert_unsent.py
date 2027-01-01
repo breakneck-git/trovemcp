@@ -154,7 +154,8 @@ def test_a_revert_of_an_append_killed_after_its_first_trash_then_an_edit_is_refu
     assert answer["code"] == "invalid_value", answer
     assert (f"by write {stopped}, which was stopped before or while it sent to the trash "
             "the blocks of the append: ") in answer["error"], answer
-    assert answer["error"].endswith(f"of the append's blocks not yet trashed: {made[1]}"), answer
+    assert (f"of the append's blocks not yet trashed: {made[1]}; "
+            f"whether someone edited block {made[0]}, or a block in it") in answer["error"], answer
     row = _row(daemon, stopped)
     assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
     assert fake.deletes() == made[:1]

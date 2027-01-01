@@ -33,8 +33,10 @@ from test_write_place_repeat import _going_on
 
 from trove import write_protocol
 from trove.sync.body_revert import ITS_LAST
+from trove.sync.body_trashed import as_read
 from trove.sync.body_write import LEFT_AS
 from trove.sync.write_journal import STOPPED, UNSENT, landed_then_failed
+from trove.version import canonical_json
 
 OPS = pytest.mark.parametrize("op", ["append_body", "replace_body"])
 CHANGED = "the body has changed since it was read"
@@ -92,11 +94,16 @@ def _reverted(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     assert answer["ok"] is (ended in ("left", "done", "stopped at its end")), answer
     if answer["ok"]:
         assert bool(answer.get("left")) is (ended == "left"), answer
-    if ended == "stopped at its end":  # its row as it stood before it was closed
+    if ended == "stopped at its end":
+        # Its row as it stood before it was closed, no more of it than how the last block it
+        # trashed was read.
+        kept = {"as_read": as_read(daemon.client.get_block(fake.deletes()[-1]))} \
+            if answer.get("trashed") else None
         with daemon.conn:
             daemon.conn.execute(
-                "UPDATE writes SET state = 'pending', after_json = NULL, version_after = NULL, "
-                "finished_at = NULL WHERE id = ?", (answer["write_id"],))
+                "UPDATE writes SET state = 'pending', after_json = ?, version_after = NULL, "
+                "finished_at = NULL WHERE id = ?",
+                (kept and canonical_json(kept), answer["write_id"]))
             daemon.conn.execute("UPDATE writes SET reverted_by = NULL WHERE reverted_by = ?",
                                 (answer["write_id"],))
     return int(answer["write_id"])
@@ -421,7 +428,8 @@ def test_a_revert_stopped_after_one_refused_at_its_first_trash_names_the_blocks_
 
     assert "which was stopped before or while it sent to the trash the blocks of the replace" \
         in said, said
-    assert said.endswith(f"not yet trashed: {', '.join(left[1:])}"), said
+    assert (f"not yet trashed: {', '.join(left[1:])}; whether someone edited block {left[0]}"
+            ) in said, said
 
 
 def _refused_then_stopped_and_closed(daemon: Daemon, fake: FakeNotion,
@@ -461,7 +469,8 @@ def test_a_revert_stopped_after_one_stopped_with_nothing_landed_names_the_blocks
 
     said = _refused(daemon, fake, write_id, "invalid_value")
 
-    assert said.endswith(f"not yet trashed: {', '.join(left[1:])}"), said
+    assert (f"not yet trashed: {', '.join(left[1:])}; whether someone edited block {left[0]}"
+            ) in said, said
 
 
 @pytest.mark.parametrize("calls", [1, 2], ids=["in one call", "in two"])

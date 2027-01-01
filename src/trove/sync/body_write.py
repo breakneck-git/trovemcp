@@ -135,6 +135,7 @@ from trove.notion import (
 from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
 from trove.sync import body_read, write, write_area
+from trove.sync.body_trashed import AS_READ, Gone, as_read, parent_of, patched
 from trove.sync.pages import edited_since
 from trove.sync.write_journal import (
     UNKNOWN,
@@ -459,13 +460,6 @@ def revertible(trashed: list[str], siblings: dict[str, list[str]]) -> bool:
 def under_of(siblings: dict[str, list[str]]) -> dict[str, str]:
     """The parent each block a delete keeps the place of stood in, by its bare id."""
     return {bare(c): parent_id for parent_id, stood in siblings.items() for c in stood}
-
-
-def parent_of(block: Mapping[str, Any]) -> tuple[str, str]:
-    """The type and the id of the parent Notion names for a block; "" where it names none."""
-    parent = block.get("parent") or {}
-    kind = str(parent.get("type") or "")
-    return kind, str(parent.get(kind) or "")
 
 
 def gone_from_elsewhere(block: Mapping[str, Any], parent_id: str) -> str | None:
@@ -803,6 +797,15 @@ def and_warned(answer: dict, said: str) -> dict:
     return {**answer, "warning": said}
 
 
+def gone_told(answer: dict, said: str | None) -> dict:
+    """`answer` with what it says of blocks that went to the trash with an edit (`Gone.words`):
+    in its `warning`, or in the text of a refusal, after the rest."""
+    if said is None:
+        return answer
+    return and_warned(answer, said) if answer.get("ok") else {
+        **answer, "error": f"{answer['error']}; {said}"}
+
+
 def _write(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     request: dict, *, replace: bool, admit: Callable[[str], None] | None = None,
@@ -817,9 +820,10 @@ def _write(
     writer = Writer(client, of)
     if not replace:
         writer.made = []
-    return guarded(conn, journal, page_id, writer, partial(
+    writer.gone = since.gone
+    return gone_told(guarded(conn, journal, page_id, writer, partial(
         _after_open, conn, client, journal, page_id, request, made, position, expected,
-        writer, replace=replace, admit=admit, since=since))
+        writer, replace=replace, admit=admit, since=since)), since.gone.words())
 
 
 def sized(blocks: list[dict[str, Any]], op: str, what: str = "the markdown") -> int:
@@ -1072,6 +1076,7 @@ def after_read(
     writer.there = {bare(b["id"]) for b in live}
     if replace:
         writer.old = [b["id"] for b in live]
+        writer.take(live)
     if request["dry_run"]:
         first = body.next_request(blocks)
         return journal.dry_run(blocks=writer.of, **({"trash": len(writer.old)} if replace else {}),
@@ -1179,6 +1184,8 @@ class Came:
     found: Found | None = None
     looked: dict[str, dict[str, Any]] = field(default_factory=dict)
     looking: float = 0.0  # the seconds those blocks took to read
+    # The blocks this call found in the trash by a request whose outcome was not known.
+    gone: Gone = field(default_factory=Gone)
     # The reads a write takes again once it landed (`reading`): their price, and how many
     # times it they took.
     after: float = 0.0
@@ -1685,8 +1692,9 @@ def ended(conn: sqlite3.Connection, client: NotionClient, journal: Journal, page
         progress = {**progress, LEFT_AS: body.kept_as(left)}
     if versions:
         # At the second of them the block that trash was sent for is in the trash, and the
-        # revert again passes over it (`body_revert.unappend`).
-        progress = {**progress, "versions": versions}
+        # revert again passes over it (`body_revert.unappend`), and says whether someone edited
+        # it first.
+        progress = {**writer.first_read(), **progress, "versions": versions}
     done = {"after_json": canonical_json(progress),
             **({} if unwritten or broke and not writer.landed else {"version_after": after})}
     # The revert that goes on after this one finds the body without its version.
@@ -1973,6 +1981,15 @@ def read_after(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
         return VERSION_UNKNOWN, True
 
 
+def as_it_is(client: NotionClient, block_id: str) -> dict[str, Any] | None:
+    """A block by its id; None where it cannot be read."""
+    try:
+        now: dict[str, Any] | None = read(client.get_block, block_id, unreadable_none=True)
+        return now
+    except Failed:
+        return None
+
+
 class Writer:
     """The requests of one call and what of it has landed."""
 
@@ -2000,7 +2017,7 @@ class Writer:
         self.made_whole = True
         # append_body: keeps in its row what landed, after each request answered.
         self.keep: Callable[[], None] | None = None
-        self.page = ""  # the page the blocks go to (`append`)
+        self.page = ""  # the page the blocks go to (`append`), or go to the trash from
         # The blocks read on the way up to the page, by id, and the client's count of
         # pauses they were read at: one is read once after each pause (`_in_body`).
         self.links: dict[str, dict[str, Any]] = {}
@@ -2019,9 +2036,15 @@ class Writer:
         # Why the answer to the last request was lost, the write not there when last read
         # (`_twice`): it may land yet. None with none lost, and once it landed.
         self.lost: str | None = None
-        # A revert: the first block it trashes as read, where the trash of it a revert before
-        # sent may land as this one runs, the version of the body without that block, and the page.
-        self.may_go: tuple[dict[str, Any], str, str] | None = None
+        # A revert: the first block it trashes as read, where the trash of it a call before
+        # sent may land as this one runs, and the version of the body without that block.
+        self.may_go: tuple[dict[str, Any], str] | None = None
+        # The blocks of the top level as read, by bare id (`take`), and those found in the trash
+        # by a request with no outcome known, one of this call or of one before it. None: a call
+        # that took no body to trash blocks of, a delete_blocks (they come back with any edit of
+        # them) or a revert of an attach_file (it reads its block again itself).
+        self.read: dict[str, dict[str, Any]] | None = None
+        self.gone = Gone()
         # Whether that request takes a block out of the trash, not to it.
         self.takes_out = False
         # The block Notion refused to send to the trash, where it would refuse it again.
@@ -2058,8 +2081,27 @@ class Writer:
     def _going(self) -> None:
         """A request is sent now: the row that says none went is told first."""
         if not self.sent and self.unsent is not None:
-            self.unsent.sending()
+            self.unsent.sending(**patched(self.last_read()))
         self.sent = True
+
+    def take(self, live: list[dict[str, Any]]) -> None:
+        """The body `live` as read: how each block of its top level was."""
+        self.read = {bare(block["id"]): block for block in live}
+
+    def last_read(self) -> dict[str, Any]:
+        """What the row is to keep before the first DELETE of a call that trashes all that is
+        left: how the last of it was read, for a daemon that stops at that one. Nothing where the
+        row keeps another not known already (`Gone.kept`)."""
+        return self._read_as(self.old[-1]) \
+            if self.rest == [] and self.old and self.gone.unsure is None else {}
+
+    def first_read(self) -> dict[str, Any]:
+        """What the row is to keep of a call that ended at a trash: how the block whose trash may
+        land yet was read."""
+        return self._read_as(self.left()[0]) if self.first_may_go() else {}
+
+    def _read_as(self, block_id: str) -> dict[str, Any]:
+        return {} if self.read is None else {AS_READ: as_read(self.read[bare(block_id)])}
 
     @property
     def landed(self) -> bool:
@@ -2094,7 +2136,9 @@ class Writer:
                 out["at_start"] = self.at_start + len(self.tree)
         if self.rest is not None:
             out["left"] = self.left()
-        return {**out, "trashed": self.trashed, "of_old": len(self.old)} if self.old else out
+        if self.old:
+            out |= {"trashed": self.trashed, "of_old": len(self.old)}
+        return self.gone.kept(out)
 
     def kept(self) -> dict[str, Any]:
         """Of `after_json`, what a delete_blocks knows of its blocks before the
@@ -2280,13 +2324,20 @@ class Writer:
                        f"block was {stood} when last read, and {then}", ended_by)
 
     def trash(self, block_id: str) -> None:
-        """DELETE a block: to the trash with its children (`_twice`)."""
+        """DELETE a block: to the trash with its children (`_twice`). One that is there already
+        Notion refuses: gone by a request whose answer was lost, of this call or of one before,
+        it is trashed all the same (`_gone_already`)."""
         self.takes_out = False
 
         def send() -> None:
             try:
-                self._client.delete_block(block_id)
+                taken = self._client.delete_block(block_id)
+                if self._unsure_of(block_id):
+                    self._seen(block_id, taken, just_read=True)
             except NotionHTTPError as exc:
+                if (exc.status == 404 or exc.status == 400 and _OF_THE_TRASH.search(
+                        exc.message or "")) and self._gone_already(block_id):
+                    return
                 # A 429 comes here only as a block of the integration, no load: waiting does
                 # not help (`NotionClient`).
                 if exc.status in (400, 403, 404, 429) \
@@ -2294,45 +2345,70 @@ class Writer:
                     self.refused = block_id
                 raise
 
+        def landed(lost: str) -> bool:
+            now = self._read_lost(block_id, lost, f"the trash of block {block_id}")
+            if now.get("in_trash"):
+                self._seen(block_id, now, just_read=not self._of_an_earlier(block_id))
+            return bool(now.get("in_trash"))
+
         try:
-            self._twice(block_id, send, lambda lost: self._in_trash(
-                block_id, lost, f"the trash of block {block_id}"))
+            self._twice(block_id, send, landed)
         except BodyChanged as exc:
             if not self._went_by_an_earlier(block_id, exc):
                 raise
         self.refused = None  # the refusal came of the trash landed before it
 
+    def _of_an_earlier(self, block_id: str) -> bool:
+        """Whether a trash of the block a call before sent may land as this one runs."""
+        return self.may_go is not None and self.may_go[0]["id"] == block_id
+
+    def _unsure_of(self, block_id: str) -> bool:
+        """Whether a request before this one may have taken the block of a body to the trash."""
+        return self.read is not None and (self.lost is not None or self._of_an_earlier(block_id))
+
+    def _seen(self, block_id: str, now: dict[str, Any] | None, *, just_read: bool) -> None:
+        """The block in the trash (`Gone.seen`), and what that tells in the row at once: a daemon
+        stopped at the next request would lose it."""
+        if self.read is not None and self.gone.seen(
+                block_id, now, as_read(self.read[bare(block_id)]), self.page,
+                just_read=just_read) and self.unsent is not None:
+            self.unsent.sending(**patched(self.gone.kept({})))
+
+    def _gone_already(self, block_id: str) -> bool:
+        """Whether a block whose trash Notion refuses, for it is in the trash or not to be found,
+        went there by a request before: it is read there. First the page: the words are
+        the same of a block that went there with it and comes back with it, which is
+        `CutByTrash`. Not where the call has no time for these, or the page cannot be read: the
+        refusal stands, and the revert again looks. Of a block that cannot be read, whether
+        someone edited it is not known."""
+        if not self._unsure_of(block_id) or not self.in_time(write_protocol.call_seconds(2)):
+            return False
+        try:
+            above = body_read.in_trash(self._client, body_read.Reader(self._client), self.page)
+        except Failed:
+            return False
+        if above is not None:
+            raise body_read.cut_by_trash(self._client, above)
+        now = as_it_is(self._client, block_id)
+        earlier = self._of_an_earlier(block_id)
+        if not now.get("in_trash") if now is not None else not earlier:
+            return False
+        self._seen(block_id, now, just_read=not earlier)
+        return True
+
     def _went_by_an_earlier(self, block_id: str, met: BodyChanged) -> bool:
         """Whether the body `met` before the trash of `block_id` is sent again is the one that
-        trash leaves, by a request of the revert before (`may_go`): nobody edited it. That body
-        is given only while nothing of this revert landed (`body_kept`): the block is the first.
-        An edit of that block itself went to the trash with it, and the body does not tell it:
-        the block is read there, and one not as it was is `BodyChanged`. So is one moved to
-        another place first, where that trash took it from, and one with blocks in it: Notion
-        lists none of a block in the trash (404), and whether someone edited those is not
-        known."""
+        trash leaves, by a request of the call before (`may_go`): nobody edited the rest. That
+        body is given only while nothing of this call landed (`body_kept`): the block is the
+        first. An edit of that block itself the body does not tell: the block does (`_seen`)."""
         if self.may_go is None or met.live is None:
             return False
-        was, without, page_id = self.may_go
-        if body.render(met.live).version != without:
+        if body.render(met.live).version != self.may_go[1]:
             return False
-        now = self._read_lost(block_id, "by the revert before", f"the trash of block {block_id}")
-        if not now.get("in_trash"):
+        now = as_it_is(self._client, block_id)
+        if now is not None and not now.get("in_trash"):
             return False
-        if moved := gone_from_elsewhere(now, page_id):
-            raise BodyChanged(f"{moved}: someone moved it there before the trash of it that the "
-                              "revert before sent was carried out")
-        holds = body_read.holds_body(now)
-        alone = {key: value for key, value in was.items() if key != "children"}
-        if holds != body_read.holds_body(was) \
-                or body.render([now]).version != body.render([alone]).version:
-            raise BodyChanged(f"block {block_id} was edited, itself or the blocks in it, before "
-                              "the trash of it that the revert before sent was carried out: the "
-                              "edit is in the trash with it")
-        if holds:
-            raise BodyChanged(f"block {block_id} is in the trash by the revert before, and "
-                              "whether someone edited the blocks in it first is not known: "
-                              "Notion does not list them there")
+        self._seen(block_id, now, just_read=False)
         return True
 
     def first_may_go(self) -> bool:
@@ -2422,11 +2498,6 @@ class Writer:
         if parent_id and bare(parent_id) != bare(self.under[bare(block["id"])]):
             self.astray.append(f"block {block['id']} came back {elsewhere(kind, parent_id)}")
         return True
-
-    def _in_trash(self, block_id: str, lost: str, sent: str) -> bool:
-        """Whether the block is in the trash, read after the answer to `sent`,
-        the request that moved it, was lost."""
-        return bool(self._read_lost(block_id, lost, sent).get("in_trash"))
 
     def _read_lost(self, block_id: str, lost: str, sent: str) -> dict[str, Any]:
         """The block, read after the answer to `sent`, a request to move it, was lost."""

@@ -48,6 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An edit someone made of a block of a body no longer goes to the trash with no word of it, where
+  the request that trashed the block had lost its answer, or `trove-sync` had stopped as it went,
+  and it landed after the edit. The `revert` that finds the block in the trash says in `warning`,
+  or in the text of its refusal, that someone edited the block or moved it first, or that this is
+  not known, as of a block with blocks in it, which Notion does not list there; and each call
+  after says it again, one refused as already reverted among them. Before, the answer was `ok`
+  with no word of it. So it is after a `replace_body` whose last request was lost.
+- A `revert` whose block to trash went there by such a request as the `revert` ran goes on. Before,
+  it was refused with Notion's words that the block is archived, and only a third one ended it.
 - A `revert` that writes blocks anew after one before it was stopped, or lost the answer, as it
   wrote them, says in `warning` that the request of that one may land yet and put its blocks in
   the body a second time. So does one after two such, the second stopped once it had written them
@@ -61,11 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blocks to trash.
 - A `revert` told by Notion to wait, as the request to trash a block that the `revert` before it
   had lost the answer to was carried out, goes on. Before, it was refused `version_conflict`, as
-  if someone had edited the body. Where someone did, that block or any other, or moved that block
-  to another page and the request trashed it there, the refusal says that the first of the blocks
-  it names may be in the trash already, and so it does after a `revert` in which `trove-sync`
-  failed once it had sent the request. A block with blocks in it is refused so, edited or not, for
-  Notion does not list them once it is in the trash: the next `revert` goes on.
+  if someone had edited the body. Where someone did edit another block, the refusal says that the
+  first of the blocks it names may be in the trash already, and so it does after a `revert` in
+  which `trove-sync` failed, or was stopped, once it had sent the request.
 - A write to a page in the trash says so whether or not the sync has marked the page gone. Once
   it had, every write but `trash_page`, `restore_page` and most reverts was refused
   `unknown_collection`, "is not in Trove". Now it is `invalid_value`, "is in the trash: restore it

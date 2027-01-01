@@ -702,8 +702,9 @@ def test_a_request_that_lands_as_the_revert_again_sends_its_own_does_not_hold_ba
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, what: str, at: int,
     seen: str
 ) -> None:
-    """The body was read with the block in it: the revert again meets it in the trash. Where it
-    looks at the body before it sends its own again, it goes on by itself."""
+    """The body was read with the block in it: the revert again meets it in the trash, by the
+    refusal of Notion or as it looks at the body before it sends its own again, and goes on by
+    itself."""
     asked, going = WRITES[what](daemon, fake)
     lost = _loses(fake, monkeypatch, going[at], "lost twice")
     assert daemon.call(profile="editor", **asked).get("code") == "outcome_unknown"
@@ -716,13 +717,9 @@ def test_a_request_that_lands_as_the_revert_again_sends_its_own_does_not_hold_ba
         fake.fail(path, 429, 1, method="DELETE", code="rate_limited", retry_after="0",
                   then=lambda: fake._trash_block(going[at]))
     last = daemon.call(profile="editor", **asked)
-    trashed = 3 - at
-    if seen == "refused":
-        assert last["ok"] is False, last
-        fake.clear_failures()
-        last, trashed = daemon.call(profile="editor", **asked), 2 - at
 
-    assert (last["ok"], last.get("trashed"), last.get("left")) == (True, trashed, []), last
+    assert (last["ok"], last.get("trashed"), last.get("left")) == (True, 3 - at, []), last
+    assert "warning" not in last, last
     assert daemon.read_ok()["markdown"] == "p0\n"  # as before the write
     assert not set(going) & set(fake.block_ids(P1))
 
@@ -1240,7 +1237,8 @@ def test_that_revert_stopped_among_its_trashes_names_the_blocks_of_the_replace(
 
     assert answer["code"] == "invalid_value", answer
     assert "sent to the trash the blocks of the replace: " in answer["error"], answer
-    assert answer["error"].endswith(f"not yet trashed: {', '.join(left[1:])}"), answer
+    assert (f"not yet trashed: {', '.join(left[1:])}; whether someone edited block {left[0]}"
+            ) in answer["error"], answer
     assert fake.block_ids(P1)[1:3] == going[1:]
 
 

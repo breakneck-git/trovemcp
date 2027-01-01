@@ -34,7 +34,9 @@ from test_revert_replace_in_place import (
 from test_revert_taken_up import LANDS, _stopped_at, _unknown
 from test_write_place_repeat import _going_on, _wait_out
 
+from trove.sync.body_trashed import as_read
 from trove.sync.write_journal import LANDED_THEN_FAILED, STOPPED
+from trove.version import canonical_json
 
 APPENDS = f"^/v1/blocks/{P1}/children$"
 
@@ -238,9 +240,11 @@ def _written_back(daemon: Daemon, fake: FakeNotion,
 def _left_open(daemon: Daemon, write_id: int, how: str, *, journaled: bool = True) -> dict:
     """The row of a write as a process killed in the middle of it leaves it
     (`pending`), or as the next daemon closes it at its start (`closed`);
-    `journaled`: with what it kept before its first trash, else killed before that.
-    The row."""
+    `journaled`: with what it kept before its first trash, how the last of the blocks it
+    left was read among it, for it was to trash them all; else killed before that. What it kept
+    but for that, which the row does not keep once closed, in the row given back."""
     state, reason = ("pending", None) if how == "pending" else ("unknown", STOPPED)
+    row = _row(daemon, write_id)
     with daemon.conn:
         daemon.conn.execute(
             "UPDATE writes SET state = ?, reason = ?, finished_at = NULL WHERE id = ?",
@@ -249,7 +253,13 @@ def _left_open(daemon: Daemon, write_id: int, how: str, *, journaled: bool = Tru
             daemon.conn.execute(
                 "UPDATE writes SET after_json = NULL, version_after = NULL WHERE id = ?",
                 (write_id,))
-    return _row(daemon, write_id)
+            return _row(daemon, write_id)
+        kept = json.loads(row["after_json"])
+        daemon.conn.execute(
+            "UPDATE writes SET after_json = ? WHERE id = ?",
+            (canonical_json({**kept, "as_read": as_read(
+                daemon.client.get_block(kept["left"][-1]))}), write_id))
+    return {**_row(daemon, write_id), "after_json": row["after_json"]}
 
 
 HOW = pytest.mark.parametrize("how", ["pending", "closed"])
@@ -296,20 +306,24 @@ def test_a_revert_stopped_after_its_first_trash_is_refused_with_the_blocks_it_le
     fake._trash_block(new[0])  # the one trash that landed before the daemon stopped
 
     # Refused now, the body read to see what the stop left: only the blocks still
-    # in it are named. And after, with no body read: all it had left, of which
-    # the first may be gone.
-    for named, maybe in ((new[1:], False), (new, True)):
+    # in it are named. And after, with no body read: all it had left. Of either the
+    # first may be gone: its trash may have been on its way. The row does not say how
+    # the one that is gone was read.
+    for named in (new[1:], new):
         daemon.mark = len(fake.requests)
         answer = daemon.revert(write_id)
 
         _stopped_among_its_trashes(answer, stopped)
-        assert answer["error"].endswith(
-            f"of the replace's blocks not yet trashed: {', '.join(named)}"), answer
-        assert ("may be in the trash already" in answer["error"]) is maybe, answer
+        assert (f"of the replace's blocks not yet trashed: {', '.join(named)}; "
+                f"whether someone edited block {new[0]}, or a block in it") in answer["error"], \
+            answer
+        assert "may be in the trash already" in answer["error"], answer
         assert {method for method, _path in daemon.sent(writes_only=False)} <= {"GET"}
         row = _row(daemon, stopped)
         assert (row["state"], row["version_after"]) == ("unknown", "unknown"), row
-        assert row["after_json"] == kept["after_json"]
+        after = json.loads(row["after_json"])
+        assert after.pop("as_read")["id"] == new[0]
+        assert after == json.loads(kept["after_json"])
     assert fake.block_ids(P1)[:2] == new[1:]
     # The way the first refusal names leads to the body before.
     trashed = _delete(daemon, new[1:])

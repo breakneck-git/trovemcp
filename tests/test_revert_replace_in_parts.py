@@ -119,7 +119,9 @@ def test_no_block_goes_to_the_trash_before_the_body_before_is_written_read_and_j
     # As the first trash is sent the row holds what a revert again goes by.
     row = rows[0]
     assert row["id"] == answer["write_id"] and row["state"] == "pending", row
-    assert json.loads(row["after_json"]) == {
+    after = json.loads(row["after_json"])
+    assert after.pop("as_read")["id"] == new[-1]  # for a stop at the last
+    assert after == {
         "written": 3, "of": 3, "copied": True, "left": new, "trashed": 0, "of_old": 2}
     with_both = row["version_after"]
     assert with_both is not None and with_both != answer["body_version"]
