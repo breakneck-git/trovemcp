@@ -3076,6 +3076,9 @@ call `revert` again with the same `write_id`. It reads the body and goes on from
 block moved since or not. Where that body is not one the first could have left, it is refused
 `version_conflict`, nothing sent; so it is where the block is out of the body for it was moved to
 another page, not sent to the trash.
+Where the request that may land yet is one that writes blocks, the body before or those of an
+append put back, the next `revert` writes them itself, and its `warning` names the revert before:
+once that request lands its blocks are in the body a second time. `read_body` before the next write.
 Where a `revert` of a `delete_blocks` stopped part-way, or its outcome is not known, `revert` with the
 `write_id` of that one goes on with it too: it brings back what is still in the trash, and does
 not undo what came back.

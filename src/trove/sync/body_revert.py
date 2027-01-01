@@ -1162,14 +1162,20 @@ def _leaves_to_go_on(kept: dict[str, Any], unkept: bool) -> bool:
     return unkept or "left" in kept or "copied" in kept
 
 
-def _lost_a_trash(row: sqlite3.Row, block_id: str) -> bool:
-    """Whether the revert `row`, one that ended, may have sent a request with no answer since, a
-    trash of `block_id`: it may land yet. That of one whose outcome is not known did, and that of
-    one whose daemon stopped, or that is told by the body as it was read then, may have, but where
-    it says that none went (`UNSENT`). A row that names no blocks `left` may be of this one."""
-    left = after_of(row).get("left")
+def _may_land(row: sqlite3.Row) -> bool:
+    """Whether the revert `row`, one that ended, may have sent a request with no answer since: it
+    may land yet. One whose outcome is not known did, and one whose daemon stopped, or that is
+    told by the body as it was read then, may have, but where it says that none went
+    (`UNSENT`)."""
     return (row["state"] == UNKNOWN or row["reason"] in (STOPPED, "not_landed")) \
-        and not says_unsent(row) and (left is None or list(map(bare, left[:1])) == [bare(block_id)])
+        and not says_unsent(row)
+
+
+def _lost_a_trash(row: sqlite3.Row, block_id: str) -> bool:
+    """Whether a trash of `block_id` by the revert `row` may land yet (`_may_land`). A row that
+    names no blocks `left` may be of this one."""
+    left = after_of(row).get("left")
+    return _may_land(row) and (left is None or list(map(bare, left[:1])) == [bare(block_id)])
 
 
 def _ended_at_a_trash(kept: dict[str, Any]) -> bool:
@@ -2137,6 +2143,25 @@ class Reverts:
         return bool(left) and any(
             _lost_a_trash(row, left[0])
             for row in (last, *self._ended_reverts(write_id, last["id"])))
+
+    def text_may_land(self, write_id: int) -> int | None:
+        """The last revert of write `write_id` whose request to write blocks may land yet
+        (`_may_land`): beside those a revert after it wrote, they are in the body twice. None
+        with no such one.
+
+        A revert that ended by itself says whether it was writing when an answer was lost: of
+        blocks it makes (`copied`, `made`) fewer were `written` than it had to. The row of one
+        whose daemon stopped does not: it began from the body the one after it did, and so was to
+        write where that one wrote."""
+        wrote = False  # a revert after this one did
+        for row in self._ended_reverts(write_id):
+            kept = after_of(row)
+            if _may_land(row) and kept.get("copied") is not True and (
+                    ("copied" in kept or "made" in kept) and kept["written"] < kept["of"]
+                    if "written" in kept else wrote):
+                return int(row["id"])
+            wrote = wrote or bool(kept.get("written"))
+        return None
 
     def last_revert(self, write_id: int, unkept: bool, *,
                      below: int | None = None) -> tuple[sqlite3.Row, dict[str, Any]] | None:

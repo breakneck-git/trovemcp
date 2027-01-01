@@ -566,12 +566,22 @@ class PageReverts:
                                                     u.source))
 
     def _or_not_as_before(self, u: _Undo, answer: dict) -> dict:
-        """`answer`, of a revert of a body, with a warning where it was carried out to its end and
+        """`answer`, of a revert of a body, with a warning where the body may not stay as it left
+        it, the text of a revert before it on its way yet (`Reverts.text_may_land`), and where it
+        was carried out to its end and
         the body it left is not the one before the write, by the version its row keeps: a list of
         blocks in a row may lack one, and nothing else in the row tell. The body is not looked at
         for that: where the call did not read it after, nothing is said."""
+        if not answer.get("ok") or u.dry_run:
+            return answer
+        late = self._reverts.text_may_land(u.row["id"])
+        if late is not None:
+            answer = body_write.and_warned(answer, (
+                f"write {late}, a revert of write {u.row['id']} before this one, may have sent "
+                "blocks that Notion has not written yet: they would be in the body a second time; "
+                "read_body before the next write"))
         now = answer.get("body_version")
-        if not answer.get("ok") or u.dry_run or answer.get("left") or now is None:
+        if answer.get("left") or now is None:
             return answer
         began = self._reverts.began(u.row)
         before = version_held(began["version_before"])

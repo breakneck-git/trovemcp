@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion, _Rejected
+from test_append_body import journaled_revert
 from test_body import block
 from test_read_body import _put
 from test_revert_edited_by_hand import _refused, _write
@@ -161,4 +162,77 @@ def test_a_trash_that_lands_as_the_next_revert_sends_it_again_is_no_edit(
     answer = between if between["ok"] else daemon.revert(1)
 
     assert answer["ok"] is True and answer["left"] == [], (between, answer)
+    assert daemon.read_ok()["markdown"] == before
+
+
+# What an answer says of blocks a request of an earlier revert may write yet.
+TWICE = "a second time"
+
+
+def _lost_on_the_way(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+                     row: int) -> tuple[Any, ...]:
+    """`revert` of `row`, the answer to its first PATCH of a block lost and that request not
+    carried out yet, its daemon going on: that request."""
+    real, held = fake._route, list[tuple[Any, ...]]()
+
+    def route(method: str, path: str, query: Any, body: Any) -> Any:
+        if method == "PATCH" and not held:
+            held.append((method, path, query, body))
+            raise _Rejected(502, "bad_gateway", "no answer")
+        return real(method, path, query, body)
+
+    with monkeypatch.context() as going:
+        going.setattr(fake, "_route", route)
+        assert daemon.revert(row)["code"] == "outcome_unknown"
+    return held[0]
+
+
+@pytest.mark.parametrize("how", ["stopped", "lost"])
+@pytest.mark.parametrize("op, calls", [("replace_body", 1), ("replace_body", 2), ("revert", 1)],
+                         ids=["replace", "replace in two calls", "revert"])
+def test_a_revert_after_one_whose_text_may_land_yet_says_so(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, calls: int,
+    how: str
+) -> None:
+    """The body is as it was, and that request puts its blocks in it once more."""
+    before = _written(daemon, fake, "replace_body" if op == "replace_body" else "append_body")
+    row = 1
+    if op == "revert":
+        before = daemon.read_ok()["markdown"]
+        row = _reverted(daemon, fake, monkeypatch, 1, "done")
+    late = _stopped_on_the_way(daemon, fake, monkeypatch, row, 1) if how == "stopped" \
+        else _lost_on_the_way(daemon, fake, monkeypatch, row)
+    assert late[0] == "PATCH"
+    by = _row(daemon, row + 1)["id"]
+    if calls == 2:
+        _reverted(daemon, fake, monkeypatch, row, "left")
+
+    answer = daemon.revert(row)
+
+    assert answer["ok"] is True and daemon.read_ok()["markdown"] == before, answer
+    fake._route(*late)
+    assert daemon.read_ok()["markdown"] != before
+    assert f"write {by}" in answer["warning"] and TWICE in answer["warning"], answer
+    assert "read_body before the next write" in answer["warning"], answer
+
+
+@pytest.mark.parametrize("how", ["refused", "nothing sent", "at a trash", "all written"])
+def test_a_revert_after_one_whose_text_cannot_land_any_more_says_nothing(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    before = _written(daemon, fake, "append_body" if how == "at a trash" else "replace_body")
+    if how == "refused":
+        fake.fail("/children$", 400, 1, method="PATCH")
+        assert daemon.revert(1)["ok"] is False
+    elif how == "nothing sent":
+        journaled_revert(daemon, 1, "unknown", reason="daemon_stopped",
+                         after_json=json.dumps({write_journal.UNSENT: True}),
+                         version_before=_row(daemon, 1)["version_after"])
+    else:
+        late = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 1 if how == "at a trash" else 2)
+        assert late[0] == "DELETE"
+
+    answer = daemon.revert(1)
+
+    assert answer["ok"] is True and "warning" not in answer, answer
     assert daemon.read_ok()["markdown"] == before

@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   copy may be behind so, after an edit of the original: a write with it is refused
   `version_conflict`, and `read_body` after it reads live. What Trove does is as before.
 
+### Fixed
+
+- A `revert` that writes blocks anew after one before it was stopped, or lost the answer, as it
+  wrote them, says in `warning` that the request of that one may land yet and put its blocks in
+  the body a second time. Before, the answer was `ok` with no word of it.
+
 ## [0.5.0] - 2027-01-01
 
 Three tools have new names, `inspect_sync`, `list_writes` and `list_comments`: change them in
