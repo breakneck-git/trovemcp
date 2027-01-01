@@ -233,9 +233,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of an `append_body` or a `replace_body` whose own `revert`, stopped part-way, was
   reverted in turn, but not to the end, or reverted once more after that, names the writes to revert
   first, in their order, each until `left` is empty; after them it goes on. None of them is one that
-  has no revert: a call that failed with nothing moved is passed over, and after one whose daemon
-  stopped at its end the write to revert is told by the answer that will name it (`write_id`). The
-  code is `invalid_value`. Before, it was refused `version_conflict`: it
+  has no revert: a call that failed with nothing moved is passed over, and in place of one whose
+  daemon stopped it names the write that one reverts, and then the write that the answer to this
+  names (`write_id`). The code is `invalid_value`. Before, it was refused `version_conflict`: it
   said that the body had changed, though nobody had edited it, and named blocks to trash that were
   no longer on the page, or left a second copy of the text there. Where someone did edit the body
   since, or the body the last of those reverts left is not known, it names the way by hand to the

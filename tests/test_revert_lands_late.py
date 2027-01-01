@@ -14,8 +14,8 @@ from daemon import P1, Daemon
 from fake_notion import FakeNotion, _Rejected
 from test_body import block
 from test_read_body import _put
-from test_revert_edited_by_hand import _write
-from test_revert_of_a_reverted_revert import OPS, _reverted
+from test_revert_edited_by_hand import _refused, _write
+from test_revert_of_a_reverted_revert import OPS, _follow, _reverted
 from test_revert_replace_in_place import _row
 
 from trove.sync import write_journal
@@ -111,6 +111,23 @@ def test_what_a_stopped_revert_wrote_anew_lands_after_an_earlier_call_was_refuse
     answer = daemon.revert(done)
 
     assert answer["ok"] is True, answer
+
+
+@OPS
+def test_a_revert_stopped_with_the_body_written_back_is_named_by_the_one_it_reverts(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The journal holds it as unknown still, and a revert of it is refused."""
+    before = _written(daemon, fake, op)
+    done = _reverted(daemon, fake, monkeypatch, _reverted(daemon, fake, monkeypatch, 1, "left"),
+                     "done")
+    late = _stopped_on_the_way(daemon, fake, monkeypatch, done, 2)
+    assert late[0] == "DELETE" and _row(daemon, 4)["state"] == write_journal.UNKNOWN
+
+    said = _refused(daemon, fake, 1, "invalid_value")
+
+    _follow(daemon, said, 1)
+    assert daemon.read_ok()["markdown"] == before
 
 
 @OPS

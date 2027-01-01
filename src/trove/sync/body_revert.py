@@ -1080,13 +1080,23 @@ class Reverts:
         if lost is not None:  # The last of the reverts named would have none to put back.
             raise Refused("invalid_value",
                           f"{turned}; {lost}; nothing was written: {way}") from None
-        told = ", then ".join(ITS_LAST if n is None else f"write {n}" for n in named)
+        told = ", then ".join(ITS_LAST if n is None else f"write {n}"
+                              for one in named for n in self._in_the_journal(one))
         raise Refused(
             "invalid_value", f"{turned}, and this one does not go on from what they left; "
             f"nothing was written: revert {told}, {'each ' if len(named) > 1 else ''}again "
             "until its answer names no block in 'left'"
             + ("" if named[-1] == row["id"] else f"; that undoes write {row['id']} as well")
         ) from None
+
+    def _in_the_journal(self, write_id: int | None) -> list[int | None]:
+        """What to revert for the revert `write_id`, one of those to name (`_back_before`), to be
+        reverted by the journal as it stands: itself, but for one that the search closed aside
+        alone (`reverted_in_turn`), which has no revert yet. Of that one, the write it reverts,
+        to the end, and then the write that ends it."""
+        if write_id is not None and row_of(self._db, write_id) != self._row(write_id):
+            return [self._row(write_id)["reverts"], None]
+        return [write_id]
 
     def _row(self, write_id: int) -> sqlite3.Row:
         row = row_of(self._conn, write_id)
