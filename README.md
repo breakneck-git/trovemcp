@@ -199,6 +199,9 @@ taken as the process sees it: relative to its working directory. The database is
 when it is generated, and no sync renews it: after 20 minutes the answers say that it is
 stale. Generate it again to have it fresh.
 
+The demo has four tools: `describe`, `query`, `aggregate` and `inspect_sync`. It keeps no
+page bodies, so there is no `search`, and nothing can be written ([Tools](#tools)).
+
 ## Pointing it at your own workspace
 
 1. **Make an integration.** In Notion, *Settings → Connections → Develop or
@@ -427,8 +430,8 @@ changes between workspaces**. It holds:
 
 - `[sync] db_path` — the database, the one key a file must have, and `[sync]
   token_env`, the **name** of the environment variable that holds the integration
-  token. The token itself is never written in the file. Every machine with a copy of
-  the database runs its own `trove-sync` and reads Notion itself: it has a file of
+  token. The token itself is never written in the file. Every machine that has a
+  database of its own runs its own `trove-sync` and reads Notion itself: it has a file of
   its own, or the same one and its own `TROVE_DB`.
 - `[hosts.<name>]` — what 0.3 had in place of these keys of `[sync]`. It is read as
   before, the one `TROVE_HOST` names or the only one there is, and the log says at
@@ -1062,9 +1065,9 @@ to be moved or made anew:
 
 The log of `trove-sync` ends with `database disk image is malformed` or `file is
 not a database`, it ends with 1 at every start, and calls of the server are
-refused with `cannot be read` and the same words once they read a damaged place. Or it
-ends with 2 and says `it is damaged`, where the version of the schema or a whole table
-is lost.
+refused with `cannot be read`, the same words and `it is damaged` once they read a damaged
+place. Or it ends with 2 and says `it is damaged`, where the version of the schema or a
+whole table is lost.
 
 The pages and their bodies are a copy of what is in Notion, and the sync reads them
 anew. The journal of writes is nowhere else: without it `revert` cannot undo an
