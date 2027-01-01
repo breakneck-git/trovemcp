@@ -321,14 +321,14 @@ def test_the_later_of_two_waits_for_a_template_is_waited_out(
     _filled_and_read(daemon, fake, P1)
 
 
-def _trimmed(d: Daemon) -> None:
-    """The journal keeps no body of a row that old, `[sync] writes_keep_days`: of one a retry
-    ended just now too."""
+def _trimmed_by_an_older_daemon(d: Daemon) -> None:
+    """The row as the daemon of 0.4.0 left it past `[sync] writes_keep_days`: it went by the
+    start of a write alone, and took the bodies of one begun long ago that had ended just now."""
     now = db.now_utc()
     with d.conn:
-        d.conn.execute("UPDATE writes SET created_at = ?", (db.stamp(now - timedelta(days=9)),))
-    assert write_journal.trim_past_keep(
-        d.conn, db.stamp(now - timedelta(days=7)), db.stamp(now)) == 1
+        d.conn.execute(
+            "UPDATE writes SET created_at = ?, before_json = NULL, after_json = json_object(?, ?)",
+            (db.stamp(now - timedelta(days=9)), write_journal.PAST_KEEP, db.stamp(now)))
 
 
 def _spoiled(held: str | bytes | None) -> Callable[[Daemon], None]:
@@ -346,9 +346,10 @@ def _no_utf8(d: Daemon) -> None:
 
 
 @pytest.mark.parametrize("lost", [
-    _trimmed, *map(_spoiled, ("{", "[]", "null", None, '{"n": "\\ud800"}', b"{}")), _no_utf8],
-    ids=["trimmed", "no JSON", "a list", "null", "nothing", "half a character", "a BLOB",
-         "no UTF-8"])
+    _trimmed_by_an_older_daemon,
+    *map(_spoiled, ("{", "[]", "null", None, '{"n": "\\ud800"}', b"{}")), _no_utf8],
+    ids=["trimmed by an older daemon", "no JSON", "a list", "null", "nothing",
+         "half a character", "a BLOB", "no UTF-8"])
 def test_a_page_made_from_a_template_waits_where_its_row_does_not_say_so_any_more(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     lost: Callable[[Daemon], None]
