@@ -116,7 +116,7 @@ from trove.schema_map import (
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
 from trove.version import read_json, schema_hash, stored_version
-from trove.write_base import CALLER_MAX, Refused, cut
+from trove.write_base import CALLER_MAX, WRITTEN_IDS, Refused, cut
 from trove.write_values import page_id_of
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
@@ -767,9 +767,10 @@ class Answer:
         than that one. A `before` or `after` that is more than `value_chars` characters of JSON
         as answered is None, with `<key>_cut` and `<key>_chars`; one that cannot be read
         as JSON is left out. Of any other text the bytes that are no UTF-8 are shown as U+FFFD.
-        With `value_chars`, one stored as more than `PARSED_CHARS_MAX`
-        characters is not read at all: it is None and cut whatever it would show or hold,
-        and `<key>_chars` is the length of the stored text."""
+        With `value_chars`, the ids of the blocks a write wrote (`WRITTEN_IDS`) are left out of
+        `after`, `written_ids_cut` in their place, before it is measured, and one stored as
+        more than `PARSED_CHARS_MAX` characters is not read at all: it is None and cut whatever
+        it would show or hold, and `<key>_chars` is the length of the stored text."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -809,6 +810,11 @@ class Answer:
                         value = None if raw is None else answered(read_json(raw))
                     except (ValueError, RecursionError):
                         continue  # what it said is lost, and the other rows are not
+                    if value_chars is not None and isinstance(value, Mapping) \
+                            and isinstance(value.get(WRITTEN_IDS), list):
+                        # Blocks by their ids: with them the counts beside would be cut too.
+                        value = {**{k: held for k, held in value.items() if k != WRITTEN_IDS},
+                                 f"{WRITTEN_IDS}_cut": True}
                     # Measured as it is sent (`answers.as_json`), not as the row holds it.
                     chars = (0 if value is None or value_chars is None
                              else len(json.dumps(value, ensure_ascii=False)))

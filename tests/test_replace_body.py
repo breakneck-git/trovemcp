@@ -67,7 +67,8 @@ def test_the_new_body_is_written_and_the_old_blocks_go_to_the_trash(
     assert append[1]["position"] == {"type": "end"}
     (row,) = _rows(daemon)
     assert json.loads(row["before_json"]) == OLD
-    assert json.loads(row["after_json"]) == {"written": 2, "of": 2, "trashed": 2, "of_old": 2}
+    assert json.loads(row["after_json"]) == {"written": 2, "of": 2, "trashed": 2, "of_old": 2,
+                                             "written_ids": fake.block_ids(P1)}
     assert row["version_after"] == after["body_version"]
 
 
@@ -426,7 +427,8 @@ def test_a_failure_while_trashing_says_how_far_it_went(
     assert "1 of 1 blocks were written, 1 of 2 old ones trashed" in answer["error"]
     (row,) = _rows(daemon)
     assert row["state"] == "failed"
-    assert json.loads(row["after_json"]) == {"written": 1, "of": 1, "trashed": 1, "of_old": 2}
+    assert json.loads(row["after_json"]) == {"written": 1, "of": 1, "trashed": 1, "of_old": 2,
+                                             "written_ids": fake.block_ids(P1)[1:]}
     assert daemon.read_ok()["markdown"] == "- item\n\n  - under\n\nnew\n"
     # A refusal with no lost answer before it is not looked into.
     assert ("GET", f"/v1/blocks/{old[1]['id']}") not in [r[:2] for r in fake.requests]

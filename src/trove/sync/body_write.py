@@ -69,6 +69,11 @@ nothing else: read first at the version the append left, a body changed since
 is `version_conflict`. A row failed with `made` not whole, or failed before
 `made_whole` was kept, is not reverted (`PageReverts.revert`).
 
+A `replace_body`, and a revert that writes the body before back, keep the ids of theirs under
+another key (`"written_ids"`, `write_base.WRITTEN_IDS`), for the words of a refusal alone: their
+revert does not go by it. Where the answer to a request of theirs did not say which blocks it
+made, or never came, `"written_whole"` is false beside it.
+
 `update_block` reads no body after either: its `version_after` is the version of the
 body read before with the block Notion answered the PATCH with in its place, its
 children those read before (`_updated`). An edit that answer shows leaves no version
@@ -164,6 +169,7 @@ from trove.version import canonical_json
 from trove.write_base import (
     LINK_MAX,
     OTHER_FORM,
+    WRITTEN_IDS,
     Refused,
     refusal,
     required_text,
@@ -2015,6 +2021,10 @@ class Writer:
         self.edited: str | None = None
         # False once an answer did not say which blocks it made: `made` is not all.
         self.made_whole = True
+        # Of a call that keeps no `made`: the blocks it wrote at the top level, and whether
+        # those are all: not from the moment a request goes until its answer names them.
+        self.written_ids: list[str] = []
+        self.written_whole = True
         # append_body: keeps in its row what landed, after each request answered.
         self.keep: Callable[[], None] | None = None
         self.page = ""  # the page the blocks go to (`append`), or go to the trash from
@@ -2130,6 +2140,9 @@ class Writer:
         if self.made is not None:
             out["made"] = self.made
             out["made_whole"] = self.made_whole
+        else:
+            out |= {**({WRITTEN_IDS: self.written_ids} if self.written_ids else {}),
+                    **({} if self.written_whole else {"written_whole": False})}
         if self.copied is not None:
             out["copied"] = self.copied
             if self.at_start is not None:
@@ -2540,8 +2553,9 @@ class Writer:
                     self.made_whole = False
                 raise Failed("notion_error", f"the answer to an append listed {len(ids)} of "
                              f"{len(request.children)} new blocks; the rest is not written")
-            if top and self.made is not None:
-                self.made.extend(ids)
+            if top:
+                (self.written_ids if self.made is None else self.made).extend(ids)
+                self.written_whole = True
             if self.keep is not None:
                 self.keep()
             there.update(bare(block_id) for block_id in ids)
@@ -2558,7 +2572,8 @@ class Writer:
     def _send(self, parent_id: str, request: dict, made_at: int) -> list[str]:
         """One append. Once the client paused since the parent was made (`made_at`), the
         first time too, it is sent only where the parent is still in the body
-        (`_in_body`)."""
+        (`_in_body`). One to the page leaves `written_whole` false where it landed or may
+        have, until the caller has the ids its answer names."""
         def look() -> None:
             if parent_id != self.page and self._client.pauses() != made_at:
                 self._in_body(parent_id)
@@ -2567,9 +2582,13 @@ class Writer:
             with as_failures(), before_repeat(self._client, look, also=True):
                 self._look_if_paused(look)
                 self._going()
+                self.written_whole = parent_id != self.page
                 answer = self._client.append_block_children(parent_id, request)
         except WriteUncertain as exc:
             raise Unknown(f"the answer to an append was lost ({exc.reason})") from None
+        except Failed:
+            self.written_whole = True  # refused: nothing of it landed
+            raise
         return [b["id"] for b in answer.get("results") or []]
 
     def _look_if_paused(self, own: Callable[[], None] = lambda: None) -> None:

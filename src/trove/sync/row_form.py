@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from trove.settings import is_id
+from trove.settings import bare, is_id
 
 Form = Callable[[Any], bool]
 
@@ -42,6 +42,12 @@ def is_texts(held: Any) -> bool:
 
 def are_ids(held: Any) -> bool:
     return isinstance(held, list) and all(map(is_id, held))
+
+
+def are_blocks(held: Any) -> bool:
+    """The ids of blocks, each named once: of one named twice the second request would be of a
+    block already gone, or back, by the first."""
+    return are_ids(held) and len(set(map(bare, held))) == len(held)
 
 
 def is_place(held: Any) -> bool:

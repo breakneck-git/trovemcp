@@ -35,6 +35,10 @@ CALLER_MAX = 200
 # the profile that reads the journal may hold no right to those pages. Not in the row of a
 # create_page: Notion marks the page above edited itself (seen live).
 ABOVE = "above"
+# The key of `after_json` under which a write of a body that keeps no `made` names the blocks it
+# wrote at the top level, in order (`body_write.Writer.progress`): only the words of a refusal go
+# by it (`body_revert.named_by`), and the list of writes leaves it out, for its length.
+WRITTEN_IDS = "written_ids"
 # Why a body read after a write, or a revert, may be another with no edit in it: the one wording
 # of every answer that says so.
 OTHER_FORM = "Notion keeps the text in another form"

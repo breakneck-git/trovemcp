@@ -815,6 +815,7 @@ def test_a_replace_whose_lost_request_may_land_late_is_reverted(
     assert row["state"] == ("done" if at == 2 else "failed")
     assert json.loads(row["after_json"]) == {
         "written": 1, "of": 1, "trashed": at + 1, "of_old": 3,
+        "written_ids": [b for b in stood if b not in going],
         **({} if at else {"first_lost": True})}
 
 

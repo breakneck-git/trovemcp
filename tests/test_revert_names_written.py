@@ -1,0 +1,379 @@
+"""A `revert` refused for an edit says which blocks of the body Trove wrote by their ids, which
+the rows of the journal keep: someone may have added a block that reads the same. A row that
+does not name all of them is never said to. Notion is the fake on 127.0.0.1; every id and text
+is invented.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import pytest
+from daemon import P1, Daemon
+from db_fixtures import NOW_DT, settings_for
+from fake_notion import FakeNotion
+from test_append_body import _append
+from test_body import block
+from test_read_body import _put
+from test_revert_append_put_back import _past_keep
+from test_revert_by_hand_walked import NEW, _broken_revert
+from test_revert_edited_by_hand import _before, _refused, _write
+from test_revert_lands_after_asked import _stopped_on_the_way
+from test_revert_replace_broken_off import APPENDS
+from test_revert_replace_in_place import _replace, _row, _to_the_end
+
+from trove.catalog import Catalog
+from trove.server import Tools
+from trove.sync.write_journal import Journal
+
+NAMES = re.compile(r"'(made|written_ids)' in 'after' of (write \d+(?: and of write \d+)*) names "
+                   r"them \(list_writes id=\d+(?:, id=\d+)*\)")
+SAME_TEXT = "only the page history in Notion tells one from a block someone added with the same text"
+NOT_HELD = "the journal does not hold their text"
+LONG = "".join(f"new {n}\n\n" for n in range(102))
+
+
+def _after(daemon: Daemon, write_id: int) -> dict[str, Any]:
+    held = json.loads(_row(daemon, write_id)["after_json"])
+    assert isinstance(held, dict)
+    return held
+
+
+def _listed(daemon: Daemon, **asked: Any) -> dict[str, Any]:
+    """A row of the journal as `list_writes` answers it."""
+    catalog = Catalog(settings_for(daemon.root / "t.db"), now=lambda: NOW_DT)
+    row = Tools(catalog).list_writes(**asked)["writes"][0]
+    assert isinstance(row, dict)
+    return row
+
+
+def _named(daemon: Daemon, said: str) -> dict[int, list[str]]:
+    """The blocks the way `said` names by id, by the write that wrote them."""
+    return {int(row): _listed(daemon, id=int(row))["after"][key]
+            for key, rows in NAMES.findall(said) for row in re.findall(r"\d+", rows)}
+
+
+def _same_text_added(fake: FakeNotion, text: str) -> str:
+    """Someone adds a block that reads as one Trove wrote, right after that one: its id."""
+    now = list(fake._children[P1])
+    at = next(n for n, b in enumerate(now)
+              if b["paragraph"]["rich_text"][0]["plain_text"] == text)
+    fake.put_children(P1, [*now[:at + 1], block("paragraph", text), *now[at + 1:]])
+    return fake.block_ids(P1)[at + 1]
+
+
+def _not_named(daemon: Daemon, fake: FakeNotion) -> set[str]:
+    """The blocks of the page no row of the journal names: those of before the first write."""
+    wrote = {block_id for row in daemon.writes() for key in ("made", "written_ids")
+             for block_id in json.loads(row["after_json"] or "{}").get(key, [])}
+    return {block_id for block_id in fake.block_ids(P1) if block_id not in wrote}
+
+
+def _done(answer: dict) -> int:
+    assert answer["ok"] is True and answer.get("left", []) == [], answer
+    return int(answer["write_id"])
+
+
+@pytest.mark.parametrize("wrote", [
+    "the replace", "its revert", "the revert of its revert", "the revert of that of an append",
+    "the reverts that put an append back"])
+def test_the_blocks_trove_wrote_are_told_by_their_ids_from_one_added_with_the_same_text(
+    daemon: Daemon, fake: FakeNotion, wrote: str
+) -> None:
+    """The way the refusal names, walked: the block someone added stays, whatever it reads."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    text = "new 1"
+    if wrote in ("the replace", "its revert"):
+        asked = _done(_replace(daemon, NEW))
+        writers = [asked]
+        if wrote == "its revert":
+            asked, text = _done(daemon.revert(asked)), "old 1"
+            writers = [writers[0], asked]
+    elif wrote == "the reverts that put an append back":
+        # The first puts the blocks back by one append, and its revert is broken off.
+        write_id = _done(_append(daemon, NEW))
+        asked = _done(daemon.revert(_done(daemon.revert(write_id))))
+        fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=2, code="validation_error")
+        broken = daemon.revert(asked)
+        assert broken["code"] == "partial_write", broken
+        writers = [write_id, asked, _done(daemon.revert(broken["write_id"]))]
+    else:
+        # Broken off among its trashes: that of a replace had written the body before by then.
+        op = "append_body" if wrote.endswith("an append") else "replace_body"
+        asked, by, _ = _broken_revert(daemon, fake, op, "trashes", old=3)
+        writers = [asked, *([by] if op == "replace_body" else []), _done(daemon.revert(by))]
+    was, old = fake.block_ids(P1), _not_named(daemon, fake)
+    theirs = _same_text_added(fake, text)
+
+    said = _refused(daemon, fake, asked)
+
+    named = _named(daemon, said)
+    of_the_first = {writers[0]: _after(daemon, writers[0])["made"]} \
+        if "'made' in 'after' of it names them" in said else {}
+    assert sorted({**of_the_first, **named}) == writers, said
+    assert SAME_TEXT not in said and NOT_HELD not in said, said
+    ours = {b for ids in (*of_the_first.values(), *named.values()) for b in ids}
+    assert set(was) == (set(was) & ours) | old and not ours & old and theirs not in ours, said
+    back = re.search(r"'before' of write (\d+) \(tool list_writes\)", said)
+    assert back is not None, said
+    gone = [b for b in fake.block_ids(P1) if b in ours | old]
+    body = _before(daemon, int(back[1]))
+    _write(daemon, "append_body", markdown=body)
+    _write(daemon, "delete_blocks", block_ids=gone)
+    assert fake.block_ids(P1)[0] == theirs
+    assert daemon.read_ok()["markdown"] == f"{text}\n\n{body}"
+
+
+def test_a_row_that_names_the_blocks_it_wrote_lists_those_of_the_top_level_in_their_order(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    write_id = _done(_replace(daemon, "- one\n    - under one\n- two\n"))
+
+    assert _after(daemon, write_id) == {"written": 3, "of": 3, "trashed": 1, "of_old": 1,
+                                        "written_ids": fake.block_ids(P1)}
+    by = _done(daemon.revert(write_id))
+    assert _after(daemon, by)["written_ids"] == fake.block_ids(P1)
+    assert "written_whole" not in _after(daemon, by)
+
+
+def test_a_write_that_wrote_no_block_keeps_no_list_of_them(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+
+    emptied = _after(daemon, _done(_replace(daemon, "")))
+    _put(fake, P1, [block("paragraph", "old")])
+    taken_out = _after(daemon, _done(daemon.revert(_done(_append(daemon, NEW)))))
+
+    assert not {"written_ids", "written_whole"} & (emptied.keys() | taken_out.keys())
+
+
+def test_an_append_keeps_the_blocks_it_made_as_ever(daemon: Daemon, fake: FakeNotion) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+
+    kept = _after(daemon, _done(_append(daemon, NEW)))
+
+    assert kept == {"written": 4, "of": 4, "made": fake.block_ids(P1)[1:], "made_whole": True}
+
+
+# -- a list that does not name all -------------------------------------------------------
+
+
+@pytest.mark.parametrize("nth", [0, 1], ids=["the first request", "the second"])
+@pytest.mark.parametrize("how", ["its answer lost", "one id short", "an answer not read"])
+@pytest.mark.parametrize("by", ["the replace", "its revert"])
+def test_a_list_short_of_a_block_is_never_said_to_name_them_all(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, by: str, how: str, nth: int
+) -> None:
+    """The blocks of one request are on the page, and the row does not know their ids."""
+    old = 102 if by == "its revert" else 1
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(old)])
+    asked = 0
+    if by == "its revert":
+        asked = _done(_replace(daemon, NEW))
+    real, sent = daemon.client.append_block_children, list[int]()
+
+    def put(block_id: str, body: dict) -> dict:
+        answer = real(block_id, body)
+        sent.append(1)
+        if len(sent) != nth + 1 or how == "its answer lost":
+            return answer
+        listed = answer["results"]
+        return {**answer, "results": listed[:-1] if how == "one id short" else [{}, *listed]}
+
+    if how == "its answer lost":
+        fake.fail(APPENDS, 502, 1, method="PATCH", after=nth, applied=True)
+    with monkeypatch.context() as short:
+        short.setattr(daemon.client, "append_block_children", put)
+        answer = daemon.revert(asked) if asked else _replace(daemon, LONG)
+
+    assert answer["ok"] is False and answer["code"] != "internal_error", answer
+    kept = _after(daemon, answer["write_id"])
+    assert kept["written_whole"] is False, kept
+    there = fake.block_ids(P1)
+    assert set(kept.get("written_ids", [])) < set(there[-102:] if nth else there), kept
+    assert len(kept.get("written_ids", [])) == 100 * nth, kept
+    _same_text_added(fake, "old 0")
+    said = str(daemon.revert(asked or answer["write_id"])["error"])
+    assert answer["write_id"] not in _named(daemon, said), said
+    assert SAME_TEXT in said or NOT_HELD in said or not asked, said
+
+
+@pytest.mark.parametrize(("nth", "named"), [(2, False), (3, True)],
+                         ids=["as it writes", "once it wrote all"])
+def test_what_a_revert_wrote_whose_daemon_stopped_is_told_by_id_only_where_its_row_has_all(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, nth: int, named: bool
+) -> None:
+    """Two requests write the body before back, and the third is the first trash: from there the
+    next call goes on."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(102)])
+    write_id = _done(_replace(daemon, NEW))
+    _stopped_on_the_way(daemon, fake, monkeypatch, write_id, nth)
+    stopped = daemon.writes()[-1]["id"]
+    asked = _to_the_end(daemon, write_id)[-1]["write_id"] if named else write_id
+    _same_text_added(fake, "old 0")
+
+    said = str(daemon.revert(asked)["error"])
+
+    assert sorted(_named(daemon, said)) == [write_id, *([stopped] if named else [])], said
+    assert (SAME_TEXT in said) is not named, said
+
+
+def test_a_request_notion_refused_leaves_the_list_whole(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Nothing of that one landed: the blocks of those before it are all there are."""
+    _put(fake, P1, [block("paragraph", "old")])
+    fake.fail(APPENDS, 400, 1, method="PATCH", after=1, code="validation_error")
+
+    part = _replace(daemon, LONG)
+
+    assert part["code"] == "partial_write", part
+    kept = _after(daemon, part["write_id"])
+    assert kept["written_ids"] == fake.block_ids(P1)[1:] and len(kept["written_ids"]) == 100, kept
+    assert "written_whole" not in kept, kept
+
+
+def test_a_block_under_one_it_wrote_whose_answer_was_lost_leaves_the_list_whole(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The list is of the top level, and what is under a block goes with it."""
+    _put(fake, P1, [block("paragraph", "old")])
+    deep = "- a\n    - b\n        - c\n            - d\n"
+    fake.fail("/children$", 502, 1, method="PATCH", after=1, applied=True)
+
+    lost = _replace(daemon, deep)
+
+    assert lost["code"] in ("outcome_unknown", "partial_write"), lost
+    kept = _after(daemon, lost["write_id"])
+    assert kept["written_ids"] == fake.block_ids(P1)[1:], kept
+    assert "written_whole" not in kept, kept
+
+
+# -- a row without the list, or with one not to go by ------------------------------------
+
+SPOILED: dict[str, dict[str, Any]] = {
+    "no list": {"written_ids": None}, "a text": {"written_ids": "x"}, "numbers": {"written_ids": [1]},
+    "no ids": {"written_ids": ["x"]}, "none of them": {"written_ids": []},
+    "one twice": {"written_ids": [P1, P1]}, "an object": {"written_ids": {P1: 1}},
+    "not whole": {"written_whole": False}, "a word for whole": {"written_whole": "no"},
+    "null for whole": {"written_whole": ...}}
+
+
+def _spoil(daemon: Daemon, write_id: int, how: str) -> None:
+    kept = {**_after(daemon, write_id), **SPOILED[how]}
+    kept = {key: None if held is ... else held for key, held in kept.items() if held is not None}
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(kept), write_id))
+
+
+@pytest.mark.parametrize("how", SPOILED)
+def test_a_row_whose_list_is_not_to_go_by_has_the_words_of_one_without_it(
+    daemon: Daemon, fake: FakeNotion, how: str
+) -> None:
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    write_id = _done(_replace(daemon, NEW))
+    _spoil(daemon, write_id, how)
+    by = _done(daemon.revert(write_id))  # it goes by none of it
+    assert daemon.read_ok()["markdown"] == "old 0\n\nold 1\n\nold 2\n"
+    _spoil(daemon, by, how)
+    _same_text_added(fake, "old 1")
+
+    said = _refused(daemon, fake, by)
+
+    assert _named(daemon, said) == {}, said
+    assert (f"any that write {write_id} itself wrote among them (their text is in 'before' of "
+            f"write {by}; {SAME_TEXT}), any that a revert wrote among them (their text is in "
+            f"'before' of write {write_id}; {SAME_TEXT}), but none") in said, said
+
+
+def test_of_two_reverts_one_of_which_names_its_blocks_the_other_is_told_by_text(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    write_id = _done(_replace(daemon, NEW))
+    first = _done(daemon.revert(write_id))
+    second = _done(daemon.revert(first))
+    _spoil(daemon, first, "no list")
+    _same_text_added(fake, "new 1")
+
+    said = _refused(daemon, fake, second)
+
+    assert sorted(_named(daemon, said)) == [write_id, second], said
+    assert (f"names them (list_writes id={write_id}); their text is in 'before' of write {first}), "
+            "any that a revert wrote") in said, said
+    assert (f"names them (list_writes id={second}), but for those of write {first}; their text "
+            f"is in 'before' of write {write_id} and of write {first}; {SAME_TEXT})") in said, said
+
+
+def test_past_the_keep_the_ids_are_gone_with_the_text(daemon: Daemon, fake: FakeNotion) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    write_id = _done(_replace(daemon, NEW))
+
+    _past_keep(daemon, write_id)
+
+    assert "written_ids" not in (_row(daemon, write_id)["after_json"] or "")
+
+
+def test_the_list_is_kept_by_no_write_to_the_journal_of_its_own(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As before there was a list: each keeps the body it read, and the revert that it sent a
+    request and that the body before stands."""
+    _put(fake, P1, [block("paragraph", "old")])
+    done = list[str]()
+
+    def told(name: str) -> None:
+        real = getattr(Journal, name)
+
+        def call(*given: Any, **fields: Any) -> Any:
+            done.append(name)
+            return real(*given, **fields)
+
+        monkeypatch.setattr(Journal, name, call)
+
+    for name in ("open", "sending", "update", "close"):
+        told(name)
+
+    write_id = _done(_replace(daemon, LONG))
+    of_the_replace = [*done]
+    done.clear()
+    _done(daemon.revert(write_id))
+
+    assert of_the_replace == ["open", "update", "close"]
+    assert done == ["open", "update", "sending", "update", "close"]
+
+
+# -- list_writes -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("count", [10, 300])
+def test_the_list_of_writes_leaves_the_ids_out_and_the_row_by_its_id_has_them(
+    daemon: Daemon, fake: FakeNotion, count: int
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    write_id = _done(_replace(daemon, "".join(f"new {n}\n\n" for n in range(count))))
+
+    row = _listed(daemon)
+    whole = _listed(daemon, id=write_id)
+
+    counts = {"written": count, "of": count, "trashed": 1, "of_old": 1}
+    assert row["id"] == write_id and row["after"] == {**counts, "written_ids_cut": True}, row
+    assert "after_cut" not in row and "after_chars" not in row, row
+    assert whole["after"] == {**counts, "written_ids": fake.block_ids(P1)}, whole
+
+
+def test_a_property_named_as_the_list_is_shown_as_any(daemon: Daemon, fake: FakeNotion) -> None:
+    """The rows of other writes hold the names people gave."""
+    _put(fake, P1, [block("paragraph", "old")])
+    write_id = _done(_replace(daemon, NEW))
+    held = {"written_ids": {"type": "number", "number": 1}}
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(held), write_id))
+
+    assert _listed(daemon)["after"] == held

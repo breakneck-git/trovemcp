@@ -1712,7 +1712,9 @@ characters of JSON, sooner than `limit`, with `cut: "chars"` and where to page
 on (`next_offset` for `query`, `next_before_id` to pass as `before_id` for
 `list_writes`); the first item comes whatever its size. In the list of `list_writes` a
 `before` or `after` of more than 2,000 characters is `null`, with
-`before_cut`/`after_cut` and its length in `before_chars`/`after_chars`;
+`before_cut`/`after_cut` and its length in `before_chars`/`after_chars`, and `after` of a
+`replace_body`, or of a `revert` that wrote a body back, has `written_ids_cut` in place of
+`written_ids`, the ids of the blocks it wrote at the top level;
 `list_writes(id=...)` answers that row with both whole. One stored as more than 100,000
 characters is not read for the list: it is `null` with `before_cut` whatever it would show, and
 `before_chars` is the length of what is stored. One that is spoiled in the database, so
@@ -2852,16 +2854,21 @@ made in several is refused so too: the later call is the one to `revert`, which 
 what to do instead. A body before that one call does not write back (`body_too_large`)
 is in `before` of the write in `list_writes`: `append_body` it at the end, in pieces, then
 `delete_blocks` the blocks that stood before it, those the write itself and a `revert` wrote
-among them, but not those that someone else edited, themselves or a block inside them, or added
-once the write the refusal names began. The refusal says what tells the blocks of the write: `made`
-in `after` of an `append_body`, `before` of a `revert` that found the body as a `replace_body` left
-it, or only the page history in Notion, and then a block in doubt stays. Where a `revert` wrote
-blocks, or may have, the refusal names the writes whose `before` holds their text, and says so
-where `list_writes` no longer holds it: a block that
-someone added with the same text only the page history in Notion tells apart. Do not go by
-`before` of any other write: one made after an edit holds the edit too. Where `append_body`
-refuses even the smallest piece of it with `body_too_large`, only the page history in Notion
-brings it back. Where Notion refuses to take the body before (HTTP 400) in words Trove does not
+among them, but not those that someone else edited, themselves or a block inside them, or added once
+the write the refusal names began. The refusal says what tells the blocks of the write: their ids,
+`made` in `after` of an `append_body`, `written_ids` in that of a `replace_body`, which
+`list_writes(id=...)` shows; their text, in `before` of a `revert` that found the body as a
+`replace_body` left it; or only the page history in Notion, and then a block in doubt stays. Where a
+`revert` wrote blocks, or may have, the refusal names the writes whose `after` has their ids, in
+`written_ids` too, and those whose `before` holds their text, and says so where `list_writes` no
+longer holds it. By the ids a block that someone added with the same text is told apart. A row has
+none to go by where it was written by an older version, or where Trove does not know all of the ids:
+an answer of Notion was lost or listed another number of blocks (`written_whole` is then false), or
+`trove-sync` stopped as it wrote. The refusal then goes by the text, and such a block only the page
+history in Notion tells apart. Do not go by `before` of any other write: one made after an edit
+holds the edit too. Where `append_body` refuses even the smallest piece of it with `body_too_large`,
+only the page history in Notion brings it back.
+Where Notion refuses to take the body before (HTTP 400) in words Trove does not
 know, the refusal names both: `revert` again, and, refused so again, the same way by hand. An
 `append_body` refused `body_too_large` says itself
 what is next: to append less in one call while a smaller piece still fits (a piece is

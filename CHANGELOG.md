@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The rows of `replace_body`, and of a `revert` that writes a body back, name the blocks they wrote
+  at the top level: `written_ids` in `after`. Where a `revert` is refused for an edit made since,
+  the way by hand it gives names the rows that have them, so that a block someone added with the
+  same text is told from one Trove wrote. Before, only the page history in Notion told them apart.
+  Where the row does not know all of the ids (`written_whole` is false, or the row is of an older
+  version) the refusal goes by the text, as before. The list of `list_writes` shows
+  `written_ids_cut` in their place, and `list_writes(id=...)` the ids.
 - `update_page`, `update_page_destructive` and the `revert` of an `update_page` say in `warning`
   which links to pages in the trash the list they write to a two-way relation takes out.
   Notion does not show such a page in the relation, so a list made from what `query` shows leaves

@@ -409,8 +409,8 @@ def test_what_was_written_anew_is_told_by_the_first_call_of_the_revert_that_was_
 
     said = _refused(daemon, fake, anew)
 
-    assert f"any that a revert wrote among them (their text is in 'before' of write {first};" \
-        in said, said
+    assert (f"any that a revert wrote among them ('written_ids' in 'after' of write {anew} names "
+            f"them (list_writes id={anew}); their text is in 'before' of write {first})") in said, said
 
 
 @pytest.mark.parametrize("version", [None, b"\xff\xfe{"], ids=["no version", "spoiled"])

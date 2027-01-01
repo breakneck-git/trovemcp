@@ -21,6 +21,7 @@ from trove.settings import bare, is_id
 from trove.sync.attach_revert import TAKE_OFF
 from trove.sync.row_form import (
     Form,
+    are_blocks,
     are_ids,
     is_count,
     is_flag,
@@ -96,12 +97,6 @@ def _are_kinds(held: Any) -> bool:
     return is_texts(held) and all(kind in TRASH_LEVEL for kind in held)
 
 
-def _are_blocks(held: Any) -> bool:
-    """The ids of blocks, each named once: of one named twice the second request would be of a
-    block already gone, or back, by the first."""
-    return are_ids(held) and len(set(map(bare, held))) == len(held)
-
-
 def _one_or_two(held: Any) -> bool:
     """What tells the body after a trash with no answer: as it did not land, and as it did."""
     return is_texts(held) and len(held) in (1, 2)
@@ -169,7 +164,7 @@ _DATABASE = {key: _FIELDS[key] for key in DATABASE_FIELDS}
 # lists of its blocks agree with one another where each names one by the same text that is no id:
 # only the form of it keeps that out of a request.
 _BLOCKS: Mapping[str, Form | _ById] = {
-    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids"), _are_blocks),
+    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids"), are_blocks),
     "versions": _one_or_two,
     **dict.fromkeys(("written", "of", "trashed", "of_old", "at_start"), is_count),
     **dict.fromkeys(("made_whole", "copied", "first_lost", UNSENT), is_flag),
@@ -187,7 +182,7 @@ _BODY = _Holds({}, _BLOCKS, needs=(
                lambda stood, before: set(map(bare, stood)) == set(map(bare, before))),
         _Agree("may_go", "left", lambda block_id, left: block_id in left),
         _Agree("left", "siblings", _stood), _Agree("trashed_ids", "siblings", _stood),
-        _Agree("trashed_ids", "left", lambda trashed, left: _are_blocks([*trashed, *left])),
+        _Agree("trashed_ids", "left", lambda trashed, left: are_blocks([*trashed, *left])),
         # It ended at the trash of the first of them.
         _Agree("versions", "left", lambda _versions, left: bool(left))),
     short=(_Short("made", _wrote_unnamed), _Short("left", _left_unnamed),

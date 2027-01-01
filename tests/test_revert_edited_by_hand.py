@@ -140,8 +140,8 @@ def _in_pieces(said: str, write_id: int) -> None:
             "any edit of the body carried over into it; where replace_body refuses that, "
             "append_body 'before' at the end, in pieces if it is long, then delete_blocks the "
             "blocks that stood before it (read_body with_ids names them), any that write "
-            f"{write_id} itself wrote among them (the journal does not hold their text: only the "
-            "page history in Notion tells one from a block someone added, and one in doubt stays), "
+            f"{write_id} itself wrote among them ('written_ids' in 'after' of write {write_id} "
+            f"names them (list_writes id={write_id})), "
             "but none that someone else edited, itself or a block inside it, or added once write "
             f"{write_id} began, in several calls if there are many; "
             "where append_body refuses even the smallest piece") in said, said
@@ -188,9 +188,10 @@ def test_the_way_in_pieces_for_a_later_call_of_a_revert_leaves_only_the_edit(
     said = _refused(daemon, fake, second["write_id"])
 
     assert f"replace_body with 'before' of write {first['write_id']} (tool list_writes)" in said, said
-    assert (f"any that a revert wrote among them (their text is in 'before' of write {write_id}; "
-            "only the page history in Notion tells one from a block someone added with the same "
-            "text), but none") in said, said
+    assert ("any that a revert wrote among them ('written_ids' in 'after' of write "
+            f"{first['write_id']} and of write {second['write_id']} names them (list_writes "
+            f"id={first['write_id']}, id={second['write_id']}); their text is in 'before' of write "
+            f"{write_id}), but none") in said, said
     assert f"or added once write {write_id} began, in several calls" in said, said
     gone = [i for i in fake.block_ids(P1) if i != theirs]
     _write(daemon, "append_body", markdown=_before(daemon, first["write_id"]))

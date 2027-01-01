@@ -62,7 +62,7 @@ def test_a_replace_by_more_blocks_than_a_call_trashes_is_reverted_over_two_calls
     first, last = (_row(daemon, a["write_id"]) for a in answers)
     assert json.loads(first["after_json"]) == {
         "written": 102, "of": 102, "copied": True, "left": new[104:], "trashed": 104,
-        "of_old": 104}
+        "of_old": 104, "written_ids": fake.block_ids(P1)}
     assert _row(daemon, write_id)["reverted_by"] == last["id"]
 
 
@@ -122,7 +122,8 @@ def test_no_block_goes_to_the_trash_before_the_body_before_is_written_read_and_j
     after = json.loads(row["after_json"])
     assert after.pop("as_read")["id"] == new[-1]  # for a stop at the last
     assert after == {
-        "written": 3, "of": 3, "copied": True, "left": new, "trashed": 0, "of_old": 2}
+        "written": 3, "of": 3, "copied": True, "left": new, "trashed": 0, "of_old": 2,
+        "written_ids": fake.block_ids(P1)}
     with_both = row["version_after"]
     assert with_both is not None and with_both != answer["body_version"]
 
@@ -153,7 +154,8 @@ def test_an_edit_before_the_body_before_is_read_back_sends_no_block_to_the_trash
     row = _row(daemon, answer["write_id"])
     assert (row["state"], row["version_after"]) == ("failed", "unknown")
     assert json.loads(row["after_json"]) == {
-        "written": 3, "of": 3, "copied": False, "trashed": 0, "of_old": 2}
+        "written": 3, "of": 3, "copied": False, "trashed": 0, "of_old": 2,
+        "written_ids": fake.block_ids(P1)[2:]}
 
 
 def test_a_block_moved_away_while_the_body_before_is_written_sends_no_block_to_the_trash(

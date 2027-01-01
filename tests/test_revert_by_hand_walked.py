@@ -29,19 +29,25 @@ BUT_THEIRS = (
     "began, in several calls if there are many; ")
 # What tells the blocks the first write wrote, one that made any: their ids, or a row that holds
 # their text, or nothing in the journal.
+SAME_TEXT = ("; only the page history in Notion tells one from a block someone added with the "
+             "same text")
+NAMES = (r"'(?:made|written_ids)' in 'after' of write \d+(?: and of write \d+)* names them "
+         r"\(list_writes id=\d+(?:, id=\d+)*\)")
 OF_THE_FIRST = (
     r"(?:any that write (?P<first>\d+) itself wrote among them \((?:(?P<made>'made' in 'after' of "
-    r"it names them)|their text is in 'before' of write (?P<found>\d+); only the page history in "
-    r"Notion tells one from a block someone added with the same text|(?P<lost>the journal does not "
+    rf"it names them)|(?P<ids>{NAMES})|(?:{NAMES}; )?their text is in 'before' of write "
+    rf"(?P<found>\d+)(?:{SAME_TEXT})?|(?P<lost>the journal does not "
     r"hold their text: only the page history in Notion tells one from a block someone added, and "
     r"one in doubt stays))\), )?")
-# What tells the blocks a revert wrote, where one may have: the rows that hold their text.
+# What tells the blocks a revert wrote, where one may have: the rows that name them, and those
+# that hold their text.
 OF_A_REVERT = re.compile(
     r"\(read_body with_ids names them\), " + OF_THE_FIRST +
-    r"(?:any that a revert wrote among them \((?:their text is "
+    rf"(?:any that a revert wrote among them \((?P<named>{NAMES}(?: and {NAMES})*"
+    r"(?:, but for those of (?P<unnamed>write \d+(?: and of write \d+)*))?; )?(?:their text is "
     r"in 'before' of (?P<rows>write \d+(?: and of write \d+)*)(?P<some>, but for some whose text "
-    r"the journal no longer holds)?|the journal no longer holds their text); only the page history "
-    r"in Notion tells one from a block someone added with the same text\), )?but none that ")
+    rf"the journal no longer holds)?|the journal no longer holds their text)(?:{SAME_TEXT})?\), )?"
+    r"but none that ")
 EDITS = ["changed", "added", "inside"]
 LIST_WAY = ("which did not hold it; set the list to start at 1 in numbers in Notion, call again, "
             "and set it back; ")
@@ -90,7 +96,8 @@ def _walk(daemon: Daemon, fake: FakeNotion, said: str, row: int, wrote: str) -> 
     told = OF_A_REVERT.search(said)
     assert told is not None and told["first"] in (None, str(since)), said
     rows = [since, *_told_by(said), *([int(told["found"])] if told["found"] else [])]
-    made = json.loads(_row(daemon, since)["after_json"])["made"] if told["made"] else []
+    key = "made" if told["made"] else "written_ids"
+    made = json.loads(_row(daemon, since)["after_json"])[key] if told["made"] or told["ids"] else []
 
     def texts(*bodies: str) -> set[str]:
         return {text.strip() for body in bodies for text in body.split("\n\n")}
@@ -387,16 +394,22 @@ OPS = pytest.mark.parametrize("op", ["append_body", "replace_body"])
 
 @pytest.mark.parametrize("what", EDITS)
 @pytest.mark.parametrize(("op", "told"), [
-    ("append_body", "made"), ("replace_body", "found"), ("replace_body", "lost")])
+    ("append_body", "made"), ("replace_body", "found"), ("replace_body", "ids"),
+    ("replace_body", "lost")])
 def test_what_the_write_itself_wrote_is_told_to_one_who_did_not_make_it(
     daemon: Daemon, fake: FakeNotion, op: str, told: str, what: str
 ) -> None:
     """By the ids of its blocks; by the row of a revert that found the body as the write left it;
-    or by no row, the body edited before any revert. An edit in one of them keeps it."""
-    if told == "lost":
+    or by no row, the body edited before any revert of a write whose row keeps no ids, as one of
+    an older version. An edit in one of them keeps it."""
+    if told in ("ids", "lost"):
         _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
         before = daemon.read_ok()["markdown"]
         write_id = _write(daemon, op, markdown=NEW)["write_id"]
+        if told == "lost":
+            with daemon.conn:
+                daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, "
+                                    "'$.written_ids') WHERE id = ?", (write_id,))
     else:
         write_id, by, before = _broken_revert(daemon, fake, op, "trashes", old=3)
         assert daemon.revert(by)["ok"] is True

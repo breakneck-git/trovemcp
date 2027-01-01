@@ -133,6 +133,7 @@ from trove.sync.body_write import (
     warned,
     within_one_call,
 )
+from trove.sync.row_form import are_blocks
 from trove.sync.write_area import MAX_DEPTH
 from trove.sync.write_journal import (
     PAST_KEEP,
@@ -162,7 +163,7 @@ from trove.sync.write_journal import (
 )
 from trove.tool_names import LIST_WRITES
 from trove.version import canonical_json
-from trove.write_base import OTHER_FORM, Refused
+from trove.write_base import OTHER_FORM, WRITTEN_IDS, Refused
 
 # Of the blocks of a write, those to take out of the body by hand: an edit in a block goes with
 # the block that holds it, at any depth. The one wording of every way that says which to take
@@ -1236,6 +1237,29 @@ def names_all_made(row: sqlite3.Row) -> bool:
     progress = after_of(row)
     return isinstance(progress.get("made"), list) \
         and bool(progress.get("made_whole", row["state"] == "done"))
+
+
+def named_by(row: sqlite3.Row) -> str | None:
+    """The key of `after` under which the row of a write of a body names every block that wrote
+    at the top level: the one rule for what a refusal says of whose a block is. None where
+    it does not name all of them, or what it holds there is no list of blocks."""
+    if names_all_made(row):
+        return "made"
+    after = after_of(row)
+    held = after.get(WRITTEN_IDS)
+    return WRITTEN_IDS if held and are_blocks(held) and after.get("written_whole", True) is True \
+        else None
+
+
+def _of_writes(ids: Sequence[int]) -> str:
+    return " and of ".join(f"write {n}" for n in ids)
+
+
+def _names_them(key: str, ids: Sequence[int]) -> str:
+    """Of the blocks the writes `ids` wrote, that their rows name them under `key`. The list of
+    writes leaves the ids out, so the rows are asked for one by one."""
+    return (f"'{key}' in 'after' of {_of_writes(ids)} names them "
+            f"({LIST_WRITES} {', '.join(f'id={n}' for n in ids)})")
 
 
 def _may_have_written(row: sqlite3.Row) -> bool:
@@ -2576,9 +2600,10 @@ class Reverts:
     @staticmethod
     def _of_the_first(chain: list[sqlite3.Row]) -> str:
         """What the way by hand says of the blocks the first write of the `chain`, no revert,
-        wrote itself: by what one who did not make it tells them. An append keeps their ids. A
-        replace keeps neither those nor their text: it is in the row of a revert that found the
-        body as the replace left it, at a version both rows hold. A body with an edit made among
+        wrote itself: by what one who did not make it tells them, their ids (`named_by`). A
+        replace whose row does not name all of them does not hold their text either: it is in the
+        row of a revert that found the body as the replace left it, at a version both rows hold,
+        and by it one edited since is told in any case. A body with an edit made among
         the requests of the replace is at none: its version is `unknown` (`body_write.finished`).
         With no block written (`_may_have_written`), nothing is said."""
         first = chain[0]
@@ -2588,25 +2613,36 @@ class Reverts:
         found = next((row["id"] for row in chain if row["reverts"] == first["id"]
                       and left not in (None, VERSION_UNKNOWN) and row["version_before"] == left
                       and isinstance(before_of(row), str)), None)
-        if names_all_made(first):
+        text = None if found is None else f"their text is in 'before' of write {found}"
+        key = named_by(first)
+        if key == "made":
             told = "'made' in 'after' of it names them"
-        elif found is not None:
-            told = f"their text is in 'before' of write {found}; {SAME_TEXT}"
+        elif key is not None:
+            told = "; ".join(filter(None, (_names_them(key, [first["id"]]), text)))
+        elif text is not None:
+            told = f"{text}; {SAME_TEXT}"
         else:
             told = ("the journal does not hold their text: only the page history in Notion tells "
                     "one from a block someone added, and one in doubt stays")
         return f"any that write {first['id']} itself wrote among them ({told}), "
 
     def _of_reverts(self, chain: list[sqlite3.Row]) -> str:
-        """What the way by hand says of the blocks the reverts of the `chain` wrote: by which rows
-        they are told, for few rows name them. A revert writes the body before the write it
-        reverts, so their text is in the row that holds that one (`began`), and only such rows are
-        named: one after an edit, that of a revert refused for it too, found the edit in the body.
-        With no revert that may have written (`_may_have_written`), nothing is said."""
+        """What the way by hand says of the blocks the reverts of the `chain` wrote: the rows that
+        name them (`named_by`), and by which rows their text is told: one edited since is told by
+        that alone, and so is any of a row that does not name all. A revert writes the body
+        before the write it reverts, so their text is in the row that holds that one (`began`),
+        and only such rows are named for it: one after an edit, that of a revert refused for it
+        too, found the edit in the body. With no revert that may have written
+        (`_may_have_written`), nothing is said."""
         by_id = {row["id"]: row for row in chain}
-        undone = {row["reverts"] for row in chain if _may_have_written(row)} & by_id.keys()
-        if not undone:
+        wrote = [row for row in chain if row["reverts"] in by_id and _may_have_written(row)]
+        if not wrote:
             return ""
+        undone = {row["reverts"] for row in wrote}
+        by_key: dict[str | None, list[int]] = {}
+        for row in wrote:
+            by_key.setdefault(named_by(row), []).append(row["id"])
+        unnamed = by_key.pop(None, [])
         held, lost = set(), False
         for row in map(by_id.__getitem__, undone):
             began = self.began(row)
@@ -2614,11 +2650,15 @@ class Reverts:
                 held.add(began["id"])
             else:
                 lost = True
-        told = ("their text is in 'before' of " + " and of ".join(
-            f"write {n}" for n in sorted(held))
+        told = (f"their text is in 'before' of {_of_writes(sorted(held))}"
             + (", but for some whose text the journal no longer holds" if lost else "")
             if held else "the journal no longer holds their text")
-        return f"any that a revert wrote among them ({told}; {SAME_TEXT}), "
+        named = " and ".join(_names_them(key, ids) for key, ids in by_key.items() if key)
+        if named:
+            told = (f"{named}{f', but for those of {_of_writes(unnamed)}' if unnamed else ''}; "
+                    f"{told}")
+        return (f"any that a revert wrote among them ({told}"
+                f"{f'; {SAME_TEXT}' if unnamed else ''}), ")
 
     def _made_by(self, write_id: int) -> bool:
         """Whether the row of write `write_id` keeps the blocks it made by their
