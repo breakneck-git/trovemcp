@@ -977,6 +977,79 @@ stderr: no config, a key it does not take, no database.
 Let the service manager start `trove-sync` again after 1 and 2 alike: a volume that was not
 mounted yet is a 2 as well.
 
+### Backing up
+
+The pages in the database can be read from Notion again. The journal of writes is nowhere
+else, and without it `revert` cannot undo what was written. So back up the database if you
+write through Trove. `trove-sync` may go on meanwhile:
+
+```bash
+(umask 077 && sqlite3 /path/to/trove.db ".backup '/path/to/trove-backup.db'")
+```
+
+```bash
+sqlite3 /path/to/trove-backup.db "PRAGMA integrity_check; SELECT value FROM sync_meta WHERE key = 'db_schema';"
+```
+
+The second prints `ok` and the schema. `no such table: sync_meta` means that the first was
+given a wrong path.
+
+**Do not copy the file with `cp`** while `trove-sync` runs: what it wrote last lies in
+`trove.db-wal`, and the copy of `trove.db` alone may be an empty database. `trove-sync`
+starts on such a copy as on a new one, with one warning in its log, and the journal is gone.
+
+The copy is as large as the database and as private: only your account can read it. Keep
+with it:
+
+- `trove.toml` and the profile file;
+- the file of the service, and the settings of your clients;
+- the secret of the integration, in a place for secrets.
+
+Leave out `trove.db-wal`, `trove.db-shm`, `trove.db-sync.lock`, `trove.db-sync.state`, the
+write socket and its `-sync.lock`: Trove makes them anew.
+
+**To put a copy back**, stop `trove-sync` and the clients first:
+
+```bash
+sqlite3 /path/to/trove.db ".restore '/path/to/trove-backup.db'"
+```
+
+`sqlite3` does this under a `trove-sync` that runs too, and does not warn: a write under way
+then is left with no row in the journal. Then start `trove-sync`: it reads from Notion what
+was edited since the copy. What was written through Trove after it stays in Notion, but its
+rows are gone: `revert` cannot undo it, and a repeat with its `idempotency_key` may make a
+second page or comment. New writes take the numbers of those rows: do not `revert` by a
+`write_id` noted after the copy was made.
+
+### Moving to another machine
+
+**Let one machine alone go on with the database.** Two that work on copies of it grow apart:
+the same `write_id` is then one write here and another there, so a `revert` may undo the
+wrong one, and a repeat with an `idempotency_key` the other machine used may make a second
+page. For a second machine beside the first, do not copy the database: give it an
+integration of its own and let it read Notion from the start.
+
+1. **On the old machine stop `trove-sync` and the clients**, and take the service off, so
+   that it does not start again at the next login: `launchctl bootout
+   gui/$(id -u)/com.example.trove-sync` and delete its `.plist`, or `systemctl --user
+   disable --now trove-sync`.
+2. **Make a copy** of the database and of the files beside it ([Backing up](#backing-up)).
+   Made before the stop, it may lack the last writes.
+3. **On the new machine** make the directory and `env`, as in step 2 of the
+   [quick start](#quick-start). Put the copy where `db_path` says, under that name, and
+   `trove.toml` and the profile file in their places. Keep the same integration and its
+   secret: Trove knows by it which pages it made itself.
+4. **Set right what names the old machine:**
+   - in `trove.toml`: `db_path`, `[write] socket` and `profiles`, where they are absolute,
+     and the names of accounts in `[write.accounts]`;
+   - in the profile file: `roots` and `upload_from`;
+   - in the service and the clients: the path of `uvx`, `TROVE_CONFIG` and `TROVE_DB`.
+5. **Start `trove-sync`**, see `full pass done` in its log, then
+   [add the server](#connecting-a-client) to the clients. `list_writes` shows the writes
+   made on the old machine, and `revert` undoes them as before.
+6. Once all works, delete the database and `env` on the old machine: they hold the same
+   private data.
+
 ## A damaged database
 
 `cannot be read` alone does not mean damage. In two cases the database is whole, and is not
@@ -1509,7 +1582,9 @@ delete it or leave it.
    ```
 
    Use `.restore`, not `cp`: `trove.db-wal` may still lie beside the database,
-   and a file copied over it would be read together with it.
+   and a file copied over it would be read together with it. See that `trove-sync` has
+   ended first: `.restore` does not warn of one that runs, and a write under way then is
+   left with no row in the journal.
 
    A database found since the copy is not in it, and the older version names it anew, in
    `a-z`, `0-9` and `_` alone: `日本` becomes `untitled`. Take such a name out of the profile
