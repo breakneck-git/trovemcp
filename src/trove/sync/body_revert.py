@@ -732,6 +732,14 @@ def _gone(kept: dict[str, Any], version: str, left: list[str]) -> int:
     return int(len(versions) == 2 and version == versions[1])
 
 
+def _may_land_yet(left: list[str], since: list[str]) -> bool:
+    """Whether the last request of a revert whose answer was lost may land yet: it was for the
+    first of `left`, the blocks that revert left to carry back, and a revert after it that read the
+    body found that one not carried back, among its own (`since`). A body read then is not the
+    last that revert can have left."""
+    return bool(left) and bare(left[0]) in map(bare, since)
+
+
 def _after(write_id: int, by: int) -> int:
     """`by`, by the journal a revert of write `write_id`, or what undid one. No write leaves a
     row of a revert made before what it reverts: with such rows, that undo one another, there is
@@ -817,7 +825,8 @@ class Reverts:
         before it. What it had `left` is that of the one before too, or `made`; with `made`
         None no other row may name those blocks, and they are taken from its own
         (`_left_unmoved`). Its body after `unknown`, such a one after it, which read that
-        body, says what stood in it and its version; with none, the body is read now and
+        body with the request that had no answer landed, says what stood in it and its version;
+        with none, or that request not landed by then (`_may_land_yet`), the body is read now and
         taken up from where that revert can have left it (`_taken_up`); else, or
         its body after not known otherwise, refused: the caller is told what to do
         by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to
@@ -924,7 +933,8 @@ class Reverts:
             assert made is not None
             left = made
         if after == VERSION_UNKNOWN and unmoved is not None \
-                and (read := unmoved[1]) not in (None, VERSION_UNKNOWN):
+                and (read := unmoved[1]) not in (None, VERSION_UNKNOWN) \
+                and not _may_land_yet(left, unmoved[0]):
             return unmoved[0], read, 0  # the body `by` left, which that one read, with these in it
         if after == VERSION_UNKNOWN:
             with since.reads_body(self._client):

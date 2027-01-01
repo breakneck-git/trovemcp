@@ -261,6 +261,70 @@ def test_a_revert_refused_at_its_first_trash_after_one_of_unknown_outcome_is_gon
     assert not set(made) & set(fake.block_ids(P1)), answer
 
 
+def _lost_then_refused(daemon: Daemon, fake: FakeNotion, op: str) -> tuple[int, list[str]]:
+    """A write, a revert of it that lost the answer to its second request, which has not landed
+    yet, and one refused at its first: it had read the body without that. The write, and the
+    blocks its revert has still to carry back."""
+    if op == "delete_blocks":
+        _put(fake, P1, [block("paragraph", f"old {n}") for n in range(5)])
+        going = fake.block_ids(P1)[2:]
+        write_id = _write(daemon, op, block_ids=going)["write_id"]
+    else:
+        write_id = _new_beside_the_old(daemon, fake) if op == "replace_body" \
+            else _write(daemon, op, markdown=NEW)["write_id"]
+        going = fake.block_ids(P1)[-4:]
+    sent = "PATCH" if op == "delete_blocks" else "DELETE"
+    _stopped_at(daemon, fake, sent, going[1], landed=False)
+    _unknown(daemon, daemon.revert(write_id))
+    _going_on(daemon, fake)
+    fake.fail("^/v1/blocks/[^/]+$", 400, 1, method=sent, code="validation_error")
+    assert daemon.revert(write_id)["code"] == "notion_error"
+    fake.clear_failures()
+    return write_id, going[1:]
+
+
+def _lands(daemon: Daemon, fake: FakeNotion, op: str, block_id: str) -> None:
+    """The request whose answer was lost reaches Notion."""
+    if op == "delete_blocks":
+        daemon.client.update_block(block_id, {"in_trash": False})
+    else:
+        fake._trash_block(block_id)
+
+
+@pytest.mark.parametrize("late", [True, False], ids=["lands", "never lands"])
+@pytest.mark.parametrize("op", ["append_body", "replace_body", "delete_blocks"])
+def test_a_request_of_a_revert_that_lands_after_the_next_was_refused_is_no_edit(
+    daemon: Daemon, fake: FakeNotion, op: str, late: bool
+) -> None:
+    write_id, left = _lost_then_refused(daemon, fake, op)
+    if late:
+        _lands(daemon, fake, op, left[0])
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    there = fake.block_ids(P1)
+    assert len(there) == 5 and set(left) < set(there) if op == "delete_blocks" \
+        else not set(left) & set(there), answer
+
+
+@pytest.mark.parametrize("late", [True, False], ids=["lands", "never lands"])
+@OPS
+def test_a_block_whose_trash_may_land_after_the_next_revert_was_refused_is_named_as_that(
+    daemon: Daemon, fake: FakeNotion, op: str, late: bool
+) -> None:
+    """Someone edited the body since."""
+    write_id, left = _lost_then_refused(daemon, fake, op)
+    if late:
+        _lands(daemon, fake, op, left[0])
+    _put(fake, P1, [*fake._children[P1], block("paragraph", "theirs")])
+
+    said = _refused(daemon, fake, write_id, "version_conflict")
+
+    assert "the first of these may be in the trash already" in said, said
+    assert said.endswith(f"not yet trashed: {', '.join(left)}"), said
+
+
 def test_a_replace_one_revert_of_which_says_not_what_it_did_is_not_told_by_the_blocks_of_another(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
