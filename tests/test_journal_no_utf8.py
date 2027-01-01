@@ -716,6 +716,27 @@ def test_a_body_moved_by_a_revert_whose_row_cannot_be_read_is_not_said_to_be_edi
 
 
 @pytest.mark.parametrize("op", ["append_body", "replace_body"])
+@pytest.mark.parametrize("edit", ["none", "added"])
+@pytest.mark.parametrize("reverts", [((1, "left"), (2, "left")), ((1, "left"), (2, "broken")),
+                                     ((1, "left"), (2, "left"), (3, "left"))])
+def test_the_way_by_hand_past_a_version_not_read_is_by_the_body_the_reverts_after_it_left(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
+    reverts: tuple[tuple[int, str], ...], edit: str, op: str
+) -> None:
+    """Those wrote blocks beside the ones that revert had left: to trash its own is not enough."""
+    before = _broken(daemon, fake, monkeypatch, op, reverts)
+    _spoil(daemon, 2, "version_after")
+    _edit(fake, edit)
+
+    said = _refused(daemon, fake, 1, "invalid_value")
+
+    assert NOT_KNOWN in said, said
+    _walk(daemon, fake, said, 1, NEW)
+    theirs = "" if edit == "none" else "theirs\n\n"
+    assert daemon.read_ok()["markdown"] == theirs + before
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
 @pytest.mark.parametrize("since", ["nothing", "an edit"])
 def test_the_body_a_revert_found_is_held_though_the_version_the_write_left_cannot_be_read(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, since: str

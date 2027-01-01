@@ -1682,10 +1682,13 @@ class Reverts:
             # left here. `_taken_up` has answered for a row with versions of its
             # own, and for that of a delete but where its row holds no version any more.
             stopped_at = in_body and last[0]["state"] == UNKNOWN
+            moved_on = self._moved_since(write_id, by)
             raise Refused(
                 "invalid_value",
                 f"write {write_id} was reverted in part by write {by}, "
-                + (self._stopped_trashing(
+                + (f"and {NOT_KNOWN}, and reverts made since write {by} have moved the body on: "
+                   f"{self.way_by_hand(self._row(write_id))[1]}" if moved_on else
+                   self._stopped_trashing(
                     left, in_the_body.get(by), by_hand,
                     "the blocks that stood before the body before, written back whole"
                     if last[1].get("copied") and not last[1].get("at_start")
@@ -1978,6 +1981,12 @@ class Reverts:
                 write_id, page_id, made, row["version_after"],
                 self.lost_start(row, began) or began["version_before"],
                 since=since, in_body=True)
+
+    def _moved_since(self, write_id: int, by: int) -> bool:
+        """Whether a revert made after `by`, the last revert of write `write_id` to move the body,
+        moved it (`_moved_the_body`): one of a revert of the write, or further down."""
+        return any(row["id"] > by and row["state"] not in ("pending", "refused", "dry_run")
+                   and _moved_the_body(row) for row in chain_of(self._conn, write_id))
 
     def _close_those_stopped(self, write_id: int, page_id: str, made: list[str] | None,
                              version: str | None, before: str | None, *, since: Came,
