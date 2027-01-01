@@ -44,8 +44,10 @@ from trove.sync.write_journal import (
     Failed,
     Journal,
     allow,
+    as_failures,
     before_repeat,
     failure,
+    in_trash,
     read,
 )
 from trove.version import canonical_json
@@ -93,6 +95,13 @@ _CLIMBS_MAX = 2
 
 # What was read of a chain of parents, by kind and id; None where it cannot be read.
 _Links = dict[tuple[str, str], dict | None]
+
+
+class NoTimeToAsk(Failed):
+    """Notion was not asked: the call would have no time for all it may ask of it after."""
+
+    def __init__(self) -> None:
+        super().__init__("notion_error", "the call has no time left to ask Notion")
 
 
 class Above:
@@ -455,16 +464,20 @@ class Places:
         return None if database is None else parent_of(database)
 
     def asked_once(self, ask: Callable[[], T], arrived: float,
-                   after: float = write_protocol.CALL_SECONDS_MAX) -> T | None:
+                   rest: float = write_protocol.CALL_SECONDS_MAX) -> T | None:
         """What `ask` gives of Notion, asked for as `page_above` says; None where it is not.
-        `after`: the seconds of the requests the call may still send after it."""
-        if write_protocol.past_answer(time.monotonic() - arrived, REQUEST_S + after, 1.0):
-            return None
+        `rest`: the seconds of what the call may ask of Notion after it."""
         try:
-            with self._client.raising_429(repeat_s=0):
-                return ask()
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped, Failed):
+            return self._ask_once(ask, arrived, rest)
+        except Failed:
             return None
+
+    def _ask_once(self, ask: Callable[[], T], arrived: float, rest: float) -> T:
+        """`asked_once`, which says why it was not told (`failure`, `NoTimeToAsk`)."""
+        if write_protocol.past_answer(time.monotonic() - arrived, REQUEST_S + rest, 1.0):
+            raise NoTimeToAsk
+        with as_failures(), self._client.raising_429(repeat_s=0):
+            return ask()
 
     def _parent_held(self, page_id: str) -> str | None:
         """The parent Trove holds the page under (`pages.parent_json`)."""
@@ -489,10 +502,21 @@ class Places:
         profile does not hold it (`EarlierLevel` where that is of a level it goes by already),
         and from then on the look holds the page to that level as well. What was read before
         the pages above it are read for that level is old by then: a look is due after them
-        (`NotionClient.look_due`)."""
+        (`NotionClient.look_due`).
+
+        Whatever was read since, the page is read once more right before the first request that
+        writes (`last` of `NotionClient.before_repeat`), one request: under the parent it had
+        when its place was looked at, what was found of that place holds; under another the
+        whole look is due. In the trash it is refused then, and at a look before a repeat: a
+        write that puts the page itself in the trash, or takes it out, declares its own look in
+        place of both.
+
+        A read inside of the body, which finds the page in the trash, looks at the page's place
+        before it says so (`body_read.cut_by_trash`)."""
         since = self._client.pauses()
         live = self.allow_held(profile, level, source, page_id)
         levels = [level]
+        seen, asked_at = live, self._client.asked()
 
         def admit(needed: str) -> None:
             if needed in levels:
@@ -514,9 +538,31 @@ class Places:
             levels.append(needed)
 
         def look() -> None:
+            nonlocal seen, asked_at
+            seen = self.at_place(profile, level, page_id, source, also=levels[1:])
+            asked_at = self._client.asked()
+            stands(seen)
+
+        def place() -> None:
             self.at_place(profile, level, page_id, source, also=levels[1:])
 
-        with before_repeat(self._client, look, since=since):
+        def last() -> None:
+            nonlocal seen, asked_at
+            if self._client.asked() != asked_at:
+                page = self._target(page_id)
+                asked_at = self._client.asked()
+                if parent_of(page) != parent_of(seen):
+                    self._client.look_due()
+                    return
+                seen = page
+            stands(seen)
+
+        def stands(page: dict) -> None:
+            if flagged_gone(page):
+                raise in_trash(page_id)
+
+        with before_repeat(self._client, look, since=since, last=last), \
+                self._client.placed(place):
             yield live, admit
 
     def at_place(self, profile: Profile, level: str, page_id: str, source: Source,
@@ -669,6 +715,27 @@ class Places:
         page: dict = read(self._client.get_page, page_id)
         at = self._client.received_at()
         return self._as_row(page), at
+
+    def gone(self, page_id: str, *, arrived: float, rest: float) -> bool:
+        """Whether Notion says that a page is in the trash: a row of Trove marked gone may be
+        of one that only left what the sync reads. False where it is not told: the write it is
+        asked after is done, and goes on without it."""
+        try:
+            return self.trashed(page_id, arrived=arrived, rest=rest) is True
+        except Failed:
+            return False
+
+    def trashed(self, page_id: str, *, arrived: float, rest: float) -> bool | None:
+        """`gone`, for a caller that tells its answers apart: whether the page is in the trash,
+        None where Notion finds no such page (deleted for good, or closed to the integration:
+        it says the same of both). `Failed` where it is not told, asked as `_ask_once` asks."""
+        try:
+            return flagged_gone(self._ask_once(
+                partial(self._client.get_page, page_id), arrived, rest))
+        except Failed as exc:
+            if exc.status == 404:
+                return None
+            raise
 
     def _as_row(self, page: dict) -> dict:
         """The page as read, a row of a database named by the data source Trove

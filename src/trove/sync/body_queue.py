@@ -137,7 +137,8 @@ def release(conn: sqlite3.Connection, page_id: str, database_id: str | None = No
     written live. So are those held for `database_id`, the database it is a row of: a
     row is live only where its database is. Inside the caller's transaction; run again,
     it changes none. Run for every page written: found by the index `ensure` makes."""
-    held = [body_held.held(page_id), body_held.held_before(page_id)]
+    held = [body_held.held(page_id), body_held.held(page_id, lost=True),
+            body_held.held_before(page_id)]
     if database_id is not None:
         held.append(body_held.held(body_held.database(database_id)))
     conn.execute(

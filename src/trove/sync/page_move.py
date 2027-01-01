@@ -13,7 +13,7 @@ from trove.flatten import page_parent
 from trove.notion import NotionClient, WriteUncertain
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Source, bare, hyphenated
-from trove.sync import page_values, passes, write, write_place, writes_admin
+from trove.sync import body_write, page_values, passes, write, write_place, writes_admin
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import names_by_id, same_parent
 from trove.sync.write_journal import (
@@ -29,6 +29,7 @@ from trove.sync.write_journal import (
 from trove.sync.write_place import Places
 from trove.version import canonical_json
 from trove.write_base import OPTION_KINDS, Refused
+from trove.write_values import default_option
 
 log = logging.getLogger("trove.sync.write")
 
@@ -105,20 +106,24 @@ class PageMoves:
         except WriteUncertain as exc:
             self._move_landed(page_id, was, to, exc.reason)
         with journal.failed_once_sent():
-            after, fetched_at = self._page_writes.read_after(page_id)
+            after, fetched_at = self._page_writes.read_after(journal, page_id)
             answer: dict[str, Any] = {"ok": True, "write_id": journal.id, "moved": moved,
                                       "db_fresh": False}
             version_after = None
             if to["type"] == "data_source_id" and missing != "omit":
                 # Notion added to the schema what the page held and it lacked.
-                passes.schema_read_again(self._conn, self._client, target)
+                with body_write.in_time(self._client, journal):
+                    passes.schema_read_again(self._conn, self._client, target)
             if after is not None:
                 schema = write.stored_schema(self._conn, target)
                 names = names_by_id(schema)
-                written = self._page_writes.write_through(target, schema, after, fetched_at, stored)
+                written = self._page_writes.write_through(
+                    journal, target, schema, after, fetched_at, stored)
                 answer["db_fresh"] = written is not None
                 answer["page"], version_after = page_values.shown(
-                    page_id, after, names, self._page_writes.version_written(after, written))
+                    page_id, after, names,
+                    page_values.version_of(
+                        self._page_writes.as_written(journal, after, written)))
                 answer["version"] = version_after
             journal.end("done", after_json=canonical_json({"parent": to}),
                         version_after=version_after)
@@ -222,7 +227,7 @@ def _move_effects(
             missing = _options_missing(prop, there)
             if missing and kind == "status":
                 lost.append({"name": name, "reason": "option_replaced", "options": missing,
-                             "becomes": _default_option(there)})
+                             "becomes": default_option(there)})
             elif missing:
                 lost.append({"name": name, "reason": "option_missing", "options": missing})
         elif not add:
@@ -259,13 +264,6 @@ def _one_way_pair(left: dict | None, entered: dict | None) -> bool:
             or writes_admin.two_way(a) or writes_admin.two_way(b):
         return False
     return bare(str(a.get("data_source_id"))) == bare(str(b.get("data_source_id")))
-
-
-def _default_option(there: dict) -> str | None:
-    """The name of the option a status gives a page that has none of its own:
-    its `default_option`; None where the schema read names none."""
-    default = (there.get("status") or {}).get("default_option")
-    return default if isinstance(default, str) else None
 
 
 def _options_missing(prop: dict, there: dict) -> list[str]:

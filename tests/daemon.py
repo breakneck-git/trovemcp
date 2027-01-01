@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -212,9 +213,9 @@ class Daemon:
         """The version a caller reads for the page, as `query` shows it: its lists of
         25 or more whole (`stored_version`), not the sync's column."""
         row = self.conn.execute(
-            "SELECT props_json, incomplete_json, version FROM pages WHERE id = ?", (pid,)
+            "SELECT props_json, incomplete_json FROM pages WHERE id = ?", (pid,)
         ).fetchone()
-        return stored_version(json.loads(row[0]), row[1], row[2])
+        return stored_version(json.loads(row[0]), row[1])
 
     def column(self, pid: str) -> str:
         """The sync's `version` column of the page: the page as listed, its long
@@ -267,6 +268,13 @@ class Daemon:
         return [(m, p) for m, p in self.since_mark()
                 if not (writes_only and (m == "GET" or p.endswith("/query")))
                 and p.startswith(prefix or "")]
+
+
+def read_at_most(d: Daemon, monkeypatch: pytest.MonkeyPatch, requests: int) -> None:
+    """`relation_page_limit` of the writes: a list is read in so many requests, of 100 each."""
+    settings = replace(d.settings, sync=replace(d.settings.sync, relation_page_limit=requests))
+    for writes in (d.service._page_writes, d.service._page_creates):
+        monkeypatch.setattr(writes, "_settings", settings)
 
 
 def edited_and_passed_before(d: Daemon, path_regex: str, pid: str, *, after: int = 0) -> list[dict]:

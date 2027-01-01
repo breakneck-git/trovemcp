@@ -23,6 +23,7 @@ from test_body import block
 from test_read_body import _put
 from test_revert_append_put_back import _undone
 from test_revert_attach_file import _off, _refused, _undo
+from test_revert_lands_late import LATE, _first_lost
 from test_revert_replace_in_parts import _replaced
 
 from trove.sync.write_journal import trim_past_keep
@@ -290,9 +291,9 @@ def test_an_append_in_part_is_taken_out_by_its_blocks_though_the_body_before_is_
 @pytest.mark.parametrize("wrote", [
     lambda d, f: _written(d, f, "replace_body", "one"),
     lambda d, f: _old_append(d, f, "one"),
-    _reverted_unread, _reverted_in_part, _of_a_block, _of_a_template, _of_fields, _partly,
-], ids=["a replace", "an old append", "its revert not read back", "its revert in part",
-        "a block", "a template", "the fields", "a replace in part"])
+    _reverted_in_part, _of_a_block, _of_a_template, _of_fields, _partly,
+], ids=["a replace", "an old append", "its revert in part", "a block", "a template",
+        "the fields", "a replace in part"])
 def test_a_refusal_does_not_send_to_a_before_that_is_lost(
     daemon: Daemon, fake: FakeNotion, wrote: Callable[..., int], spoiled: str, dry_run: bool
 ) -> None:
@@ -306,6 +307,84 @@ def test_a_refusal_does_not_send_to_a_before_that_is_lost(
     assert "page history in Notion" in said, said
     assert not any(way in said for way in (
         "in 'before'", "before_json", "`before`", "list_writes", "markdown must be")), said
+
+
+def _sends_to_no_row(said: str) -> None:
+    assert "page history in Notion" in said, said
+    assert not any(way in said for way in ("in 'before'", "`before`", "list_writes")), said
+
+
+@LATE
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_replace_that_lost_an_answer_and_its_body_before_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, late: bool, dry_run: bool
+) -> None:
+    write_id = _first_lost(daemon, fake, monkeypatch, late)[0]
+    daemon.spoiled(write_id, "before_json")
+    daemon.mark = len(fake.requests)
+
+    said = _refused(daemon, daemon.revert(write_id, dry_run=dry_run), "invalid_value")
+
+    assert "is lost" in said, said
+    _sends_to_no_row(said)
+    assert daemon.sent() == []
+
+
+def test_a_block_whose_text_is_lost_and_the_body_after_not_known_is_not_reverted(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The text is lost at any version: that is said first."""
+    write_id = _of_a_block(daemon, fake)
+    daemon.spoiled(write_id, "before_json")
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
+                            (write_id,))
+    daemon.mark = len(fake.requests)
+
+    said = _refused(daemon, daemon.revert(write_id), "invalid_value")
+
+    assert "is lost" in said, said
+    _sends_to_no_row(said)
+
+
+def test_an_edit_since_a_write_whose_body_before_is_lost_and_after_was_not_read(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id = _of_a_block(daemon, fake)
+    daemon.spoiled(write_id, "before_json")
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET version_after = 'unknown', "
+            "after_json = json_set(after_json, '$.left_as', ?) WHERE id = ?",
+            ("0" * 64, write_id))
+    fake._children[P1].append(block("paragraph", "a person's"))
+
+    _sends_to_no_row(daemon.revert(write_id)["error"])
+
+
+def test_a_body_before_that_stands_already_needs_no_text(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The revert before wrote it back whole and only its read failed: `left_as` tells it."""
+    write_id = _reverted_unread(daemon, fake)
+    (before,) = (json.loads(r["before_json"]) for r in daemon.writes() if r["id"] == write_id)
+    daemon.spoiled(write_id, "before_json")
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["written"] == 0, answer
+    assert daemon.read_ok()["markdown"] == before
+
+
+def test_an_edit_since_a_revert_not_read_back_of_a_write_whose_body_before_is_lost(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id = _reverted_unread(daemon, fake)
+    daemon.spoiled(write_id, "before_json")
+    fake._children[P1].append(block("paragraph", "a person's"))
+    daemon.mark = len(fake.requests)
+
+    _sends_to_no_row(_refused(daemon, daemon.revert(write_id), "version_conflict"))
 
 
 def test_the_text_of_a_block_that_is_lost_is_named_as_that(

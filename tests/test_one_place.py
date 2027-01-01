@@ -212,8 +212,6 @@ NO_TEXT = (r"SELECT\s+(1|id|state|MAX\((row)?id\)|rowid)\s+FROM"
 # A read of the journal, or of such a table.
 READS = (rf"\bSELECT\b.*(\b(FROM|JOIN)|,){JOURNAL}"
          rf"|\b(UPDATE|INTO|FROM){JOURNAL}.*\bRETURNING\b")
-# Read by the merge of the branch that writes this file: till then its reads stay as they are.
-READS_LATER = {"sync/body_revert.py"}
 
 
 def _reads_past_rows_read(tree: ast.Module) -> list[str]:
@@ -246,7 +244,7 @@ def _reads_past_rows_read(tree: ast.Module) -> list[str]:
 def test_the_texts_of_the_journal_are_read_in_one_place() -> None:
     """`db.rows_read`: a text that is no UTF-8 fails the statement that asks for it any other
     way, and with it the start of the daemon, a pass or a call that only passes the row by."""
-    assert [(file, sql) for file, tree in _modules() if file not in READS_LATER
+    assert [(file, sql) for file, tree in _modules()
             for sql in _reads_past_rows_read(tree)] == []
     assert _spelled(r"text_factory = ") == ["db.py"] * 2
 

@@ -154,11 +154,11 @@ def test_the_revert_of_a_replace_after_one_unknown_meets_a_body_changed_since(
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []  # nothing sent
 
 
-def test_a_block_trashed_since_a_lost_trash_known_not_to_have_landed_is_a_version_conflict(
+def test_a_block_trashed_since_a_lost_trash_is_as_with_that_trash_landed_late(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """The body after the lost trash was read, the block still in it: that is the
-    version the next revert goes on from, not the one with the trash landed."""
+    """Who sent the block to the trash is not told apart, and need not be: the revert was
+    to send it there, and goes on with the one after it."""
     write_id, made = _appended(daemon, fake)
     fake.fail(f"/v1/blocks/{made[1]}$", 502, 2, method="DELETE")
     fake.fail(f"/v1/blocks/{made[1]}$", 500, 9, method="GET")
@@ -167,17 +167,15 @@ def test_a_block_trashed_since_a_lost_trash_known_not_to_have_landed_is_a_versio
     fake.clear_failures()
     row = _row(daemon, lost["write_id"])
     versions = json.loads(row["after_json"])["versions"]
-    assert row["version_after"] == versions[0]
+    assert row["version_after"] == "unknown"
     daemon.client.delete_block(made[1])  # someone takes the block away
     assert daemon.read_ok()["body_version"] == versions[1]
-    daemon.mark = len(fake.requests)
+    sent = fake.deletes()
 
     answer = daemon.revert(write_id)
 
-    assert answer.get("code") == "version_conflict", answer
-    assert answer["error"].endswith(
-        "of the append's blocks not yet trashed: " + ", ".join(made[1:])), answer
-    assert daemon.sent() == []
+    assert (answer["ok"], answer.get("left")) == (True, []), answer
+    assert fake.deletes()[len(sent):] == made[2:]
 
 
 def test_the_revert_of_an_append_after_one_unknown_whose_body_cannot_be_read_fails(
@@ -387,10 +385,11 @@ def test_the_revert_of_a_delete_whose_child_back_is_not_at_the_end_of_its_parent
     assert [m for m, _p in daemon.since_mark() if m != "GET"] == []
 
 
-def test_a_delete_whose_own_outcome_is_unknown_still_has_no_revert(
+def test_a_delete_whose_own_outcome_is_unknown_is_reverted_by_what_is_in_the_trash(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     _inner, blocks = _body(fake)
+    before = daemon.read_ok()["markdown"]
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 1, method="DELETE", applied=True,
               then=lambda: break_reads(daemon, fake, r"^/v1/blocks/", "stops"))
     lost = _delete(daemon, [blocks[4]["id"]])
@@ -399,5 +398,5 @@ def test_a_delete_whose_own_outcome_is_unknown_still_has_no_revert(
 
     answer = daemon.revert(lost["write_id"])
 
-    assert answer.get("code") == "invalid_value" and "unknown" in answer["error"], answer
-    assert _restores(fake) == []
+    assert answer["ok"] is True and answer["restored"] == 1, answer
+    assert daemon.read_ok()["markdown"] == before

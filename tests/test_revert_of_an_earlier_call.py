@@ -14,12 +14,14 @@ from fake_notion import FakeNotion
 from test_body import block
 from test_read_body import _put
 from test_revert_append_put_back import _past_keep
-from test_revert_by_hand_walked import _edit, _walk
+from test_revert_by_hand_walked import LIST_WAY, _edit, _walk
 from test_revert_edited_by_hand import _refused, _write
 from test_revert_of_a_reverted_revert import CHANGED, OPS, _follow, _reverted
 from test_revert_replace_in_place import _row
 from test_revert_taken_up import _stopped_at, _unknown
 from test_write_place_repeat import _going_on
+
+from trove.sync.body_revert import NOT_KNOWN
 
 Reverts = tuple[tuple[int, str], ...]
 OLD = [f"old {n}" for n in range(5)]
@@ -204,6 +206,26 @@ def test_after_a_later_call_was_put_back_with_its_answer_lost_the_body_is_said_t
 
     assert f"have moved the body on, the last by write {lost['write_id']}, and " in said, said
     assert "has changed" not in said, said
+
+
+def test_the_start_of_a_list_set_after_a_call_put_back_with_its_answer_lost_is_told_as_that(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The blocks of the append did not come back: but for that start the body is as it was."""
+    _asked(daemon, fake, monkeypatch, "append_body", ())
+    _put(fake, P1, [block("numbered_list_item", "old"), *fake._children[P1][1:]])
+    write_id = _write(daemon, "append_body", markdown=NEW)["write_id"]
+    first = _reverted(daemon, fake, monkeypatch, write_id, "left")
+    last = _reverted(daemon, fake, monkeypatch, write_id, "done")
+    fake.fail("/children$", 502, 1, method="PATCH",
+              then=lambda: fake.fail("/children$", 500, 9, method="GET"))
+    assert daemon.revert(last)["code"] == "outcome_unknown"
+    fake.clear_failures()
+    fake._children[P1][0]["numbered_list_item"]["list_start_index"] = 4
+
+    said = _refused(daemon, fake, first, "version_conflict")
+
+    assert LIST_WAY in said and NOT_KNOWN not in said, said
 
 
 def test_a_call_of_a_revert_ended_by_another_since_is_not_told_to_be_reached_by_reverts(

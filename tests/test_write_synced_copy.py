@@ -192,6 +192,7 @@ def test_a_revert_of_a_delete_of_a_block_inside_a_copy_is_refused(
     after = json.loads(row["after_json"])
     # Where the block stood as P1's body listed it: under the copy.
     after["siblings"] = {copy["id"]: [inside["id"]]}
+    after["stood_after"] = {copy["id"]: None}
     _as_if_on_p1(daemon, made["write_id"], after)
     restores = [r for r in fake.requests if r[0] == "PATCH"]
 

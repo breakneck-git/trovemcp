@@ -286,7 +286,7 @@ def test_a_revert_done_before_reverts_was_kept_is_found_by_reverted_by(
     assert daemon.read_ok()["markdown"] == "new\n"
 
 
-def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_it(
+def test_a_body_write_that_failed_part_way_its_body_not_read_then_an_edit_says_how_to_undo_it(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
@@ -295,12 +295,28 @@ def test_a_body_write_that_failed_part_way_and_left_no_version_says_how_to_undo_
     failed = _replace(daemon, "new")
     assert _rows(daemon)[0]["version_after"] == "unknown", failed
     fake.clear_failures()
+    fake.put_children(P1, [*fake._children[P1], block("paragraph", "mine")])
 
     answer = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
 
-    assert answer["code"] == "invalid_value", answer
-    assert ("partly written: read_body, then replace_body with 'before' of write "
-            f"{failed['write_id']} (tool list_writes)") in answer["error"], answer
+    assert answer["code"] == "version_conflict", answer
+    assert f"the body is not the one write {failed['write_id']} left" in answer["error"]
+    assert f"the body before is in 'before' of write {failed['write_id']}" in answer["error"]
+
+
+def test_a_body_write_that_failed_part_way_its_body_not_read_then_is_reverted(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    old = _old(fake)
+    fake.fail(f"/v1/blocks/{old[1]['id']}$", 400, 1, method="DELETE")
+    fake.fail(f"/v1/blocks/{P1}/children", 500, 99, method="GET", after=2)
+    failed = _replace(daemon, "new")
+    fake.clear_failures()
+
+    answer = daemon.call(op="revert", profile="editor", write_id=failed["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == OLD
 
 
 def test_a_body_write_that_failed_before_it_wrote_has_nothing_to_revert(
@@ -371,7 +387,7 @@ def test_a_refused_trash_again_of_a_block_now_in_the_trash_is_done(
     assert daemon.read_ok()["markdown"] == "new\n"
 
 
-def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
+def test_a_refused_trash_again_of_a_block_not_in_the_trash_is_unknown(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
     old = _old(fake)
@@ -380,8 +396,8 @@ def test_a_refused_trash_again_of_a_block_not_in_the_trash_fails(
 
     answer = _replace(daemon, "new")
 
-    assert answer["code"] == "partial_write" and "HTTP 400" in answer["error"], answer
-    assert "0 of 2 old ones trashed" in answer["error"]
+    assert answer["code"] == "outcome_unknown" and "HTTP 400" in answer["error"], answer
+    assert "at least 0 of 2 old ones trashed" in answer["error"]
 
 
 def test_a_lost_answer_and_a_failed_read_is_unknown(
@@ -427,13 +443,13 @@ def test_a_refusal_with_no_code_or_words_says_its_status_alone(
     assert answer["error"].startswith("partial_write: HTTP 400; 1 of 1 blocks"), answer
 
 
-@pytest.mark.parametrize(("budget", "lands"), [(7, False), (8, True)])
+@pytest.mark.parametrize(("budget", "lands"), [(8, False), (9, True)])
 def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     budget: int, lands: bool,
 ) -> None:
-    # The read before: the page, its top level, the item's children (3); one
-    # append; two old blocks to the trash; the read after: the page, its top level (2).
+    # The read before: the page, its top level, the item's children (3); the page once more;
+    # one append; two old blocks to the trash; the read after: the page, its top level (2).
     _old(fake)
     priced(monkeypatch, budget)
 
@@ -442,9 +458,9 @@ def test_a_replace_whose_requests_pass_one_call_is_refused_before_any_write(
     if lands:
         assert answer["ok"] is True, answer
         return
-    assert answer["code"] == "body_too_large" and "8 requests" in answer["error"], answer
+    assert answer["code"] == "body_too_large" and "9 requests" in answer["error"], answer
     # A replace is not told to append less, or that append_body refuses a piece.
-    assert answer["error"].endswith("one call has 7 s; nothing was written"), answer
+    assert answer["error"].endswith("one call has 8 s; nothing was written"), answer
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
@@ -476,13 +492,13 @@ def test_a_replace_by_more_than_a_thousand_blocks_is_told_nothing_of_a_smaller_p
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 
-@pytest.mark.parametrize(("seconds", "lands"), [(15, False), (16, True)])
+@pytest.mark.parametrize(("seconds", "lands"), [(16, False), (17, True)])
 def test_a_replace_weighs_each_request_at_its_price(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     seconds: int, lands: bool,
 ) -> None:
-    # The read before (3 GETs), one PATCH, two DELETEs, the read after (2 GETs):
-    # 8 requests, 5 + 3 + 2 * 4 = 16 s at a GET of 1 s, a PATCH of 3, a DELETE of 4.
+    # The read before (3 GETs), the page once more, one PATCH, two DELETEs, the read after
+    # (2 GETs): 9 requests, 6 + 3 + 2 * 4 = 17 s at a GET of 1 s, a PATCH of 3, a DELETE of 4.
     _old(fake)
     priced(monkeypatch, seconds, patch=3.0, delete=4.0)
 
@@ -492,7 +508,7 @@ def test_a_replace_weighs_each_request_at_its_price(
         assert answer["ok"] is True, answer
         return
     assert answer["code"] == "body_too_large", answer
-    assert "8 requests" in answer["error"] and "16 s" in answer["error"], answer
+    assert "9 requests" in answer["error"] and "17 s" in answer["error"], answer
     assert (fake.appends(), fake.deletes()) == ([], [])
 
 

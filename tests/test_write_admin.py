@@ -1137,6 +1137,23 @@ def test_a_change_that_removed_options_no_row_names_says_they_are_lost(
     assert "add_options" in said and "None" not in said and "`before`" not in said, said
 
 
+@pytest.mark.parametrize("lost", ["5", '"text"', "[1]"])
+@pytest.mark.parametrize("made", [
+    lambda d: database_call(d, title="Other"),
+    lambda d: d.call(op="trash_database", profile="owner", collection="example_db"),
+    lambda d: _view_named(d)[0], lambda d: _collection_titled(d)[0],
+], ids=["update_database", "trash_database", "update_view", "update_schema"])
+def test_a_write_whose_state_before_is_no_object_is_not_reverted(
+    daemon: Daemon, made: Callable[[Daemon], dict], lost: str
+) -> None:
+    done = made(daemon)
+    _before_is(daemon, done, lost)
+
+    said = _not_reverted(daemon, done)
+
+    assert "holds no state to put back" in said, said
+
+
 OF_STATUS = {"op": "remove_options", "property": "Status", "options": ["Beta"]}
 OF_LABELS = {"op": "remove_options", "property": "Labels", "options": ["x"]}
 
@@ -1523,6 +1540,22 @@ def test_update_database_dry_run_sends_nothing(daemon: Daemon, fake: FakeNotion)
     assert answer["notion_request"] == {
         "method": "PATCH", "path": f"/v1/databases/{DB_MAIN}", "body": {"is_locked": True}}
     assert db_patches(fake) == []
+
+
+def test_the_dry_run_of_the_revert_of_an_update_database_sends_nothing(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    made = daemon.call(op="update_database", profile="owner", collection="example_db",
+                       title="Renamed")
+    assert made["ok"] is True, made
+    daemon.mark = len(fake.requests)
+
+    dry = daemon.revert(made["write_id"], "owner", dry_run=True)
+
+    assert dry["ok"] is True and dry["dry_run"] is True, dry
+    assert daemon.sent() == []
+    assert daemon.revert(made["write_id"], "owner")["ok"] is True
+    assert daemon.sent() != []
 
 
 def test_a_database_with_a_collection_out_of_the_profile_is_forbidden(

@@ -227,7 +227,8 @@ def _written_back(daemon: Daemon, fake: FakeNotion,
 
     write_id, before, _after_it = _replaced(daemon, fake, old=2, new=3)
     new = fake.block_ids(P1)
-    priced(monkeypatch, 5)  # the read (2), an append, the read after (2): no trash
+    # The read (2), the page once more, an append, the read after (2): no trash.
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new, first
     priced(monkeypatch, 100)
@@ -314,6 +315,26 @@ def test_a_revert_stopped_after_its_first_trash_is_refused_with_the_blocks_it_le
     trashed = _delete(daemon, new[1:])
     assert trashed["ok"] is True, trashed
     assert daemon.read_ok()["markdown"] == before
+
+
+@HOW
+def test_the_trash_of_a_revert_stopped_with_the_body_before_back_may_land_after_the_next(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The next one found each of the blocks, and its own trash was refused: the first of them is
+    said to be gone maybe, once someone edited the body."""
+    write_id, stopped, new, _before = _written_back(daemon, fake, monkeypatch)
+    _left_open(daemon, stopped, how)
+    fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", code="validation_error")
+    assert daemon.revert(write_id)["code"] == "notion_error"
+    fake.clear_failures()
+    someone_adds_a_paragraph(fake)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == "version_conflict", answer
+    assert "the first of these may be in the trash already" in answer["error"], answer
+    assert answer["error"].endswith(f"not yet trashed: {', '.join(new)}"), answer
 
 
 def _stopped_after_its_last_trash(daemon: Daemon, fake: FakeNotion,
@@ -473,7 +494,8 @@ def test_a_revert_that_ended_by_itself_with_the_body_it_left_not_known_is_not_sa
 
     write_id, before, _after_it = _replaced(daemon, fake, old=2, new=3)
     new = fake.block_ids(P1)
-    priced(monkeypatch, 6)  # the read (2), an append, the read after (2), one trash
+    # The read (2), the page once more, an append, the read after (2), one trash.
+    priced(monkeypatch, 7)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[1:], first
     priced(monkeypatch, 100)
@@ -531,7 +553,7 @@ def test_a_revert_that_only_trashed_stopped_after_a_trash_is_not_said_to_have_wr
     from test_append_body import priced
 
     write_id, stood, new, _before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     priced(monkeypatch, 100)
@@ -731,7 +753,7 @@ def _only_trashed_them_all(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest
 
     write_id, stood, new, before = _stopped_before_the_trash(daemon, fake, old=2, new=5)
     after = daemon.read_ok()["markdown"]
-    priced(monkeypatch, 5)  # the read before (2) and three DELETEs
+    priced(monkeypatch, 6)  # the read before (2), the page once more and three DELETEs
     first = daemon.revert(write_id)
     assert first["ok"] is True and first["left"] == new[3:], first
     priced(monkeypatch, 100)

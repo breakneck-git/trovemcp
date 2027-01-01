@@ -17,13 +17,14 @@ from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 from trove.profiles import TRASH_LEVEL
-from trove.settings import is_id
+from trove.settings import bare, is_id
 from trove.sync.attach_revert import TAKE_OFF
 from trove.sync.row_form import (
     Form,
     are_ids,
     is_count,
     is_flag,
+    is_id_or_none,
     is_place,
     is_text,
     is_texts,
@@ -31,6 +32,7 @@ from trove.sync.row_form import (
     spoiled,
 )
 from trove.sync.write_journal import (
+    UNKNOWN,
     UNSENT,
     after_of,
     before_of,
@@ -59,6 +61,23 @@ class _Needs(NamedTuple):
     one_of: tuple[str, ...]
 
 
+class _Agree(NamedTuple):
+    """Two keys of `after` that tell of the same blocks: a row that has both, and where what they
+    hold does not `agree`, is spoiled in one, and nothing tells which."""
+
+    one: str
+    other: str
+    agree: Callable[[Any, Any], bool]
+
+
+class _Short(NamedTuple):
+    """A key of `after`, a list that names fewer blocks than the rest of the row says it does
+    where the row is as `where` says."""
+
+    key: str
+    where: Callable[[sqlite3.Row], bool]
+
+
 class _Holds(NamedTuple):
     """The form of each key of `before` and of `after`; `alone`: `before` goes to Notion whole,
     so a key without a form is refused, and so, of a write done, is a `before` without a key
@@ -68,11 +87,60 @@ class _Holds(NamedTuple):
     after: Mapping[str, Form | _ById]
     alone: bool = False
     needs: tuple[_Needs, ...] = ()
+    agree: tuple[_Agree, ...] = ()
+    short: tuple[_Short, ...] = ()
 
 
 def _are_kinds(held: Any) -> bool:
     """The types of the pages and databases a delete_blocks found in its blocks."""
     return is_texts(held) and all(kind in TRASH_LEVEL for kind in held)
+
+
+def _are_blocks(held: Any) -> bool:
+    """The ids of blocks, each named once: of one named twice the second request would be of a
+    block already gone, or back, by the first."""
+    return are_ids(held) and len(set(map(bare, held))) == len(held)
+
+
+def _one_or_two(held: Any) -> bool:
+    """What tells the body after a trash with no answer: as it did not land, and as it did."""
+    return is_texts(held) and len(held) in (1, 2)
+
+
+def _by_lost_trash(row: sqlite3.Row) -> bool:
+    """Whether the row is of a replace_body whose revert goes by how many of the blocks before it
+    went to the trash: the answer to one was lost, and it is still to be found whether it did
+    (`body_revert.Reverts.replaced`), or was found to have, the first of them."""
+    after = after_of(row)
+    return row["op"] == "replace_body" and (
+        (row["state"] == UNKNOWN and "versions" in after) or after.get("first_lost") is True)
+
+
+def _wrote_unnamed(row: sqlite3.Row) -> bool:
+    """Whether the row of a write that names the blocks it made says that it wrote some, and
+    names none. One whose answer did not tell which it made (`made_whole`) has its own refusal."""
+    after = after_of(row)
+    return bool(after.get("written")) and after.get("made") == [] \
+        and after.get("made_whole") is not False
+
+
+def _left_unnamed(row: sqlite3.Row) -> bool:
+    """Whether a revert that ended at a trash names fewer blocks left than it had still to trash
+    itself: it may leave more, for the next call."""
+    after = after_of(row)
+    return {"versions", "left", "trashed", "of_old"} <= after.keys() \
+        and len(after["left"]) < after["of_old"] - after["trashed"]
+
+
+def _trashed_unnamed(row: sqlite3.Row) -> bool:
+    """Whether a delete_blocks that is done names no block it trashed."""
+    return row["op"] == "delete_blocks" and row["state"] == "done" \
+        and not after_of(row).get("trashed_ids")
+
+
+def _stood(block_ids: list[str], siblings: Mapping[str, list[str]]) -> bool:
+    """Whether a delete_blocks kept where each of its blocks stood."""
+    return set(block_ids) <= {block_id for stood in siblings.values() for block_id in stood}
 
 
 def _is_view_name(held: Any) -> bool:
@@ -101,14 +169,29 @@ _DATABASE = {key: _FIELDS[key] for key in DATABASE_FIELDS}
 # lists of its blocks agree with one another where each names one by the same text that is no id:
 # only the form of it keeps that out of a request.
 _BLOCKS: Mapping[str, Form | _ById] = {
-    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids"), are_ids),
-    "versions": is_texts,
-    **dict.fromkeys(("written", "of", "trashed", "of_old"), is_count),
-    **dict.fromkeys(("made_whole", "copied", UNSENT), is_flag),
-    "own": _are_kinds, "siblings": _ById(are_ids, key=is_id), "reads": _ById(is_count)}
+    **dict.fromkeys(("made", "left", "trashed_ids", "restored_ids"), _are_blocks),
+    "versions": _one_or_two,
+    **dict.fromkeys(("written", "of", "trashed", "of_old", "at_start"), is_count),
+    **dict.fromkeys(("made_whole", "copied", "first_lost", UNSENT), is_flag),
+    "left_as": is_text, "may_go": is_id,
+    "own": _are_kinds, "siblings": _ById(are_ids, key=is_id),
+    "stood_after": _ById(is_id_or_none, key=is_id), "reads": _ById(is_count)}
 # A revert that wrote the body before back (`copied`) says which blocks it had still to trash.
 _BODY = _Holds({}, _BLOCKS, needs=(
-    _Needs(lambda row: after_of(row).get("copied") is True, ("left",)),))
+    _Needs(lambda row: after_of(row).get("copied") is True, ("left",)),
+    # Kept together: an append of before either was kept says neither.
+    _Needs(lambda row: "made_whole" in after_of(row), ("made",)),
+    _Needs(_by_lost_trash, ("trashed",)), _Needs(_by_lost_trash, ("of_old",))),
+    agree=(
+        _Agree("siblings", "stood_after",  # of the same parents
+               lambda stood, before: set(map(bare, stood)) == set(map(bare, before))),
+        _Agree("may_go", "left", lambda block_id, left: block_id in left),
+        _Agree("left", "siblings", _stood), _Agree("trashed_ids", "siblings", _stood),
+        _Agree("trashed_ids", "left", lambda trashed, left: _are_blocks([*trashed, *left])),
+        # It ended at the trash of the first of them.
+        _Agree("versions", "left", lambda _versions, left: bool(left))),
+    short=(_Short("made", _wrote_unnamed), _Short("left", _left_unnamed),
+           _Short("trashed_ids", _trashed_unnamed)))
 _PLACE = {"parent": is_place}
 _TRASHED = {"in_trash": is_flag}
 # `path_hash` is not in every row that is done: Notion may give no link of the file.
@@ -116,18 +199,28 @@ _FILE = _Holds({}, {
     **dict.fromkeys(("block_id", "upload_id"), is_id),
     **dict.fromkeys(("property", "path_hash"), is_text),
     "namesakes": is_texts}, needs=(_Needs(_is_file_put, ("block_id", "property")),))
+# What tells the page as the write left it (`page_values.Left`).
+_LEFT: Mapping[str, Form | _ById] = {
+    "fields": _ById(is_text), "icon": is_image, "cover": is_image}
+# `in_trash`: by property, the pages in the trash a relation kept and did not show.
+_WRITTEN: Mapping[str, Form | _ById] = {
+    **_PAGE, "fields": _LEFT["fields"], "in_trash": _ById(are_ids), "not_as_asked": is_texts}
 _VIEW = {"name": _is_view_name,
          **{key: _is_null_or(kind) for key, kind in VIEW_CLEARED.items()}}
 _HOLDS: Mapping[str, _Holds] = {
     "append_body": _BODY,
     "replace_body": _BODY,
     "delete_blocks": _BODY,
+    # One stopped before it read the body names none yet.
+    "update_block": _Holds({}, {"block_id": is_id}, needs=(
+        _Needs(lambda row: row["state"] == "done", ("block_id",)),)),
     "move_page": _Holds(_PLACE, _PLACE),
-    "create_page": _Holds({}, {"body_version": is_text, "properties": _VALUES}),
-    "trash_page": _Holds(_TRASHED, {}),
-    "restore_page": _Holds(_TRASHED, {"body_version": is_text}),
-    "update_page": _Holds(_PAGE, _PAGE),
-    "update_page_destructive": _Holds(_PAGE, _PAGE),
+    "create_page": _Holds({}, {
+        **_LEFT, "body_version": is_text, "left_as": is_text, "properties": _VALUES}),
+    "trash_page": _Holds(_TRASHED, _LEFT),
+    "restore_page": _Holds(_TRASHED, {**_LEFT, "body_version": is_text}),
+    "update_page": _Holds(_PAGE, _WRITTEN),
+    "update_page_destructive": _Holds(_PAGE, _WRITTEN),
     "update_schema": _Holds(_SOURCE, _SOURCE),
     "update_database": _Holds(_DATABASE, _DATABASE, alone=True),
     "trash_database": _Holds(_TRASHED, {}),
@@ -190,6 +283,12 @@ def check(conn: sqlite3.Connection, asked: sqlite3.Row,
             key = min(lost)
             raise _refused(asked, missing(
                 repr(key) if key in holds.before else "a key", "before", row["id"]))
+        for one, other, agree in holds.agree:
+            if one in after and other in after and not agree(after[one], after[other]):
+                raise _refused(asked, spoiled(f"{one!r}, or {other!r}", "after", row["id"]))
+        for short in holds.short:
+            if short.where(row):
+                raise _refused(asked, spoiled(repr(short.key), "after", row["id"]))
         for needs in holds.needs:
             if needs.where(row) and not any(key in after for key in needs.one_of):
                 raise _refused(asked, missing(repr(needs.one_of[0]), "after", row["id"]))

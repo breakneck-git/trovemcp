@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import pytest
@@ -101,7 +102,9 @@ def test_a_page_written_costs_as_much_beside_a_long_queue_as_beside_a_short_one(
     assert 0 < release_steps(conn) <= short + 20
 
 
-@pytest.mark.parametrize("words", [body_held.held, body_held.held_before])
+@pytest.mark.parametrize("words", [
+    body_held.held, body_held.held_before, partial(body_held.held, lost=True)],
+    ids=["held", "held before", "held, not found"])
 def test_the_bodies_held_for_the_page_alone_are_released(
     unindexed: SyncDb, fake: FakeNotion, words: Callable[[str], str]
 ) -> None:

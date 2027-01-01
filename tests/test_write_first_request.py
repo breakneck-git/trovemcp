@@ -69,13 +69,15 @@ class Write:
     `waits`: the read that waits, the last before the first request, but for the page read
     again after it. `asked`: the requests up to the first that writes, that one too, with no
     wait. `reads`: how many times one look reads the page, twice where it reads one above it or
-    the one it goes under: what changed while that read waited is seen by the first look."""
+    the one it goes under: what changed while that read waited is seen by the first look.
+    `last`: whether the page is read once more after what the look reads after it."""
 
     page_id: str
     ready: Callable[[Case], Send]
     waits: str
     asked: int
     reads: int = 1
+    last: bool = False
 
     @property
     def state(self) -> str:
@@ -130,9 +132,10 @@ WRITES = {
                          OF_PAGE, 4, reads=2),
     "add_comment on a block":
         Write(P2, lambda c: lambda: c.call("add_comment", text="note", anchor="a"),
-              f"^/v1/blocks/{P2}/children", 4),
-    "add_comment in a discussion": Write(P2, _reply, "^/v1/comments", 3),
-    "apply_template_destructive": Write(P2, _erase, f"^/v1/blocks/{P2}/children", 4),
+              f"^/v1/blocks/{P2}/children", 5, last=True),
+    "add_comment in a discussion": Write(P2, _reply, "^/v1/comments", 4),
+    "apply_template_destructive": Write(P2, _erase, f"^/v1/blocks/{P2}/children", 5,
+                                        last=True),
     "move_page to a collection":
         Write(PAGE, lambda c: lambda: c.call("move_page", parent={"collection": "example_db"}),
               OF_PAGE, 4, reads=2),
@@ -215,7 +218,8 @@ def test_a_page_that_stays_is_written_after_one_more_look(
     assert answer["ok"] is True, answer
     before = daemon.requests()[:_asked(daemon, fake)]
     page = ("GET", f"/v1/pages/{case.page_id}")
-    assert [(m, p) for m, p, _b, _h in before].count(page) == 2 * WRITES[what].reads
+    assert [(m, p) for m, p, _b, _h in before].count(page) == (
+        2 * WRITES[what].reads + WRITES[what].last)
     assert len(daemon.sent()) == 1
 
 
@@ -243,7 +247,9 @@ def test_a_look_that_waits_every_time_stops_the_write_before_it_is_sent(
 
     _assert_not_sent(daemon, fake, answer, "notion_error")
     assert "waited" in answer["error"], answer
-    assert _reads(daemon, fake, case.page_id) == WRITES[what].reads * (1 + 2 * LOOKS_MAX)
+    looks = 2 * LOOKS_MAX
+    assert _reads(daemon, fake, case.page_id) == (
+        WRITES[what].reads * (1 + looks) + WRITES[what].last * looks)
 
 
 def test_the_read_of_the_page_is_all_an_apply_template_waits_on(

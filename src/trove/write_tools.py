@@ -21,6 +21,7 @@ from trove.profiles import TRASH_LEVEL
 from trove.tool_marks import LIVE_READ, WRITES
 from trove.tool_names import LIST_COMMENTS, LIST_WRITES
 from trove.upload_files import FIELD_NAME_MAX
+from trove.write_base import OTHER_FORM
 from trove.write_protocol import (
     CALL_GETS_MAX,
     CALL_SECONDS_MAX,
@@ -74,7 +75,10 @@ def register(tool: Register, tools: Tools) -> None:
             "makes the option, and the answer's options_created lists it; a name "
             "with a comma is refused, a status option is never made), a list of "
             "names for multi_select, {start, end?, time_zone?} "
-            "or null for a date, a list of page ids for a relation, a list of user ids "
+            "or null for a date, a list of page ids for a relation (the whole list replaced: a "
+            "page in the trash, which query does not show there, loses its link for good when "
+            "the list leaves it out, and no revert brings it back; 'warning' names those the "
+            "write set), a list of user ids "
             "or names for people (a name, whatever its case, is looked for among the users of "
             "the workspace and the people and groups in the pages Trove holds; one that no "
             "one or more than one bears is refused, invalid_value, with those who may be "
@@ -102,8 +106,10 @@ def register(tool: Register, tools: Tools) -> None:
             "'dry_run' checks everything and returns the request it "
             "would send, writing nothing. 'allow_flatten' lets a write replace "
             "formatted text with plain text. The answer carries the page as "
-            "query would show it now, its new version and what changed; a "
-            "refusal starts with its code."
+            "query would show it now, its new version and what changed; "
+            "'not_as_asked' names a property that held another value when read right "
+            "after the write: someone may have changed it, and the revert is refused. "
+            "A refusal starts with its code."
         ),
         annotations=WRITES,
     )
@@ -210,7 +216,8 @@ def register(tool: Register, tools: Tools) -> None:
             "everything and returns the request it would send. The answer carries "
             "the page's id, url, the place it was made in ('parent'), the page as query "
             "would show it and its version; revert (level delete) moves it to the trash while "
-            "its fields and body are as made; it is version_conflict if they changed, and always "
+            "its fields, body, icon and cover are as made; it is version_conflict if they "
+            "changed, and always "
             "for a page made from a template or whose body could not be read after: then "
             "trash_page with expected_version. A refusal starts with its code."
         ),
@@ -235,7 +242,7 @@ def register(tool: Register, tools: Tools) -> None:
     _not_as_left = (
         "'body_version' is null where the body could not be read after the write, and, "
         "with a 'warning' that says so, where the body read is not the one the write left: "
-        "someone edited it meanwhile, or Notion keeps the text in another form. The write "
+        f"someone edited it meanwhile, or {OTHER_FORM}. The write "
         "landed, but revert does not undo it: read_body before writing again."
     )
 
@@ -326,8 +333,9 @@ def register(tool: Register, tools: Tools) -> None:
             "revert brings back the body before, if it has not "
             "changed since, in parts where one call does not hold it: its answer's "
             "'left' lists the blocks still to trash, and revert again goes on (see "
-            "revert). The blocks then are new ones, but where the replace stopped "
-            "before it trashed an old one. A refusal starts with its code."
+            "revert). The blocks then are new ones; where the replace stopped with "
+            "none of the old ones known to be in the trash, they keep their ids, but for one "
+            "whose trash got no answer. A refusal starts with its code."
         ),
         annotations=WRITES,
     )
@@ -367,7 +375,7 @@ def register(tool: Register, tools: Tools) -> None:
             "meanwhile to another block is not said here: the next write by this version, or "
             "the revert, is version_conflict, and the edit stays. 'body_version' is null, with a 'warning', "
             "where the block answered is not as the write left it: someone edited it "
-            "meanwhile, or Notion keeps the text in another form. The write landed, but "
+            f"meanwhile, or {OTHER_FORM}. The write landed, but "
             "revert does not undo it: read_body before writing again. A 'warning' also names a "
             "language of code Notion does not have, written as plain text, and words after "
             "the language, not written. 'dry_run' checks everything and returns the request it "
@@ -650,8 +658,6 @@ def register(tool: Register, tools: Tools) -> None:
             "- move_page: the page goes back to the parent it left as any move does: into a "
             "collection it may add properties to the schema and lose values. A dry_run lists "
             "both.\n"
-            "- update_page that wrote the icon: one put there since is written over, unless "
-            "Notion hosts it.\n"
             "- Any write: an edit made in Notion at the same moment, after the last look, is "
             "written over or goes to the trash too.\n"
             "A dry_run names neither the comments nor such an edit.\n"

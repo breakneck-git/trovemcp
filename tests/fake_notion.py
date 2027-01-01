@@ -20,9 +20,10 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -176,6 +177,7 @@ class FakeNotion:
         self._made_props = 0
         # The templates of each data source, as GET .../templates lists them.
         self._templates: dict[str, list[dict]] = {}
+        self._custom_emojis: dict[str, dict] = {}
         self._pages: dict[str, dict] = {}
         # Blocks that are not pages, by id: only their parent is kept.
         self._blocks: dict[str, dict] = {}
@@ -203,6 +205,9 @@ class FakeNotion:
         self._databases_named = False
         self._stale: dict[str, tuple[dict, int]] = {}
         self._hidden: set[str] = set()
+        # Pages a relation may name, and no test reads (`elsewhere`).
+        self._elsewhere: set[str] = set()
+        self._deleted: set[str] = set()
         # Data sources search does not return (search gives no complete inventory).
         self._unsearchable: set[str] = set()
         # Search answers with partial data sources: id and properties only,
@@ -456,6 +461,24 @@ class FakeNotion:
         self._blocks[block_id] = {"object": "block", "id": block_id, "type": "toggle",
                                   "parent": parent, "in_trash": False, "has_children": True}
 
+    def custom_emoji(self, emoji_id: str, **told: str) -> dict:
+        """The icon that is the custom emoji `emoji_id` of the workspace, its name and link as
+        `told`: a page, a data source or a database that has it shows them from now on."""
+        held = self._custom_emojis.setdefault(emoji_id, {"id": emoji_id})
+        held.update(told)
+        for one in (*self._pages.values(), *self._sources.values(), *self._databases.values()):
+            one["icon"] = self._icon(one.get("icon"))
+        return self._icon({"type": "custom_emoji", "custom_emoji": held})
+
+    def _icon(self, icon: Any) -> Any:
+        """An icon as Notion keeps it: a custom emoji is told by its id, whatever else is
+        sent with it, and shown with the name and the link it has."""
+        if not isinstance(icon, dict) or icon.get("type") != "custom_emoji":
+            return icon
+        sent = icon["custom_emoji"]
+        return {"type": "custom_emoji",
+                "custom_emoji": {**sent, **self._custom_emojis.get(sent["id"], {})}}
+
     def put_templates(self, ds_id: str, templates: list[dict]) -> None:
         """The templates of a data source: each {id, name, is_default}, in order."""
         self._templates[ds_id] = list(templates)
@@ -501,6 +524,11 @@ class FakeNotion:
         """Answer every property item listing without the results key at all."""
         self._resultless = True
 
+    def elsewhere(self, page_ids: Iterable[str]) -> None:
+        """Pages of the workspace that a relation may name, in no database here: reading one is
+        a 404 all the same, for nothing of it is told."""
+        self._elsewhere.update(page_ids)
+
     def trash(self, page_id: str) -> None:
         """The page stays readable by id but leaves every query."""
         self._pages[page_id]["in_trash"] = True
@@ -532,8 +560,11 @@ class FakeNotion:
         del self._pages[page_id][key]
 
     def delete(self, page_id: str) -> None:
-        """The page is gone: reading it by id is a 404."""
+        """The page is gone: reading it by id is a 404, and so is a write of a relation that
+        names it. A relation that held it is taken not to show it: not seen live."""
         del self._pages[page_id]
+        self._elsewhere.discard(page_id)
+        self._deleted.add(page_id)
 
     def fail(
         self,
@@ -850,7 +881,15 @@ class FakeNotion:
 
     def _patch_page(self, page_id: str, body: Any) -> dict:
         """Apply a PATCH of a page: its properties, by name or id, its icon, and
-        `in_trash`, which moves it to the trash or out of it."""
+        `in_trash`, which moves it to the trash or out of it; one whose block
+        (`child_page`) went to the trash comes back to the end of its parent, as Notion
+        did live."""
+        if body == {"in_trash": False} and page_id not in self._pages \
+                and (block := self._block_in_body(page_id)) is not None \
+                and block["type"] == "child_page":
+            self._out_of_the_trash(page_id)
+            return {"object": "page", "id": page_id, "parent": self._parent_in_body(page_id),
+                    "in_trash": False, "properties": {}}
         if page_id not in self._pages:
             raise _Rejected(404, "object_not_found", "no such page")
         if not isinstance(body, dict):
@@ -861,6 +900,7 @@ class FakeNotion:
         page = self._pages[page_id]
         if body.get("in_trash") is not False:
             self._editable(page_id, itself="in_trash" not in body)
+        self._links_known(body)
         ds_id = page["parent"].get("data_source_id")
         schema = (self._sources.get(ds_id) or {}).get("properties") or {}
         moved: list[tuple[str, list[str], list[str]]] = []
@@ -890,7 +930,7 @@ class FakeNotion:
                 prop["has_more"] = False
                 moved.append((prop["id"], before, [x["id"] for x in prop["relation"]]))
         if "icon" in body:
-            page["icon"] = body["icon"]
+            page["icon"] = self._icon(body["icon"])
         if "template" in body:
             # Notion merges the template in after it answers: the body is as it was.
             self._check_template(body["template"], [])
@@ -901,12 +941,29 @@ class FakeNotion:
                 self._children[page_id] = []
         if "in_trash" in body:
             page["in_trash"] = body["in_trash"]
+            if not body["in_trash"]:
+                self._out_of_the_trash(page_id)
         self._edits += 1
         page["last_edited_time"] = self.edited_as or _whole_minute(
             f"2026-11-01T00:{self._edits // 60:02d}:{self._edits % 60:02d}.000Z")
+        # Seen live: of a page brought back too. A block deleted through the API moves neither.
+        page["last_edited_by"] = {"object": "user", "id": BOT_ID}
         for pid, before, after in moved:
             self._move_other_side(ds_id, pid, page_id, before, after)
         return page
+
+    def _links_known(self, body: dict) -> None:
+        """Seen live: a relation that names an id that is no page Notion knows, a database or a
+        block too, refuses the whole request, and what the page held stays. One in the trash is
+        a page."""
+        for value in (body.get("properties") or {}).values():
+            ids = value.get("relation") if isinstance(value, dict) else None
+            for one in ids if isinstance(ids, list) else []:
+                gone = str(uuid.UUID(one["id"]))
+                if gone not in self._pages and gone not in self._elsewhere:
+                    raise _Rejected(404, "object_not_found",
+                                    f"Could not find page with ID: {gone}. Make sure the relevant "
+                                    "pages and databases are shared with your integration.")
 
     def _move_page(self, page_id: str, body: Any) -> dict:
         """POST /v1/pages/{id}/move: a page under another page or into another data
@@ -1076,6 +1133,16 @@ class FakeNotion:
         options.append(option)
         return dict(option)
 
+    def _given_status(self, ds_id: str, name: str) -> dict | None:
+        """What a status reads once written null. Seen live: not null but its default option,
+        the one its schema names, else the first of its group "To-do"."""
+        config = self._sources[ds_id]["properties"][name]["status"]
+        first = [g["option_ids"][0] for g in config.get("groups") or []
+                 if g["name"] == "To-do" and g["option_ids"]]
+        return next((dict(o) for o in config.get("options") or []
+                     if o["name"] == config.get("default_option")
+                     or "default_option" not in config and o["id"] in first), None)
+
     # -- data sources, databases, views ---------------------------------------
 
     def _patch_data_source(self, ds_id: str, body: Any) -> dict:
@@ -1162,7 +1229,7 @@ class FakeNotion:
             if database is not None and len(database["data_sources"]) == 1:
                 database["title"] = source["title"]
         if "icon" in body:
-            source["icon"] = body["icon"]
+            source["icon"] = self._icon(body["icon"])
         if "in_trash" in body:
             source["in_trash"] = bool(body["in_trash"])
         return source
@@ -1280,9 +1347,9 @@ class FakeNotion:
     def _files(self, name: str, value: Any, held: list[dict]) -> list[dict]:
         """What a files property that holds `held` holds after a write of `value`: links,
         uploads, and the files Notion hosts there now, given back as they were read, under
-        another name too. Such a file given twice by one name is there once, with no word of
-        it, seen live; by two names it was not seen, and both are kept. Nothing is attached by
-        a write that is refused."""
+        another name too. Such a file, or a link, given twice by one name is there once, with
+        no word of it, seen live; by two names it was not seen, and both are kept. Nothing is
+        attached by a write that is refused."""
         if not isinstance(value, list) or len(value) > 100:
             raise _invalid(f"{name} is expected to be files, at most 100")
         by_path = {urlsplit(item["file"]["url"]).path: item["file"]
@@ -1319,7 +1386,7 @@ class FakeNotion:
             else:
                 now = {"type": "external", "external": {"url": item["external"]["url"]}}
             one = {"name": kept_text(item["name"]), **now}  # as a text (seen live)
-            if item["type"] != "file" or one not in out:
+            if n in uploads or one not in out:
                 out.append(one)
         return out
 
@@ -1474,14 +1541,24 @@ class FakeNotion:
                     del blocks[n]
                     self._trashed_blocks[block_id] = {**block, "in_trash": True}
                     self._trashed_from[block_id] = parent_id
+                    if block_id in self._pages:
+                        self.trash(block_id)
                     return self._trashed_blocks[block_id]
         raise _Rejected(404, "object_not_found", "no such block")
+
+    def _out_of_the_trash(self, block_id: str) -> None:
+        """A block in the trash to the end of the children of the parent it had; one that
+        is not there stays where it is."""
+        if block_id in self._trashed_blocks:
+            block = {**self._trashed_blocks.pop(block_id), "in_trash": False}
+            self._children.setdefault(self._trashed_from.pop(block_id), []).append(block)
 
     def _update_block(self, block_id: str, body: Any) -> dict:
         """Update a block (PATCH /v1/blocks/{id}): `{"in_trash": false}` takes it
         out of the trash to the end of its parent's children, not where it stood,
         its children with it (as Notion did live: A B C D, B and C trashed, then
-        restored B first, reads A D B C); `{<its type>: {...}}` replaces the fields given of
+        restored B first, reads A D B C), but a page, refused in the words Notion
+        used live; `{<its type>: {...}}` replaces the fields given of
         its own content, its children and the fields not given left alone: the first item of
         a numbered list keeps `list_start_index` and `list_format`, and the answer holds
         both, in the trash and out of it too, the next item never (read live). Another
@@ -1494,13 +1571,15 @@ class FakeNotion:
         if "in_trash" in body:
             if set(body) != {"in_trash"} or body["in_trash"] is not False:
                 raise _invalid("only in_trash: false is understood here")
-            if block_id not in self._trashed_blocks:
-                block = self._block_in_body(block_id)
-                if block is None:
-                    raise _Rejected(404, "object_not_found", "no such block")
-                return block
-            block = {**self._trashed_blocks.pop(block_id), "in_trash": False}
-            self._children.setdefault(self._trashed_from.pop(block_id), []).append(block)
+            block = self._block_in_body(block_id)
+            if block is None:
+                raise _Rejected(404, "object_not_found", "no such block")
+            if block["type"] == "child_page":
+                raise _invalid("Updating a page via the blocks endpoint unsupported. Call "
+                               "patch /v1/pages/:page_id instead")
+            self._out_of_the_trash(block_id)
+            block = self._block_in_body(block_id)
+            assert block is not None
             return block
         block = self._block_in_body(block_id)
         if block is None or block_id in self._trashed_blocks:
@@ -1754,7 +1833,7 @@ class FakeNotion:
                 database[key] = _title_text(body[key], key)
         for key in ("icon", "cover", "is_inline", "is_locked", "in_trash", "parent"):
             if key in body:
-                database[key] = body[key]
+                database[key] = self._icon(body[key])
         return self._database_shown(database)
 
     @staticmethod
@@ -1947,7 +2026,7 @@ class FakeNotion:
         limit, reason = self._limits.get(ds_id, (len(rows), None))
         cut = _incomplete(reason) if len(rows) > limit else None
         rows = rows[:limit]
-        rows = [self._answer(row) for row in rows]
+        rows = [self._answer(row, queried=True) for row in rows]
         return self._without_cursor(
             self._paginate(
                 rows,
@@ -2022,28 +2101,53 @@ class FakeNotion:
             else self._answer(p) for p in rows
         ]
 
-    def _answer(self, page: dict) -> dict:
+    def _answer(self, page: dict, *, queried: bool = False) -> dict:
         """A page as an answer carries it: cut long lists under `cut_long_lists`, the
-        database of a row under `name_databases`."""
+        database of a row under `name_databases`. Seen live: a relation cut in a query of
+        a data source (`queried`) is its first 26 links without those to the trash, no more
+        than 25 of them; in a page read by id, its first 25 without those."""
         parent = page.get("parent") or {}  # none under `drop_key`
         if self._databases_named and parent.get("type") == "data_source_id":
             of_source = self._sources[parent["data_source_id"]]["parent"]
             page = {**page, "parent": {**parent, "database_id": of_source["database_id"]}}
-        if not self._cut_lists:
-            return page
         props = {}
         for name, prop in page["properties"].items():
+            if not self._cut_lists:
+                props[name] = self._shown(prop)
+                continue
             kind = prop.get("type")
-            if kind in ("relation", "people") and len(prop.get(kind) or []) > 25:
+            if kind == "relation" and len(prop.get(kind) or []) > 25:
+                taken = {**prop, kind: prop[kind][:26 if queried else 25]}
+                prop = {**taken, kind: self._without_trashed(taken)[kind][:25], "has_more": True}
+            if kind == "people" and len(prop.get(kind) or []) > 25:
                 prop = {**prop, kind: prop[kind][:25]}
-                if kind == "relation":
-                    prop["has_more"] = True
             if kind in ("title", "rich_text"):
                 at = [n for n, x in enumerate(prop.get(kind) or []) if _referring(x)]
                 if len(at) > 25:
                     prop = {**prop, kind: prop[kind][:at[24] + 1]}
-            props[name] = prop
+            props[name] = self._shown(prop)
         return {**page, "properties": props}
+
+    def _shown(self, prop: dict) -> dict:
+        """A property as a page shows it. Seen live: a relation written with a page twice shows
+        it once, and its list read by the property has it twice."""
+        prop = self._without_trashed(prop)
+        if prop.get("type") != "relation":
+            return prop
+        held = prop.get("relation") or []
+        once = list({x.get("id"): x for x in held}.values())
+        return prop if len(once) == len(held) else {**prop, "relation": once}
+
+    def _without_trashed(self, prop: dict) -> dict:
+        """A relation as Notion answers it, without its pages in the trash. Seen live: a write
+        of one is taken, no answer holds it, a list cut to 25 is short by it, and it is there
+        again once the page is back. A page whose database, or a page above it, is in the trash
+        stays in the relation, though a read of it says `in_trash`."""
+        held = prop.get("relation") if prop.get("type") == "relation" else None
+        there = [x for x in held or []
+                 if not self._pages.get(x.get("id"), {}).get("in_trash")
+                 and x.get("id") not in self._deleted]
+        return prop if len(there) == len(held or []) else {**prop, "relation": there}
 
     def _whole_items(self, page_id: str, prop_id: str) -> list[dict] | None:
         prop = next((p for p in self._pages[page_id]["properties"].values()
@@ -2053,7 +2157,7 @@ class FakeNotion:
             return None
         kind = prop["type"]
         return [{"object": "property_item", "type": kind, kind: item}
-                for item in prop.get(kind) or []]
+                for item in self._without_trashed(prop).get(kind) or []]
 
     def _property_item(self, page_id: str, prop_id: str, query: dict) -> dict:
         if page_id not in self._pages:
@@ -2388,9 +2492,11 @@ def _as_database_read(rich: list[dict]) -> list[dict]:
 
 def _bound_kept(bound: str | None) -> str | None:
     """A day in a form other than `YYYY-MM-DD` is kept as its midnight: seen live of
-    `20260115`, of a day by its week not asked."""
-    if bound is None or re.fullmatch(r"\d{4}-\d\d-\d\d|.*[T ].*", bound):
-        return bound
+    `20260115`, of a day by its week not asked. A time is kept to the minute, its seconds left
+    out: seen live."""
+    if bound is None or re.fullmatch(r"\d{4,}-\d\d-\d\d|.*[T ].*", bound):
+        return bound and re.sub(
+            r"(T\d\d:\d\d):(?!00(\.0*)?(\D|$))\d\d(\.\d+)?", r"\1:00.000", bound)
     return f"{datetime.fromisoformat(bound).date()}T00:00:00.000+00:00"
 
 
@@ -2475,7 +2581,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
     if kind == "number":
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
             raise _invalid(f"{name} is expected to be number")
-        return value
+        # Seen live: it is kept as a double, and read in the fewest digits that name it.
+        return value if value is None or isinstance(value, float) else int(
+            Decimal(repr(float(value))))
     if kind == "checkbox":
         if not isinstance(value, bool):
             raise _invalid(f"{name} is expected to be checkbox")
@@ -2491,7 +2599,7 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
         return value and kept_text(value)
     if kind in ("select", "status"):
         if value is None:
-            return None
+            return None if kind == "select" else fake._given_status(ds_id, name)
         return fake._option(ds_id, name, kind, value)
     if kind == "multi_select":
         if not isinstance(value, list):
@@ -2505,6 +2613,18 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
         date: dict[str, Any] = {
             "start": _bound_kept(value["start"]), "end": _bound_kept(value.get("end")),
             "time_zone": value.get("time_zone")}
+        timed = [k for k in ("start", "end") if date[k] and "T" in date[k]]
+        if len(timed) == 1 and date["end"]:
+            # A day beside a time is kept as its midnight at the offset of that time (seen
+            # live).
+            day = "end" if timed == ["start"] else "start"
+            offset = _when(date[timed[0]]).isoformat()[-6:]
+            date[day] = f"{date[day]}T00:00:00.000{offset}"
+        elif len(timed) == 2 and not date["time_zone"]:
+            # Seen live: the hours of the end are kept, and its offset is that of the start.
+            start, end = _when(date["start"]), _when(date["end"])
+            if start.utcoffset() != end.utcoffset():
+                date["end"] = end.replace(tzinfo=start.tzinfo).isoformat(timespec="milliseconds")
         if date["time_zone"] and any(date[k] and "T" in date[k] for k in ("start", "end")):
             # A time written with `time_zone` reads back as the local time there
             # with its offset, and no time_zone (measured live).
@@ -2533,9 +2653,9 @@ def _patch_value(fake: FakeNotion, ds_id: str, name: str, kind: str, value: Any)
             date = {"start": _whole_minute(_stamp(fake._now())), "end": None,
                     "time_zone": None}
         by = {"object": "user", "id": BOT_ID} if state == "verified" else None
-        end = (date or {}).get("end")
-        if (state == "verified" and end and fake.expires_before is not None
-                and datetime.fromisoformat(end) < fake.expires_before):
+        until = (date or {}).get("end")
+        if (state == "verified" and until and fake.expires_before is not None
+                and datetime.fromisoformat(until) < fake.expires_before):
             state = "expired"
         return {"state": state, "date": date, "verified_by": by}
     if kind == "place":

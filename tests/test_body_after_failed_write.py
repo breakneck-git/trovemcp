@@ -152,7 +152,7 @@ def test_the_revert_of_an_append_goes_on_after_a_trash_with_no_outcome_known(
     first = daemon.revert(write_id)
 
     assert first["code"] == "outcome_unknown", first
-    assert daemon.writes()[-1]["version_after"] == daemon.read_ok()["body_version"]
+    assert daemon.writes()[-1]["version_after"] == "unknown"
     again = daemon.revert(write_id)
     assert again["ok"] is True, again
     assert daemon.read_ok()["markdown"] == "kept\n"
@@ -405,8 +405,10 @@ def test_a_delete_and_its_revert_whose_body_after_was_edited_each_say_how_to_und
     refused = daemon.revert(last["write_id"])
 
     assert refused["code"] == "version_conflict", refused
-    assert f"the body after write {last['write_id']} was not read, or someone edited it" \
+    assert f"the body write {last['write_id']} left is not known: it could not be read then, or " \
+        "was not as the write leaves it" in refused["error"], refused
+    assert "nothing was written; read_body, then see that none of them stands on another page now" \
         in refused["error"], refused
-    assert refused["error"].endswith("read_body, then bring back from the page history in Notion "
-                                     f"what is left of the delete: {child['id']}"), refused
+    assert refused["error"].endswith("then bring back from the page history in Notion what is "
+                                     f"left of the delete: {child['id']}"), refused
     assert daemon.sent() == [] and daemon.read_ok() == held

@@ -17,7 +17,7 @@ import pytest
 from db_fixtures import host_settings, page_id
 from fake_notion import FakeNotion
 from interrupting import Interrupting
-from support import client_for
+from support import client_for, source_of
 
 from trove import db
 from trove.notion import NotionHTTPError
@@ -420,7 +420,7 @@ window_days = 7
         encoding="utf-8",
     )
     loaded = load_settings(path)
-    source = loaded.source("checkins")
+    source = source_of(loaded, "checkins")
     encoded = "%3AUPp"
 
     def dated(n: int, start: str) -> dict:

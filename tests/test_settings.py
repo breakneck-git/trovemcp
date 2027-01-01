@@ -12,9 +12,10 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from support import source_of
 
 from trove import profiles, settings
-from trove.errors import ConfigInvalid, UnknownCollection
+from trove.errors import ConfigInvalid
 
 EXAMPLE_TOML = Path(__file__).resolve().parent.parent / "trove.example.toml"
 
@@ -139,7 +140,7 @@ def test_unknown_host_names_it(tmp_path: Path) -> None:
 
 def test_source_fields_are_read(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, SOURCES)
-    loans = load_on("example-replica", path).source("loans")
+    loans = source_of(load_on("example-replica", path), "loans")
     assert loans.data_source_id == "00000000-0000-4000-8000-0000000000e1"
     assert loans.coverage == "full"
     assert loans.window_field is None
@@ -158,7 +159,7 @@ def log_source(*lines: str, name: str = "example_log", n: int = 3) -> str:
 
 def test_a_source_is_kept_whole_unless_it_names_a_window(tmp_path: Path) -> None:
     loaded = load_on("example-replica", write(tmp_path, HOSTS, log_source()))
-    log = loaded.source("example_log")
+    log = source_of(loaded, "example_log")
     assert (log.coverage, log.window_field, log.window_days) == ("full", None, None)
 
 
@@ -169,7 +170,7 @@ def test_window_field_and_window_days_make_a_window_of_each_source(tmp_path: Pat
         log_source('window_field = "exSeen"', "window_days = 1", name="example_visits", n=4),
     )
     loaded = load_on("example-replica", path)
-    log, visits = loaded.source("example_log"), loaded.source("example_visits")
+    log, visits = source_of(loaded, "example_log"), source_of(loaded, "example_visits")
     assert (log.coverage, log.window_field, log.window_days) == ("window", "exStart", 90)
     assert (visits.coverage, visits.window_field, visits.window_days) == ("window", "exSeen", 1)
 
@@ -201,7 +202,7 @@ def test_window_days_must_be_a_whole_number_in_range(tmp_path: Path, value: str)
 def test_window_days_may_reach_back_a_hundred_years(tmp_path: Path) -> None:
     path = write(tmp_path, HOSTS, log_source('window_field = "exStart"', "window_days = 36500"))
     loaded = load_on("example-replica", path)
-    assert loaded.source("example_log").window_days == 36500
+    assert source_of(loaded, "example_log").window_days == 36500
 
 
 # -- the keys of 0.2.2: refused, with what the source held and what to write ---
@@ -314,7 +315,7 @@ window_days = 7
 [sources.relations]
 "{spelling}" = "log"
 """
-    log = load_on("example-replica", write(tmp_path, HOSTS, sources)).source("log")
+    log = source_of(load_on("example-replica", write(tmp_path, HOSTS, sources)), "log")
     assert log.window_field == "%3AUPp"
     assert dict(log.date_fields) == {"%3AUPp": "start"}
     assert dict(log.relations) == {"%3AUPp": "log"}
@@ -322,14 +323,14 @@ window_days = 7
 
 def test_plain_property_ids_stay_as_written(tmp_path: Path) -> None:
     loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
-    assert dict(loaded.source("loans").relations) == {"p_member": "members"}
+    assert dict(source_of(loaded, "loans").relations) == {"p_member": "members"}
 
 
 def test_a_relation_may_point_at_a_collection_not_in_sources(tmp_path: Path) -> None:
     """[[sources]] are overrides: the target may be a discovered collection."""
     bad = SOURCES.replace('p_member = "members"', 'p_member = "discovered_one"')
     loaded = load_on("example-replica", write(tmp_path, HOSTS, bad))
-    assert loaded.source("loans").relations == {"p_member": "discovered_one"}
+    assert source_of(loaded, "loans").relations == {"p_member": "discovered_one"}
 
 
 def test_without_sources_the_settings_load(tmp_path: Path) -> None:
@@ -558,7 +559,7 @@ def test_example_toml_window_works_once_uncommented(tmp_path: Path) -> None:
     for line in ('window_field = "exStart"', "window_days = 90"):
         assert text.count(f"\n# {line}") == 1
         text = text.replace(f"\n# {line}", f"\n{line}")
-    log = settings.load_settings(write(tmp_path, text)).source("example_log")
+    log = source_of(settings.load_settings(write(tmp_path, text)), "example_log")
     assert (log.coverage, log.window_days) == ("window", 90)
     assert log.window_field in log.date_fields
 
@@ -605,7 +606,7 @@ def test_each_way_a_date_is_read_is_taken_as_written(tmp_path: Path, kind: str) 
     said = SOURCES.replace('p_deadline = "start"', f'p_deadline = "{kind}"')
 
     path = write(tmp_path, HOSTS, said)
-    loans = load_on("example-replica", path).source("loans")
+    loans = source_of(load_on("example-replica", path), "loans")
 
     assert loans.date_fields["p_deadline"] == kind
 
@@ -872,13 +873,6 @@ def test_a_token_missing_with_no_host_to_name_is_told_of_the_file(tmp_path: Path
                                  "TEST_NOTION_TOKEN (token_env) is not set")
 
 
-def test_unknown_source_name_lists_the_known_ones(tmp_path: Path) -> None:
-    loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
-    with pytest.raises(UnknownCollection) as caught:
-        loaded.source("nowhere")
-    assert caught.value.available == ["loans", "members"]
-
-
 def test_empty_token_counts_as_not_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     host = load_on("example-host", write(tmp_path, HOSTS, SOURCES)).host
     monkeypatch.setenv("TEST_NOTION_TOKEN", "")
@@ -1136,13 +1130,11 @@ def test_config_and_sync_compare_ids_by_one_function() -> None:
     assert settings.bare("0000-ABcd") == "0000abcd"
 
 
-def test_a_source_hashes_and_its_mappings_are_read_only(tmp_path: Path) -> None:
+def test_the_mappings_of_a_source_are_read_only(tmp_path: Path) -> None:
     loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
-    assert hash(loaded.source("loans")) == hash(loaded.source("loans"))
     bare = settings.Source(name="x", data_source_id="y")
-    assert isinstance(bare.date_fields, type(loaded.source("loans").date_fields))
-    assert isinstance(bare.relations, type(loaded.source("loans").relations))
-    hash(bare)
+    assert isinstance(bare.date_fields, type(source_of(loaded, "loans").date_fields))
+    assert isinstance(bare.relations, type(source_of(loaded, "loans").relations))
     with pytest.raises(TypeError):
         bare.date_fields["a"] = "b"  # type: ignore[index]
 
@@ -1177,19 +1169,6 @@ def test_two_spellings_of_one_property_id_are_refused(tmp_path: Path, table: str
 def test_timezone_error_says_what_is_wanted_not_what_it_is_not(tmp_path: Path) -> None:
     message = load_error(write(tmp_path, '[sync]\ntimezone = "+7:00"\n', HOSTS, SOURCES))
     assert "must be an offset such as +02:00 or a zone name such as Europe/Athens" in message
-
-
-def test_equal_sources_hash_alike_whatever_the_key_order() -> None:
-    one = settings.Source(
-        name="x", data_source_id="y",
-        date_fields={"a": "start", "b": ""}, relations={"c": "p", "d": "q"},
-    )
-    other = settings.Source(
-        name="x", data_source_id="y",
-        date_fields={"b": "", "a": "start"}, relations={"d": "q", "c": "p"},
-    )
-    assert one == other
-    assert hash(one) == hash(other)
 
 
 @pytest.mark.parametrize("second", [
@@ -1233,7 +1212,7 @@ def test_a_name_and_the_target_of_a_relation_are_one_in_either_spelling(tmp_path
         'p_member = "members"', 'p_member = "me\u0301lange"')
     loaded = load_on("example-replica", write(tmp_path, HOSTS, text))
     assert [s.name for s in loaded.sources] == ["loans", "m\u00e9lange"]
-    assert dict(loaded.source("loans").relations) == {"p_member": "m\u00e9lange"}
+    assert dict(source_of(loaded, "loans").relations) == {"p_member": "m\u00e9lange"}
 
     twice = SOURCES.replace('"loans"', '"m\u00e9lange"', 1).replace(
         'name = "members"', 'name = "me\u0301lange"')
@@ -1244,7 +1223,7 @@ def test_bodies_are_off_unless_the_file_turns_them_on(tmp_path: Path) -> None:
     loaded = load_on("example-replica", write(tmp_path, HOSTS, SOURCES))
 
     assert (loaded.bodies.enabled, loaded.bodies.rpm) == (False, 60)
-    assert loaded.source("loans").bodies is True
+    assert source_of(loaded, "loans").bodies is True
 
 
 def test_the_bodies_table_and_a_source_left_out_of_it_are_read(tmp_path: Path) -> None:
@@ -1255,9 +1234,9 @@ def test_the_bodies_table_and_a_source_left_out_of_it_are_read(tmp_path: Path) -
     loaded = load_on("example-replica", path)
 
     assert (loaded.bodies.enabled, loaded.bodies.rpm) == (True, 30)
-    assert loaded.source("loans").bodies is False
-    assert loaded.source("members").bodies is True
-    assert loaded.source("pages").bodies is False
+    assert source_of(loaded, "loans").bodies is False
+    assert source_of(loaded, "members").bodies is True
+    assert source_of(loaded, "pages").bodies is False
 
 
 @pytest.mark.parametrize(("table", "words"), [

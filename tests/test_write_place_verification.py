@@ -13,9 +13,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from daemon import DS_MAIN, P1, T11, Daemon, _p, main_page, main_schema
+from daemon import DS_MAIN, MAIN, P1, T11, Daemon, _p, main_page, main_schema
 from fake_notion import BOT_ID, FakeNotion
 from test_server_write import CALLER, _config, _payload, _refusal, _session
+
+from trove import db
+from trove.sync import passes
 
 START = "2026-11-01T09:00:00+00:00"
 END = "2026-12-01T09:00:00+00:00"
@@ -172,6 +175,43 @@ def test_a_landed_verification_read_back_expired_is_not_sent_again(
     assert answer["ok"] is True, answer
     assert len(fake.patches()) == 1
     assert fake.page(P1)["properties"]["Check"]["verification"]["state"] == "expired"
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["answered", "lost"])
+def test_a_revert_that_puts_back_an_expired_verification_is_as_asked(
+    daemon: Daemon, fake: FakeNotion, lost: bool
+) -> None:
+    fake.expires_before = datetime(2030, 1, 1, tzinfo=UTC)
+    assert update(daemon, Check={"state": "verified",
+                                 "date": {"start": START, "end": END}})["ok"] is True
+    out = update(daemon, Check={"state": "unverified"})
+    if lost:
+        fake.fail(f"/v1/pages/{P1}$", 503, times=1, method="PATCH", applied=True)
+
+    back = daemon.revert(out["write_id"])
+
+    assert back["ok"] is True and "not_as_asked" not in back, back
+    assert back["page"]["Check"]["state"] == "expired"
+    assert daemon.revert(back["write_id"])["ok"] is True
+    assert fake.page(P1)["properties"]["Check"]["verification"]["state"] == "unverified"
+
+
+def test_a_revert_puts_back_the_end_of_a_verification_at_the_offset_of_its_start(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """As a range that runs over a change of the clocks is read."""
+    assert update(daemon, Check={"state": "verified",
+                                 "date": {"start": START, "end": END}})["ok"] is True
+    fake.page(P1)["properties"]["Check"]["verification"]["date"].update(
+        start="2026-10-24T10:00:00.000+02:00", end="2026-10-26T10:00:00.000+01:00")
+    passes.full_pass(daemon.conn, daemon.client, daemon.settings, MAIN, db.utc_now())
+    out = update(daemon, Check={"state": "unverified"})
+
+    answer = daemon.revert(out["write_id"], dry_run=True)
+
+    assert answer["ok"] is True, answer
+    sent = answer["notion_request"]["body"]["properties"]["echk"]["verification"]["date"]
+    assert sent["end"] == "2026-10-26T11:00:00+02:00"
 
 
 def test_an_expiration_read_back_is_not_a_write_without_a_date(

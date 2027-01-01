@@ -15,13 +15,13 @@ from fake_notion import FakeNotion
 from test_append_body import _append, journaled_revert, priced
 from test_body import block
 from test_body_after_failed_write import DEEP
+from test_delete_blocks import HISTORY, SEE
 from test_read_body import _put
 from test_revert_append_put_back import _past_keep, _undone
 from test_revert_replace_broken_off import APPENDS
 from test_revert_replace_in_parts import _replaced
 from test_revert_replace_in_place import _replace, _row, _to_the_end
 
-HISTORY = "bring back from the page history in Notion what is left of the delete"
 KEPT_NO_MORE = "past writes_keep_days"
 
 
@@ -78,7 +78,8 @@ def test_the_refused_revert_of_a_delete_names_the_blocks_to_bring_back(
 
     said = _refused(daemon, fake, write_id)
 
-    assert said.endswith(f"nothing was written: read_body, then {HISTORY}: {', '.join(gone)}"), said
+    assert said.endswith("nothing was written: read_body, then "
+                         f"{SEE}{HISTORY}: {', '.join(gone)}"), said
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["the update", "its revert"])
@@ -280,6 +281,24 @@ def test_a_call_of_a_revert_gone_on_from_since_names_the_first_of_its_calls(
     assert KEPT_NO_MORE not in said, said
     assert f"the body before is in 'before' of write {calls[0]} (tool list_writes)" in said, said
     assert _before(daemon, calls[0]) == after
+
+
+def test_a_call_of_a_revert_reverted_since_whose_first_is_past_the_keep_says_so(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id, _before_it, _after = _replaced(daemon, fake, old=2, new=12)
+    priced(monkeypatch, 8)
+    calls = [answer["write_id"] for answer in _to_the_end(daemon, write_id)]
+    priced(monkeypatch, 100)
+    assert len(calls) >= 3
+    assert daemon.revert(calls[-1])["ok"] is True
+    _past_keep(daemon, calls[0])
+    _theirs(fake)
+
+    said = _refused(daemon, fake, calls[1], "invalid_value")
+
+    assert (f"write {calls[1]} is one of the reverts that took write {write_id} out in parts, and "
+            f"the journal row of the first is {KEPT_NO_MORE}") in said, said
 
 
 def test_a_first_call_that_holds_another_body_is_not_said_to_be_past_the_keep(

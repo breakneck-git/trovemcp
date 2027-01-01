@@ -79,7 +79,7 @@ def test_every_row_comes_once(fake, conn, per_minute: int) -> None:
         put(fake, n, n // per_minute)
     fake.limit_results(DS, 150)
 
-    got = [page["id"] for _, page in client_for(fake).iter_query(DS, None)]
+    got = [page["id"] for _, _, page in client_for(fake).iter_query_at(DS, None)]
     assert len(got) == 1000 and set(got) == ids(range(1, 1001))
 
     counters = full(conn, fake)
@@ -185,7 +185,7 @@ def test_the_rows_next_to_crowded_minutes_are_read_and_the_first_of_them_named(f
 
     got = []
     with pytest.raises(NotionIncomplete, match=r"2026-10-01T09:05:00\.000Z$"):
-        for _, page in client_for(fake).iter_query(DS, None):
+        for _, _, page in client_for(fake).iter_query_at(DS, None):
             got.append(page["id"])
 
     assert ids(range(401, 403)) <= set(got) and len(got) == len(set(got)) == 302
@@ -272,7 +272,7 @@ def test_the_bound_goes_into_an_and_that_is_there(fake) -> None:
     fake.limit_results(DS, 100)
     parts = [from_minute(1), {"or": [from_minute(2), from_minute(3)]}]
 
-    got = [page["id"] for _, page in client_for(fake).iter_query(DS, {"and": parts})]
+    got = [page["id"] for _, _, page in client_for(fake).iter_query_at(DS, {"and": parts})]
 
     assert set(got) == ids(range(2, 151)) and len(got) == 149
     assert [q["filter"] for q in queries(fake)] == [
@@ -305,7 +305,7 @@ def test_a_cut_listing_with_a_row_of_no_created_time_is_an_error(
     fake.limit_results(DS, 150)
 
     with pytest.raises(NotionIncomplete):
-        list(client_for(fake).iter_query(DS, None))
+        list(client_for(fake).iter_query_at(DS, None))
     assert len(queries(fake)) == 2
 
 
@@ -314,7 +314,7 @@ def test_the_order_of_a_whole_listing_is_not_looked_at(fake) -> None:
         put(fake, n, n)
     fake.page(page_id(7))["created_time"] = "0000"
     fake.ignore_sorts(DS)
-    got = [page["id"] for _, page in client_for(fake).iter_query(DS, None)]
+    got = [page["id"] for _, _, page in client_for(fake).iter_query_at(DS, None)]
     assert set(got) == ids(range(1, 151)) and len(queries(fake)) == 2
 
 
@@ -323,7 +323,7 @@ def test_a_cut_listing_without_rows_is_an_error_and_ends(fake) -> None:
     fake.limit_results(DS, 0)
     fake.fail(r"/query$", 400, times=1, after=5)  # going on and on would end here
     with pytest.raises(NotionIncomplete):
-        list(client_for(fake).iter_query(DS, None))
+        list(client_for(fake).iter_query_at(DS, None))
     assert len(queries(fake)) == 1
 
 
@@ -341,5 +341,5 @@ def test_a_bound_notion_does_not_keep_is_an_error_and_ends(fake) -> None:
     client = Unbounded("t", version=NOTION_VERSION, base_url=fake.base_url, sleep=lambda s: None)
 
     with pytest.raises(NotionIncomplete):
-        list(client.iter_query(DS, None))
+        list(client.iter_query_at(DS, None))
     assert len(queries(fake)) == 2

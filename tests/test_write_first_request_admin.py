@@ -410,6 +410,7 @@ def test_the_key_of_a_comment_on_a_block_that_moved_is_free(
 def test_the_block_is_looked_at_again_only_after_a_wait(
     daemon: Daemon, fake: FakeNotion, waits: bool
 ) -> None:
+    """The page once more besides, right before the comment."""
     at, toggle = (b["id"] for b in _blocks(daemon, fake))
     if waits:
         _pause(fake, f"^/v1/blocks/{toggle}/children")
@@ -418,5 +419,5 @@ def test_the_block_is_looked_at_again_only_after_a_wait(
 
     asked = [p for _m, p, _b, _h in daemon.requests()]
     assert asked.count(f"/v1/blocks/{at}") == waits
-    assert asked.count(f"/v1/pages/{P2}") == 1 + waits
+    assert asked.count(f"/v1/pages/{P2}") == 2 + waits
     assert len(_writes(daemon, fake)) == 1

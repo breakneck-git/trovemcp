@@ -268,7 +268,7 @@ def test_a_try_that_never_went_loses_only_the_wait_after_it(
 
     c = NotionClient("synthetic-token-0000", version=NOTION_VERSION, base_url=server.url,
                      rps=1000, max_retries=1, request_s=0.05, clock=lambda: now, sleep=wait)
-    c._interval_s = 0  # the clock of the test stands still between two requests
+    c.interval_s = 0  # the clock of the test stands still between two requests
     for _ in range(HANGING_MAX):
         with pytest.raises(NotionUnavailable, match="no whole answer"):
             c.get_page("p")

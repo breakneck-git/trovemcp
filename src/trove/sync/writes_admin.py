@@ -56,6 +56,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import partial
 from types import MappingProxyType
 from typing import Any, NamedTuple
 from urllib.parse import unquote
@@ -78,7 +79,14 @@ from trove.notion import (
 from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Settings, Source, bare, hyphenated, is_id
 from trove.sync import discover, passes, schema_plan, write
-from trove.sync.body_write import warned
+from trove.sync.body_write import in_time, warned
+from trove.sync.page_values import (
+    LOOKS,
+    hosted_text,
+    look_told,
+    look_untold,
+    look_untold_text,
+)
 from trove.sync.write_journal import (
     ROW_BEFORE,
     VERSION_UNKNOWN,
@@ -191,11 +199,13 @@ class _Sent(NamedTuple):
 @dataclass(frozen=True)
 class _Check:
     """How a write whose answer was lost is looked for: `read` the target, then whether
-    it holds what was sent (`landed`), or else is as it was before (`untouched`)."""
+    it holds what was sent (`landed`), or else is as it was before (`untouched`), but for
+    what does not tell (`untold`, `_untold`)."""
 
     read: Callable[[], dict]
     landed: Callable[[dict], bool]
     untouched: Callable[[dict], bool]
+    untold: Callable[[dict], list[str]] = lambda _seen: []
 
 
 @dataclass(frozen=True)
@@ -203,8 +213,8 @@ class _Target:
     """What a PATCH of a database or of a view differs by (`_patch_target`): its
     `kind`, which names its path, its words and its key in the answer; how it is read
     and written; a field of it as the row keeps it (`taken`); what a revert refuses in
-    it (`unchanged`); whether a field as read holds what was sent (`holds`); how the
-    answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
+    it (`unchanged`); whether a field as read holds what was sent, or was there before
+    (`holds`); how the answer shows it whole (`shown`) and a field of it in the diff (`flat`); what
     else the answer says, from what it held before (`extra`); what is done with it
     once the write landed, before the answer (`then`); and what is done with it at each
     look before the request, the first one too, but for a dry run (`looked`)."""
@@ -237,8 +247,8 @@ class _Before:
     """What a write keeps from its target before it: `take` of the target as the
     first look found it, then as each later look, all before a request that lands,
     finds it: the target that look reads is what is before the write: the row keeps the
-    last (`held`) and the answer shows it. `check` is made of each target first: what it
-    refuses stops the write."""
+    last (`held`) and the answer shows it; `seen` is that target whole. `check` is made of
+    each target first: what it refuses stops the write."""
 
     def __init__(self, journal: Journal, look: _Look, take: Callable[[dict], Any],
                  check: Callable[[dict], None] = lambda _seen: None) -> None:
@@ -247,7 +257,7 @@ class _Before:
 
     def _of(self, seen: dict) -> None:
         self._check(seen)
-        self.held = self._take(seen)
+        self.seen, self.held = seen, self._take(seen)
         self._journal.update(before_json=canonical_json(self.held))
 
     def again(self) -> dict:
@@ -255,10 +265,6 @@ class _Before:
         seen = self._look.again()
         self._of(seen)
         return seen
-
-    def untouched(self, seen: dict) -> bool:
-        """Whether the target read after the write holds what it held before it."""
-        return self._take(seen) == self.held
 
 
 class AdminWrites:
@@ -353,7 +359,7 @@ class AdminWrites:
             flt = {"property": prop["id"], "files": {"is_not_empty": True}}
 
             def holding(ds_id: str, flt: dict = flt) -> list[dict]:
-                return [page for _, page in self._client.iter_query(ds_id, flt)]
+                return [page for _, _, page in self._client.iter_query_at(ds_id, flt)]
 
             pages = _read(holding, source.data_source_id)
             held = []
@@ -413,33 +419,35 @@ class AdminWrites:
             if "title" in plan.body and not same_text(plan.body["title"], plan.before["title"]):
                 above.of_source(live)
 
-        def look_again() -> None:
-            above.before_source()
-            live, anew = planned()
-            plan.before = anew.before
-            name_above(live)
-
         journal.open("pending")
-        first, plan = planned()
+        last, plan = planned()
         if dry_run:
             notion_request = {"method": "PATCH", "path": f"/v1/data_sources/{ds_id}",
                               "body": plan.body}
             return warned(journal.dry_run(schema_hash=expected, notion_request=notion_request,
                                           **_lost_shown(plan)), plan.cut)
-        name_above(first)
+        name_above(last)
+
+        def look_again() -> None:
+            nonlocal last
+            above.before_source()
+            last, anew = planned()
+            plan.before = anew.before
+            name_above(last)
 
         def untouched(seen: dict) -> bool:
             # The whole schema: an added property renamed since is not there by name.
             return schema_hash(seen.get("properties") or {}) == expected and all(
-                schema_plan.page_level(seen, key) == plan.before[key]
+                _database_holds(key, schema_plan.page_level(seen, key), plan.before[key])
                 for key in ("title", "icon") if key in plan.before)
 
         check = _Check(lambda: _read(self._client.get_data_source, ds_id),
-                       lambda seen: all(holds(seen) for holds in plan.checks), untouched)
+                       lambda seen: all(holds(seen) for holds in plan.checks), untouched,
+                       lambda seen: _untold(plan.before, last, seen))
         sent = _send(self._client, lambda: self._client.patch_data_source(ds_id, plan.body),
                      look_again, since, check, "the data source")
         with journal.failed_once_sent():
-            fresh = passes.schema_read_again(self._conn, self._client, source)
+            fresh = self._schema_after(journal, source)
             result = write.stored_schema(self._conn, source) if fresh else sent.target
             after_props = result.get("properties") or {}
             unsure = _not_as_left(sent, after_props)
@@ -460,6 +468,12 @@ class AdminWrites:
             journal.end("done", after_json=canonical_json(after),
                         version_after=after_hash or VERSION_UNKNOWN)
             return warned(answer, plan.cut)
+
+    def _schema_after(self, journal: Journal, source: Source) -> bool:
+        """The schema of a data source the write changed into the database, while the caller
+        waits (`body_write.in_time`): whether it was read (`passes.schema_read_again`)."""
+        with in_time(self._client, journal):
+            return passes.schema_read_again(self._conn, self._client, source)
 
     # -- revert -------------------------------------------------------------
 
@@ -500,13 +514,12 @@ class AdminWrites:
             )
         if reverse is None:
             raise Refused("invalid_value", f"write {row['id']} ({row['op']}) has no revert")
-        dry = dry_run
         if reverse == "delete_view":
             # Before the look: it opens the row, which takes `reverts` then.
             journal.reverts = row["id"]
             made = _view_made(row)
             look = self._view(journal, profile, reverse, row["target_id"])
-            return self._delete_view(journal, look, made, dry_run=dry)
+            return self._delete_view(journal, look, made, dry_run=dry_run)
         after = after_of(row) if row["after_json"] else None
         if before is None or after is None:
             raise Refused("invalid_value", f"write {row['id']} holds no state to put back")
@@ -515,7 +528,7 @@ class AdminWrites:
             look = self._database_named(journal, profile, reverse, row)
             trashes = reverse == "trash_database"
             moved_in_or_out(row, reverse, f"database {row['target_id']}")
-            return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry,
+            return self._write_database(journal, look, {"in_trash": trashes}, None, dry_run=dry_run,
                                         arrived=arrived,
                                         says=self._rows_of(look.first) if trashes else {})
         # What the write left is all an edit made since is known by. The trash above has no
@@ -529,14 +542,14 @@ class AdminWrites:
         if reverse == "update_view":
             journal.reverts = row["id"]
             look = self._view(journal, profile, reverse, row["target_id"])
-            return self._write_view(journal, look, before, after, dry_run=dry)
+            return self._write_view(journal, look, before, after, dry_run=dry_run)
         if reverse == "update_database":
             _no_hosted(row["id"], before)
             _no_database_icon_removed(row["id"], before)
             journal.reverts = row["id"]
             look = self._database_named(journal, profile, reverse, row)
             body = {key: _database_back(key, value) for key, value in before.items()}
-            return self._write_database(journal, look, body, after, dry_run=dry,
+            return self._write_database(journal, look, body, after, dry_run=dry_run,
                                         arrived=arrived)
         # The changes name what is put back: with none, the PATCH would be empty, and the row
         # told as reverted.
@@ -642,8 +655,7 @@ class AdminWrites:
                 made = _read(self._client.get_database, db_id)
             ds_id = made["data_sources"][0]["id"]
             name = discover.adopt(self._conn, self._settings, ds_id, title)
-            fresh = passes.schema_read_again(self._conn, self._client,
-                                             Source(name=name, data_source_id=ds_id))
+            fresh = self._schema_after(journal, Source(name=name, data_source_id=ds_id))
             answer = {
                 "ok": True, "write_id": journal.id, "collection": name,
                 "data_source_id": ds_id, "database": _database_shown(made),
@@ -799,7 +811,7 @@ class AdminWrites:
                 if body["in_trash"]:
                     write.trashed_again(self._conn, source.data_source_id)
                 else:
-                    passes.schema_read_again(self._conn, self._client, source)
+                    self._schema_after(journal, source)
                     write.brought_back(self._conn, source.data_source_id)
 
         def extra(held: dict) -> dict[str, Any]:
@@ -946,8 +958,7 @@ class AdminWrites:
             )
         if kind not in VIEW_TYPES:
             raise Refused("invalid_value", f"type must be one of {', '.join(VIEW_TYPES)}")
-        fields = _view_body({k: v for k, v in request.items() if k in _VIEW_FIELDS},
-                            empty_ok=True)
+        fields = _view_body(request)
         position = request.get("position")
         if position is not None and not isinstance(position, dict):
             raise Refused("invalid_value", "position must be {type: start|end|after_view}")
@@ -1046,7 +1057,9 @@ class AdminWrites:
 
         check = _Check(lambda: _read(target.get, target_id), lambda seen: all(
             target.holds(k, seen.get(k), v) for k, v in body.items()
-        ), before.untouched)
+        ), lambda seen: all(
+            target.holds(k, target.taken(seen, k), v) for k, v in before.held.items()),
+            lambda seen: _untold(body, before.seen, seen))
         patched = _send(self._client, lambda: target.patch(target_id, body),
                         lambda: target.looked(before.again()), look.since, check,
                         f"the {target.kind}").target
@@ -1205,7 +1218,7 @@ def _cleared(request: Mapping[str, Any], body: dict[str, Any],
     body.update(dict.fromkeys(clear))
 
 
-def _view_body(request: Mapping[str, Any], *, empty_ok: bool = False) -> dict[str, Any]:
+def _view_body(request: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of a view a request writes: those it gives, and those it
     names in `clear`, as null."""
     body: dict[str, Any] = {k: request[k] for k in _VIEW_FIELDS if k in request}
@@ -1215,7 +1228,7 @@ def _view_body(request: Mapping[str, Any], *, empty_ok: bool = False) -> dict[st
     for key, kind in VIEW_CLEARED.items():
         if body.get(key) is not None and not isinstance(body[key], kind):
             raise Refused("invalid_value", f"{key} must be {'a list' if kind is list else 'an object'}")
-    if not body and not empty_ok:
+    if not body:
         raise Refused("invalid_value", "nothing to write: give " + ", ".join(_VIEW_FIELDS))
     return body
 
@@ -1243,8 +1256,11 @@ def _view_made(row: sqlite3.Row) -> dict[str, Any]:
     return {key: made.get(key) for key in _VIEW_MADE}
 
 
+_BY_HAND = "undo by hand"
+
+
 def _unchanged(what: str, expect: Mapping[str, Any] | None,
-               holds: Callable[[str, Any], bool], instead: str = "undo by hand") -> None:
+               holds: Callable[[str, Any], bool], instead: str = _BY_HAND) -> None:
     """`version_conflict` where `what` no longer holds each field the write being
     reverted left (`expect`), with what to do `instead`; nothing to compare for another
     write."""
@@ -1284,14 +1300,16 @@ def _unchanged_flat(what: str, expect: Mapping[str, Any] | None,
     """`_unchanged` of a database or a data source read as `held`: its fields
     compare as an answer shows them, an icon by what tells it from another, a text by
     its words and what it mentions: the answer to a write names a person, a read of a
-    database may not."""
+    database may not. An icon or a cover Notion hosts, then and now, does not tell, for the
+    row keeps no link of it: refused in the words of a page."""
     def same(key: str, value: Any) -> bool:
         if key in ("title", "description"):
             return same_text(_unmarked(value), _unmarked(held.get(key)))
-        now, left = _database_flat(key, held.get(key)), _database_flat(key, value)
-        return now == left or (key == "icon" and _icon_told(now) == _icon_told(left))
+        return _database_same(key, held.get(key), value)
 
     _unchanged(what, expect, same)
+    if expect and (untold := _untold(expect, expect, held)):
+        raise Refused("version_conflict", look_untold_text(untold, _BY_HAND))
 
 
 def _unmarked(rich: Any) -> list[dict[str, Any]]:
@@ -1300,17 +1318,6 @@ def _unmarked(rich: Any) -> list[dict[str, Any]]:
              **({"text": {"content": (part.get("text") or {}).get("content") or ""}}
                 if part.get("type", "text") == "text" else {})}
             for part in rich or []]
-
-
-def _icon_told(icon: Any) -> Any:
-    """What tells an icon from another: the id or the link in it, with its type. The
-    answer to a write may give it other fields than a read does."""
-    if not isinstance(icon, dict):
-        return icon
-    kind = icon.get("type")
-    held = icon.get(kind) if isinstance(kind, str) else None
-    told = (held.get("id") or held.get("url")) if isinstance(held, dict) else None
-    return (kind, told) if told else icon
 
 
 def _database_back(key: str, raw: Any) -> Any:
@@ -1381,11 +1388,27 @@ def _flat_diff(keys: Iterable[str], before: Mapping[str, Any], after: Mapping[st
 
 
 def _database_holds(key: str, now: Any, sent: Any) -> bool:
-    """Whether a field of a database as read holds what was sent: a text with its
-    formatting, any other as an answer shows it."""
+    """Whether a field of a database as read holds what was sent, or what was there before:
+    a text with its formatting, any other by `_database_same`."""
     if key in ("title", "description"):
-        return same_text(sent, now or [])
-    return bool(_database_flat(key, now) == _database_flat(key, sent))
+        return same_text(sent or [], now or [])
+    return _database_same(key, now, sent)
+
+
+def _untold(written: Iterable[str], before: Mapping[str, Any],
+            seen: Mapping[str, Any]) -> list[str]:
+    """Which of the icon and the cover among the fields `written` may be, as `seen` now, the
+    one that was there `before` the write and may be another (`look_untold`)."""
+    return [key for key in LOOKS
+            if key in written and look_untold(seen.get(key), before.get(key))]
+
+
+def _database_same(key: str, now: Any, left: Any) -> bool:
+    """Whether two reads of a field of a database, or a read and what was sent, compare as
+    the same: as an answer shows them, an icon or a cover by what tells it from another, for
+    an answer shows a cover Notion hosts as none."""
+    told = look_told if key in LOOKS else partial(_database_flat, key)
+    return bool(told(now) == told(left))
 
 
 def _database_shown(database: dict) -> dict[str, Any]:
@@ -1644,7 +1667,11 @@ def _send(client: NotionClient, write_call: Callable[[], dict], look: Callable[[
         except Failed as exc:
             raise Unknown(f"{lost} and {what} could not be read to see whether it landed "
                           f"({exc.message})") from None
-        if whether_landed(check.landed(seen), check.untouched(seen), lost, what):
+        done = check.landed(seen)
+        if not done and (untold := check.untold(seen)):
+            raise Unknown(f"{lost}; {what} does not hold what was sent, and "
+                          + hosted_text(untold))
+        if whether_landed(done, check.untouched(seen), lost, what):
             return _Sent(seen, lost)
         return None
 

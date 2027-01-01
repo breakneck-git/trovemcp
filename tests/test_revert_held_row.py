@@ -36,6 +36,7 @@ from test_body import block
 from test_read_body import _put
 from test_revert_attach_file import _unknown as _block_unknown
 from test_revert_attach_file_property import _unknown
+from test_revert_lands_late import LATE
 from test_revert_taken_up import _stopped_at
 from test_write_admin import (  # noqa: F401 - a fixture
     PROFILES_4,
@@ -45,7 +46,8 @@ from test_write_admin import (  # noqa: F401 - a fixture
 )
 from test_write_place_repeat import _going_on
 
-from trove import db
+from trove import db, write_protocol
+from trove.settings import bare
 from trove.sync import passes
 from trove.sync.write_journal import PAST_KEEP, trim_past_keep
 
@@ -374,6 +376,13 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_deleted, "after", f"siblings.{P1}.0", 5, "siblings"),
     (_deleted, "after", f"siblings.{P1}.0", "no id", "siblings"),
     (_deleted, "after", "reads", {"x": "y"}, "reads"),
+    (_deleted, "after", "stood_after", 5, "stood_after"),
+    (_deleted, "after", f"stood_after.{P1}", 5, "stood_after"),
+    (_deleted, "after", f"stood_after.{P1}", "no id", "stood_after"),
+    # One place writes both, by the same parents.
+    (_deleted, "after", "stood_after", {}, "stood_after"),
+    (_deleted, "after", f"stood_after.{P2}", None, "stood_after"),
+    (_deleted, "after", "siblings", {}, "siblings"),
     (_deleted, "after", "unsent", "x", "unsent"),
     # A place, a version, a flag of the trash.
     (_moved, "before", "parent", "x", "parent"),
@@ -415,6 +424,21 @@ def _refused(daemon: Daemon, write_id: int, *said: str) -> None:
     (_view_filled, "before", "sorts", {}, "sorts"),
     (_view_filled, "before", "quick_filters", ["x"], "quick_filters"),
     (_view_filled, "before", "configuration", True, "configuration"),
+    *((wrote, "after", key, bad, key.partition(".")[0]) for wrote in (_created, _trashed, _restored)
+      for key, bad in (("fields", 5), ("fields.x", 5), ("icon", 5), ("cover", "x"))),
+    (_texts, "after", "fields", 5, "fields"),
+    (_texts, "after", "fields.x", 5, "fields"),
+    # The pages in the trash a relation kept, by its id, and the properties not as asked.
+    (_others, "after", "in_trash", True, "in_trash"),
+    (_others, "after", "in_trash", {"eown": 5}, "in_trash"),
+    (_others, "after", "in_trash", {"eown": ["no id"]}, "in_trash"),
+    (_others, "after", "not_as_asked", 5, "not_as_asked"),
+    (_others, "after", "not_as_asked", [5], "not_as_asked"),
+    (_created, "after", "left_as", 5, "left_as"),
+    (_replaced, "after", "left_as", 5, "left_as"),
+    (_replaced, "after", "first_lost", 5, "first_lost"),
+    (_replaced, "after", "at_start", "x", "at_start"),
+    (_deleted, "after", "may_go", "no id", "may_go"),
 ])
 def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
     daemon: Daemon, wrote: Write, column: str, path: str, bad: Any, key: str
@@ -424,6 +448,173 @@ def test_a_row_spoiled_inside_is_refused_by_its_number_and_key(
 
     _refused(daemon, write_id, f"write {write_id} cannot be reverted", f"`{column}`",
              repr(key), "nothing was written", "by hand")
+
+
+@pytest.mark.parametrize("spelled", [str, lambda block_id: block_id.replace("-", "").upper()],
+                         ids=["as it is", "otherwise"])
+@pytest.mark.parametrize("nth", [0, -1], ids=["the first", "the last"])
+@pytest.mark.parametrize(("wrote", "key", "other"), [
+    (_appended, "made", "made"), (_deleted, "trashed_ids", "trashed_ids"),
+    (_deleted, "trashed_ids", "left")])
+def test_a_block_a_row_names_twice_is_refused_before_a_request(
+    daemon: Daemon, wrote: Write, key: str, other: str, nth: int, spelled: Callable[[str], str]
+) -> None:
+    write_id = _done(wrote(daemon))
+    after = json.loads(daemon.writes()[-1]["after_json"])
+    _spoil(daemon, write_id, "after", other,
+           [*after[other], spelled(after[key][nth])])
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", repr(other), "by hand")
+
+
+@pytest.mark.parametrize("spelled", [str.upper, bare], ids=["capitals", "no dashes"])
+def test_so_is_one_named_twice_in_two_spellings_by_every_list_of_the_row(
+    daemon: Daemon, spelled: Callable[[str], str]
+) -> None:
+    write_id = _done(_deleted(daemon))
+    after = json.loads(daemon.writes()[-1]["after_json"])
+    twice = spelled(after["trashed_ids"][0])
+    parent, stood = next(iter(after["siblings"].items()))
+    _spoil(daemon, write_id, "after", "left", [twice])
+    _spoil(daemon, write_id, "after", f"siblings.{parent}", [*stood, twice])
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted",
+             "'trashed_ids', or 'left'", "by hand")
+
+
+@pytest.mark.parametrize(("wrote", "key", "bad"), [
+    (_appended, "made", []), (_appended, "made", GONE), (_deleted, "trashed_ids", []),
+    (_deleted, "trashed_ids", GONE)])
+def test_a_row_that_names_no_block_of_those_it_says_it_moved_is_refused(
+    daemon: Daemon, wrote: Write, key: str, bad: Any
+) -> None:
+    write_id = _done(wrote(daemon))
+    _spoil(daemon, write_id, "after", key, bad)
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", repr(key), "by hand")
+
+
+@pytest.mark.parametrize("nth", [0, 1])
+@pytest.mark.parametrize("wrote", [_appended, _replaced])
+def test_a_revert_that_names_fewer_blocks_than_it_left_is_refused(
+    daemon: Daemon, wrote: Write, nth: int
+) -> None:
+    write_id = _done(wrote(daemon))
+    daemon.fake.fail("/v1/blocks/", 503, times=60, after=nth, method="DELETE")
+    broke = daemon.revert(write_id, PROFILE)["write_id"]
+    daemon.fake.clear_failures()
+    after = json.loads(daemon.writes()[-1]["after_json"])
+    assert len(after["left"]) == after["of_old"] - after["trashed"], after
+    _spoil(daemon, broke, "after", "left", after["left"][1:])
+
+    _refused(daemon, write_id, f"row of write {broke}", "'left'", "by hand")
+
+
+NOT_BEFORE = "the body is not as it was before write {id}"
+
+
+@pytest.mark.parametrize("nth", [0, 1, 2])
+@pytest.mark.parametrize(("wrote", "key"), [(_appended, "made"), (_deleted, "trashed_ids")])
+def test_a_revert_by_a_row_that_leaves_a_block_out_says_the_body_is_not_as_before(
+    daemon: Daemon, wrote: Write, key: str, nth: int
+) -> None:
+    """Nothing in the row tells: the blocks it names are moved, and the body is another."""
+    write_id = _done(wrote(daemon))
+    ids = json.loads(daemon.writes()[-1]["after_json"])[key]
+    _spoil(daemon, write_id, "after", key, ids[:nth] + ids[nth + 1:])
+
+    back = daemon.revert(write_id, PROFILE)
+
+    assert back["ok"] is False or NOT_BEFORE.format(id=write_id) in back["warning"], back
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["as kept", "one left out"])
+@pytest.mark.parametrize("wrote", [_appended, _replaced])
+def test_a_revert_in_calls_says_so_where_the_row_of_the_first_leaves_a_block_out(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch, wrote: Write, whole: bool
+) -> None:
+    write_id = _done(wrote(daemon))
+    with monkeypatch.context() as small:
+        small.setattr(write_protocol, "trashes_max", lambda: 1)
+        first = daemon.revert(write_id, PROFILE)
+    assert first["ok"] is True and len(first["left"]) == 2 and "warning" not in first, first
+    if not whole:
+        _spoil(daemon, first["write_id"], "after", "left", first["left"][:1])
+
+    last = daemon.revert(write_id, PROFILE)
+
+    assert last["ok"] is True and not last["left"], last
+    assert (NOT_BEFORE.format(id=write_id) in last.get("warning", "")) != whole, last
+
+
+@pytest.mark.parametrize("wrote", [_appended, _replaced, _deleted])
+def test_a_revert_that_brings_the_body_back_does_not_say_it_is_another(
+    daemon: Daemon, wrote: Write
+) -> None:
+    write_id = _done(wrote(daemon))
+    back = daemon.revert(write_id, PROFILE)
+    assert back["ok"] is True and "warning" not in back, back
+    again = daemon.revert(back["write_id"], PROFILE)
+    assert NOT_BEFORE[:20] not in str(again), again
+
+
+def test_the_revert_of_one_made_in_calls_is_held_to_the_body_the_first_of_them_found(
+    daemon: Daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last of them found a body the first had moved. The body comes back whole, for the row
+    of the append is from before it named its blocks, and one before them held a character Notion
+    takes in no write."""
+    _put(daemon.fake, P1, [block("paragraph", words) for words in ("a\u2028b", "c")])
+    write_id = _done(daemon.call(
+        op="append_body", profile=PROFILE, page_id=P1, markdown="x\n",
+        expected_body_version=daemon.read_ok(P1)["body_version"]))
+    for key in ("made", "made_whole"):
+        _spoil(daemon, write_id, "after", key, GONE)
+    with monkeypatch.context() as small:
+        small.setattr(write_protocol, "trashes_max", lambda: 1)
+        assert daemon.revert(write_id, PROFILE)["left"]
+    last = daemon.revert(write_id, PROFILE)
+    assert last["ok"] is True and not last["left"], last
+
+    again = daemon.revert(last["write_id"], PROFILE)
+
+    assert again["ok"] is True and not again.get("left"), again
+    assert NOT_BEFORE.format(id=last["write_id"]) in again["warning"], again
+
+
+def test_a_body_notion_keeps_in_another_form_is_said_so_after_what_could_not_be_written(
+    daemon: Daemon
+) -> None:
+    """Nobody edited it: the text before held a character Notion takes in no write."""
+    _put(daemon.fake, P1, [block("paragraph", "a\u2028b")])
+    write_id = _done(daemon.call(
+        op="replace_body", profile=PROFILE, page_id=P1, markdown="x\n",
+        expected_body_version=daemon.read_ok(P1)["body_version"]))
+
+    back = daemon.revert(write_id, PROFILE)
+
+    assert back["ok"] is True, back
+    first, then = back["warning"].split(NOT_BEFORE.format(id=write_id))
+    assert "U+2028" in first and "not kept" in first, back
+    assert "Notion keeps the text in another form" in then, back
+
+
+@pytest.mark.parametrize("bad", [GONE, None, 5, "no id"], ids=str)
+@pytest.mark.parametrize("read", [True, False], ids=["read after", "not read after"])
+def test_an_update_whose_row_names_no_block_is_refused_by_its_row(
+    daemon: Daemon, read: bool, bad: Any
+) -> None:
+    write_id = _done(_updated(daemon))
+    if not read:
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
+                                (write_id,))
+    _spoil(daemon, write_id, "after", "block_id", bad)
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", "`after`", "'block_id'",
+             "by hand")
+    told = daemon.revert(write_id, PROFILE)["error"]
+    assert "None" not in told and "no id" not in told, told
 
 
 @pytest.mark.parametrize("bad", ["no id", "", "x/../y"], ids=json.dumps)
@@ -448,22 +639,38 @@ def test_a_block_named_by_no_id_wherever_the_row_names_it_is_not_asked_of_notion
 
 @pytest.mark.parametrize("bad", ["no id", "", PLANTED], ids=json.dumps)
 @pytest.mark.parametrize("nested", [False, True], ids=["the page", "a block"])
+@pytest.mark.parametrize("key", ["siblings", "stood_after"])
 def test_a_parent_of_blocks_named_by_no_id_is_refused(
-    daemon: Daemon, nested: bool, bad: str
+    daemon: Daemon, key: str, nested: bool, bad: str
 ) -> None:
     """Its blocks would come back, and the body they are back in would not be known."""
     write_id = _done(_deleted(daemon))
     after = json.loads(daemon.writes()[-1]["after_json"])
-    (was,) = (parent for parent in after["siblings"] if (parent != P1) is nested)
-    after["siblings"][bad] = after["siblings"].pop(was)
+    (was,) = (parent for parent in after[key] if (parent != P1) is nested)
+    after[key][bad] = after[key].pop(was)
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
                             (json.dumps(after), write_id))
 
-    _refused(daemon, write_id, f"write {write_id} cannot be reverted: a key of 'siblings' in "
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted: a key of {key!r} in "
              f"`after` of the journal row of write {write_id} ", "nothing was written", "by hand")
     told = daemon.revert(write_id, PROFILE)["error"]
     assert not bad or bad not in told, told
+
+
+@pytest.mark.parametrize("spelled", [str.upper, bare], ids=["capitals", "no dashes"])
+@pytest.mark.parametrize("key", ["siblings", "stood_after"])
+def test_a_parent_of_blocks_spelled_otherwise_in_one_of_two_keys_is_the_same_parent(
+    daemon: Daemon, key: str, spelled: Callable[[str], str]
+) -> None:
+    write_id = _done(_deleted(daemon))
+    after = json.loads(daemon.writes()[-1]["after_json"])
+    after[key] = {spelled(parent): held for parent, held in after[key].items()}
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(after), write_id))
+
+    assert daemon.revert(write_id, PROFILE)["ok"] is True
 
 
 @pytest.mark.parametrize("wrote", [_viewed, _view_filled, _database])
@@ -532,6 +739,93 @@ def test_a_spoiled_row_of_a_revert_that_broke_off_is_refused_by_its_own_number(
 
     _refused(daemon, write_id, f"write {write_id} cannot be reverted", f"row of write {broke}",
              repr(path.split(".")[0]), "`after`", "by hand")
+
+
+def _trash_lost(daemon: Daemon, wrote: Write, nth: int, late: bool) -> int:
+    """A write whose trash of block `nth` has no answer; `late`: it lands once the call is over."""
+    daemon.fake.fail(r"/v1/blocks/", 503, times=60, after=nth, method="DELETE")
+    answer = wrote(daemon)
+    daemon.fake.clear_failures()
+    write_id: int = answer["write_id"]
+    row = daemon.writes()[-1]
+    assert (row["id"], row["state"]) == (write_id, "unknown"), answer
+    if late:
+        # What a replace wrote stands after the blocks before it.
+        after = json.loads(row["after_json"])
+        daemon.fake._trash_block(after.get("may_go") or daemon.fake.block_ids(P1)[0])
+    return write_id
+
+
+@LATE
+@pytest.mark.parametrize("nth", [0, 1])
+@pytest.mark.parametrize(("wrote", "path", "bad"), [
+    (_replaced, "trashed", GONE), (_replaced, "of_old", GONE), (_replaced, "versions", []),
+    (_replaced, "versions", ["a", "b", "c"]), (_deleted, "left", []), (_deleted, "left", [P1])])
+def test_a_spoiled_row_of_a_write_whose_last_trash_has_no_answer_is_refused(
+    daemon: Daemon, wrote: Write, path: str, bad: Any, nth: int, late: bool
+) -> None:
+    write_id = _trash_lost(daemon, wrote, nth, late)
+    _spoil(daemon, write_id, "after", path, bad)
+    was = daemon.writes()
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", repr(path), "`after`",
+             "by hand")
+    assert [row for row in daemon.writes() if row["id"] == write_id] \
+        == [row for row in was if row["id"] == write_id]
+
+
+@LATE
+@pytest.mark.parametrize("bad", [None, P2], ids=["gone", "another"])
+@pytest.mark.parametrize(("nth", "key"), [(0, "left"), (2, "left"), (2, "trashed_ids")])
+def test_a_delete_whose_row_does_not_say_where_a_block_of_it_stood_is_refused(
+    daemon: Daemon, nth: int, key: str, bad: str | None, late: bool
+) -> None:
+    """The first of the page, the last in a block of it, one that went to the trash before the
+    answer was lost: each is looked for where it stood."""
+    write_id = _trash_lost(daemon, _deleted, nth, late)
+    after = json.loads(daemon.writes()[-1]["after_json"])
+    lost = after[key][0]
+    (parent,) = (above for above, stood in after["siblings"].items() if lost in stood)
+    _spoil(daemon, write_id, "after", f"siblings.{parent}", [
+        one for block_id in after["siblings"][parent]
+        if (one := bad if block_id == lost else block_id) is not None])
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", "'siblings'", "`after`",
+             "by hand")
+
+
+@LATE
+def test_a_revert_that_lost_the_answer_to_a_trash_and_names_no_block_is_refused(
+    daemon: Daemon, late: bool
+) -> None:
+    write_id = _done(_appended(daemon))
+    last = json.loads(daemon.writes()[-1]["after_json"])["made"][-1]
+    daemon.fake.fail(r"/v1/blocks/", 503, times=60, after=2, method="DELETE")
+    broke = daemon.revert(write_id, PROFILE)["write_id"]
+    daemon.fake.clear_failures()
+    (row,) = (row for row in daemon.writes() if row["id"] == broke)
+    assert (row["state"], json.loads(row["after_json"])["left"]) == ("unknown", [last])
+    if late:
+        daemon.fake._trash_block(last)
+    _spoil(daemon, broke, "after", "left", [])
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", f"row of write {broke}",
+             "'left'", "`after`", "by hand")
+
+
+@pytest.mark.parametrize("path", ["trashed", "of_old"])
+def test_a_spoiled_row_whose_lost_trash_was_found_to_have_landed_is_refused(
+    daemon: Daemon, path: str
+) -> None:
+    """The first look found the first block of the body in the trash, and closed the row so."""
+    write_id = _trash_lost(daemon, _replaced, 0, True)
+    assert daemon.revert(write_id, PROFILE, dry_run=True)["ok"] is True
+    (row,) = (row for row in daemon.writes() if row["id"] == write_id)
+    assert (row["state"], json.loads(row["after_json"])["first_lost"]) == ("failed", True)
+    _spoil(daemon, write_id, "after", path, GONE)
+
+    _refused(daemon, write_id, f"write {write_id} cannot be reverted", repr(path), "`after`",
+             "is missing", "by hand")
 
 
 @pytest.mark.parametrize("state", ["unknown", "pending"])

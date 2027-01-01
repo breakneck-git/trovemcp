@@ -40,6 +40,7 @@ from trove.notion import (
     RequestStats,
     SourceInTrash,
     Stopped,
+    out_of_time,
     refused_for_the_page,
 )
 from trove.schema_map import WINDOW_FIELD_GONE, WINDOW_FIELD_RETYPED
@@ -57,7 +58,7 @@ from trove.sync.pages import (
 )
 from trove.sync.write import RunCounters
 from trove.sync.write_journal import queue_first
-from trove.version import object_of, page_version
+from trove.version import object_of
 
 log = logging.getLogger("trove.sync.passes")
 
@@ -108,13 +109,18 @@ def refresh_schema(
     return write.store_schema(conn, source, schema, now)
 
 
-def schema_read_again(conn: sqlite3.Connection, client: NotionClient, source: Source) -> bool:
+def schema_read_again(conn: sqlite3.Connection, client: NotionClient, source: Source,
+                      *, before_write: bool = False) -> bool:
     """The schema of a data source a write just changed, read again into the
     database at once, so that describe gives its hash before the next pass:
-    whether it was. A read that fails leaves it to that pass."""
+    whether it was. A read that fails leaves it to that pass. `before_write`: the write is
+    still to come and goes by it, so one the deadline of the call stopped (`out_of_time`) is
+    raised: a call made again may read it."""
     try:
         refresh_schema(conn, client, source, db.utc_now())
-    except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped):
+    except (NotionHTTPError, NotionUnavailable, NotionIncomplete, RateLimited, Stopped) as exc:
+        if before_write and out_of_time(exc):
+            raise
         return False
     return True
 
@@ -305,7 +311,8 @@ def full_pass(
         if window is not None:
             _check_window(conn, source, window[0])
         try:
-            seen = _list(conn, client, settings, source, now, window, counters)
+            flt = window_filter(window[0], window[1]) if window is not None else None
+            seen = write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
         except NotionHTTPError as exc:
             # A filter on a field that went after the schema was read: read the
             # schema again, and if the field is still fine the error stands.
@@ -646,20 +653,6 @@ def _check_window(conn: sqlite3.Connection, source: Source, field_id: str) -> No
     reason = window_usable(write.stored_schema(conn, source), field_id)
     if reason is not None:
         raise _WindowUnusable(reason)
-
-
-def _list(
-    conn: sqlite3.Connection,
-    client: NotionClient,
-    settings: Settings,
-    source: Source,
-    now: str,
-    window: _Window | None,
-    counters: RunCounters,
-) -> set[str]:
-    """List the collection, or its window, and write what changed; the ids seen."""
-    flt = window_filter(window[0], window[1]) if window is not None else None
-    return write_listing(conn, client, settings, source, now, flt, counters, repeats=False)
 
 
 def write_listing(
@@ -1130,13 +1123,13 @@ def write_through(
     page: dict,
     fetched_at: str | None,
     stored: sqlite3.Row | None,
-) -> tuple[str, dict] | None:
+) -> tuple[dict, dict] | None:
     """A page just read back after a write into the database, then the other side of
     each relation that moved: what the daemon does with a page it wrote. `stored` is the
-    row Trove held before, None for a new page. The version of what was written, its
-    lists whole (`page_version`), and those left cut (`relations.complete`), taken
-    before the other sides are read, so no later row can stand in for them; None for a
-    page not written: its edit time is no time (`pages.edited_at`)."""
+    row Trove held before, None for a new page. The properties that were written, their
+    lists whole, and those left cut (`relations.complete`): what the version of the page is
+    of (`page_version`), and no later row can stand in for it. None for a page not written:
+    its edit time is no time (`pages.edited_at`)."""
     try:
         edited_at(page)
     except EditTimeRefused as exc:
@@ -1153,5 +1146,4 @@ def write_through(
             conn, client, settings, {b: 0 for b in moved}, {}, now,
             windows=windows_of(conn, settings, now),
         )
-    cut = row.incomplete or {}
-    return page_version(row.props, cut), cut
+    return row.props, row.incomplete or {}

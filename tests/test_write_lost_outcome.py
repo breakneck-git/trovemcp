@@ -166,15 +166,19 @@ def test_a_write_that_landed_by_the_last_429_is_done(
 
 
 @pytest.mark.parametrize("what", PATHS)
-def test_a_write_that_did_not_land_by_the_last_429_is_failed(
+def test_a_write_that_did_not_land_by_the_last_429_is_failed_and_a_block_not_moved_unknown(
         daemon: Daemon, fake: FakeNotion, what: str) -> None:
+    """The request about a block may land yet, and what it does is told by the body then."""
     path = PATHS[what]
     send = path.ready(daemon, fake)
     _lost_then(daemon, fake, path)
 
     answer = send()
 
-    _assert_failed(daemon, answer, "notion_error")
+    if what.endswith("delete_blocks"):
+        _assert_unknown(daemon, answer)
+    else:
+        _assert_failed(daemon, answer, "notion_error")
     assert "rate_limited" in answer["error"], answer
     assert not path.landed(fake)
 
@@ -261,8 +265,10 @@ def test_a_page_out_of_the_trash_by_the_last_429_is_told_as_it_is(
     row = daemon.writes()[-1]
     assert (row["id"], row["op"], row["reason"]) == (answer["write_id"], op, None)
     assert json.loads(row["before_json"]) == {"in_trash": True}
-    assert json.loads(row["after_json"]) == {
-        "in_trash": False, "body_version": _body_version(daemon)}
+    after = json.loads(row["after_json"])
+    assert set(after.pop("fields")) >= {"enam", "eamt"}
+    # An answer was lost: whose the body read since is, the row does not say.
+    assert after == {"in_trash": False, "body_version": "unknown", "icon": None, "cover": None}
     assert row["version_after"] == answer["version"] == daemon.version(P2)
     (reverted_by,) = [w["reverted_by"] for w in daemon.writes() if w["id"] == trashed]
     assert reverted_by == (row["id"] if op == "revert" else None)
@@ -513,7 +519,7 @@ def test_a_delete_that_lands_after_the_answer_stops_the_next_by_the_body(
     asked = {"op": "delete_blocks", "profile": "editor", "page_id": P2,
              "block_ids": [FIRST["id"]], "expected_body_version": _body_version(daemon, P2)}
     _lost_then(daemon, fake, path)
-    _assert_failed(daemon, daemon.call(**asked), "notion_error")
+    _assert_unknown(daemon, daemon.call(**asked))
     fake._trash_block(FIRST["id"])
     daemon.mark = len(fake.requests)
 
@@ -644,9 +650,15 @@ class _Stub:
 
     def look_if_paused(self) -> None: ...
 
+    def look_last(self) -> None: ...
+
+    def last_due(self) -> bool:
+        return False
+
     @contextlib.contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
-                      since: int | None = None) -> Iterator[None]:
+                      since: int | None = None,
+                      last: Callable[[], object] | None = None) -> Iterator[None]:
         look()  # a 429 answered: the look before the request goes again
         yield
 

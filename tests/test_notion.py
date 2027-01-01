@@ -15,7 +15,7 @@ import threading
 import urllib.error
 import urllib.request
 import warnings
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from email.message import Message
 from typing import Any, Self
 
@@ -109,7 +109,7 @@ def test_iter_query_follows_cursor(fake: FakeNotion, time_: FakeTime) -> None:
         fake.put_page(DS, make_page(n))
     client = timed_client(fake, time_)
 
-    got = list(client.iter_query(DS, None))
+    got = [(seq, page) for seq, _, page in client.iter_query_at(DS, None)]
 
     assert len(got) == 250
     assert len({page["id"] for _, page in got}) == 250
@@ -121,7 +121,7 @@ def test_iter_query_follows_cursor(fake: FakeNotion, time_: FakeTime) -> None:
 
 class _SecondThreadInTheGap(urllib.request.OpenerDirector):
     """The client's opener: right after the first query is answered, and
-    before iter_query sees the answer, another thread sends a request of its own
+    before iter_query_at sees the answer, another thread sends a request of its own
     on the same client and finishes it."""
 
     def __init__(self, client: NotionClient) -> None:
@@ -147,7 +147,7 @@ def test_iter_query_numbers_pages_by_its_own_request_under_another_thread(
     client = timed_client(fake, time_)
     client._opener = _SecondThreadInTheGap(client)
 
-    got = list(client.iter_query(DS, None))
+    got = [(seq, page) for seq, _, page in client.iter_query_at(DS, None)]
 
     # The query was request 1, the other thread's read request 2.
     assert client.seq == 2
@@ -164,7 +164,7 @@ def test_iter_query_numbers_pages_by_its_own_request_after_this_thread_sent_anot
     client = timed_client(fake, time_)
 
     got = []
-    for seq, _ in client.iter_query(DS, None):
+    for seq, _, _ in client.iter_query_at(DS, None):
         got.append(seq)
         if len(got) == 1:
             client.get_page(page_id(1))
@@ -180,7 +180,7 @@ def test_iter_query_sends_the_filter_on_every_request(
         fake.put_page(DS, make_page(n))
     flt = {"timestamp": "last_edited_time", "last_edited_time": {"on_or_after": stamp(11)}}
 
-    got = list(timed_client(fake, time_).iter_query(DS, flt))
+    got = [(seq, page) for seq, _, page in timed_client(fake, time_).iter_query_at(DS, flt)]
 
     assert len(got) == 140
     assert [req[2]["filter"] for req in fake.requests] == [flt, flt]
@@ -319,6 +319,19 @@ def test_with_repeat_s_no_repeat_begins_once_that_time_is_out(
     with pytest.raises(NotionUnavailable):
         client.query_data_source(DS, filter=None)
     assert len(fake.requests) == 6
+
+
+def test_the_time_of_one_outside_holds_inside_one_of_more(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.fail(r"/query$", 500, times=10)
+    client = timed_client(fake, time_)
+
+    with (client.repeating_within(1.2), client.repeating_within(60),
+          pytest.raises(NotionUnavailable)):
+        client.query_data_source(DS, filter=None)
+
+    assert (len(fake.requests), time_.sleeps) == (2, [0.5])
 
 
 def test_under_raising_429_a_5xx_is_retried_as_ever(fake: FakeNotion, time_: FakeTime) -> None:
@@ -566,7 +579,6 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
     }
     assert public == {
         "query_data_source",
-        "iter_query",
         "list_templates",
         "get_page",
         "get_block",
@@ -587,7 +599,12 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "saw_429_since",
         "wait_left_since",
         "raising_429",
+        "repeating_within",
+        "answered_by",
+        "deadline",
         "iter_query_at",
+        "placed",
+        "look_at_place",
         "received_at",
         "last_answer",
         "clock_ahead_s",
@@ -612,11 +629,14 @@ def test_the_only_write_methods_are_patch_and_create_of_a_page() -> None:
         "telling",
         "look_before_repeat",
         "look_if_paused",
+        "look_last",
+        "last_due",
         "look_due",
         "looked_at",
         "pauses",
         "asked",
         "lost_s",
+        "anew_s",
     }
 
 
@@ -747,6 +767,64 @@ def test_a_write_is_sent_again_only_after_the_look_declared_last(
         patch()
 
     assert looks == ["outer", "inner", "outer"]
+
+
+@pytest.mark.parametrize("ends", ["landed", "its answer lost"])
+def test_the_last_look_is_taken_until_a_write_may_have_landed(
+    fake: FakeNotion, time_: FakeTime, ends: str
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    took: list[str] = []
+    if ends != "landed":
+        fake.fail("/v1/pages/", 502, times=1, method="PATCH")
+
+    with client.before_repeat(lambda: took.append("look"), since=client.pauses(),
+                              last=lambda: took.append("last")):
+        with suppress(WriteUncertain):
+            client.patch_page(page_id(1), {"in_trash": False})
+        first, took[:] = took[:], []
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    assert first == ["last"]
+    assert took == ([] if ends == "landed" else ["look"])
+
+
+def test_what_the_last_look_finds_is_looked_at_whole_before_the_write(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    took: list[str] = []
+
+    def last() -> None:
+        if "last" not in took:
+            client.look_due()
+        took.append("last")
+
+    with client.before_repeat(lambda: took.append("look"), since=client.pauses(), last=last):
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    assert took == ["last", "look", "last"]
+
+
+def test_the_last_look_of_the_outer_context_is_back_after_the_inner(
+    fake: FakeNotion, time_: FakeTime
+) -> None:
+    """The write inside takes none: the inner look has none of its own."""
+    fake.put_page(DS, make_page(1))
+    client = timed_client(fake, time_)
+    took: list[str] = []
+
+    with client.before_repeat(lambda: None, since=client.pauses(),
+                              last=lambda: took.append("last")):
+        with client.before_repeat(lambda: None, since=client.pauses()):
+            client.patch_page(page_id(1), {"in_trash": False})
+        assert took == []
+        client.patch_page(page_id(1), {"in_trash": False})
+
+    assert took == ["last"]
+    assert not client.last_due()
 
 
 def test_a_look_declared_also_is_taken_after_the_outer_one(
@@ -1056,7 +1134,7 @@ def test_fake_filters_and_hides_trashed_pages(
     client = timed_client(fake, time_)
 
     def ids(flt):
-        return [p["id"] for _, p in client.iter_query(DS, flt)]
+        return [p["id"] for _, _, p in client.iter_query_at(DS, flt)]
 
     recent = {"property": "p_start", "date": {"on_or_after": "2026-10-10"}}
     empty = {"property": "p_start", "date": {"is_empty": True}}
@@ -1113,7 +1191,7 @@ def test_iter_query_reads_on_past_the_result_limit(fake: FakeNotion, time_: Fake
     for n in range(1, 13):
         fake.put_page(DS, make_page(n))
     fake.limit_results(DS, 10)
-    seen = [page["id"] for _, page in timed_client(fake, time_).iter_query(DS, None)]
+    seen = [page["id"] for _, _, page in timed_client(fake, time_).iter_query_at(DS, None)]
     assert seen == [page_id(n) for n in range(1, 13)]
 
 
@@ -1127,7 +1205,7 @@ def test_iter_query_stops_at_a_listing_incomplete_for_another_reason(
     fake.limit_results(DS, 150, reason)
     seen = []
     with pytest.raises(NotionIncomplete) as caught:
-        for _, page in timed_client(fake, time_).iter_query(DS, None):
+        for _, _, page in timed_client(fake, time_).iter_query_at(DS, None):
             seen.append(page["id"])
     assert not isinstance(caught.value, ResultLimit)
     assert len(seen) == 100  # what was read is still handed over
@@ -1143,7 +1221,7 @@ def test_iter_query_past_the_limit_raises_when_a_part_is_not_read_to_its_end(
     fake.limit_results(DS, 150)
     getattr(fake, broken)()
     with pytest.raises(NotionIncomplete) as caught:
-        list(timed_client(fake, time_).iter_query(DS, None))
+        list(timed_client(fake, time_).iter_query_at(DS, None))
     assert not isinstance(caught.value, ResultLimit)
     assert len([r for r in fake.requests if r[1].endswith("/query")]) == 1
 
@@ -1169,7 +1247,7 @@ def test_iter_query_raises_when_has_more_comes_without_a_cursor(
     fake.drop_next_cursor()
     seen = []
     with pytest.raises(NotionIncomplete):
-        for _, page in timed_client(fake, time_).iter_query(DS, None):
+        for _, _, page in timed_client(fake, time_).iter_query_at(DS, None):
             seen.append(page["id"])
     assert len(seen) == 100  # the first page is still handed over
 
@@ -1183,7 +1261,7 @@ def test_iter_query_raises_when_the_answer_has_no_has_more(
     fake.drop_has_more()
     seen = []
     with pytest.raises(NotionIncomplete) as caught:
-        for _, page in timed_client(fake, time_).iter_query(DS, None):
+        for _, _, page in timed_client(fake, time_).iter_query_at(DS, None):
             seen.append(page["id"])
     assert len(seen) == 100  # the first page is still handed over
     assert TOKEN not in str(caught.value)
@@ -1351,7 +1429,7 @@ def test_stop_is_checked_between_pages_of_a_listing(
         fake.put_page(DS, make_page(n))
     stop = threading.Event()
     client = timed_client(fake, time_, stop=stop)
-    listing = client.iter_query(DS, None)
+    listing = client.iter_query_at(DS, None)
     for _ in range(100):
         next(listing)
     stop.set()  # SIGTERM while the first page of the listing is written

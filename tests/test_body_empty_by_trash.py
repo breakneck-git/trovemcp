@@ -256,6 +256,21 @@ def test_a_page_made_empty_does_not_go_to_the_trash_with_the_text_the_trash_abov
     assert daemon.revert(write_id, profile="wide")["code"] == "version_conflict"
 
 
+@pytest.mark.parametrize("asked", [{}, {"body": ""}], ids=["no body", "an empty one"])
+def test_a_page_made_empty_is_read_after_without_a_look_at_the_trash(
+    daemon: Daemon, fake: FakeNotion, asked: dict[str, str]  # noqa: F811
+) -> None:
+    """Nothing was put in it: listed empty, its body is as the write left it."""
+    daemon.mark = len(fake.requests)
+
+    made = daemon.call(op="create_page", profile="wide", parent={"collection": "example_db"},
+                       properties={"Name": "Mine"}, **asked)
+
+    assert made["ok"] is True, made
+    page = f"/v1/blocks/{made['id']}"
+    assert [path for path in _asked(daemon) if made["id"] in path] == [page, f"{page}/children"]
+
+
 def test_a_page_made_empty_and_still_so_goes_to_the_trash_after_one_look(
     daemon: Daemon, fake: FakeNotion  # noqa: F811
 ) -> None:
@@ -514,34 +529,69 @@ def test_a_body_with_no_blocks_is_counted_as_it_is_read(
 # -- a write done whose body after was not read --------------------------------------
 
 
+def _without(daemon: Daemon, write_id: int, key: str) -> None:  # noqa: F811
+    kept = json.loads(_rows(daemon)[write_id]["after_json"])
+    kept.pop(key, None)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
+                            (json.dumps(kept), write_id))
+
+
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_the_revert_of_a_write_whose_body_after_the_trash_hid_keeps_an_edit_made_since(
+    daemon: Daemon, fake: FakeNotion, op: str, edited: bool  # noqa: F811
+) -> None:
+    """The row tells the body the write left (`left_as`): that one is undone, no other."""
+    _in_a_database(fake, _two())
+    before, version = daemon.read_ok()["markdown"], _version(daemon)
+    _at_listing(fake, P1, lambda: _trash_above(fake), after=1)
+    done = _write(daemon, op, version, markdown="mine\n")
+    assert done["ok"] is True and done["body_version"] is None, done
+    _back(fake)
+    if edited:
+        fake.put_children(P1, [block("paragraph", "theirs"), *fake._children[P1]])
+    held = daemon.read_ok()["markdown"]
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(done["write_id"], profile="wide")
+
+    if edited:
+        assert answer["code"] == "version_conflict", answer
+        assert "someone edited it since" in answer["error"], answer
+        assert daemon.sent() == [] and daemon.read_ok()["markdown"] == held
+        assert held.startswith("theirs\n")
+    else:
+        assert answer["ok"] is True, answer
+        assert daemon.read_ok()["markdown"] == before
+
+
 @pytest.mark.parametrize(("op", "way"), [
     ("append_body", 'or a block inside them, of the blocks "made"'),
     ("replace_body", "replace_body with"),
 ])
-def test_the_revert_of_a_write_whose_body_after_was_not_read_says_so(
+def test_the_revert_of_a_write_whose_row_does_not_tell_the_body_after_says_so(
     daemon: Daemon, fake: FakeNotion, op: str, way: str  # noqa: F811
 ) -> None:
+    """Journaled before a row kept what tells that body (`left_as`)."""
     _in_a_database(fake, _two())
     version = _version(daemon)
     _at_listing(fake, P1, lambda: _trash_above(fake), after=1)
     done = _write(daemon, op, version, markdown="mine\n")
     assert done["ok"] is True and done["body_version"] is None, done
     _back(fake)
+    _without(daemon, done["write_id"], "left_as")
     daemon.mark = len(fake.requests)
 
     answer = daemon.revert(done["write_id"], profile="wide")
 
     assert answer["code"] == "version_conflict", answer
     assert "the body has changed" not in answer["error"], answer
-    assert "was not read" in answer["error"] and "read_body" in answer["error"], answer
+    assert "could not be read then" in answer["error"] and "read_body" in answer["error"], answer
     assert way in answer["error"], answer
     assert daemon.sent() == []
     # A row journaled before it said whether it knows all the blocks it made: done, it does.
-    kept = json.loads(_rows(daemon)[done["write_id"]]["after_json"])
-    kept.pop("made_whole", None)
-    with daemon.conn:
-        daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
-                            (json.dumps(kept), done["write_id"]))
+    _without(daemon, done["write_id"], "made_whole")
     assert way in daemon.revert(done["write_id"], profile="wide")["error"]
 
 

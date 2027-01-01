@@ -19,7 +19,7 @@ from daemon import DS_MAIN, EDITED, P1, Daemon, page_id
 from fake_notion import FakeNotion, database_of
 from test_body import block, other
 
-from trove import notion
+from trove import body_held, notion
 from trove.body import REQUEST_BLOCKS_MAX, render
 from trove.notion import PAGE_SIZE, Stopped
 from trove.sync import body_read
@@ -575,3 +575,4 @@ def test_a_page_deleted_for_good_is_not_told_to_be_restored(
 
     assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
     assert "deleted for good" in answer["error"], answer
+    assert body_held.trashed(CHILD, lost=True) in answer["error"], answer

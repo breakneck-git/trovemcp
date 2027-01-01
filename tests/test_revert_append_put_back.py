@@ -17,7 +17,7 @@ import pytest
 from daemon import P1, Daemon
 from fake_notion import FakeNotion
 from test_append_body import _append, priced
-from test_body import block
+from test_body import block, other
 from test_read_body import _put
 from test_revert_replace_broken_off import _left_open
 from test_revert_replace_in_place import _replace, _row
@@ -44,8 +44,9 @@ def _undone(daemon: Daemon, fake: FakeNotion, stood: list[dict], place: str,
     ids = fake.block_ids(P1)
     done = _append(daemon, markdown, position=_PLACES[place](ids))
     assert done["ok"] is True, done
+    made = len(fake.block_ids(P1)) - len(ids)
     undone = daemon.revert(done["write_id"])
-    assert undone["ok"] is True and undone["trashed"] == done["written"], undone
+    assert undone["ok"] is True and undone["trashed"] == made, undone
     assert fake.block_ids(P1) == ids
     return done, undone, ids
 
@@ -72,6 +73,45 @@ def test_the_revert_of_the_revert_of_an_append_puts_the_row_back_where_it_stood(
     progress = json.loads(_row(daemon, again["write_id"])["after_json"])
     assert progress["made"] == now[at:at + 3] and progress["made_whole"] is True
     assert (progress["written"], progress.get("trashed", 0)) == (3, 0)
+
+
+def _holding() -> list[dict]:
+    """A toggle and a table, each with what is under it: none is of the subset an
+    append takes, so they only stand beside the row."""
+    cells = [[{"type": "text", "text": {"content": w}, "plain_text": w}] for w in ("k", "v")]
+    return [block("toggle", "more", children=[block("paragraph", "inside")]),
+            {**other("table", {"table_width": 2, "has_column_header": False,
+                               "has_row_header": False}),
+             "has_children": True, "children": [other("table_row", {"cells": cells})]}]
+
+
+@pytest.mark.parametrize("place", list(_PLACES))
+@pytest.mark.parametrize(("markdown", "blocks", "requests"), [
+    ("- a\n\n- b\n", 2, 1),
+    ("- a\n  - b\n", 2, 1),
+    ("- a\n  - b\n    - c\n- d\n", 4, 1),
+    ("- a\n  - b\n    - c\n      - d\n", 4, 2),
+    ("1. a\n   - b\n", 2, 1),
+    ("- [ ] a\n  - [x] b\n", 2, 1),
+    ("> a\n>\n> b\n", 2, 1),
+], ids=["flat", "nested", "two levels", "three levels", "numbered", "to-do", "quote"])
+def test_a_row_that_holds_blocks_under_its_own_goes_back_with_none_around_it_written(
+    daemon: Daemon, fake: FakeNotion, place: str, markdown: str, blocks: int, requests: int
+) -> None:
+    done, undone, ids = _undone(daemon, fake, _holding(), place, markdown)
+    trashed = fake.deletes()
+    daemon.mark = len(fake.requests)
+
+    again = daemon.revert(undone["write_id"])
+
+    assert again["ok"] is True, again
+    assert (again["written"], again.get("trashed", 0)) == (blocks, 0), again
+    assert [method for method, _path in daemon.sent()] == ["PATCH"] * requests
+    assert fake.deletes() == trashed
+    now = fake.block_ids(P1)
+    at = {"end": 2, "start": 0, "after_block": 1}[place]
+    assert now[:at] + now[at + len(now) - len(ids):] == ids
+    assert again["body_version"] == done["body_version"]
 
 
 def test_a_dry_run_of_the_row_put_back_counts_its_blocks(
@@ -472,7 +512,7 @@ def test_a_revert_that_wrote_the_body_back_goes_on_trashing_past_the_keep(
 
     answer = daemon.revert(last["write_id"])
 
-    assert answer["ok"] is True and answer["left"] == [], answer
+    assert answer["ok"] is True and answer["left"] == [] and "warning" not in answer, answer
     assert (answer["written"], answer["trashed"]) == (0, len(back["left"])), answer
     assert {m for m, _p in daemon.sent()} == {"DELETE"}
     assert answer["body_version"] == done["body_version"]
@@ -497,7 +537,7 @@ def test_a_revert_stopped_after_its_last_trash_is_closed_past_the_keep(
 
     answer = daemon.revert(last["write_id"])
 
-    assert answer["ok"] is True and answer["left"] == [], answer
+    assert answer["ok"] is True and answer["left"] == [] and "warning" not in answer, answer
     assert (answer["written"], answer["trashed"]) == (0, 0), answer
     assert _row(daemon, back["write_id"])["state"] == "failed"
 

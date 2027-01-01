@@ -77,17 +77,22 @@ def _in_body(fake: FakeNotion) -> list[str]:
     return [b["id"] for b in fake._children[P1]]
 
 
-def _assert_stopped(daemon: Daemon, answer: dict, trashed: list[dict], left: list[dict]) -> None:
-    """The call ended on a body changed: what landed, what did not, what to do next."""
+def _assert_stopped(daemon: Daemon, answer: dict, trashed: list[dict], left: list[dict],
+                    fault: Fault | None = None) -> None:
+    """The call ended on a body changed: what landed, what did not, what to do next. With an
+    answer lost by then (`fault`), the request it was of may land yet."""
+    lost = fault is _lose
     assert answer["ok"] is False, answer
-    assert answer["code"] == ("partial_write" if trashed else "version_conflict"), answer
-    assert f"{len(trashed)} of the {len(trashed) + len(left)} blocks were trashed" \
-        in answer["error"], answer
+    assert answer["code"] == ("outcome_unknown" if lost else
+                              "partial_write" if trashed else "version_conflict"), answer
+    assert f"{'; at least' if lost else ';'} {len(trashed)} of the " \
+        f"{len(trashed) + len(left)} blocks were trashed" in answer["error"], answer
     assert answer["error"].endswith("read the body before writing it again"), answer
     assert "nothing was written" not in answer["error"], answer
     row = daemon.writes()[-1]
     assert (row["op"], row["state"], row["reason"]) == (
-        "delete_blocks", "failed", "version_conflict"), row
+        "delete_blocks", *(("unknown", "outcome_unknown") if lost
+                           else ("failed", "version_conflict"))), row
     after = json.loads(row["after_json"])
     assert after["trashed_ids"] == [b["id"] for b in trashed]
     assert after["left"] == [b["id"] for b in left]
@@ -107,7 +112,7 @@ def test_a_sub_page_or_database_put_in_the_block_meanwhile_is_not_trashed(
 
     answer = _delete(daemon, [holder])
 
-    _assert_stopped(daemon, answer, [], [holder])
+    _assert_stopped(daemon, answer, [], [holder], fault)
     assert fake.deletes() == [holder["id"]]
     assert holder["id"] in _in_body(fake)
     back = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
@@ -125,7 +130,7 @@ def test_a_block_edited_meanwhile_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, [], named)
+    _assert_stopped(daemon, answer, [], named, fault)
     assert fake.deletes() == [named[0]["id"]]
     assert _said(fake._children[P1][1 + edited]) == EDITED
 
@@ -143,7 +148,7 @@ def test_a_block_edited_once_another_is_in_the_trash_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, named[:1], named[1:])
+    _assert_stopped(daemon, answer, named[:1], named[1:], fault)
     assert f"block {named[edited]['id']} has changed" in answer["error"], answer
     assert fake.deletes() == [named[0]["id"], named[1]["id"]]
     assert _said(fake._children[P1][edited]) == EDITED
@@ -227,7 +232,7 @@ def test_a_block_moved_to_another_page_meanwhile_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, named[:landed], named[landed:])
+    _assert_stopped(daemon, answer, named[:landed], named[landed:], fault)
     assert fake.deletes() == [b["id"] for b in named[:landed + 1]]
     assert fake._children[P2][-1]["id"] == moved["id"]
 
@@ -243,7 +248,7 @@ def test_the_block_after_the_one_sent_moved_away_is_not_trashed(
 
     answer = _delete(daemon, named)
 
-    _assert_stopped(daemon, answer, [], named)
+    _assert_stopped(daemon, answer, [], named, fault)
     assert f"block {named[1]['id']} is no longer in the body" in answer["error"], answer
     assert fake._children[P2][-1]["id"] == named[1]["id"]
 
@@ -383,16 +388,18 @@ def test_a_request_is_not_sent_again_past_the_seconds_of_one_call(
 
     for sent in ("GET", method):
         fake.slow(sent, takes(sent))
-    # The page and the body read by 3 s, the first block by 4, the 429 at 5.
+    # The page and the body read by 3 s, of a restore each block by 6 too, and the page once
+    # more; then the first block, and a second after it the 429.
+    first = 8 if method == "PATCH" else 5
     daemon.client._sleep = lambda s: setattr(clock, "now", clock.now + (s if s >= 1 else 0))
     fake.fail(f"^/v1/blocks/{named[1]}$", 429, 1, method=method, code="rate_limited",
-              retry_after=str(until - 5 + late))
+              retry_after=str(until - first - 1 + late))
 
     answer = daemon.call(profile="editor", **asked)
 
     assert answer["ok"] is True, answer
     assert answer["left"] == named[1 if late else 2:], answer
-    assert ended == ([4, 5] if late else [4, 5, 30]), ended
+    assert ended == [first, first + 1, *([] if late else [30])], ended
     assert answer["body_version"] == daemon.read_ok()["body_version"]
     assert daemon.writes()[-1]["state"] == "done"
 
@@ -406,7 +413,7 @@ def test_a_request_is_not_sent_again_past_the_seconds_of_one_call(
 def test_a_lost_delete_is_not_sent_again_past_the_seconds_of_one_call(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The block is read once more: still in the body, it is left."""
+    """The block is read once more: still in the body, it is left, and may go there yet."""
     asked, named = _delete_three(daemon, fake)
     clock = priced(monkeypatch, 30)
 
@@ -417,7 +424,9 @@ def test_a_lost_delete_is_not_sent_again_past_the_seconds_of_one_call(
 
     answer = daemon.call(profile="editor", **asked)
 
-    assert answer["ok"] is True and answer["left"] == named[1:], answer
+    assert answer.get("code") == "outcome_unknown", answer
+    assert f"at least 1 of the 3 blocks were trashed, 2 left ({', '.join(named[1:])})" \
+        in answer["error"], answer
     assert fake.deletes() == named[:2]
 
 
@@ -434,8 +443,10 @@ def test_a_request_lost_at_the_end_of_the_call_is_not_said_to_have_written_nothi
     clock = priced(monkeypatch, 30)
     fake.fail(f"^/v1/blocks/{named[1]}$", 500, 1, method=method,
               then=lambda: setattr(clock, "now", 29.5))
-    # Read once after the lost answer, as it was; the read past the look fails.
-    fake.fail(f"^/v1/blocks/{named[1]}$", 400, 99, method="GET", after=1)
+    # Read once after the lost answer, as it was, and once before a restore; the read past
+    # the look fails.
+    fake.fail(f"^/v1/blocks/{named[1]}$", 400, 99, method="GET",
+              after=2 if method == "PATCH" else 1)
 
     answer = daemon.call(profile="editor", **asked)
 

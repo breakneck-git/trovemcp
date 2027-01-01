@@ -541,6 +541,7 @@ class WriteService:
         journal = _Journal(
             self._conn, op=call.op, profile=call.profile, caller=call.caller,
             peer_uid=call.peer_uid, target_kind="page", target_id=call.page_id,
+            arrived=arrived,
         )
         sent = self._client.writes_sent()
         try:
@@ -557,9 +558,12 @@ class WriteService:
             parse = body_write.parsed_ahead(call.op, call.args)
             parsed = time.thread_time() - began
             with self._in_turn(call) as kept_by, journal.by_this_call(self._client):
-                return self._journaled(call, journal, kept_by=kept_by,
-                                       since=body_write.Came.now(self._client, arrived, parsed),
-                                       parse=parse, receive=receive)
+                since = body_write.Came.now(self._client, arrived, parsed)
+                # A read is asked for again as ever: it leaves nothing half way.
+                with (nullcontext() if call.op in READ_OPS
+                      else self._client.answered_by(since)):
+                    return self._journaled(call, journal, kept_by=kept_by, since=since,
+                                           parse=parse, receive=receive)
         except Exception as exc:  # noqa: BLE001 - logged and answered there
             if call.op in READ_OPS:
                 return _read_failed(exc)
@@ -652,7 +656,7 @@ class WriteService:
             if op == "revert":
                 return self._page_reverts.revert(journal, profile, request, since)
             if op == "create_page":
-                return self._page_creates.create(journal, profile, request, parse)
+                return self._page_creates.create(journal, profile, request, parse, since.at)
             if op == "create_database":
                 return self._admin.create_database(
                     journal, profile, request,
@@ -845,7 +849,8 @@ class WriteService:
             api["erase_content"] = True
         journal.open("pending")
         if expected is not None:
-            body_write.read_before(self._conn, self._client, journal, page_id, expected,
+            body_write.read_before(self._conn, journal, page_id, expected,
+                                   body_read.whole(self._conn, self._client, page_id),
                                    erased_by=("apply_template_destructive", "apply_template"))
         notion_request = {"method": "PATCH", "path": f"/v1/pages/{page_id}", "body": api}
         if request["dry_run"]:

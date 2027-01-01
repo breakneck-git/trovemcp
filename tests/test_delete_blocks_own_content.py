@@ -303,7 +303,7 @@ def test_the_reads_of_the_pages_above_come_off_the_call_and_are_named(
     took: float, lands: bool,
 ) -> None:
     """The page lies under THERE, which lies under HERE, held at `delete`: that
-    level alone needs THERE read. The call has 18 s, its own requests take 3, and the look
+    level alone needs THERE read. The call has 19 s, its own requests take 4, and the look
     after that read 5: the page, THERE once for the two levels, the page, the body in 2."""
     under: dict = {"type": "workspace", "workspace": True}
     for pid in (HERE, THERE, LOOSE):
@@ -321,7 +321,7 @@ delete = ["page:{HERE}"]
     own = _own("child_page")
     _put(fake, LOOSE, [block("paragraph", "p0"), own])
     version = daemon.read_ok(LOOSE)["body_version"]
-    clock = priced(monkeypatch, 18)
+    clock = priced(monkeypatch, 19)
     above: list[str] = []
 
     def reads() -> None:

@@ -15,6 +15,7 @@ import logging
 import pytest
 from daemon import P2, Daemon
 from fake_notion import FakeNotion
+from test_write_body_lost_then_next import WRITES as THREE_TO_TRASH
 from test_write_move import move_daemon  # noqa: F401 - fixtures
 from test_write_nested_place import _pause
 from test_write_place_repeat import (
@@ -208,6 +209,30 @@ def test_once_part_of_the_write_landed_it_is_partial(
         ("failed", "after the write landed: RuntimeError", "unknown"), row
     assert json.loads(row["after_json"])["trashed_ids"] == ids[:1]
     assert fake.deletes() == ids  # the second once, and not again
+
+
+def test_a_revert_that_broke_among_its_trashes_is_not_gone_on_from(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the look was to see is not known: the revert again names the blocks left, for a
+    person to trash."""
+    asked, going = THREE_TO_TRASH["revert of an append_body"](daemon, fake)
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("a bug of ours")
+
+    with monkeypatch.context() as patched:
+        _wait_out(fake, "DELETE", lambda: patched.setattr(Places, "at_place", broken), after=1)
+        first = daemon.call(profile="editor", **asked)
+    assert first.get("code") == "partial_write", first
+    assert "1 of the 3 blocks were trashed" in first["error"], first
+    fake.clear_failures()
+    sent = len(daemon.sent())
+
+    again = daemon.call(profile="editor", **asked)
+
+    assert again.get("code") == "invalid_value" and "is not known" in again["error"], again
+    assert ", ".join(going[1:]) in again["error"] and len(daemon.sent()) == sent, again
 
 
 def test_the_key_of_a_comment_not_sent_again_is_free(

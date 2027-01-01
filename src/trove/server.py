@@ -268,7 +268,7 @@ class Tools:
             return answers.wrap(answer, [kept.collection], {
                 **_kept(kept), "body_stale": True,
                 "warning": _stale(kept, f"the sync holds it: {kept.held}; "
-                                        f"{body_held.restore(body_held.held_page(kept.held))}"),
+                                        f"{body_held.restore_of(kept.held)}"),
             }, unchecked=unchecked)
         if with_ids:
             return {**self.access.send("read_body", {"page_id": page_id, "with_ids": True}),
@@ -440,7 +440,7 @@ _KEEP_IT = ("the sync reads bodies far larger in the background: turn on [bodies
 def _held_back(kept: KeptBody, held: str) -> str:
     """The refusal of a body held (`held`, of `kept`) that no copy answers for."""
     why = f"the sync holds the body: {held}"
-    restore = body_held.restore(body_held.held_page(held))
+    restore = body_held.restore_of(held)
     if kept.markdown is None:
         return f"{why}; its copy has no text ({_too_large(kept)}); {restore}"
     return (f"{why}; with_ids reads it live, and Notion gives it empty; "

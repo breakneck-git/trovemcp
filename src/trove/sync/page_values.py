@@ -7,11 +7,13 @@ write are given.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import sqlite3
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import cache
 from typing import Any
 
 from trove.errors import UnknownType
@@ -23,14 +25,16 @@ from trove.flatten import (
     flatten_value,
     hosted,
     page_url,
+    path_hash,
     strip_file,
     strip_volatile,
 )
 from trove.settings import bare
-from trove.sync.pages import by_id, flagged_gone, props_as_read
+from trove.sync.pages import by_id, flagged_gone, names_by_id, props_as_read
 from trove.sync.write_journal import Failed, before_of
 from trove.version import (
     CAPPED,
+    canonical_json,
     normalize_whole,
     normalize_writable,
     page_version,
@@ -39,6 +43,8 @@ from trove.write_base import Refused, kept_text, left_out, line_breaks, option_k
 from trove.write_values import (
     LINES,
     Planned,
+    given_option,
+    is_option,
     landed,
     plain,
     plan,
@@ -48,6 +54,8 @@ from trove.write_values import (
 
 # The icon of an update not written: absent from its rows, left alone by its PATCH.
 KEEP = object()
+# What of a page no version of it tells, its trash flag aside, by the keys of Notion's answer.
+LOOKS = ("icon", "cover")
 # The way out of a version_conflict when no other is named.
 READ_AGAIN = "read it again"
 
@@ -113,7 +121,9 @@ def readable(props: dict) -> dict:
 
 # A page's properties by id with its lists of 25 or more read whole, and the ids of
 # those that could not be, with why (`relations.complete`): `PageWrites.read_whole`.
-Read = tuple[dict[str, Any], dict[str, dict[str, int]]]
+Read = tuple[dict[str, Any], dict[str, dict[str, Any]]]
+# Of such a list, the words of what stopped its reading, where that was the deadline of the call.
+OUT_OF_TIME = "out_of_time"
 
 
 def version_of(read: Read) -> str:
@@ -121,9 +131,151 @@ def version_of(read: Read) -> str:
     return page_version(strip_volatile(whole), incomplete)
 
 
-def over_limit(incomplete: Mapping[str, Mapping[str, int]]) -> set[str]:
+# The mark of a list a reading failed on (`unread_in`), apart from that of one longer than
+# Trove reads, which a version takes for the same (CAPPED).
+UNREAD = "unread"
+
+
+def fields_of(read: Read) -> dict[str, str]:
+    """Each property the version of the page as `read` is of, by id, as a mark of its value:
+    what the row of a write keeps (`fields`), for the version tells a property that came to
+    the page or left it since from no edit, nor a list that was not read (`UNREAD`)."""
+    whole, incomplete = read
+    unread = unread_in(incomplete)
+    return {
+        pid: UNREAD if pid in unread else _mark(normalize_whole(pid, prop, incomplete))
+        for pid, prop in strip_volatile(whole).items() if prop.get("type") not in READ_ONLY_TYPES
+    }
+
+
+def _mark(value: Any) -> str:
+    return hashlib.sha256(canonical_json(value).encode()).hexdigest()[:16]
+
+
+_CUT = _mark(CAPPED)
+
+
+def _by_version(mark: str) -> str:
+    """`mark` as a version tells it from another."""
+    return _CUT if mark == UNREAD else mark
+
+
+@dataclass(frozen=True)
+class Left:
+    """The page as the write being reverted left it: `fields`, those its row keeps
+    (`fields_of`), None for a row of an older version. `trash`: the revert sends the page to
+    the trash, and what came to it since with it. `made`: the write made the page, and sent
+    no list longer than Trove reads: a request reads as many as a write sends. `icon`, `cover`:
+    those its row keeps (`looks_of`), `KEEP` where it keeps none."""
+
+    fields: Mapping[str, str] | None
+    trash: bool = False
+    made: bool = False
+    icon: Any = KEEP
+    cover: Any = KEEP
+
+    def came(self, read: Read) -> dict[str, Any]:
+        """The properties of the page as `read` that came to it since."""
+        return {} if self.fields is None else {
+            pid: read[0][pid] for pid in fields_of(read) if pid not in self.fields}
+
+    def stopping(self, read: Read, schema: Mapping[str, Any]) -> set[str]:
+        """The ids of the properties that stop the revert, the page as `read`: one of another
+        value than the write left. One that came or left since stops none that puts values
+        back or takes the page out of the trash: neither the write nor the revert touches it.
+        One that sends the page there takes along what the write did not see: only a property
+        that came empty lets it."""
+        if self.fields is None:
+            return set()
+        now = fields_of(read)
+        stopping = {pid for pid in now if pid in self.fields
+                    and _by_version(now[pid]) != _by_version(self.fields[pid])}
+        if self.trash:
+            stopping |= set(self.fields) - set(now)
+            stopping |= {pid for pid, prop in self.came(read).items()
+                         if not _empty(prop, _by_id(schema).get(pid) or {})}
+        return stopping
+
+    def untold(self, read: Read) -> set[str]:
+        """The ids of the lists that do not tell whether they were edited since the write, the
+        page as `read`: one a reading failed on now or after the write, whatever is read of it
+        now, or one longer than Trove read then and whole now. A row without `fields` does not
+        say of one longer than Trove reads now whether it was read then: on a page the write
+        `made` it is such a one."""
+        if self.fields is None:
+            return set(read[1]) if self.made else unread_in(read[1])
+        return {pid for pid, now in fields_of(read).items()
+                if UNREAD in (now, was := self.fields.get(pid)) or was == _CUT != now}
+
+    def looks(self, page: dict) -> tuple[list[str], list[str]]:
+        """Which of the icon and the cover stop a revert that sends `page` to the trash
+        (`_as_left`): those changed since the write, and those that do not tell, a file Notion
+        hosts then and now."""
+        changed: list[str] = []
+        untold: list[str] = []
+        for key, left in zip(LOOKS, (self.icon, self.cover), strict=True):
+            if self.trash and not _as_left(page, key, left):
+                (untold if look_untold(page.get(key), left) else changed).append(key)
+        return changed, untold
+
+    def held_to(self, read: Read, expected: str, schema: Mapping[str, Any]) -> str:
+        """The version the revert holds the page to, the page as `read` now: `expected`, the
+        one the write left, or where nothing stops it (`stopping`) the one it is at."""
+        if self.fields is None or self.stopping(read, schema):
+            return expected
+        return version_of(read)
+
+
+def _by_id(schema: Mapping[str, Any]) -> dict[str, Any]:
+    return by_id(schema.get("properties") or {})
+
+
+def status_unknown(props: Mapping[str, Mapping[str, Any]], schema: Mapping[str, Any]) -> bool:
+    """Whether one of `props`, by id, is a status `schema` lacks: which of its options Notion
+    gives by itself is told by the schema alone."""
+    known = _by_id(schema)
+    return any(prop.get("type") == "status" and pid not in known for pid, prop in props.items())
+
+
+def named(pids: Iterable[str], names: Mapping[str, str], page: dict) -> list[str]:
+    """The names of properties by id, for a refusal: as the `page` calls them, for the schema
+    `names` is of may lack one that came since."""
+    called = {**names, **names_by_id(page)}
+    return sorted(called.get(pid, pid) for pid in pids)
+
+
+def _empty(prop: Mapping[str, Any], known: Mapping[str, Any]) -> bool:
+    """Whether a page property holds what Notion gives one nobody filled in; `known`: the
+    property in the schema. A status is given an option then (`given_option`)."""
+    kind = prop.get("type")
+    value = prop.get(kind) if isinstance(kind, str) else None
+    if value is None or value is False or value in ("", []):
+        return True
+    if kind == "verification":  # of each page of a wiki database
+        return bool(value.get("state") == "unverified")
+    given = given_option(known) if kind == "status" else None
+    return given is not None and is_option(value, given)
+
+
+def filled(props: Mapping[str, Mapping[str, Any]], schema: Mapping[str, Any]) -> list[str]:
+    """The ids of those of `props`, by id, that a person filled in, of a page made without
+    them: not one Notion fills by itself (`_empty`), nor one no write sets."""
+    known = _by_id(schema)
+    return [pid for pid, prop in props.items() if prop.get("type") not in READ_ONLY_TYPES
+            and not _empty(prop, known.get(pid) or {})]
+
+
+def over_limit(incomplete: Mapping[str, Mapping[str, Any]]) -> set[str]:
     """The ids of the lists longer than Trove reads."""
     return {pid for pid, why in incomplete.items() if "limit" in why}
+
+
+def unread_in(incomplete: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    """The ids of the lists a reading failed on: not those longer than Trove reads
+    (`over_limit`), which is no failure. What such a list held is not known, and a version
+    marks it alike whatever it holds: two readings that both failed on it do not tell that
+    nobody edited it in between."""
+    return set(incomplete) - over_limit(incomplete)
 
 
 @dataclass(frozen=True)
@@ -142,7 +294,7 @@ class Beside:
         read another version than the row's, which cannot be told. Each such list
         is taken as cut on both sides; a write that sends one is refused by
         `check_cut`, which needs it whole."""
-        unread = set(read[1]) - over_limit(read[1])
+        unread = unread_in(read[1])
         if self.version != expected:
             return None
         held = page_version(self.props, {**self.cut, **{pid: read[1][pid] for pid in unread}})
@@ -162,17 +314,17 @@ def moved(page: dict, read: Read, expected: str, beside: Beside | None = None) -
     if unread:
         told = None if beside is None else beside.moved(read, expected)
         if told is None:
-            raise Failed("notion_error", unread_text(unread))
+            raise Failed("notion_error", unread_text(unread, read[1].values()))
         return told
     return True
 
 
 def not_read(fields: Iterable[tuple[str | None, str]],
-             incomplete: Mapping[str, Mapping[str, int]]) -> list[str]:
+             incomplete: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """The names of `fields` (id, name) that could not be read whole, by
-    `incomplete`: not one longer than Trove reads (`over_limit`), which is no failure."""
-    over = over_limit(incomplete)
-    return [name for pid, name in fields if pid in incomplete and pid not in over]
+    `incomplete` (`unread_in`)."""
+    unread = unread_in(incomplete)
+    return [name for pid, name in fields if pid in unread]
 
 
 def at_version(page: dict, read: Read, expected: str, conflict: Callable[[], str],
@@ -206,7 +358,8 @@ def check_cut(page: dict, planned: list[Planned], read: Read) -> dict[str, Any]:
         )
     unread = not_read(((p.pid, p.name) for p in planned if p.pid in cut_now), incomplete)
     if unread:
-        raise Failed("notion_error", unread_text(unread))
+        raise Failed("notion_error", unread_text(
+            unread, (incomplete[pid] for pid in cut_now if pid in incomplete)))
     return {pid: whole[pid] for pid in cut_now}
 
 
@@ -241,9 +394,37 @@ def refuse_lost(replaced: list[str], *, files: bool = False) -> None:
         )
 
 
-def unread_text(names: list[str]) -> str:
-    return ("a list of 25 or more, or a text of 25 mentions or more, could not be read "
-            "whole: " + ", ".join(sorted(names)))
+def unread_text(names: list[str], whys: Iterable[Mapping[str, Any]] = ()) -> str:
+    """`whys`: what is known of each reading that failed (`Read`): one the deadline of the call
+    stopped is said in its own words, which say that this call wrote nothing."""
+    stopped = [why[OUT_OF_TIME] for why in whys if OUT_OF_TIME in why]
+    return "; ".join(["a list of 25 or more, or a text of 25 mentions or more, could not be read "
+                      "whole: " + ", ".join(sorted(names)), *stopped[:1]])
+
+
+def of_another_write(read: Read) -> Read:
+    """`read` for words about a write before this call: that this one wrote nothing would be
+    taken for that one (`OUT_OF_TIME`)."""
+    whole, incomplete = read
+    return whole, {pid: {key: value for key, value in why.items() if key != OUT_OF_TIME}
+                   for pid, why in incomplete.items()}
+
+
+def untold_text(names: list[str], then: str) -> str:
+    """The words of a revert refused for lists that do not tell of an edit (`Left.untold`).
+    The way out, `then`, asks for the version of the row, and a row whose list was read otherwise
+    than Notion gives it now is at another one until a full pass has read the page again."""
+    return ("cannot tell whether the page changed since the write: a list of 25 or more, or a "
+            "text of 25 mentions or more, was not read whole after the write, or is not now: "
+            f"{', '.join(sorted(names))}; {then}; where that is refused too, call it after the "
+            "next full pass of trove-sync (full_interval_s), with the version query gives then")
+
+
+def look_untold_text(names: list[str], then: str) -> str:
+    """The words of a revert refused for an icon or a cover that does not tell (`Left.looks`)."""
+    return (f"cannot tell whether the {' and the '.join(names)} changed since the write: a file "
+            "Notion hosts comes under another link each time it is read; nothing was written; "
+            f"{then}")
 
 
 def unchanged(before: Any, now: Any) -> bool:
@@ -260,11 +441,43 @@ def unchanged(before: Any, now: Any) -> bool:
     return bool(normalize_writable(before) == normalize_writable(now))
 
 
+def look_told(look: Any) -> Any:
+    """What tells an icon or a cover from another, the one rule of both: an emoji with its
+    variation selector or without; else the id or the link in it, with its type, for Notion
+    gives a custom emoji its name and link of now; a file it hosts without its signed link
+    (`strip_file`)."""
+    look = strip_file(look)
+    kind = look.get("type") if isinstance(look, dict) else None
+    held = look.get(kind) if isinstance(kind, str) else None
+    if kind == "emoji":
+        return kind, unicodedata.normalize("NFC", held or "").replace("\ufe0f", "")
+    told = (held.get("id") or held.get("url")) if isinstance(held, dict) else None
+    return (kind, told) if told else look
+
+
+def look_untold(look: Any, left: Any) -> bool:
+    """Whether nothing tells if `look`, an icon or a cover as read now, is `left`, the one
+    there before: Notion hosts both, and they are not of one link (`path_hash`), as those of a
+    row never are, which keeps none."""
+    return hosted(left) and hosted(look) and (
+        (path := path_hash(look)) is None or path != path_hash(left))
+
+
+def hosted_text(names: Iterable[str]) -> str:
+    """Why a target that has not what was sent does not tell whether it is as before: `names`,
+    of its icon and its cover those of which `look_untold` holds."""
+    return (f"Notion hosts the image of its {' and its '.join(names)}, as before the write: "
+            "nothing tells whether it is the same one, so look in Notion")
+
+
+def looks_of(page: dict) -> dict[str, Any]:
+    """The icon and the cover of `page` as the row of a write keeps them."""
+    return {key: strip_file(page.get(key)) for key in LOOKS}
+
+
 def icon_as(page: dict, icon: Any) -> bool:
-    """Whether the page's icon is `icon`, as asked: the one rule of an icon, a file's
-    signed link left out (`strip_file`), an emoji with its variation selector or
-    without."""
-    return _one_emoji(strip_file(page.get("icon"))) == _one_emoji(strip_file(icon))
+    """Whether the page's icon is `icon`, as asked or as it was (`look_told`)."""
+    return bool(look_told(page.get("icon")) == look_told(icon))
 
 
 def stand(page: dict, read: Read, held: Mapping[str, Any], icon: Any) -> bool:
@@ -275,11 +488,22 @@ def stand(page: dict, read: Read, held: Mapping[str, Any], icon: Any) -> bool:
                for pid, prop in held.items()) and (icon is KEEP or icon_as(page, icon))
 
 
-def _one_emoji(icon: Any) -> Any:
-    if not isinstance(icon, dict) or icon.get("type") != "emoji":
-        return icon
-    emoji = unicodedata.normalize("NFC", icon.get("emoji") or "").replace("\ufe0f", "")
-    return {**icon, "emoji": emoji}
+def _as_left(page: dict, key: str, left: Any) -> bool:
+    """Whether the icon or the cover of `page`, by `key`, is `left`, the one a write left
+    (`KEEP`: its row keeps none). One Notion hosts never is: no write puts one there, and
+    nothing Trove keeps tells it from another."""
+    return left is KEEP or (not hosted(page.get(key))
+                            and bool(look_told(page.get(key)) == look_told(left)))
+
+
+def icon_as_left(page: dict, left: Any, write_id: int | None) -> None:
+    """`version_conflict` where the page's icon is not `left`, the one write `write_id` being
+    reverted put there (`KEEP`: it wrote none): someone changed it since. So is one Notion
+    hosts, whatever `left` says: no write puts one there, and no link puts it back."""
+    if not _as_left(page, "icon", left):
+        raise Refused("version_conflict", f"the icon was changed after write {write_id}, and the "
+                      "revert does not write over it; nothing was written; undo the write by "
+                      "hand")
 
 
 def found_as(planned: Planned, prop: dict | None) -> bool:
@@ -292,6 +516,50 @@ def found_as(planned: Planned, prop: dict | None) -> bool:
         replace(planned, api=_compared_runs(planned.api)),
         {**prop, planned.kind: _compared_runs(prop.get(planned.kind) or [])},
     )
+
+
+def otherwise(planned: Iterable[Planned], read: Read, gone: Callable[[str], bool]
+              ) -> tuple[list[str], dict[str, list[str]]]:
+    """The names of those of `planned` the page as `read` holds not as asked (`found_as`), and
+    by property id the pages in the trash that a relation as asked does not show: Notion keeps
+    its link to them, until a list without them is written. Of a list that could not be read
+    whole nothing is told, but one longer than Trove reads is longer than a write sends.
+    `gone`: whether a page is in the trash, asked of those lacking, up to the first that is not,
+    once of a page that two relations lack.
+    A page whose database, or a page above it, is in the trash reads the same and yet is shown
+    in the relation (seen live): one of these that a person took out in between is not told, for
+    that needs one more request."""
+    whole, incomplete = read
+    unread, over = unread_in(incomplete), over_limit(incomplete)
+    names, hidden = [], {}
+    gone = cache(gone)
+    for p in planned:
+        if p.pid in unread or p.pid not in over and found_as(p, whole.get(p.pid)):
+            continue
+        lacks = [] if p.pid in over else lacking(p, whole.get(p.pid))
+        if lacks and all(map(gone, lacks)):
+            hidden[p.pid] = lacks
+        else:
+            names.append(p.name)
+    return names, hidden
+
+
+def lacking(planned: Planned, prop: Mapping[str, Any] | None) -> list[str]:
+    """The pages `planned` writes that a relation does not show, where it shows no other;
+    none where it does, or is no relation."""
+    if planned.kind != "relation" or not prop or prop.get("type") != "relation":
+        return []
+    held, asked = ({bare(i): i for i in ids} for ids in (flatten_value(prop), planned.flat))
+    return [asked[key] for key in asked if key not in held] if held.keys() <= asked.keys() else []
+
+
+def hidden_said(planned: Iterable[Planned], hidden: Mapping[str, list[str]]) -> dict[str, str]:
+    """The `warning` of an answer on the pages in the trash that a relation keeps and does not
+    show (`otherwise`), when there are any."""
+    said = "; ".join(f"{p.name}: {', '.join(hidden[p.pid])}" for p in planned if p.pid in hidden)
+    return {"warning": "Notion keeps in the relation, and does not show, its pages in the trash "
+            f"({said}): a list written without them takes them out, and they are not there when "
+            "restored"} if said else {}
 
 
 def _compared_runs(rich: list[dict]) -> list[dict]:

@@ -1229,6 +1229,15 @@ def _v11_with_targets(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     old.close()
 
 
+def _run(path: Path, sql: str) -> None:
+    raw = sqlite3.connect(path)
+    try:
+        raw.execute(sql)
+        raw.commit()
+    finally:
+        raw.close()
+
+
 def _targets(path: Path) -> tuple[str, list[tuple]]:
     raw = sqlite3.connect(path)
     try:
@@ -1239,12 +1248,10 @@ def _targets(path: Path) -> tuple[str, list[tuple]]:
     return version, rows
 
 
-@pytest.mark.parametrize("batch", [1000, 2])
 def test_a_v11_file_has_the_targets_of_its_journal_spelled_as_the_api_spells_them(
-    db_path: Path, monkeypatch: pytest.MonkeyPatch, batch: int
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _v11_with_targets(db_path, monkeypatch)
-    monkeypatch.setattr(db, "_V12_BATCH", batch)
 
     conn = db.open_writer(db_path)
 
@@ -1300,30 +1307,23 @@ def test_the_targets_of_the_journal_are_spelled_once(
 def test_a_v12_migration_broken_halfway_leaves_the_file_at_11_and_the_next_start_ends_it(
     db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from trove import settings
-
+    """Broken off at the second row it writes, whichever that is, one written already."""
     _v11_with_targets(db_path, monkeypatch)
     before = _targets(db_path)
-    real = settings.canonical_id
-    calls: list[str] = []
+    spelled = [f"00000000-0000-4000-a000-{n:012}" for n in (1, 2, 3)]
+    assert not {target for _id, target in before[1]} & set(spelled)
+    _run(db_path, "CREATE TRIGGER stop BEFORE UPDATE ON writes WHEN EXISTS "
+                  f"(SELECT 1 FROM writes WHERE target_id IN {tuple(spelled)}) "
+                  "BEGIN SELECT RAISE(ABORT, 'the disk went away'); END")
 
-    def breaks_at_the_second_batch(value: str) -> str | None:
-        calls.append(value)
-        if len(calls) == 2:
-            raise OSError("the disk went away")
-        return real(value)
-
-    with monkeypatch.context() as m:
-        m.setattr(db, "_V12_BATCH", 1)
-        m.setattr(settings, "canonical_id", breaks_at_the_second_batch)
-        with pytest.raises(OSError, match="disk went away"):
-            db.open_writer(db_path)
-    assert len(calls) == 2
+    with pytest.raises(sqlite3.IntegrityError, match="the disk went away"):
+        db.open_writer(db_path)
     assert _targets(db_path) == ("11", before[1])
 
+    _run(db_path, "DROP TRIGGER stop")
     db.open_writer(db_path).close()
     assert _targets(db_path)[0] == "13"
-    assert (1, VIEW) in _targets(db_path)[1]
+    assert _targets(db_path)[1][:3] == list(enumerate(spelled, 1))
 
 
 def test_the_code_of_schema_11_reads_a_file_at_12(monkeypatch: pytest.MonkeyPatch) -> None:

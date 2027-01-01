@@ -26,12 +26,12 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Container, Generator, Iterator, Mapping
 from functools import partial
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from trove import body, body_held, notion
 from trove.notion import GONE, Answer, NotionClient, NotionIncomplete, next_cursor
 from trove.sync import pages
-from trove.sync.write_journal import CutByTrash, Failed, failure, read
+from trove.sync.write_journal import CutByTrash, Failed, as_failures, failure, read
 from trove.write_base import (
     Refused,
     cut,
@@ -180,6 +180,10 @@ class Reader:
         """The tree of the page's body."""
         return _run(self.steps(page_id))
 
+    def under(self, page_id: str, block: dict) -> list[dict]:
+        """The tree under `block`, a block of the page `page_id`, as `children` gives it."""
+        return _run(self._of(page_id, block))
+
     def page_of(self, page_id: str, block_id: str, cursor: str | None, *,
                 holds: bool = False) -> tuple[list[dict], str | None]:
         """`page` of a block of the page `page_id`, or of the page itself, not cut by the
@@ -221,12 +225,17 @@ class Reader:
             if holds_body(child):
                 kept = self._known.get(child["id"])
                 child["children"] = kept if kept is not None else (
-                    yield from self._under(None if is_copy(child) else page_id, child["id"],
-                                           copy=names_original(child)))
+                    yield from self._of(page_id, child))
         return out
 
+    def _of(self, page_id: str | None, block: dict) -> Generator[Failed | None, None, list[dict]]:
+        """`_under`, of `block` itself."""
+        return self._under(None if is_copy(block) else page_id, block["id"],
+                           copy=names_original(block))
+
     def listed(self, page_id: str | None, block_id: str, cursor: str | None, *,
-               holds: bool = False) -> Generator[Failed | None, None, tuple[list[dict], str | None]]:
+               holds: bool = False,
+               ) -> Generator[Failed | None, None, tuple[list[dict], str | None]]:
         """`page`, in the steps of `steps`. A listing that ends with nothing, of a block that
         was said to have children or past the first page of one, may be that of a page in the
         trash: where the page `page_id` is, or one above it, `CutByTrash`; where none is,
@@ -264,7 +273,7 @@ class Reader:
                 return found
             trashed = yield from trash_steps(self._client, self, page_id)
         if trashed is not None:
-            raise CutByTrash(trashed)
+            raise cut_by_trash(self._client, trashed)
         return (yield from self.step(ask))
 
     def step(self, ask: Callable[[], T]) -> Generator[Failed | None, None, T]:
@@ -293,14 +302,16 @@ def _run(steps: Generator[Failed | None, None, T]) -> T:
             raise failed
 
 
-def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
+def reads(tree: list[dict], known: Container[str] = (), *,
+          bare_page: bool = False) -> tuple[int, int]:
     """(requests, blocks) read_body would take to read a body of `tree`, the
     blocks of its top level each with its children under `children`: the page,
     each page of `notion.PAGE_SIZE` of its children, and so of each block that
     has some, but those of the ids `known`, whose children the reader is given
     (`Reader`). A body with no blocks (`whole`), and a block that says it has some and has
     none (`Reader.listed`), but in a copy of a synced block, take the look at a page out of
-    the trash and a second listing too."""
+    the trash and a second listing too. Not so the body of a `bare_page`, one nothing was put
+    in: read empty, it is as it was left (`body_write.read_after`)."""
     gets, blocks = 1, 0
 
     def level(children: list[dict], ours: bool) -> None:
@@ -317,7 +328,7 @@ def reads(tree: list[dict], known: Container[str] = ()) -> tuple[int, int]:
                     and child.get("id") not in known:
                 level(child.get("children") or [], ours and not is_copy(child))
 
-    level(tree, True)
+    level(tree, not bare_page)
     return gets, blocks
 
 
@@ -366,7 +377,28 @@ def check_empty(client: NotionClient, reader: Reader, page_id: str) -> None:
     trash (`in_trash`), looked at by `reader`."""
     found = in_trash(client, reader, page_id)
     if found is not None:
-        raise CutByTrash(found)
+        raise cut_by_trash(client, found)
+
+
+def cut_by_trash(client: NotionClient, found: InTrash) -> CutByTrash:
+    """What a read of a body cut by the trash ends in, `found` in it: the one place that says
+    so. Of a page the call holds no more nothing is told, the trash neither: where the call goes
+    by rights (`NotionClient.placed`), they are looked at first, and what refuses it there is
+    said instead. A page it holds in another place than Trove does (`version_conflict`) is told
+    of, and so is one gone, whose place nothing tells, to the look or to the read that `found`
+    it (`InTrash.lost`), in words that hold of one the integration may not read too. Any other
+    look that fails is that failure."""
+    try:
+        with as_failures():
+            client.look_at_place()
+    except Refused as exc:
+        if exc.code != "version_conflict":
+            return CutByTrash(found.by, instead=exc)
+    except Failed as exc:
+        if exc.status not in GONE:
+            raise
+        return CutByTrash(found.by, lost=True)
+    return CutByTrash(found.by, lost=found.lost)
 
 
 def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
@@ -375,7 +407,16 @@ def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
             "lossless": rendered.lossless}
 
 
-def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
+class InTrash(NamedTuple):
+    """What a look up from a page found in the trash: the page `by` it, or the database, as
+    `body_held.database` names it. `lost`: Notion finds the page itself no more, taken for the
+    trash, and that it is there is one of the reasons it may have."""
+
+    by: str
+    lost: bool = False
+
+
+def in_trash(client: NotionClient, reader: Reader, page_id: str) -> InTrash | None:
     """The topmost of the pages and databases in the trash from the page up, read by
     id up from it by `reader`, at most `ABOVE_MAX` in all: the one whose restore
     brings the body back (`body_queue.release`); a database is named as
@@ -388,17 +429,17 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
     tell; one the integration may not read says nothing. None too up to a parent that
     is neither (a block, the workspace) or one gone (404, `GONE`: not shared, say),
     which says nothing of the trash beyond the pages found in it below. The page itself gone is
-    taken for gone, as the trash. A read that fails otherwise, a 403 too, is
+    taken for the trash (`InTrash.lost`). A read that fails otherwise, a 403 too, is
     `Failed`, as the read of the body."""
     return _run(trash_steps(client, reader, page_id))
 
 
 def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
-                gone_is_trash: bool = True) -> Generator[Failed | None, None, str | None]:
+                gone_is_trash: bool = True) -> Generator[Failed | None, None, InTrash | None]:
     """`in_trash`, one request at a time, as `Reader.steps`. Without `gone_is_trash` the page
     itself gone is not taken for the trash: that is `Failed`, and None is a page out of it."""
     current: str | None = page_id
-    found: str | None = None
+    found: InTrash | None = None
     seen: set[str] = set()
     while current is not None and current not in seen and len(seen) < ABOVE_MAX:
         seen.add(current)
@@ -407,10 +448,10 @@ def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
         except Failed as exc:
             if exc.status not in GONE or (current == page_id and not gone_is_trash):
                 raise
-            return page_id if current == page_id else found
+            return InTrash(page_id, lost=True) if current == page_id else found
         if not pages.flagged_gone(page):
             return found  # the trash, if any, begins below this page
-        found = current
+        found = InTrash(current)
         current = pages.parent_page(page)
         above = pages.parent_database(page)
         if above is not None and len(seen) < ABOVE_MAX:
@@ -424,7 +465,7 @@ def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
                 raise
             if not pages.flagged_gone(database):
                 return found
-            found = body_held.database(above)
+            found = InTrash(body_held.database(above))
             current = pages.parent_page(database)
     return found
 
@@ -455,6 +496,16 @@ def whole(conn: sqlite3.Connection, client: NotionClient, page_id: str,
         check_empty(client, reader, page_id)
         blocks = reader.children(page_id)
     return blocks
+
+
+def block_tree(client: NotionClient, page_id: str, block_id: str) -> dict:
+    """The block of the page `page_id` as Notion has it now, the blocks in it under its key
+    `children`, not cut by the trash (`Reader.listed`)."""
+    reader = Reader(client)
+    block = reader.get(client.get_block, block_id)
+    if holds_body(block):
+        block["children"] = reader.under(page_id, block)
+    return block
 
 
 def check_page(conn: sqlite3.Connection, client: NotionClient, page_id: str,

@@ -60,6 +60,11 @@ def _stopped(d: Daemon, answer: dict) -> int:
     return write_id
 
 
+def _uploaded(name: str) -> dict:
+    return {"type": "file", "file": {"url": f"https://files.example.com/{name}.png?sig=1",
+                                     "expiry_time": "2026-10-17T08:00:00.000Z"}}
+
+
 def _row(d: Daemon, write_id: int) -> dict:
     return next(r for r in d.writes() if r["id"] == write_id)
 
@@ -206,6 +211,43 @@ def test_a_stopped_icon_that_landed_is_told_by_the_icon(
     d = _restart(started, short_dir, fake)
 
     _may_have_landed(d, write_id, _refused_revert(d, write_id))
+
+
+def test_a_stopped_icon_over_a_custom_emoji_renamed_since_did_not_land(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    """A custom emoji is told by its id: renamed since, it is the icon from before still."""
+    d = started[-1]
+    emoji = "00000000-0000-4000-8000-0000e0000001"
+    before = fake.custom_emoji(emoji, name="flower", url="https://example.com/a.png")
+    fake.page(P1)["icon"] = before
+    write_id = _stopped(d, d.call(profile="editor", page_id=P1,
+                                  expected_version=d.version(P1), icon="\U0001F98A"))
+    fake.page(P1)["icon"] = before
+    fake.custom_emoji(emoji, name="bloom", url="https://example.com/b.png")
+    d = _restart(started, short_dir, fake)
+
+    _did_not_land(d, write_id, _refused_revert(d, write_id))
+
+
+def test_a_stopped_write_over_an_uploaded_icon_is_not_said_to_have_missed(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion
+) -> None:
+    """It landed, and someone uploaded another icon since. The row keeps no link of the one
+    before: that Notion hosts both does not tell that it is there still."""
+    d = started[-1]
+    fake.page(P1)["icon"] = _uploaded("a")
+    write_id = _stopped(d, d.call(op="update_page_destructive", profile="editor", page_id=P1,
+                                  expected_version=d.version(P1), icon="\U0001F98A"))
+    fake.page(P1)["icon"] = _uploaded("b")
+    d = _restart(started, short_dir, fake)
+
+    answer = _refused_revert(d, write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "it may or may not have landed; look at the page" in answer["error"], answer
+    row = _row(d, write_id)
+    assert (row["state"], row["reason"]) == ("unknown", "daemon_stopped"), row
 
 
 def test_a_write_stopped_before_it_kept_its_version_did_not_land(

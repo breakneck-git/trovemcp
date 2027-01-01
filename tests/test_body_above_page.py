@@ -850,6 +850,22 @@ def test_a_trash_at_another_version_reads_no_block(daemon: Daemon, fake: FakeNot
     assert _blocks_read(daemon) == []
 
 
+def test_a_revert_stopped_by_an_icon_set_since_reads_no_block(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _nested(daemon, fake, 1)
+    _kept(daemon, fake, "restore_page")
+    done = _call(daemon, "restore_page")
+    assert done["ok"] is True, done
+    fake.page(UNDER)["icon"] = {"type": "emoji", "emoji": "\N{CACTUS}"}
+    daemon.mark = len(fake.requests)
+
+    answer = daemon.revert(done["write_id"], profile="whole")
+
+    assert answer["code"] == "version_conflict" and "icon" in answer["error"], answer
+    assert _blocks_read(daemon) == []
+
+
 def test_a_page_deeper_in_blocks_than_is_followed_queues_no_body(
     daemon: Daemon, fake: FakeNotion
 ) -> None:

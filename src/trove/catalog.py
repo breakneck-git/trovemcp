@@ -77,6 +77,7 @@ from trove.flatten import (
     SHOWN_KEYS,
     PageMeta,
     Person,
+    answered_after,
     flatten_page,
     flatten_value,
     ids_in,
@@ -114,7 +115,7 @@ from trove.schema_map import (
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
 from trove.version import read_json, schema_hash, stored_version
-from trove.write_base import ABOVE, CALLER_MAX, cut
+from trove.write_base import CALLER_MAX, cut
 from trove.write_values import page_id_of
 
 # What SQLite reports on the first query when the file has no -wal / -shm and
@@ -529,7 +530,7 @@ class Catalog:
             pages = []
             if source:
                 pages = conn.execute(
-                    "SELECT id, props_json, version, last_edited_time, created_time, "
+                    "SELECT id, props_json, last_edited_time, created_time, "
                     "incomplete_json, icon_json, parent_json, fetched_at FROM pages "
                     "WHERE data_source_id = ? AND gone_at IS NULL ORDER BY id",
                     (source[0]["id"],),
@@ -732,11 +733,11 @@ class Answer:
     ) -> list[dict[str, Any]]:
         """Rows of the journal of writes, newest first; `before` and `after` are the
         raw property objects the row holds as JSON, by `strip_record`: a row an older
-        version wrote may not be cleaned yet; `after` without the pages it names for the
-        daemon (`ABOVE`). `row_id` is that row alone, `before_id` the rows older than that
-        one. A `before` or `after` of more than `value_chars` characters is None, with
-        `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out. Of any
-        other text the bytes that are no UTF-8 are shown as U+FFFD."""
+        version wrote may not be cleaned yet; `after` without what a row keeps for the
+        daemon (`answered_after`). `row_id` is that row alone, `before_id` the rows older
+        than that one. A `before` or `after` of more than `value_chars` characters is None,
+        with `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out. Of
+        any other text the bytes that are no UTF-8 are shown as U+FFFD."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -771,17 +772,11 @@ class Answer:
                 if raw is not None and value_chars is not None and len(raw) > value_chars:
                     item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
                 else:
+                    answered = answered_after if key == "after" else strip_record
                     try:
-                        held = None if raw is None else strip_record(read_json(raw))
+                        item[key] = None if raw is None else answered(read_json(raw))
                     except (ValueError, RecursionError):
                         continue  # what it said is lost, and the other rows are not
-                    if key == "after" and isinstance(held, dict) and held:
-                        # Without what is for the daemon alone, that a page was made from no
-                        # template too (`page_create`); None where the row says nothing else,
-                        # as before the request went.
-                        held = {k: v for k, v in held.items()
-                                if k != ABOVE and (k, v) != ("template", None)} or None
-                    item[key] = held
             out.append(item)
         return out
 
@@ -1387,7 +1382,7 @@ def _flat(name: str, pages: list[sqlite3.Row], schema: SchemaMap, degraded: list
             # A trashed page is stored with gone_at and is not read here.
             in_trash=False,
             # The one a write checks, its lists whole (`stored_version`).
-            version=stored_version(props, page["incomplete_json"], page["version"]),
+            version=stored_version(props, page["incomplete_json"]),
         )
         try:
             item = _flatten(props, meta, names, unsupported)

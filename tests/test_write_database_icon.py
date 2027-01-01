@@ -9,11 +9,21 @@ invented.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
-from daemon import Daemon
+from daemon import DS_MAIN, Daemon
 from fake_notion import FakeNotion
 from support import NOTION_VERSION
-from test_write_admin import DB_MAIN, admin_daemon, db_patches  # noqa: F401 - fixtures
+from test_write_admin import (  # noqa: F401 - fixtures
+    DB_MAIN,
+    SOURCE,
+    admin_daemon,
+    db_patches,
+    schema_call,
+    words,
+)
+from test_write_place_repeat import _wait_out
 
 from trove.notion import NotionClient, NotionHTTPError
 
@@ -175,3 +185,230 @@ def test_an_emoji_over_a_built_in_icon_is_reverted_to_that_icon(
     assert back["ok"] is True, back
     assert db_patches(fake)[-1] == {"icon": NATIVE}
     assert fake.database(DB_MAIN)["icon"] == NATIVE
+
+
+# -- the answer lost, and an icon or a cover a person changed since -------------------
+
+
+def hosted(name: str, sig: int = 1) -> dict:
+    return {"type": "file", "file": {"url": f"https://files.example.com/{name}.png?sig={sig}",
+                                     "expiry_time": "2026-10-17T08:00:00.000Z"}}
+
+
+OTHER = {"type": "external", "external": {"url": "https://example.com/other.png"}}
+CACTUS = {"type": "emoji", "emoji": "🌵"}
+
+
+def lost(fake: FakeNotion, held: dict, key: str, now: Any, path: str) -> list[bool]:
+    """The answer to the next PATCH is lost, the write landed; a person then gives `key` of
+    `held` the value `now`, before it is read again. What tells that both came to be."""
+    seen: list[bool] = []
+    fake.fail(path, 502, 1, method="PATCH", applied=True)
+    fake.slow("PATCH", lambda: seen.append(False))
+
+    def person() -> None:
+        if seen == [False]:
+            held[key] = now
+            seen[0] = True
+
+    fake.slow("GET", person)
+    return seen
+
+
+@pytest.mark.parametrize(("key", "was", "now"), [
+    ("cover", hosted("a"), None),
+    ("cover", None, hosted("a")),
+    ("cover", hosted("a"), hosted("b")),
+    ("cover", OTHER, None),
+    ("cover", OTHER, hosted("a")),
+    ("icon", hosted("a"), hosted("b")),
+    ("icon", EMOJI, CACTUS),
+    ("title", words("Old"), words("Theirs")),
+    ("description", words("Old"), words("Theirs")),
+], ids=["a cover uploaded, taken off", "no cover, one uploaded", "a cover uploaded, another",
+        "a cover by link, taken off", "a cover by link, one uploaded",
+        "an icon uploaded, another", "an emoji, another", "title", "description"])
+def test_a_field_a_person_changed_as_the_answer_was_lost_leaves_the_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion, key: str, was: Any, now: Any
+) -> None:
+    """The write landed: to say that it did not would be wrong."""
+    held = fake.database(DB_MAIN)
+    held[key] = was
+    seen = lost(fake, held, key, now, f"^/v1/databases/{DB_MAIN}$")
+
+    answer = update(daemon, **{key: {"cover": "https://example.com/new.png",
+                                     "icon": "🌱"}.get(key, "Ours")})
+
+    assert seen == [True]
+    assert answer["code"] == "outcome_unknown", answer
+    assert daemon.writes()[-1]["state"] == "unknown"
+
+
+def test_an_uploaded_icon_of_a_collection_changed_as_the_answer_was_lost_leaves_it_unknown(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    held = fake.source(DS_MAIN)
+    held["icon"] = hosted("a")
+    seen = lost(fake, held, "icon", hosted("b"), SOURCE)
+
+    answer = schema_call(daemon, [{"op": "set_icon", "icon": "🌱"}])
+
+    assert seen == [True]
+    assert answer["code"] == "outcome_unknown", answer
+
+
+@pytest.mark.parametrize("key", ["icon", "cover"])
+@pytest.mark.parametrize(("name", "code", "says"), [
+    ("a", "notion_error", "did not land"),
+    ("b", "outcome_unknown", "nothing tells whether it is the same one"),
+], ids=["the same", "another"])
+def test_an_uploaded_image_is_told_by_its_link_without_what_notion_signs_anew(
+    daemon: Daemon, fake: FakeNotion, key: str, name: str, code: str, says: str
+) -> None:
+    held = fake.database(DB_MAIN)
+    held[key] = hosted("a")
+    fake.fail(f"^/v1/databases/{DB_MAIN}$", 502, 1, method="PATCH",
+              then=lambda: held.update({key: hosted(name, sig=2)}))
+
+    answer = update(daemon, title="Ours",
+                    **{key: "https://example.com/new.png" if key == "cover" else "🌱"})
+
+    assert answer["code"] == code and says in answer["error"], answer
+
+
+def test_an_uploaded_image_given_without_its_link_is_not_told(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    fake.database(DB_MAIN)["cover"] = {"type": "file", "file": {}}
+    fake.fail(f"^/v1/databases/{DB_MAIN}$", 502, 1, method="PATCH")
+
+    answer = update(daemon, cover="https://example.com/new.png")
+
+    assert answer["code"] == "outcome_unknown", answer
+
+
+@pytest.mark.parametrize("op", ["update_schema", "update_database"])
+def test_an_uploaded_icon_put_there_while_the_client_waited_is_the_one_before(
+    daemon: Daemon, fake: FakeNotion, op: str
+) -> None:
+    schema = op == "update_schema"
+    held = fake.source(DS_MAIN) if schema else fake.database(DB_MAIN)
+    held["icon"] = hosted("a")
+    _wait_out(fake, "PATCH", lambda: held.update(icon=hosted("b")))
+    fake.fail(SOURCE if schema else f"^/v1/databases/{DB_MAIN}$", 502, 1, method="PATCH")
+
+    answer = (schema_call(daemon, [{"op": "set_icon", "icon": "🌱"}]) if schema
+              else update(daemon, icon="🌱"))
+
+    assert answer["code"] == "notion_error" and "did not land" in answer["error"], answer
+
+
+def test_a_write_of_another_field_is_known_not_to_have_landed_whoever_changed_the_cover(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    held = fake.database(DB_MAIN)
+    held.update(icon=hosted("a"), cover=hosted("b"))
+    fake.fail(f"^/v1/databases/{DB_MAIN}$", 502, 1, method="PATCH",
+              then=lambda: held.update(cover=hosted("c")))
+
+    answer = update(daemon, title="Ours")
+
+    assert answer["code"] == "notion_error" and "did not land" in answer["error"], answer
+
+
+@pytest.mark.parametrize("now", [CACTUS, EMOJI], ids=["to another", "back"])
+def test_a_write_of_two_fields_one_of_them_a_person_changed_leaves_the_outcome_unknown(
+    daemon: Daemon, fake: FakeNotion, now: dict
+) -> None:
+    """One field that holds what was sent, or what was there before, does not tell of all."""
+    held = fake.database(DB_MAIN)
+    held.update(icon=EMOJI, title=words("Old"))
+    seen = lost(fake, held, "icon", now, f"^/v1/databases/{DB_MAIN}$")
+
+    answer = update(daemon, title="Ours", icon="🌱")
+
+    assert seen == [True]
+    assert answer["code"] == "outcome_unknown", answer
+
+
+def test_an_uploaded_cover_nobody_changed_does_not_stop_a_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    held = fake.database(DB_MAIN)
+    held.update(icon=EMOJI, cover=hosted("a"))
+    done = update(daemon, title="Ours", icon="🌱")
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert (held["icon"], held["cover"]) == (EMOJI, hosted("a"))
+
+
+def _took_over(d: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, where: str
+               ) -> tuple[dict, str, dict]:
+    """A write of the icon or the cover `where` tells, the image of which Notion keeps as one of
+    its own: what holds it, its key, and the answer to the write."""
+    whose, key = where.split()
+    held = fake.source(DS_MAIN) if whose == "collection" else fake.database(DB_MAIN)
+    held[key] = OTHER
+    with monkeypatch.context() as took:
+        took.setattr(fake, "_icon", lambda _sent: hosted("ours"))
+        done = (schema_call(d, [{"op": "set_icon", "icon": "🌱"}]) if whose == "collection"
+                else update(d, title="Ours",
+                            **{key: "🌱" if key == "icon" else "https://example.com/new.png"}))
+    assert done["ok"] is True and held[key] == hosted("ours"), done
+    return held, key, done
+
+
+WHERE = pytest.mark.parametrize("where", ["database icon", "database cover", "collection icon"])
+
+
+@WHERE
+@pytest.mark.parametrize("now", [hosted("ours", sig=2), hosted("theirs")], ids=["same", "another"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_image_of_a_write_that_notion_took_over_from_its_link_stops_its_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, where: str, now: dict,
+    dry_run: bool
+) -> None:
+    """The row keeps no link of an image Notion hosts: one a person uploaded since is not told
+    from the one the write left."""
+    held, key, done = _took_over(daemon, fake, monkeypatch, where)
+    held[key] = now
+    sent = len(fake.patches())
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"], dry_run=dry_run)
+
+    assert answer["code"] == "version_conflict", answer
+    assert f"cannot tell whether the {key} changed since the write" in answer["error"], answer
+    assert "nothing was written; undo by hand" in answer["error"], answer
+    assert held[key] == now and len(fake.patches()) == sent
+
+
+@pytest.mark.parametrize(("since", "says"), [
+    ({"title": words("Theirs")}, "the database changed after the write: title;"),
+    ({"cover": OTHER}, "the database changed after the write: cover;"),
+], ids=["another field", "the cover"])
+def test_a_field_seen_to_be_changed_is_named_before_an_image_that_does_not_tell(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, since: dict, says: str
+) -> None:
+    held, _key, done = _took_over(daemon, fake, monkeypatch, "database cover")
+    held.update(since)
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer["code"] == "version_conflict" and says in answer["error"], answer
+
+
+def test_an_uploaded_icon_of_a_collection_the_write_did_not_change_does_not_stop_its_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    held = fake.source(DS_MAIN)
+    held["icon"] = hosted("a")
+    done = schema_call(daemon, [{"op": "set_title", "title": "Ours"}])
+    assert done["ok"] is True, done
+    held["icon"] = hosted("b")
+
+    answer = daemon.call(op="revert", profile="owner", write_id=done["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert held["icon"] == hosted("b")

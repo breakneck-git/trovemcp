@@ -22,7 +22,7 @@ import pytest
 from fake_notion import FakeNotion
 
 from trove.notion import NotionClient
-from trove.settings import Settings, SyncSettings
+from trove.settings import Settings, Source, SyncSettings
 from trove.sync import bodies
 
 NOTION_VERSION = SyncSettings().notion_version
@@ -129,3 +129,8 @@ class FakeClock:
 
     def advance(self, seconds: float) -> None:
         self.now += timedelta(seconds=seconds)
+
+
+def source_of(settings: Settings, name: str) -> Source:
+    """The [[sources]] entry of that name."""
+    return next(source for source in settings.sources if source.name == name)

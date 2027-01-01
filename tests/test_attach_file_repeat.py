@@ -39,6 +39,7 @@ from test_attach_file import (  # noqa: F401 - fixtures
 from test_body import block
 from test_read_body import _put
 from test_server_write import _payload, _refusal
+from test_write_read_last import _as_asked
 from test_write_two_turns import _reached, _until, held  # noqa: F401 - a fixture
 
 from trove import db, write_protocol
@@ -638,11 +639,31 @@ def test_a_put_that_did_not_land_is_made_again_with_the_same_upload(
     assert (answer, asked) == ({"ok": True, "write_id": row["id"], "created": True,
                                 "block_id": block_id}, False)
     assert _uploads(daemon) == [PUT]
-    # The page and the upload are looked at again right before the file is put there.
-    assert _gets(daemon) == ["page", "upload", "page", "upload"]
+    # The page and the upload are looked at again right before the file is put there, the page last.
+    assert _gets(daemon) == ["page", "upload", "page", "upload", "page"]
     [done] = daemon.writes()
     assert done["state"] == "done" and _kept(done)["upload_id"] == _kept(row)["upload_id"]
     assert _again(daemon, sender) == ({**answer, "created": False}, False)
+
+
+def test_a_page_moved_out_while_the_upload_of_a_put_made_again_is_asked_about_gets_no_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    _lost(daemon, fake, sender, landed=False)
+    asked: list[str] = []
+
+    def hook() -> None:
+        asked.append(fake.requests[-1][1])
+        if sum("/file_uploads/" in path for path in asked) == 2:
+            fake.set_parent(P1, {"type": "data_source_id", "data_source_id": DS_OTHER})
+
+    fake.slow("GET", hook)
+
+    answer, _ = _again(daemon, sender)
+
+    # The put that lost its answer may land yet: the call can say no more than that.
+    assert answer["ok"] is False, answer
+    assert daemon.sent() == [] and fake.block_ids(P1) == []
 
 
 def test_a_put_made_again_is_a_request_of_its_own_time(
@@ -996,13 +1017,16 @@ def test_a_name_is_told_from_another_as_notion_keeps_it(
     assert answer["code"] == "outcome_unknown" and f"write {other['id']}" in answer["error"]
 
 
+@pytest.mark.parametrize("left", [3, 3.9], ids=["to ask of the upload", "to read the page"])
 def test_with_no_time_left_the_file_put_again_is_not(
-    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    daemon: Daemon, fake: FakeNotion, sender: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    left: float
 ) -> None:
-    """There is time to put it on the page, and none to ask Notion of the upload before."""
+    """There is time to put it on the page, and none to ask Notion of the upload before, or to
+    read the page once more after that."""
     row = _lost(daemon, fake, sender, landed=False)
     with monkeypatch.context() as patch:
-        patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 3)
+        patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + left)
         answer, _ = _again(daemon, sender)
 
     assert answer["code"] == "busy" and "nothing was put on the page by this call" in \
@@ -1011,13 +1035,14 @@ def test_with_no_time_left_the_file_put_again_is_not(
     assert _again(daemon, sender)[0]["created"] is True
 
 
+@pytest.mark.parametrize("left", [2, 3], ids=["for the put", "for the page before it"])
 @pytest.mark.parametrize("after_a_429", [False, True])
 def test_a_look_at_the_upload_that_took_the_time_left_puts_no_file_there(
     daemon: Daemon, fake: FakeNotion, sender: Any, folder: Path,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch, after_a_429: bool
+    monkeypatch: pytest.MonkeyPatch, after_a_429: bool, left: float
 ) -> None:
     """Notion says that the upload waits still, and less of the wait for the answer is left
-    than putting it on the page takes."""
+    than putting it on the page takes, or than that and the page read once more before it."""
     row = _lost(daemon, fake, sender, landed=False)
     asked: list[str] = []
     ask = daemon.client.get_file_upload
@@ -1025,7 +1050,7 @@ def test_a_look_at_the_upload_that_took_the_time_left_puts_no_file_there(
     def slow(upload_id: str) -> dict[str, Any]:
         asked.append(upload_id)
         if len(asked) == (3 if after_a_429 else 2):  # the look right before the request
-            patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + 2)
+            patch.setattr(write_protocol, "ANSWER_TIMEOUT_S", write_protocol.ANSWER_MARGIN_S + left)
         return ask(upload_id)
 
     if after_a_429:
@@ -1076,7 +1101,7 @@ def test_the_wait_for_the_turn_leaves_the_time_to_ask_of_the_upload_again(
     monkeypatch.setattr(daemon.client.body_turn, "acquire", turn)
 
     assert _again(daemon, sender)[0]["code"] == "busy"
-    assert 0 < waits[0] <= 10 - write_protocol.call_seconds(gets=2, patches=1)
+    assert 0 < waits[0] <= 10 - write_protocol.call_seconds(gets=3, patches=1)
 
 
 def test_with_no_time_left_the_page_is_not_looked_through(
@@ -1770,6 +1795,26 @@ def test_a_lost_file_of_a_page_in_the_trash_is_told_with_what_to_restore(
     answer, asked = _again(daemon, sender)
     assert (answer.get("ok"), answer.get("created"), asked) == (True, False, False), answer
     assert answer["write_id"] == row["id"]
+
+
+def test_a_lost_file_of_a_page_in_the_trash_and_out_of_the_collection_is_not_told_of_either(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """What became of a page the profile does not hold is not told."""
+    fake.set_parent(P1, {"type": "data_source_id", "data_source_id": DS_MAIN})
+    _lost(daemon, fake, sender)
+
+    def gone() -> None:
+        fake.trash(P1)
+        fake.set_parent(P1, {"type": "data_source_id", "data_source_id": DS_OTHER})
+
+    _as_asked(fake, f"/v1/blocks/{P1}/children", gone)
+
+    answer, asked = _again(daemon, sender)
+
+    assert (answer["code"], asked) == ("outcome_unknown", False), answer
+    assert "trash" not in answer["error"] and "other_db" in answer["error"], answer
+    assert daemon.sent() == []
 
 
 def test_a_page_back_before_the_look_at_the_trash_shows_the_lost_file(

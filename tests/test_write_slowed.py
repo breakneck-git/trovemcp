@@ -54,11 +54,11 @@ def _timed(monkeypatch: pytest.MonkeyPatch, fake: FakeNotion, *, more: float = 0
     return clock
 
 
-def _body(daemon: Daemon, fake: FakeNotion, many: int = 122) -> tuple[str, str]:
+def _body(daemon: Daemon, fake: FakeNotion, many: int = 121) -> tuple[str, str]:
     """A body of a line and `many` items with one under each, a request for each to read
-    it; the id of the line and the version. With 122 an edit of the line takes all one
-    call has: a read of 125 requests (two of them for the top level), a PATCH, and the
-    read of where the page is."""
+    it; the id of the line and the version. With 121 an edit of the line takes all one
+    call has: a read of 124 requests (two of them for the top level), the page once more, a
+    PATCH, and the read of where the page is."""
     line = block("paragraph", "line")
     _put(fake, P1, [line, *(
         block("bulleted_list_item", f"a{n}", children=[block("paragraph", f"b{n}")])
@@ -83,9 +83,10 @@ def test_the_largest_edit_passes_alone(
 def test_an_edit_of_one_request_more_is_too_large_and_not_busy(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read of 126 requests and the PATCH fit in one call by themselves, not after the
-    read of where the page is: called again, the edit would be refused again."""
-    line, version = _body(daemon, fake, 123)
+    """A read of 125 requests, the page once more and the PATCH fit in one call by
+    themselves, not after the read of where the page is: called again, the edit would be
+    refused again."""
+    line, version = _body(daemon, fake, 122)
     _timed(monkeypatch, fake)
 
     answer = _update(daemon, line, "edited", expected_body_version=version)
@@ -307,7 +308,7 @@ def test_a_pause_before_the_read_of_the_body_does_not_make_a_slow_read_fast(
 
 
 @pytest.mark.parametrize(("many", "pause", "landed"), [(60, 5, True), (100, 5, False),
-                                                       (0, 150, True), (0, 170, False)])
+                                                       (0, 148, True), (0, 149, False)])
 def test_an_edit_is_sent_again_only_where_it_ends_within_the_wait(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch,
     many: int, pause: int, landed: bool,
@@ -329,6 +330,26 @@ def test_an_edit_is_sent_again_only_where_it_ends_within_the_wait(
         assert answer.get("code") == "busy", answer
         assert answer["error"].endswith("nothing was written: call again"), answer
         assert daemon.writes()[-1]["state"] == "failed"
+
+
+def test_an_edit_does_not_wait_out_a_pause_that_leaves_no_time_for_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused at once, not `busy` once the pause is over: the turn is free for the next."""
+    line, version = _body(daemon, fake, 0)
+    clock = _timed(monkeypatch, fake)
+    _limited(monkeypatch, daemon, fake, clock, 170, path=rf"/blocks/{line}$", method="PATCH")
+
+    answer = _update(daemon, line, "edited", expected_body_version=version)
+
+    assert answer.get("code") == "notion_error", answer
+    assert answer["error"].endswith("this call wrote nothing: make it again"), answer
+    assert clock.now < 10
+    assert len(fake.block_updates()) == 1  # the one the 429 answered
+    assert fake._children[P1][0]["paragraph"]["rich_text"][0]["plain_text"] == "line"
+    assert daemon.writes()[-1]["state"] == "failed"
+    again = _update(daemon, line, "edited", expected_body_version=version)
+    assert again["ok"] is True, again
 
 
 def test_an_edit_is_not_sent_again_where_at_the_pace_of_its_read_it_would_end_too_late(
@@ -462,7 +483,11 @@ def test_a_delete_beside_others_leaves_what_the_call_does_not_hold(
 
 def test_an_update_out_of_the_seconds_of_its_call_is_told_to_call_again() -> None:
     """It leaves no block for a call again, as a delete does: it says so itself."""
-    writer = body_write.Writer(None, 1)  # type: ignore[arg-type]
+    class Client:
+        def last_due(self) -> bool:
+            return False
+
+    writer = body_write.Writer(Client(), 1)  # type: ignore[arg-type]
     writer.until = 0.0
     with pytest.raises(body_write.OutOfTime) as of_many:
         writer.repeat_in_time(1.0)

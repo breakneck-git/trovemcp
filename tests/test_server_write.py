@@ -1106,10 +1106,26 @@ def test_a_revert_of_a_create_names_a_field_and_the_body_edited_after_it(
 def test_a_revert_of_a_create_says_a_field_it_did_not_set_changed(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """A field the create did not set: its row does not hold it, so the refusal
-    says so, by the write, rather than naming it."""
+    """A field the create did not set is named too."""
+    made = _created(daemon)
+    _updated(daemon, made, daemon.version(made), {"Done": True})
+
+    (text,) = _revert_of(daemon, "create_page")
+
+    _way_out(_refused_naming(text, "changed after it was read: Done;"), made)
+    assert not _in_trash(fake, made)
+
+
+def test_a_revert_of_a_create_of_an_older_version_says_a_field_it_did_not_set_changed(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The row of such a create does not hold that field, so the refusal says so, by the
+    write, rather than naming it."""
     made = _created(daemon)
     (create,) = [r for r in daemon.writes() if r["op"] == "create_page"]
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.fields') "
+                            "WHERE id = ?", (create["id"],))
     _updated(daemon, made, daemon.version(made), {"Done": True})
 
     (text,) = _revert_of(daemon, "create_page")
@@ -1139,23 +1155,19 @@ def test_a_revert_of_a_create_names_a_field_it_set_past_the_25_a_page_shows(
     assert not _in_trash(fake, made)
 
 
-def test_a_revert_of_a_restore_says_its_fields_changed_after_it(
+def test_a_revert_of_a_restore_names_a_field_changed_after_it(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """A restore's row holds no fields after it: the refusal says by the write
-    that the fields changed, with the way out."""
     async def body(s: Session) -> dict:
         _payload(await s.call("trash_page", page_id=P1))
         return _payload(await s.call("restore_page", page_id=P1))
 
     restored = _session(_config(daemon), body, TROVE_PROFILE="wide", TROVE_CALLER=CALLER)
-    (restore,) = [r for r in daemon.writes() if r["op"] == "restore_page"]
     _updated(daemon, P1, restored["version"], {"Amount": 99})
 
     (text,) = _revert_of(daemon, "restore_page")
 
-    _way_out(_refused_naming(text, f"a field the row of write {restore['id']} does not hold"),
-             P1)
+    _way_out(_refused_naming(text, "changed after it was read: Amount;"), P1)
     assert not _in_trash(fake, P1)
 
 
@@ -1201,7 +1213,7 @@ def test_a_create_whose_body_cannot_be_read_after_is_done_with_its_version_unkno
     caplog: pytest.LogCaptureFixture
 ) -> None:
     """The page was made: the client is told so, the row is done, and a revert
-    of it cannot tell whether the body changed since."""
+    of it reads the body and trashes the page with the body it was made with."""
     _unreadable_after(monkeypatch)
 
     with caplog.at_level(logging.ERROR, logger="trove.sync.write"):
@@ -1214,10 +1226,9 @@ def test_a_create_whose_body_cannot_be_read_after_is_done_with_its_version_unkno
     assert len(fake.posts()) == 1
 
     monkeypatch.undo()
-    (text,) = _revert_of(daemon, "create_page")
-    assert isinstance(text, str) and text.startswith("version_conflict: "), text
-    assert f"cannot tell whether the body changed since write {create['id']}" in text
-    assert not _in_trash(fake, made)
+    (answer,) = _revert_of(daemon, "create_page")
+    assert isinstance(answer, dict) and answer["ok"] is True, answer
+    assert _in_trash(fake, made)
 
 
 def test_a_stop_while_the_body_is_read_after_a_create_is_not_taken_for_a_bug(

@@ -200,14 +200,14 @@ def test_a_row_moved_to_a_database_never_read_whole_is_still_somewhere(
     read_at = "SELECT full_success_at FROM sync_state WHERE collection = 'notices'"
     before = conn.execute(read_at).fetchone()[0]
     fake.set_parent(pid, in_source(DS_B))
-    listed = passes._list
+    listed = passes.write_listing
 
-    def refused(conn_, client, settings, source, *rest):
-        if source.name == NOTICES.name:
+    def refused(conn_, client, settings, source, *rest, **kw):
+        if source.name == NOTICES.name and not kw["repeats"]:  # the full pass alone
             raise NotionHTTPError(400, "validation_error")
-        return listed(conn_, client, settings, source, *rest)
+        return listed(conn_, client, settings, source, *rest, **kw)
 
-    monkeypatch.setattr(passes, "_list", refused)
+    monkeypatch.setattr(passes, "write_listing", refused)
     ticks(runner, clock, 1800)
 
     assert live(conn) == {pid: DS_B}

@@ -40,10 +40,10 @@ def test_the_fake_keeps_what_is_not_spelled_as_a_day_as_live_notion_does(
 ) -> None:
     client = NotionClient("secret-xyz", version=NOTION_VERSION, base_url=fake.base_url)
     page = client.create_page({"parent": {"data_source_id": DS_MAIN}, "properties": {
-        "Due": {"date": {"start": "20260115", "end": "2026-01-16"}}}})
+        "Due": {"date": {"start": "20260115"}}}})
 
     assert page["properties"]["Due"]["date"] == {
-        "start": "2026-01-15T00:00:00.000+00:00", "end": "2026-01-16", "time_zone": None}
+        "start": "2026-01-15T00:00:00.000+00:00", "end": None, "time_zone": None}
 
 
 @pytest.mark.parametrize("op", ["create_page", "update_page"])

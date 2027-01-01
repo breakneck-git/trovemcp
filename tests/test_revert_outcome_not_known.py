@@ -344,7 +344,7 @@ def test_a_refusal_waits_for_no_read_of_what_stands_now(
         assert _not_told(write_id, by) in said, (nth, said)
         assert len(fake.requests) == whole.mark + nth + 1, nth
         # No more than there is between any two requests.
-        assert max(waited, default=0) <= whole.client._interval_s < 1, (nth, waited)
+        assert max(waited, default=0) <= whole.client.interval_s < 1, (nth, waited)
 
 
 def test_a_refusal_reads_again_only_what_the_write_changed(

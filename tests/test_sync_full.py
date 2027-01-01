@@ -1166,9 +1166,11 @@ def test_a_page_the_daemon_wrote_as_it_was_during_the_gone_check_is_not_marked_g
         clock[0] = T2
         fake.restore(page_id(2))
         page = client.get_page(page_id(2))
-        props, incomplete = relations.to_store(client, page, 5)
-        result = upsert_one(conn, SOURCE, page, props, relations.listed_version(page),
-                            incomplete, T2, fetched_at=client.received_at())
+        received_at = client.received_at()
+        assert received_at is not None
+        row = relations.row_of(client, page, received_at, 5)
+        result = upsert_one(conn, SOURCE, page, row.props, row.version,
+                            row.incomplete, T2, fetched_at=row.fetched_at)
         assert result.changed is False
         return found
 

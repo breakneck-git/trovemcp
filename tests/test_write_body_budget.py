@@ -7,7 +7,6 @@ Every id and text is invented.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -22,7 +21,7 @@ from test_delete_blocks_own_content import _own
 from test_read_body import _put
 
 from trove import body, write_protocol
-from trove.sync import body_write, write_place
+from trove.sync import body_read, body_write, write_place
 from trove.write_base import Refused
 
 
@@ -39,9 +38,17 @@ def _write(d: Daemon, op: str, markdown: str) -> dict:
                   expected_body_version=version)
 
 
+def _of_the_body(d: Daemon) -> list[str]:
+    """The methods of the requests of the call from its read of the body on: with them the page,
+    read once more right before the first that writes."""
+    asked = d.since_mark()
+    first = next(n for n, (_m, path) in enumerate(asked) if path.startswith("/v1/blocks/"))
+    return [m for m, _p in asked[first:]]
+
+
 def _priced(d: Daemon) -> tuple[int, float]:
     """The requests of the body the call sent, and what they take at their prices."""
-    methods = [m for m, _p in d.sent(writes_only=False, prefix="/v1/blocks/")]
+    methods = _of_the_body(d)
     return len(methods), write_protocol.call_seconds(
         methods.count("GET"), methods.count("PATCH"), methods.count("DELETE"))
 
@@ -102,12 +109,12 @@ def test_pieces_that_take_the_same_reads_are_each_weighed_by_their_appends(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two items of five blocks, five reads each. The first, four deep, goes in
-    two appends and two reads that find the block to write under (11 requests
-    with the read before); the second, three deep, in one append (8). The second
+    two appends and two reads that find the block to write under (12 requests
+    with the reads before); the second, three deep, in one append (9). The second
     is asked though it reads as the first does."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
-    priced(monkeypatch, 9)
+    priced(monkeypatch, 10)
     deep = DEEP.format("a") + "\n  - a4\n"
     wide = "- b\n\n  - b1\n\n    - b11\n\n  - b2\n\n    - b21\n"
 
@@ -124,7 +131,7 @@ def test_pieces_that_take_the_same_reads_are_each_weighed_by_their_appends(
 def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two items four deep: each alone takes 11 requests, two of them the reads
+    """Two items four deep: each alone takes 12 requests, two of them the reads
     that find the block to write under. A call of 10 holds neither, and the
     refusal does not say that a smaller piece still fits."""
     _put(fake, P1, [block("paragraph", "kept")])
@@ -148,7 +155,9 @@ def test_a_piece_is_weighed_with_the_reads_that_find_the_blocks_to_write_under(
 
 
 def _asked(d: Daemon, what: str) -> Callable[[], dict]:
-    """The page made ready for `what`; the call of it."""
+    """The page made ready for `what`; the call of it. The block a delete takes is the first,
+    which no revert brings back to its place: the time of a revert is not in its way. The delete
+    that is reverted takes the last."""
     line, last = block("paragraph", "line"), block("paragraph", "last")
     _put(d.fake, P1, [line, last])
     version = d.read_ok()["body_version"]
@@ -158,7 +167,8 @@ def _asked(d: Daemon, what: str) -> Callable[[], dict]:
         "replace_body": lambda: d.call(op="replace_body", markdown="x", **base),
         "update_block": lambda: d.call(op="update_block", markdown="x", block_id=line["id"],
                                        **base),
-        "delete_blocks": lambda: d.call(op="delete_blocks", block_ids=[last["id"]], **base),
+        "delete_blocks": lambda: d.call(op="delete_blocks", block_ids=[
+            (line if what == "delete_blocks" else last)["id"]], **base),
     }
     if what in calls:
         return calls[what]
@@ -179,9 +189,11 @@ def test_a_call_is_busy_only_where_made_again_it_may_go_through(
     send = _asked(daemon, what)
     daemon.mark = len(fake.requests)
     assert send()["ok"] is True
-    methods = [m for m, _p in daemon.sent(writes_only=False, prefix="/v1/blocks/")]
-    # The trashes of the revert of a replace are left for a call again.
-    needs = len(methods) - (methods.count("DELETE") if what == "revert of replace_body" else 0)
+    methods = _of_the_body(daemon)
+    # The trashes of the revert of a replace are left for a call again, and the read of the body
+    # after the block a restore takes out of the trash where the call has no time for it.
+    needs = len(methods) - methods.count("DELETE") if what == "revert of replace_body" else \
+        methods.index("PATCH") + 1 if what == "revert of delete_blocks" else len(methods)
     waits = [0.0]
     clock = priced(monkeypatch, 100)
 
@@ -236,6 +248,9 @@ class Asking:
     def lost_s(self) -> float:
         return self.lost
 
+    def anew_s(self) -> float:
+        return 0.0
+
 
 def test_a_request_sent_again_is_not_of_what_a_call_made_again_spends(
     monkeypatch: pytest.MonkeyPatch
@@ -266,8 +281,7 @@ def test_what_a_call_asks_once_is_of_its_wait_alone(monkeypatch: pytest.MonkeyPa
 
     spent = since.spent(client)  # type: ignore[arg-type]
 
-    assert (spent.seconds, spent.own, spent.price, spent.place) == pytest.approx(
-        (5.4, 0.4, 1.0, 1.0))
+    assert (spent.seconds, spent.own, spent.price) == pytest.approx((5.4, 0.4, 1.0))
 
 
 @pytest.mark.parametrize("what", CALLS)
@@ -281,7 +295,7 @@ def test_the_read_of_where_the_page_is_counts_for_what_it_took_and_the_turn_for_
     send = _asked(daemon, what)
     daemon.mark = len(fake.requests)
     assert send()["ok"] is True
-    needs = len(daemon.sent(writes_only=False, prefix="/v1/blocks/"))
+    needs = len(_of_the_body(daemon))
     ready = _asked(daemon, what)
     clock = priced(monkeypatch, needs + 0.5)
     fake.slow("GET", lambda: setattr(clock, "now", clock.now + (
@@ -305,7 +319,7 @@ def test_the_read_of_where_the_page_is_counts_for_what_it_took_and_the_turn_for_
 def test_a_piece_that_leaves_no_time_to_read_the_pages_above_is_not_said_to_fit(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The piece alone takes five requests; the reads before those of the body, two."""
+    """The piece alone takes six requests; the reads before those of the body, two."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
     place = write_place.Places.allow_held
@@ -315,7 +329,7 @@ def test_a_piece_that_leaves_no_time_to_read_the_pages_above_is_not_said_to_fit(
         return place(self, *args)
 
     monkeypatch.setattr(write_place.Places, "allow_held", twice)
-    clock = priced(monkeypatch, 6.5)
+    clock = priced(monkeypatch, 7.5)
     fake.slow("GET", lambda: setattr(clock, "now", clock.now + fake.requests[-1][1].startswith(
         "/v1/pages/")))
     for markdown in ("x\n", "x\n\n- a\n  - b\n"):
@@ -329,10 +343,10 @@ def test_a_piece_that_leaves_no_time_to_read_the_pages_above_is_not_said_to_fit(
 def test_no_piece_is_said_to_fit_that_leaves_no_time_to_read_where_the_page_is(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One paragraph takes five requests, two of them of the top level."""
+    """One paragraph takes six requests, two of them of the top level."""
     _put(fake, P1, [block("paragraph", "kept")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5.5)
+    clock = priced(monkeypatch, 6.5)
     fake.slow("GET", lambda: setattr(clock, "now", clock.now + fake.requests[-1][1].startswith(
         "/v1/pages/")))
 
@@ -383,7 +397,7 @@ def test_a_revert_that_first_closes_one_its_daemon_was_stopped_in_is_busy_and_th
     _each_read_a_second(daemon, monkeypatch, holds)
     first = daemon.revert(write_id, profile="wide")
     assert first.get("code") == "busy", first
-    assert "its turn and the reads of where the page is and of what a revert before it left; " \
+    assert "its turn and the reads of where the page is and of what a write before it left; " \
         "nothing was written: call again" in first["error"], first
     assert daemon.sent() == []
 
@@ -391,31 +405,28 @@ def test_a_revert_that_first_closes_one_its_daemon_was_stopped_in_is_busy_and_th
     assert daemon.revert(write_id, profile="wide")["ok"] is True
 
 
-def test_a_revert_that_reads_what_one_before_it_left_is_refused_for_good_and_names_that_read(
+def test_a_revert_that_first_reads_a_body_not_read_after_the_write_is_busy_and_then_goes(
     daemon: Daemon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """That body is read in every call, as long as its version is not known; the page is under
-    no other."""
+    """The version that read tells is kept: the call made again does not read for it."""
     write_id = _wide(daemon, "append_body")
     holds = _least(daemon, monkeypatch, write_id)
-    journaled_revert(
-        daemon, write_id, "unknown", reason="outcome_unknown", version_after="unknown",
-        after_json=json.dumps({"written": 0, "of": 0, "trashed": 0, "of_old": 1,
-                               "left": daemon.fake.block_ids(P1)[-1:],
-                               "versions": [daemon.read_ok()["body_version"], "other"]}))
+    left_as = body.kept_as(body_read.tree(daemon.conn, daemon.client, P1))
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET version_after = 'unknown', "
+            "after_json = json_set(after_json, '$.left_as', ?) WHERE id = ?", (left_as, write_id))
 
-    for _again in range(2):
-        _each_read_a_second(daemon, monkeypatch, holds)
-        answer = daemon.revert(write_id, profile="wide")
+    _each_read_a_second(daemon, monkeypatch, holds)
+    first = daemon.revert(write_id, profile="wide")
+    assert first.get("code") == "busy", first
 
-        assert answer.get("code") == "body_too_large", answer
-        assert "s before them to read where the page is, and the body the revert before it " \
-            "left; one call has" in answer["error"], answer
-        assert "pages above" not in answer["error"], answer
+    _each_read_a_second(daemon, monkeypatch, holds)
+    assert daemon.revert(write_id, profile="wide")["ok"] is True
 
 
 @pytest.mark.parametrize(("op", "needs"), [
-    ("append_body", 5), ("replace_body", 6), ("update_block", 3)])
+    ("append_body", 6), ("replace_body", 7), ("update_block", 4)])
 def test_the_parse_of_the_markdown_is_of_what_a_call_made_again_spends(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, needs: int
 ) -> None:
@@ -483,7 +494,7 @@ def test_one_block_too_large_by_its_parse_is_not_said_to_have_a_smaller_piece(
     """It is the piece: all of the parse is of it."""
     _put(fake, P1, [block("paragraph", "line")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5 + 0.5)
+    clock = priced(monkeypatch, 6 + 0.5)
     real = body.parsed
 
     def slow(markdown: str) -> body.Parsed:
@@ -505,7 +516,7 @@ def test_one_of_two_blocks_too_large_by_their_parse_is_said_to_fit(
     """How much of the parse is of one of them is not known, and it is not counted."""
     _put(fake, P1, [block("paragraph", "line")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5 + 0.5)
+    clock = priced(monkeypatch, 6 + 0.5)
     real = body.parsed
 
     def slow(markdown: str) -> body.Parsed:
@@ -528,7 +539,7 @@ def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
     again need not spend it."""
     _put(fake, P1, [block("paragraph", "line")])
     version = daemon.read_ok()["body_version"]
-    clock = priced(monkeypatch, 5 + 0.5)
+    clock = priced(monkeypatch, 6 + 0.5)
     real = body.parsed
 
     def stood(markdown: str) -> body.Parsed:
@@ -545,24 +556,22 @@ def test_the_parse_of_the_markdown_is_timed_by_its_own_thread(
     assert "parse" not in answer["error"], answer
 
 
-@pytest.mark.parametrize(("parsed", "during", "went"), [
-    (0.0, None, "its turn and the reads of where the page is"),
-    (1.0, None, "its turn, the parse of the markdown and the reads of where the page is"),
-    (0.0, "once",
-     "its turn and the reads of where the page is and of what a revert before it left"),
-    (0.0, "reads_body",
-     "its turn and the reads of where the page is and of what a revert before it left"),
+@pytest.mark.parametrize(("parsed", "closed", "went"), [
+    (0.0, False, "its turn and the reads of where the page is"),
+    (1.0, False, "its turn, the parse of the markdown and the reads of where the page is"),
+    (0.0, True,
+     "its turn and the reads of where the page is and of what a write before it left"),
 ])
 def test_a_busy_names_what_the_time_of_the_call_went_on(
-    monkeypatch: pytest.MonkeyPatch, parsed: float, during: str | None, went: str
+    monkeypatch: pytest.MonkeyPatch, parsed: float, closed: bool, went: str
 ) -> None:
     clock, client = priced(monkeypatch, 100), Asking()
     arrived = clock.now
     clock.now += 60
     since = body_write.Came.now(client, arrived, parsed)  # type: ignore[arg-type]
-    with nullcontext() if during is None else getattr(since, during)(client):
+    with since.once(client) if closed else nullcontext():  # type: ignore[arg-type]
         clock.now += 40
-        client.count += during is not None
+        client.count += 1
 
     with pytest.raises(Refused) as busy:
         body_write.within_one_call([], None, 1, 0, "append", since.spent(client))  # type: ignore[arg-type]
@@ -572,30 +581,35 @@ def test_a_busy_names_what_the_time_of_the_call_went_on(
         "written: call again" in busy.value.message
 
 
-def test_what_a_call_made_again_reads_is_named_with_both_bodies_before_its_own(
-    monkeypatch: pytest.MonkeyPatch
+# Prices of a read whose sums of many are not what one product of them is.
+@pytest.mark.parametrize("cost", [1.0, 0.77, 0.7, 1.1])
+@pytest.mark.parametrize("climbed", range(1, 12))
+def test_what_a_call_made_again_reads_is_named_once_each_at_any_price_of_a_read(
+    monkeypatch: pytest.MonkeyPatch, cost: float, climbed: int
 ) -> None:
-    """The place of the page, and the body a revert before it left; then four pages above for
-    the level of the page in the block, and the look after them, of nine."""
-    clock, client = priced(monkeypatch, 18), Asking()
+    """The place of the page; then `climbed` pages above for the level of the page in the
+    block, and the look after them. No revert went before."""
+    clock, client = priced(monkeypatch, 100), Asking()
+    monkeypatch.setattr(write_protocol, "GET_COST_S", cost)
 
     def asks(many: int) -> None:
-        clock.now += many
+        clock.now += many * cost
         client.count += many
 
     since = body_write.Came.now(client)  # type: ignore[arg-type]
     asks(1)
-    with since.reads_body(client):  # type: ignore[arg-type]
-        asks(1)
     waited = since.spent(client)  # type: ignore[arg-type]
     live = [block("toggle", "holder", children=[_own("child_page")])]
-    above = body_write.admit_trash(live, live, lambda _level: asks(4), SimpleNamespace(),  # type: ignore[arg-type]
+    above = body_write.admit_trash(live, live, lambda _level: asks(climbed), SimpleNamespace(),  # type: ignore[arg-type]
                                    client)  # type: ignore[arg-type]
+    reads = 1 + climbed + 2 + climbed + body_read.reads(live)[0]
+    monkeypatch.setattr(write_protocol, "CALL_SECONDS_MAX", write_protocol.call_seconds(
+        body_read.reads(live)[0], deletes=1) + reads * cost - 0.1)
 
     with pytest.raises(Refused) as large:
-        body_write.within_one_call(live, None, 0, 1, "revert", waited, above=above)
+        body_write.within_one_call(live, None, 0, 1, "delete_blocks", waited, above=above)
 
     assert large.value.code == "body_too_large"
-    assert "with 15.0 s before them to read where the page is, the pages above it with it, and " \
-        "the body the revert before it left, and the page and its body again after them; " \
-        in large.value.message
+    assert f"with {reads * cost:.1f} s before them to read where the page is, the pages above " \
+        "it with it, and the page and its body again after them; one call has" \
+        in large.value.message, large.value.message

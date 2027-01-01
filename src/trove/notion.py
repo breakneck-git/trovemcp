@@ -33,12 +33,12 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.message import Message
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import quote, urlencode, urlsplit
 
 from trove import db
@@ -143,6 +143,10 @@ class SourceInTrash(NotionHTTPError):
 
 # How the reason of a NotionUnavailable begins for a write no byte of which went.
 NOT_SENT = "not sent: "
+# Why a request of a call is not sent, or not sent again, while there is time for a call made
+# again (`NotionClient.answered_by`).
+TOO_LATE = ("the answer to this call would come after it is no longer waited for; this call "
+            "wrote nothing: make it again")
 
 
 class NotionUnavailable(TroveError):
@@ -174,12 +178,14 @@ class WriteUncertain(TroveError):
 
 class RateLimited(TroveError):
     """Notion answered 429 on every attempt: the only one, for a write with no look
-    declared (`NotionClient.before_repeat`) and under `NotionClient.raising_429`."""
+    declared (`NotionClient.before_repeat`) and under `NotionClient.raising_429`; and one
+    after which the wait would be too long for the call (`why`, `TOO_LATE`)."""
 
     PREFIX = "Notion is rate limiting; "
 
-    def __init__(self, retry_after_s: float) -> None:
-        super().__init__(f"{self.PREFIX}it asked to wait {retry_after_s:g} s")
+    def __init__(self, retry_after_s: float, why: str | None = None) -> None:
+        super().__init__(f"{self.PREFIX}it asked to wait {retry_after_s:g} s"
+                         + ("" if why is None else f", and {why}"))
         self.retry_after_s = retry_after_s
 
 
@@ -581,6 +587,22 @@ def _retry_after(raw: str | None, attempt: int) -> float:
     return seconds
 
 
+def out_of_time(exc: Exception) -> bool:
+    """Whether a request was given up for the deadline of its call (`TOO_LATE`)."""
+    return str(exc).endswith(TOO_LATE)
+
+
+class Deadline(Protocol):
+    """How long a call has to be answered (`NotionClient.answered_by`)."""
+
+    def too_late(self, client: NotionClient, pause_s: float, look: bool) -> bool:
+        """Whether a write sent once `pause_s` more seconds went would be answered too late;
+        `look`: what it goes by is read once more before it."""
+
+    def reading(self, client: NotionClient) -> AbstractContextManager[None]:
+        """Reads a write takes again once it landed: what they take is reckoned with."""
+
+
 class WriteTurn:
     """A turn to change pages in Notion: of a client's two (`NotionClient.body_turn`,
     `NotionClient.write_turn`), one. It is taken by a write through the daemon, for the
@@ -676,7 +698,7 @@ class NotionClient:
         self._token_env = token_env
         self._version = version
         self._base_url = base_url.rstrip("/")
-        self._interval_s = 1.0 / rps
+        self.interval_s = 1.0 / rps  # from one request to the next, at the least
         self._attempts = max_retries
         self._stop = stop
         if sleep is None:
@@ -748,11 +770,6 @@ class NotionClient:
         if start_cursor is not None:
             body["start_cursor"] = start_cursor
         return self._call("POST", f"/data_sources/{quote(ds_id, safe='')}/query", body)
-
-    def iter_query(self, ds_id: str, filter: dict | None) -> Iterator[tuple[int, dict]]:
-        """Every page of a query, each with the number of the request that brought it."""
-        for seq, _at, page in self.iter_query_at(ds_id, filter):
-            yield seq, page
 
     def iter_query_at(
         self, ds_id: str, filter: dict | None
@@ -1020,19 +1037,54 @@ class NotionClient:
         `repeat_s`, only while the repeat would begin within so many seconds of the entry,
         else NotionUnavailable. The time of one outside holds inside too."""
         before = getattr(self._mine, "raising_429", False)
-        until = getattr(self._mine, "repeat_until", math.inf)
         self._mine.raising_429 = True
-        if repeat_s is not None:
-            self._mine.repeat_until = min(until, self._clock() + repeat_s)
+        try:
+            with self.repeating_within(math.inf if repeat_s is None else repeat_s):
+                yield
+        finally:
+            self._mine.raising_429 = before
+
+    @contextmanager
+    def repeating_within(self, seconds: float) -> Iterator[None]:
+        """A request this thread sends inside is sent again, whatever for, only while the
+        repeat would begin within so many seconds of the entry: a pause that ends past them
+        is not waited out, RateLimited or NotionUnavailable is raised at once. The time of
+        one outside holds inside too."""
+        until = getattr(self._mine, "repeat_until", math.inf)
+        self._mine.repeat_until = min(until, self._clock() + seconds)
         try:
             yield
         finally:
-            self._mine.raising_429 = before
             self._mine.repeat_until = until
 
     @contextmanager
+    def answered_by(self, deadline: Deadline) -> Iterator[None]:
+        """What this thread sends inside is held to the `deadline` of its call, until the first
+        write of it lands or its answer is lost: that one is not left half way. Till then a
+        pause that ends too late is not waited out, of a read too, RateLimited or
+        NotionUnavailable raised at once, and a write is not sent too late, looked at right
+        before it goes, past every look (`before_repeat`), and before the look that a pause
+        made due: NotionUnavailable, `NOT_SENT`."""
+        before = self.deadline()
+        self._mine.deadline = deadline
+        try:
+            yield
+        finally:
+            self._mine.deadline = before
+
+    def deadline(self) -> Deadline | None:
+        """The deadline of the call this thread carries out, while nothing of it was
+        written (`answered_by`)."""
+        return getattr(self._mine, "deadline", None)
+
+    def _too_late(self, pause_s: float = 0.0, *, look: bool = False) -> bool:
+        deadline = self.deadline()
+        return deadline is not None and deadline.too_late(self, pause_s, look)
+
+    @contextmanager
     def before_repeat(self, look: Callable[[], object], *, also: bool = False,
-                      since: int | None = None) -> Iterator[None]:
+                      since: int | None = None,
+                      last: Callable[[], object] | None = None) -> Iterator[None]:
         """`look` is called before each time a write this thread sends inside is sent
         again after a 429, the pause waited out: what it raises stops the write. Outside
         any such context a write is not sent again: RateLimited at its first 429. An
@@ -1044,11 +1096,18 @@ class NotionClient:
         it the look holds for the moment after it only where no pause came inside: else
         it is taken anew, whole, `LOOKS_MAX` times in all, then NotionUnavailable; and
         a write sent inside the first time waits for it too, where one is due
-        (`look_if_paused`)."""
+        (`look_if_paused`).
+
+        `last`: taken after every look, and with none due, before the first write inside, and
+        before that one is sent again: the last thing read before anything is written
+        (`look_last`). Once a write inside landed, or may have, it is taken no more. An inner
+        context that takes the place of the outer's look has its own, or none."""
         before = getattr(self._mine, "look", None)
         looked_at = getattr(self._mine, "looked_at", None)
+        before_last = getattr(self._mine, "last", None)
         if not also:
             self._mine.looked_at = since
+            self._mine.last = last
         if also:
             if before is None:
                 raise RuntimeError("a look is declared to follow another, with none declared")
@@ -1067,6 +1126,25 @@ class NotionClient:
             self._mine.look = before
             if not also:
                 self._mine.looked_at = looked_at
+                self._mine.last = before_last
+
+    @contextmanager
+    def placed(self, place: Callable[[], object]) -> Iterator[None]:
+        """`place` is the look at where the page of the call is and at the rights there, which
+        this thread takes inside before it says what became of that page (`look_at_place`)."""
+        before = getattr(self._mine, "place", None)
+        self._mine.place = place
+        try:
+            yield
+        finally:
+            self._mine.place = before
+
+    def look_at_place(self) -> None:
+        """Take the look `placed` declared: what it raises is the caller's. With none declared
+        nothing is asked: a read of level read goes by no rights, nor does the sync."""
+        place = getattr(self._mine, "place", None)
+        if place is not None:
+            place()
 
     @contextmanager
     def telling(self, going: Callable[[], object], nothing_done: Callable[[], object]
@@ -1112,14 +1190,19 @@ class NotionClient:
         if look is None:
             raise RuntimeError("a write is sent again with no look declared before it")
         if self._mine.looked_at is None:
-            look()
+            with self._anew(self.pauses()):
+                look()
             return
+        since = self._mine.looked_at
         for _look in range(LOOKS_MAX):
             pauses = self.pauses()
-            look()
+            with self._anew(since):
+                look()
+                self._take_last()
             if self.pauses() == pauses:
                 self._mine.looked_at = pauses
                 return
+            since = pauses
         raise NotionUnavailable(f"each of {LOOKS_MAX} looks at what is to be written waited "
                                 "for it")
 
@@ -1132,6 +1215,24 @@ class NotionClient:
             raise RuntimeError("no look is declared with the pauses before it")
         if self.pauses() != self.looked_at():
             self.look_before_repeat()
+
+    def look_last(self) -> None:
+        """`look_if_paused`, and the `last` look declared after it, where nothing inside was
+        written yet: right before the first write, which takes it itself (`_call`), or by a
+        caller that must know whether a request went. A pause inside it, or what it found
+        (`look_due`), makes the whole look due."""
+        self.look_if_paused()
+        self._take_last()
+        self.look_if_paused()
+
+    def last_due(self) -> bool:
+        """Whether a write sent now has the `last` look declared before it (`look_last`)."""
+        return getattr(self._mine, "last", None) is not None
+
+    def _take_last(self) -> None:
+        last = getattr(self._mine, "last", None)
+        if last is not None:
+            last()
 
     def looked_at(self) -> int | None:
         """The count of `pauses` the look this thread declared holds from: `since`, or
@@ -1151,7 +1252,7 @@ class NotionClient:
         """What this thread read so far is looked at again before a write goes, as after a
         pause (`look_if_paused`): said by a caller whose reads since, with no pause among them,
         took long enough for it to change."""
-        self._mine.pauses = self.pauses() + 1
+        self._mine.pauses = self._mine.due_at = self.pauses() + 1
 
     def lost_s(self) -> float:
         """How many seconds of this thread, never zeroed, went on requests it sent again:
@@ -1159,6 +1260,31 @@ class NotionClient:
         is of the thread whose request it follows: the requests of the others go on
         meanwhile."""
         return getattr(self._mine, "lost_s", 0.0)
+
+    def anew_s(self) -> float:
+        """How many seconds of this thread, never zeroed, went on looks taken anew for a wait
+        alone, one under way too: what a call that waits for nothing does without. Not the time
+        in them that is of `lost_s`, nor a look its caller declared due (`look_due`), which
+        each call takes."""
+        done: float = getattr(self._mine, "anew_s", 0.0)
+        began: tuple[float, float] | None = getattr(self._mine, "anew_from", None)
+        if began is None:
+            return done
+        return done + self._clock() - began[0] - (self.lost_s() - began[1])
+
+    @contextmanager
+    def _anew(self, since: int) -> Iterator[None]:
+        """The look taken inside is of `anew_s`, unless one was declared due (`look_due`) since
+        the count `since` of the `pauses`."""
+        if getattr(self._mine, "due_at", 0) > since:
+            yield
+            return
+        self._mine.anew_from = self._clock(), self.lost_s()
+        try:
+            yield
+        finally:
+            self._mine.anew_s = self.anew_s()
+            self._mine.anew_from = None
 
     def asked(self) -> int:
         """How many requests this thread has made, never zeroed: each once, however many
@@ -1290,22 +1416,36 @@ class NotionClient:
         """The answer to a request, sent again as the module says: a write only after
         a 429, and only with a look declared (`before_repeat`), taken before each
         repeat, so no write goes again without a look at what it writes to. One declared
-        with `since` is taken before the first request too, where it is due."""
-        self._mine.asked = self.asked() + 1
+        with `since` is taken before the first request too, where it is due, and its `last`
+        right before the first that writes."""
         attempts = self._attempts
         if write and getattr(self._mine, "look", None) is None:
             attempts = min(attempts, 1)
         if write and self.looked_at() is not None:
-            self.look_if_paused()
+            if self.pauses() != self.looked_at() and self._too_late(look=True):
+                raise NotionUnavailable(NOT_SENT + TOO_LATE)
+            self.look_last()
+        self._mine.asked = self.asked() + 1
         for attempt in range(attempts):
             self._mine.sent = None
+            if write and self._too_late():
+                raise NotionUnavailable(NOT_SENT + TOO_LATE)
             try:
                 with self._told_of() if write else nullcontext():
-                    return self._send(method, path, body, attempt, write)
+                    answer = self._send(method, path, body, attempt, write)
+                if write:
+                    self._mine.last = self._mine.deadline = None
+                return answer
             except WriteUncertain:
+                self._mine.last = self._mine.deadline = None
                 self._mine.pauses = self.pauses() + 1
                 raise
             except _Retry as retry:
+                if self._too_late(retry.pause_s, look=write):
+                    if retry.limited:
+                        raise RateLimited(retry.pause_s, TOO_LATE) from None
+                    raise NotionUnavailable(f"{retry.reason}; {TOO_LATE}", retry.reached,
+                                            retry.status) from None
                 if attempt + 1 == attempts or (
                     retry.limited and getattr(self._mine, "raising_429", False)
                 ) or self._clock() + retry.pause_s >= getattr(
@@ -1331,7 +1471,7 @@ class NotionClient:
     def _throttle(self) -> None:
         """Wait until the previous request is at least one interval behind."""
         if self._last_sent is not None:
-            wait = self._last_sent + self._interval_s - self._clock()
+            wait = self._last_sent + self.interval_s - self._clock()
             if wait > 0:
                 self._sleep(wait)
         self._last_sent = self._clock()

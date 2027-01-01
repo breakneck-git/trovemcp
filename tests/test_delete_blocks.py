@@ -19,6 +19,11 @@ from test_read_body import _put
 
 from trove.sync import body_read
 
+# What is said first of blocks whose place was not read.
+SEE = ("see that none of them stands on another page now (brought back, it would be there twice), "
+       "then ")
+HISTORY = "bring back from the page history in Notion what is left of the delete"
+
 
 def _delete(daemon: Daemon, block_ids: object, **extra: object) -> dict:
     if "expected_body_version" not in extra:
@@ -67,9 +72,10 @@ def test_the_blocks_go_to_the_trash_and_the_revert_brings_them_back(
     row = _row(daemon)
     assert row["state"] == "done" and row["target_id"] == P1
     # The children of the parent of each block from the first trashed on, as
-    # they stood before.
+    # they stood before, and the one right before them.
     assert json.loads(row["after_json"]) == {
-        "trashed_ids": gone, "left": [], "siblings": {P1: gone}, "own": []}
+        "trashed_ids": gone, "left": [], "siblings": {P1: gone},
+        "stood_after": {P1: blocks[2]["id"]}, "own": []}
     assert json.loads(row["before_json"]) == before["markdown"]
 
     undone = daemon.call(op="revert", profile="editor", write_id=answer["write_id"])
@@ -168,7 +174,7 @@ def test_a_lost_restore_of_a_block_that_cannot_be_read_says_it_was_a_restore(
     done = _delete(daemon, [blocks[4]["id"]])
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 502, 1, method="PATCH")
     fake.fail(rf"^/v1/blocks/{blocks[4]['id']}$", 400, 1, method="GET",
-              code="validation_error")
+              code="validation_error", after=1)  # the look before the restore goes through
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
@@ -254,7 +260,8 @@ def test_a_failure_in_the_middle_keeps_what_is_left_and_the_revert_restores_what
     row = _row(daemon)
     assert row["state"] == "failed"
     assert json.loads(row["after_json"]) == {
-        "trashed_ids": ids[:1], "left": ids[1:], "siblings": {P1: ids[::-1]}, "own": []}
+        "trashed_ids": ids[:1], "left": ids[1:], "siblings": {P1: ids[::-1]},
+        "stood_after": {P1: blocks[1]["id"]}, "own": []}
     assert row["version_after"] == daemon.read_ok()["body_version"]
     # The same call again meets the body it changed.
     again = _delete(daemon, ids, expected_body_version=version)
@@ -375,7 +382,8 @@ def test_a_block_brought_back_by_a_request_whose_answer_was_lost_is_not_counted_
     done = _delete(daemon, ids)
     assert done["ok"] is True, done
     fake.fail(rf"^/v1/blocks/{ids[1]}$", 502, 1, method="PATCH", applied=True)
-    fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="GET", code="validation_error")
+    fake.fail(rf"^/v1/blocks/{ids[1]}$", 400, 1, method="GET", code="validation_error",
+              after=1)  # the look before the restores goes through
     lost = daemon.revert(done["write_id"])
     assert lost["code"] == "outcome_unknown", lost
     assert fake.block_ids(P1)[-2:] == ids[:2]
@@ -707,7 +715,7 @@ def test_the_revert_of_a_delete_journaled_without_the_siblings_is_refused(
 
     assert answer["code"] == "invalid_value", answer
     assert "where its blocks stood" in answer["error"], answer
-    assert "page history in Notion" in answer["error"], answer
+    assert f"they stay in the trash: {SEE}{HISTORY}: {blocks[3]['id']}" in answer["error"], answer
     assert _restores(fake) == []
 
 
@@ -720,8 +728,9 @@ def test_more_trashes_than_one_call_holds_is_refused_before_the_first(
     blocks = [block("paragraph", f"p{n}") for n in range(12)]
     _put(fake, P1, blocks)
     version = daemon.read_ok()["body_version"]
-    # Reading the body before, 2 requests, and 12 trashes at 1 s; no read after.
-    priced(monkeypatch, 13, get=1, delete=1)
+    # Reading the body before, 2 requests, the page once more, and 12 trashes at 1 s; no
+    # read after.
+    priced(monkeypatch, 14, get=1, delete=1)
 
     answer = _delete(daemon, [b["id"] for b in blocks], expected_body_version=version)
 
@@ -786,11 +795,11 @@ def test_a_delete_of_the_last_child_of_a_block_reads_the_body_after(
 def test_a_delete_that_empties_a_block_counts_the_read_after_it(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Read before (the page, its children, the item's), a DELETE, and the body read
-    after (the page, its children): 6 requests at 1 s."""
+    """Read before (the page, its children, the item's), the page once more, a DELETE, and
+    the body read after (the page, its children): 7 requests at 1 s."""
     inner, _blocks = _body(fake)
     version = daemon.read_ok()["body_version"]
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
 
     answer = _delete(daemon, [inner["id"]], expected_body_version=version)
 
@@ -820,24 +829,32 @@ def test_a_delete_keeps_the_reads_of_the_children_of_each_block_it_trashes(
     assert json.loads(_row(daemon)["after_json"])["reads"] == {item["id"]: 4}
 
 
+@pytest.mark.parametrize(("holds", "read"), [(5, False), (9, False), (10, True)])
 def test_the_revert_of_a_delete_counts_the_reads_of_the_children_it_brings_back(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, holds: int, read: bool
 ) -> None:
+    """In the price of the read of the body after alone: where that does not fit in the call
+    it is left out, and the block is back all the same."""
     item = _deep(fake)
     done = _delete(daemon, [item["id"]])
     assert done["ok"] is True, done
-    # Read before (2), one PATCH, read after (2, and 4 for the item's children):
-    # 9 requests at 1 s. Without the children, 5.
-    priced(monkeypatch, 8)
+    # Read before (2), the page once more, one PATCH, read after (2, and 4 for the item's
+    # children): 10 requests at 1 s. Without the read after, 5: the read of the block in the
+    # trash is counted then.
+    priced(monkeypatch, 4)
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert answer["code"] == "body_too_large", answer
     assert _restores(fake) == []
-    priced(monkeypatch, 9)
+    priced(monkeypatch, holds)
+    asked = len(fake.requests)
     undone = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+    after = [m for m, *_ in fake.requests[asked:]]
     assert undone["ok"] is True, undone
-    assert undone["body_version"] == daemon.read_ok()["body_version"]
+    assert len(after) - 1 - after.index("PATCH") == (6 if read else 0), after
+    assert undone["body_version"] == (daemon.read_ok()["body_version"] if read else None)
+    assert ("read_body before writing the body again" in undone.get("warning", "")) != read
 
 
 def test_the_revert_of_a_delete_whose_body_after_takes_more_reads_than_a_call_is_refused(
@@ -867,7 +884,7 @@ def test_the_revert_of_a_delete_journaled_without_its_reads_is_priced_as_before(
             {"trashed_ids": [item["id"]], "left": [], "siblings": progress["siblings"]}),
             row["id"]))
     daemon.profiles_path.write_text(FULL)  # nor was `own`: its revert is at admin
-    priced(monkeypatch, 5)
+    priced(monkeypatch, 6)
 
     undone = daemon.call(op="revert", profile="full", write_id=done["write_id"])
 
@@ -881,10 +898,10 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
     """Each DELETE takes longer than its price: the call sends none that would
     end past the seconds of one call, names those it left, and a call again
     with them and the body_version it gave trashes them."""
-    clock = priced(monkeypatch, 11)  # a read 1 s, a DELETE 1 s
+    clock = priced(monkeypatch, 12)  # a read 1 s, a DELETE 1 s
     blocks = [block("paragraph", f"p{n}") for n in range(10)]
     _put(fake, P1, blocks)
-    gone = [b["id"] for b in blocks[1:9]]  # the page, two reads, eight DELETEs: 11 s
+    gone = [b["id"] for b in blocks[1:9]]  # the page, two reads, the page, eight DELETEs: 12 s
     version = daemon.read_ok()["body_version"]
     ended: list[float] = []
 
@@ -900,8 +917,8 @@ def test_deletes_slower_than_their_price_stop_by_the_clock_and_a_call_again_tras
 
     answer = _delete(daemon, gone, expected_body_version=version)
 
-    # Read by 3 s, DELETEs end at 4.25 ... 10.5: a seventh would end past 11.
-    assert ended == [4.25, 5.5, 6.75, 8.0, 9.25, 10.5], ended
+    # Read by 4 s, DELETEs end at 5.25 ... 11.5: a seventh would end past 12.
+    assert ended == [5.25, 6.5, 7.75, 9.0, 10.25, 11.5], ended
     assert answer["ok"] is True and answer["trashed"] == 6, answer
     assert answer["left"] == gone[6:], answer
     assert fake.deletes() == gone[:6]
@@ -923,10 +940,10 @@ def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
 ) -> None:
     """Each request takes just its price: the last DELETE ends right at the
     seconds of one call, not past them, and is sent."""
-    clock = priced(monkeypatch, 11)  # a read 1 s, a DELETE 1 s
+    clock = priced(monkeypatch, 12)  # a read 1 s, a DELETE 1 s
     blocks = [block("paragraph", f"p{n}") for n in range(9)]
     _put(fake, P1, blocks)
-    gone = [b["id"] for b in blocks[1:]]  # the page, two reads, eight DELETEs: 11 s
+    gone = [b["id"] for b in blocks[1:]]  # the page, two reads, the page, eight DELETEs: 12 s
     version = daemon.read_ok()["body_version"]
     ended: list[float] = []
 
@@ -942,7 +959,7 @@ def test_a_delete_that_ends_right_at_the_seconds_of_one_call_is_sent(
 
     answer = _delete(daemon, gone, expected_body_version=version)
 
-    assert ended == [4, 5, 6, 7, 8, 9, 10, 11], ended
+    assert ended == [5, 6, 7, 8, 9, 10, 11, 12], ended
     assert answer["ok"] is True and answer["trashed"] == 8 and answer["left"] == [], answer
     assert fake.deletes() == gone
 
@@ -953,7 +970,7 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
     """Each PATCH out of the trash takes longer than its price: the revert sends
     none that would end past the seconds of one call, names those it left, and
     a revert again takes them out of the trash."""
-    clock = priced(monkeypatch, 11)  # a read 1 s, a PATCH 1 s; the page read first
+    clock = priced(monkeypatch, 15)  # a read 1 s, a PATCH 1 s; the page read first
     blocks = [block("paragraph", f"p{n}") for n in range(10)]
     _put(fake, P1, blocks)
     gone = [b["id"] for b in blocks[7:]]
@@ -974,8 +991,9 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
 
     answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
-    # Read by 3 s, PATCHes end at 6.75 and 10.5: a third would end past 11.
-    assert [t - start for t in ended] == [6.75, 10.5], ended
+    # The body read by 3 s, the three blocks by 6 and the page once more by 7, PATCHes end at
+    # 10.75 and 14.5: a third would end past 15.
+    assert [t - start for t in ended] == [10.75, 14.5], ended
     assert answer["ok"] is True and answer["restored"] == 2, answer
     assert answer["left"] == gone[2:], answer
     assert _restores(fake) == gone[:2]
@@ -983,6 +1001,33 @@ def test_restores_slower_than_their_price_stop_by_the_clock_and_a_revert_again_r
     again = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
 
     assert again["ok"] is True and again["restored"] == 1 and again["left"] == [], again
+    assert _restores(fake) == gone
+    assert daemon.read_ok()["markdown"] == "".join(f"p{n}\n\n" for n in range(10))[:-1]
+
+
+def test_a_delete_whose_restores_alone_fill_a_call_is_reverted_by_calls_made_again(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reads of the blocks before the first is restored are in no price: the most blocks
+    whose restores fit in a call are not refused, and each call brings back what it can."""
+    clock = priced(monkeypatch, 11)  # a read 1 s, a PATCH 1 s
+    blocks = [block("paragraph", f"p{n}") for n in range(10)]
+    _put(fake, P1, blocks)
+    gone = [b["id"] for b in blocks[4:]]
+    done = _delete(daemon, gone)
+    assert done["ok"] is True and done["trashed"] == 6, done
+
+    def takes() -> None:
+        clock.now += 1
+
+    fake.slow("GET", takes)
+    fake.slow("PATCH", takes)
+    left = gone
+    while left:
+        answer = daemon.call(op="revert", profile="editor", write_id=done["write_id"])
+        assert answer["ok"] is True and answer["restored"] > 0, answer
+        left = answer["left"]
+
     assert _restores(fake) == gone
     assert daemon.read_ok()["markdown"] == "".join(f"p{n}\n\n" for n in range(10))[:-1]
 

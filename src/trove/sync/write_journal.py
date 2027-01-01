@@ -132,12 +132,20 @@ class LookBroke(Failed):
 class CutByTrash(Failed):
     """A body read while `found`, its page or one above it, is in the trash
     (`body_read.in_trash`): what Notion gives of it then is not the body, a part of it or
-    nothing. `kept` holds the body in the sync until that one is back (`body_held.held`)."""
+    nothing. `kept` holds the body in the sync until that one is back (`body_held.held`).
+    `instead`: the refusal of a call that may not know what became of the page, told in place
+    of that; the row says it all the same (`reason`). `lost`: Notion finds the page itself no
+    more, and the trash is one of the reasons it may have."""
 
-    def __init__(self, found: str) -> None:
-        super().__init__("body_not_kept",
-                         f"{body_held.trashed(found)}; {body_held.restore(found)}",
-                         answered=True, kept=body_held.held(found))
+    def __init__(self, found: str, instead: Refused | None = None, *, lost: bool = False
+                 ) -> None:
+        super().__init__(
+            "body_not_kept",
+            f"{body_held.trashed(found, lost=lost)}; {body_held.restore(found, lost=lost)}",
+            answered=True, kept=body_held.held(found, lost=lost))
+        if instead is not None:
+            self.code, self.message = instead.code, instead.message
+            self.args = (instead.message,)  # `str` of it tells no more than the refusal does
 
 
 class Unknown(Exception):
@@ -391,8 +399,11 @@ def key_mismatch(earlier: sqlite3.Row, made: str) -> Refused:
 
 
 def in_trash(page_id: str) -> Refused:
-    """The refusal of a write to a page that is in the trash."""
-    return Refused("invalid_value", f"page {page_id} is in the trash: restore it first")
+    """The refusal of a write to a page that is in the trash: by itself, or with a page or a
+    database above it, whose restore alone brings it back. Which, the look at the page does
+    not say."""
+    return Refused("invalid_value", f"page {page_id} is in the trash: restore it first, or the "
+                   "page or the database above it that it went there with")
 
 
 def other_listed(journal: Journal, earlier: sqlite3.Row, made: str) -> None:
@@ -930,10 +941,14 @@ def target_name(kind: str | None) -> str:
 class Journal:
     """The `writes` row of one call."""
 
-    def __init__(self, conn: sqlite3.Connection, **fields: Any) -> None:
+    def __init__(self, conn: sqlite3.Connection, *, arrived: float = math.inf,
+                 **fields: Any) -> None:
         self._conn = conn
         self.id: int | None = None
         self._fields = fields
+        # When the call came (`time.monotonic`): its client waits from there. A row written
+        # beside that of the call is none's.
+        self.arrived = arrived
         self.created_at: str | None = None
         # The row this call reverts: its own row's `reverts` when it opens, and
         # the reverted row's `reverted_by` when this one is done.
@@ -1147,10 +1162,14 @@ class Journal:
                 (*row.values(), self.id),
             )
             # A revert that leaves some of what it reverts for the next call
-            # (`left`, the revert of an append) has not reverted it yet.
+            # (`left`, the revert of an append) has not reverted it yet. A row still
+            # `unknown`, a delete_blocks one block of which may go to the trash yet, is
+            # closed: no revert of it looks for that block any more.
             if state == "done" and self.reverts is not None and not _left(fields):
                 self._conn.execute(
-                    "UPDATE writes SET reverted_by = ? WHERE id = ?", (self.id, self.reverts)
+                    "UPDATE writes SET reverted_by = ?, state = CASE state "
+                    f"WHEN '{UNKNOWN}' THEN 'failed' ELSE state END WHERE id = ?",
+                    (self.id, self.reverts)
                 )
             for page_id in self._above if may_be else ():
                 read_anew(self._conn, page_id)
@@ -1297,15 +1316,19 @@ def once_sent() -> Iterator[None]:
 
 @contextmanager
 def before_repeat(client: NotionClient, look: Callable[[], object], *,
-                  also: bool = False, since: int | None = None) -> Iterator[None]:
+                  also: bool = False, since: int | None = None,
+                  last: Callable[[], object] | None = None) -> Iterator[None]:
     """`look` taken before each time a write sent inside is sent again after a 429
-    (`NotionClient.before_repeat`, `since` as there), with `also` after the look
+    (`NotionClient.before_repeat`, `since` and `last` as there), with `also` after the look
     declared around it; what stops the write is `Failed` (`once_sent`)."""
-    def looked() -> None:
-        with once_sent():
-            look()
+    def stops(take: Callable[[], object]) -> Callable[[], None]:
+        def taken() -> None:
+            with once_sent():
+                take()
+        return taken
 
-    with client.before_repeat(looked, also=also, since=since):
+    with client.before_repeat(stops(look), also=also, since=since,
+                              last=None if last is None else stops(last)):
         yield
 
 

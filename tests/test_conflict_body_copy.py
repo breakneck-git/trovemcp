@@ -179,6 +179,17 @@ def _wrote(op: str) -> Callable[[Daemon, FakeNotion], int]:
     return write
 
 
+def _replace_unknown(daemon: Daemon, fake: FakeNotion) -> int:
+    """A replace_body that lost both answers to its last trash."""
+    _put(fake, P1, [block("paragraph", "old")])
+    [old] = fake.block_ids(P1)
+    fake.fail(rf"^/v1/blocks/{old}$", 502, 2, method="DELETE")
+    answer = daemon.call(op="replace_body", page_id=P1, profile="wide", markdown="all new",
+                         expected_body_version=daemon.read_ok()["body_version"])
+    assert answer["code"] == "outcome_unknown", answer
+    return int(answer["write_id"])
+
+
 REVERTS: dict[str, Callable[[Daemon, FakeNotion], int]] = {
     **{op: _wrote(op) for op in ("append_body", "replace_body", "update_block",
                                  "delete_blocks")},
@@ -186,6 +197,8 @@ REVERTS: dict[str, Callable[[Daemon, FakeNotion], int]] = {
     # looks where the first can have left it.
     "append_body, a revert unknown": lambda d, f: _unappend_stopped(d, f, True)[0],
     "delete_blocks, a revert unknown": lambda d, f: _undelete_stopped(d, f, True)[0],
+    # The write itself, told by the body it can have left.
+    "replace_body, unknown": _replace_unknown,
 }
 
 

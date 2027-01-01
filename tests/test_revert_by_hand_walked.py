@@ -145,11 +145,17 @@ def test_the_body_left_unknown_by_a_revert_goes_back_once_with_the_edit_kept(
         _edit(fake, what)
     assert daemon.read_ok()["markdown"].count("old 0\n") == 1  # the part it wrote stands
 
-    said = broken["error"] if told == "by itself" \
-        else _refused(daemon, fake, write_id, "invalid_value")
-
-    assert _told_by(said) == [write_id], said
-    _walk(daemon, fake, said, write_id, "new 0\n\nnew 1\n")
+    if told == "by the next" and what == "none":
+        # It reads the body the one before could not, finds it as that one left it, and goes on.
+        assert daemon.revert(write_id)["ok"] is True
+    else:
+        # The body as read is held to what the row keeps of the one left (`left_as`); an edit
+        # among the requests was there by then, and the row keeps nothing to tell it by.
+        code = "version_conflict" if how == "after it" else "invalid_value"
+        said = broken["error"] if told == "by itself" \
+            else _refused(daemon, fake, write_id, code)
+        assert _told_by(said) == [write_id], said
+        _walk(daemon, fake, said, write_id, "new 0\n\nnew 1\n")
     _back_once(daemon, fake, before, what)
 
 
@@ -250,11 +256,10 @@ def test_the_way_of_a_later_call_of_a_revert_is_by_the_body_the_first_found(
     assert part["code"] == "partial_write", part
     _edit(fake, "added")
 
-    said = _refused(daemon, fake, second["write_id"],
-                    "version_conflict" if known else "invalid_value")
+    said = _refused(daemon, fake, second["write_id"])
 
     assert f"write {part['write_id']}, " in said, said
-    assert ("left a part of the body before at the end of the page" in said) is known, said
+    assert "left a part of the body before at the end of the page" in said, said
     assert _told_by(said) == [write_id, first], said
     _walk(daemon, fake, said, first, long)
     assert daemon.read_ok()["markdown"] == f"theirs\n\n{long}"
@@ -420,6 +425,60 @@ def test_nothing_is_said_of_what_a_write_that_wrote_no_block_wrote(
     assert daemon.read_ok()["markdown"] == f"theirs\n\n{before}"
 
 
+def _replaced_not_knowing(daemon: Daemon, fake: FakeNotion, ended: str, markdown: str) -> str:
+    """Write 1, a replace of three blocks that does not know the body it left: that was not read
+    after it (`unread`), or its first trash had no answer. The body before."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    was = daemon.read_ok()
+    if ended == "unread":
+        fake.fail("/children$", 401, 99, method="GET", after=1)
+    else:
+        fake.fail("^/v1/blocks/[^/]+$", 502, 1, method="DELETE", applied=True,
+                  then=lambda: fake.fail("^/v1/blocks/", 500, 99, method="GET"))
+    daemon.call(op="replace_body", profile="editor", page_id=P1, markdown=markdown,
+                expected_body_version=was["body_version"])
+    fake.clear_failures()
+    row = _row(daemon, 1)
+    assert row["version_after"] == "unknown", row
+    return str(was["markdown"])
+
+
+@pytest.mark.parametrize("what", EDITS)
+@pytest.mark.parametrize("ended", ["unread", "its trash not answered"])
+def test_the_text_of_a_write_that_did_not_know_its_body_is_told_by_the_revert_that_read_it(
+    daemon: Daemon, fake: FakeNotion, ended: str, what: str
+) -> None:
+    before = _replaced_not_knowing(daemon, fake, ended, NEW)
+    fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=2, code="validation_error")
+    first = daemon.revert(1)
+    assert first["code"] == "partial_write", first
+    assert daemon.revert(first["write_id"])["ok"] is True
+    theirs = _edit(fake, what, len(fake.block_ids(P1)) - 2)
+
+    said = _refused(daemon, fake, 1)
+
+    way = OF_A_REVERT.search(said)
+    assert way is not None and way["found"] == str(first["write_id"]), said
+    _walk(daemon, fake, said, 1, NEW)
+    assert fake.block_ids(P1)[0] == theirs
+    now = daemon.read_ok()["markdown"]
+    assert now.endswith(before) and len(fake.block_ids(P1)) == 1 + len(before.split("\n\n")), now
+
+
+def test_nothing_is_said_of_what_an_empty_replace_whose_trash_was_not_answered_wrote(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its outcome is not known, but that is of a trash: it wrote no block."""
+    before = _replaced_not_knowing(daemon, fake, "its trash not answered", "")
+    fake.put_children(P1, [block("paragraph", "theirs")])
+
+    said = _refused(daemon, fake, 1)
+
+    assert OF_A_REVERT.search(said) and "itself wrote" not in said, said
+    _walk(daemon, fake, said, 1, "")
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{before}"
+
+
 @pytest.mark.parametrize("since", ["refused before", "another write"])
 @pytest.mark.parametrize(("op", "reverts"), [
     ("replace_body", False), ("append_body", True), ("replace_body", True)])
@@ -451,6 +510,32 @@ def test_an_edit_a_later_row_of_the_journal_holds_is_someones_still(
     _walk(daemon, fake, said, write_id, NEW)
     later = "" if since == "refused before" else "later\n\n"
     assert daemon.read_ok()["markdown"] == f"theirs\n\n{later}{before}"
+
+
+def test_a_revert_that_lost_the_answer_to_a_trash_is_not_said_to_have_written(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """A replace whose old blocks all stood, reverted in two calls, each of which only trashed;
+    the first of them is reverted."""
+    write_id, _stood, _new, _body = _stopped_before_the_trash(daemon, fake, old=2, new=4)
+    both = daemon.read_ok()["markdown"]
+    fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=2, code="validation_error")
+    first = daemon.revert(write_id)["write_id"]
+    stood = daemon.read_ok()["markdown"]
+    fake.fail("^/v1/blocks/[^/]+$", 502, 1, method="DELETE",
+              then=lambda: fake.fail("/v1/blocks/", 500, 9, method="GET"))
+    lost = daemon.revert(write_id)
+    fake.clear_failures()
+    assert lost["code"] == "outcome_unknown", lost
+    assert "versions" in json.loads(_row(daemon, lost["write_id"])["after_json"]), lost
+    assert daemon.read_ok()["markdown"] == stood
+    _edit(fake, "added")
+
+    said = _refused(daemon, fake, first)
+
+    assert "a revert wrote" not in said, said
+    _walk(daemon, fake, said, first, both)
+    assert daemon.read_ok()["markdown"] == f"theirs\n\n{both}"
 
 
 @pytest.mark.parametrize("told", ["by itself", "by the next"])
@@ -876,6 +961,7 @@ def test_an_edit_met_as_a_trash_of_a_revert_is_sent_again_is_told_as_the_next_te
         assert answer["ok"] is False, answer
         said = answer["error"]
         way = said[said.index(TO_TRASH):]
+        assert "may be in the trash already" not in said, said  # no answer was lost
         usual = _refused(daemon, fake, write_id)
         assert usual[usual.index(TO_TRASH):] == way
         assert _trash_by_hand(daemon, said, theirs[0]) == made[taken:]
@@ -1151,7 +1237,7 @@ def test_a_lost_body_before_beside_a_part_of_it_is_told_to_come_from_the_page_hi
                     *(block("paragraph", f"old {n}") for n in range(102))])
     write_id = _append(daemon, "new\n", position="start")["write_id"]
     after = json.loads(_row(daemon, write_id)["after_json"])
-    del after["made"]
+    del after["made"], after["made_whole"]
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET after_json = ? WHERE id = ?",
                             (json.dumps(after), write_id))

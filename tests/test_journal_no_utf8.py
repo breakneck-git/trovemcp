@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import test_attach_file_property_repeat as in_property_repeat
 import test_attach_file_repeat as in_body
-from daemon import DS_MAIN, MAIN, P1, PROFILES, Daemon, text
+from daemon import DS_MAIN, MAIN, P1, P2, PROFILES, Daemon, text
 from fake_notion import FakeNotion
 from test_attach_file import _sent as _sent_file
 from test_attach_file import folder, sender  # noqa: F401 - fixtures
@@ -31,11 +31,11 @@ from test_revert_by_hand_walked import BUT_THEIRS, NEW, _edit, _told_by, _walk
 from test_revert_edited_by_hand import _refused, _write
 from test_revert_of_a_reverted_revert import _reverted
 
-from trove import db
+from trove import db, write_protocol
 from trove.catalog import Catalog
 from trove.sync import rewrite, write, write_journal
 from trove.sync.body_revert import NOT_KNOWN
-from trove.sync.write_journal import landed_then_failed
+from trove.sync.write_journal import UNSENT, landed_then_failed
 
 WHOLE = PROFILES + '\n[profiles.whole]\nadmin = ["*"]\n'
 KEY = "asked-once"
@@ -550,7 +550,8 @@ def test_a_revert_beside_the_row_of_another_of_its_chain_is_refused_with_a_way(
 def test_a_body_whose_version_cannot_be_read_is_not_said_to_be_edited(
     daemon: Daemon, fake: FakeNotion, last: str, op: str
 ) -> None:
-    """Nobody edited it: at which version the last revert left it is what is not known."""
+    """Nobody edited it: at which version the last revert left it is what is not known. One that
+    ended at a trash keeps the versions it can have left, and the body as read tells which."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
     write_id = row = int(_write(daemon, op, markdown=NEW)["write_id"])
 
@@ -564,9 +565,54 @@ def test_a_body_whose_version_cannot_be_read_is_not_said_to_be_edited(
 
     answer = daemon.revert(write_id)
 
+    if last == "its revert":
+        assert answer["ok"] is True and answer["left"] == [], answer
+        assert daemon.read_ok()["markdown"] == "old 0\n\nold 1\n\nold 2\n"
+        return
     assert answer["code"] == "invalid_value", answer
     assert "is not known" in answer["error"] or "revert write" in answer["error"], answer
     assert "the body has changed" not in answer["error"], answer
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_after_a_revert_that_left_blocks_at_a_version_that_cannot_be_read_the_way_is_by_hand(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Nobody edited the body, and the row keeps no version it can have left."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    write_id = int(_write(daemon, op, markdown=NEW)["write_id"])
+    with monkeypatch.context() as one_call:
+        one_call.setattr(write_protocol, "trashes_max", lambda: 2)
+        part = daemon.revert(write_id)
+    assert part["ok"] is True and part["left"], part
+    _spoil(daemon, int(part["write_id"]), "version_after")
+    stood, sent = fake.block_ids(P1), _sent(fake)
+
+    answer = daemon.revert(write_id)
+
+    assert answer["code"] == "invalid_value", answer
+    assert "is not known" in answer["error"] and "has changed" not in answer["error"], answer
+    assert ", ".join(part["left"]) in answer["error"], answer
+    assert (fake.block_ids(P1), _sent(fake)) == (stood, sent)
+
+
+def test_a_body_not_read_after_a_revert_is_told_by_what_its_row_keeps_its_version_spoiled(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The body before stood written back whole: the next call has only to trash."""
+    _put(fake, P1, [block("paragraph", "old")])
+    before = daemon.read_ok()["markdown"]
+    write_id = int(_write(daemon, "replace_body", markdown=NEW)["write_id"])
+    fake.fail("/children$", 401, 99, method="GET", after=1)
+    broke = daemon.revert(write_id)
+    fake.clear_failures()
+    assert broke["code"] == "partial_write", broke
+    _spoil(daemon, int(broke["write_id"]), "version_after")
+
+    answer = daemon.revert(write_id)
+
+    assert answer["ok"] is True and answer["left"] == [], answer
+    assert daemon.read_ok()["markdown"] == before
 
 
 def _says_nothing(d: Daemon, write_id: int, how: str) -> None:
@@ -780,7 +826,8 @@ def test_what_a_revert_whose_row_cannot_be_read_may_have_left_is_laid_to_no_edit
             "list_writes)"), answer
         return
     assert answer["code"] == "invalid_value" and "has changed" not in said, answer
-    way = (f"bring back from the page history in Notion what is left of the delete: "
+    way = (f"see that none of them stands on another page now (brought back, it would be there "
+           f"twice), then bring back from the page history in Notion what is left of the delete: "
            f"{', '.join(ids[2:])}" if op == "delete_blocks" else
            f"update_block block {ids[1]} with 'before' of write {write_id} ")
     assert f"and {unread}; nothing was written: read_body, then {way}" in said, said
@@ -817,7 +864,8 @@ def test_an_edit_the_row_of_the_write_itself_tells_of_is_told_beside_a_row_unrea
         daemon.conn.execute("UPDATE writes SET version_after = 'unknown' WHERE id = ?",
                             (write_id,))
     said = _refused(daemon, fake, write_id)
-    assert f"the body after write {write_id} was not read, or someone edited it" in said, said
+    assert f"the body write {write_id} left is not known" in said, said
+    assert "then delete_blocks those nobody edited since" in said, said
     _spoil(daemon, write_id + 1, "state")
 
     assert _refused(daemon, fake, write_id) == said
@@ -846,12 +894,14 @@ def test_a_body_moved_after_a_revert_of_unknown_outcome_is_not_laid_to_an_edit(
 def test_a_body_a_revert_the_daemon_broke_in_may_have_moved_is_not_laid_to_an_edit(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only its reason told that a request of it went: its row counts no block."""
+    """Only its reason told that a request of it went: its row counts no block, and names each
+    of them left, as the row of a call that broke at its first trash does."""
     _broken(daemon, fake, monkeypatch, "append_body", ((1, "broken"),))
     with daemon.conn:
         daemon.conn.execute(
-            "UPDATE writes SET reason = ?, version_after = 'unknown', "
-            "after_json = json_set(after_json, '$.trashed', 0) WHERE id = 2",
+            "UPDATE writes SET reason = ?, version_after = 'unknown', after_json = json_set("
+            "json_remove(after_json, '$.versions'), '$.trashed', 0, '$.left', "
+            "(SELECT json_extract(after_json, '$.made') FROM writes WHERE id = 1)) WHERE id = 2",
             (landed_then_failed(ValueError()),))
     assert NOT_KNOWN in _refused(daemon, fake, 1, "invalid_value")
     with daemon.conn:
@@ -876,6 +926,14 @@ def test_the_first_revert_holds_the_body_before_though_the_version_it_found_cann
 
 
 UNREAD_START = pytest.mark.parametrize("op", ["append_body", "replace_body"])
+
+
+def _with_no_versions(d: Daemon, write_id: int) -> None:
+    """The row of a revert tells no versions of the body at its last trash, as that of one whose
+    daemon stopped there: what it found is not known by them to be the body before."""
+    with d.conn:
+        d.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.versions') "
+                       "WHERE id = ?", (write_id,))
 
 
 @UNREAD_START
@@ -925,6 +983,7 @@ def test_a_later_revert_is_not_done_over_a_first_that_may_have_moved_the_body(
     _spoil(daemon, 1, "version_after")
     if past_keep:
         _past_keep(daemon, 2)
+    _with_no_versions(daemon, 2)
     _spoil(daemon, 2, "state")
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.trashed', "
@@ -975,12 +1034,14 @@ def test_a_revert_after_the_first_is_not_asked_what_it_moved(
 @UNREAD_START
 @pytest.mark.parametrize("last", ["broken", "done"])
 @pytest.mark.parametrize("state", ["no UTF-8", "failed"])
+@pytest.mark.parametrize("versions", [True, False], ids=["its versions told", "no versions"])
 def test_a_first_revert_whose_trash_landed_once_its_row_was_closed_moved_the_body(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, last: str,
-    state: str
+    state: str, versions: bool
 ) -> None:
-    """The version its row says it left is the one it found: the next found another. The revert of
-    a replace names the blocks it wrote before its first trash, and holds the body before."""
+    """The version its row says it left is the one it found: the next found another. It holds the
+    body before where it tells the body with its trash and without; so does the revert of a
+    replace, which names the blocks it wrote before its first trash."""
     _broken(daemon, fake, monkeypatch, op, ())
     left = daemon.read_ok()["markdown"]
     assert _unanswered(daemon, fake) == 2
@@ -988,6 +1049,8 @@ def test_a_first_revert_whose_trash_landed_once_its_row_was_closed_moved_the_bod
     with daemon.conn:
         daemon.conn.execute("UPDATE writes SET version_after = version_before, state = 'failed' "
                             "WHERE id = 2")
+    if not versions:
+        _with_no_versions(daemon, 2)
     if state != "failed":
         _spoil(daemon, 2, "state")
     _spoil(daemon, 1, "version_after")
@@ -995,8 +1058,9 @@ def test_a_first_revert_whose_trash_landed_once_its_row_was_closed_moved_the_bod
 
     answer = daemon.revert(3)
 
-    if op == "replace_body":
-        assert answer["ok"] is True and daemon.read_ok()["markdown"] == left, answer
+    if versions or op == "replace_body":
+        assert answer["ok"] is True and not answer.get("left"), answer
+        assert daemon.read_ok()["markdown"] == left
         return
     assert answer["code"] == "invalid_value" and fake.block_ids(P1) == stood, answer
     assert "no journal row of theirs holds the body write 1 left" in answer["error"], answer
@@ -1050,6 +1114,7 @@ def test_a_first_revert_that_failed_is_told_by_its_row_where_a_version_cannot_be
     assert daemon.revert(1)["ok"] is False
     assert _reverted(daemon, fake, monkeypatch, 1, "broken") == 3
     assert _reverted(daemon, fake, monkeypatch, 1, "done") == 4
+    _with_no_versions(daemon, 2)
     _spoil(daemon, 1, "version_after")
     for write_id, column in spoiled:
         if column == "past the keep":
@@ -1078,6 +1143,7 @@ def test_a_later_call_past_the_keep_is_not_why_the_body_before_is_lost(
     assert _unanswered(daemon, fake) == 2
     for last in ("broken", "broken", "done"):
         row = _reverted(daemon, fake, monkeypatch, 1, last)
+    _with_no_versions(daemon, 2)
     _spoil(daemon, 1, "version_after")
     _spoil(daemon, 2, "state")
     _past_keep(daemon, 4)
@@ -1085,6 +1151,181 @@ def test_a_later_call_past_the_keep_is_not_why_the_body_before_is_lost(
     said = _refused(daemon, fake, row, "invalid_value")
 
     assert "no journal row of theirs holds the body write 1 left" in said, said
+
+
+def _of_no_write(d: Daemon, write_id: int, **cells: object) -> None:
+    """The row does not say any more which write it reverted; `cells`: others of it, as given."""
+    d.conn.execute("PRAGMA foreign_keys = OFF")
+    _spoil(d, write_id, "reverts")
+    with d.conn:
+        for column, held in cells.items():
+            d.conn.execute(f"UPDATE writes SET {column} = ? WHERE id = ?", (held, write_id))
+    d.conn.execute("PRAGMA foreign_keys = ON")
+
+
+@UNREAD_START
+@pytest.mark.parametrize(("then", "found"), [
+    (("done",), "read"), (("broken",), "read"), (("broken", "done"), "read"),
+    (("broken", "done"), "no UTF-8")],
+    ids=["done", "broken", "broken, done", "the version the next one found too"])
+def test_a_later_revert_is_not_done_over_one_that_does_not_say_which_write_it_reverted(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str,
+    then: tuple[str, ...], found: str
+) -> None:
+    """It may be the first, and hold the body the write left: no choice by that write finds it."""
+    _broken(daemon, fake, monkeypatch, op, tuple((1, ended) for ended in ("broken", *then)))
+    last = 2 + len(then)
+    _spoil(daemon, 1, "version_after")
+    _of_no_write(daemon, 2)
+    if found != "read":
+        _spoil(daemon, 3, "version_before")
+
+    said = _refused(daemon, fake, last, "invalid_value")
+
+    assert (f"the journal row of write 2, made before write {last}, does not say which write it "
+            "reverted: whether it took a part of write 1 out, and its 'before' is the body write "
+            "1 left, is not known; ") in said, said
+    assert "page history in Notion" in said and "'before' of write" not in said, said
+
+
+@UNREAD_START
+@pytest.mark.parametrize(("write_id", "column"), [
+    (2, "op"), (2, "target_id"), (1, "target_id"), (2, "state"), (2, "version_before"),
+    (2, "after_json"), (2, "reason")])
+def test_a_cell_that_cannot_be_read_does_not_say_that_a_revert_of_no_write_left_the_body(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, write_id: int,
+    column: str
+) -> None:
+    """It is not known by it to be no revert, of another page or one that moved nothing."""
+    _broken(daemon, fake, monkeypatch, op, ((1, "broken"), (1, "done")))
+    _spoil(daemon, 1, "version_after")
+    _of_no_write(daemon, 2)
+    _spoil(daemon, write_id, column)
+
+    said = _refused(daemon, fake, 3, "invalid_value")
+
+    assert "the journal row of write 2, made before write 3, does not say which" in said, said
+
+
+@UNREAD_START
+def test_two_versions_that_cannot_be_read_are_not_one(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A damaged place may leave the same bytes in both."""
+    _broken(daemon, fake, monkeypatch, op, ((1, "broken"), (1, "broken"), (1, "done")))
+    _of_no_write(daemon, 2)
+    with daemon.conn:
+        assert daemon.conn.execute("UPDATE writes SET version_before = CAST(x'ff' AS TEXT) "
+                                   "WHERE id IN (2, 3)").rowcount == 2
+
+    said = _refused(daemon, fake, 4, "invalid_value")
+
+    assert "the journal row of write 2, made before write 4, does not say which" in said, said
+
+
+@UNREAD_START
+def test_a_revert_of_no_write_from_before_the_write_is_no_matter(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    _broken(daemon, fake, monkeypatch, op, ((1, "broken"), (1, "done")))
+    write_id = int(_write(daemon, op, markdown="a\n\nb\n\nc\n")["write_id"])
+    left = daemon.read_ok()["markdown"]
+    assert _reverted(daemon, fake, monkeypatch, write_id, "broken") == write_id + 1
+    assert _reverted(daemon, fake, monkeypatch, write_id, "done") == write_id + 2
+    _spoil(daemon, write_id, "version_after")
+    _of_no_write(daemon, 2)
+
+    answer = daemon.revert(write_id + 2)
+
+    assert answer["ok"] is True and not answer.get("left"), answer
+    assert daemon.read_ok()["markdown"] == left
+
+
+@UNREAD_START
+def test_a_revert_of_no_write_whose_trash_landed_once_its_row_was_closed_may_have_moved_the_body(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Its row says that it failed with nothing moved; the next found the body at another version."""
+    _broken(daemon, fake, monkeypatch, op, ())
+    assert _unanswered(daemon, fake) == 2
+    assert _reverted(daemon, fake, monkeypatch, 1, "done") == 3
+    _spoil(daemon, 1, "version_after")
+    _of_no_write(daemon, 2, state="failed", after_json=json.dumps({"left": []}))
+
+    said = _refused(daemon, fake, 3, "invalid_value")
+
+    assert "the journal row of write 2, made before write 3, does not say which" in said, said
+
+
+@UNREAD_START
+def test_the_way_by_hand_after_reverts_in_turn_is_to_no_body_one_of_no_write_may_have_moved(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The words are looked for in rows set aside, which that one is not among."""
+    _broken(daemon, fake, monkeypatch, op, (
+        (1, "broken"), (1, "broken"), (3, "broken"), (4, "broken")))
+    _spoil(daemon, 1, "version_after")
+    _of_no_write(daemon, 2)
+    _edit(fake, "added", 0)
+
+    said = _refused(daemon, fake, 3)
+
+    assert "were reverted in turn; nothing was written: put the body back by hand from the page " \
+        "history in Notion" in said, said
+
+
+@UNREAD_START
+@pytest.mark.parametrize("unsaid", [2, 3], ids=["the one put back", "the one that put it back"])
+def test_a_revert_of_no_write_from_before_the_write_stood_anew_is_no_matter(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, unsaid: int
+) -> None:
+    """The one put back found the body as the first since did; the other is told by its row."""
+    _broken(daemon, fake, monkeypatch, op, ((1, "broken"), (2, "done"), (1, "broken")))
+    left = json.loads(daemon.conn.execute(
+        "SELECT before_json FROM writes WHERE id = 4").fetchone()[0])
+    assert _reverted(daemon, fake, monkeypatch, 1, "done") == 5
+    _spoil(daemon, 1, "version_after")
+    _of_no_write(daemon, unsaid)
+
+    answer = daemon.revert(5)
+
+    assert answer["ok"] is True and not answer.get("left"), answer
+    assert daemon.read_ok()["markdown"] == left
+
+
+@UNREAD_START
+@pytest.mark.parametrize("why", [
+    "a later one", "of another page", "of no revert", "refused", "it sent nothing",
+    "it found the same body"])
+def test_a_row_that_does_not_say_what_it_reverted_keeps_no_body_from_a_revert_it_did_not_move(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, why: str
+) -> None:
+    """The row of the first revert holds the body: one that cannot have moved it is no matter."""
+    later = why == "a later one"
+    _broken(daemon, fake, monkeypatch, op, ((1, "broken"),) if later else ())
+    left = daemon.read_ok()["markdown"]
+    if later:
+        left = json.loads(daemon.conn.execute(
+            "SELECT before_json FROM writes WHERE id = 2").fetchone()[0])
+        row = _reverted(daemon, fake, monkeypatch, 1, "broken")
+    else:
+        fake.fail(BLOCK if op == "append_body" else "/children$", 400, 1,
+                  method="DELETE" if op == "append_body" else "PATCH", code="validation_error")
+        row = int(daemon.revert(1)["write_id"])
+    assert _reverted(daemon, fake, monkeypatch, 1, "done") == row + 1
+    _spoil(daemon, 1, "version_after")
+    other: dict[str, dict[str, object]] = {
+        "of another page": {"target_id": P2}, "of no revert": {"op": "append_body"},
+        "refused": {"state": "refused"},
+        "it sent nothing": {"state": "pending", "after_json": json.dumps({UNSENT: True})}}
+    if why in other:  # which alone says so
+        other[why]["version_before"] = "another"
+    _of_no_write(daemon, row, **other.get(why, {}))
+
+    answer = daemon.revert(row + 1)
+
+    assert answer["ok"] is True and not answer.get("left"), answer
+    assert daemon.read_ok()["markdown"] == left
 
 
 @UNREAD_START
@@ -1185,8 +1426,9 @@ def test_the_blocks_of_a_delete_are_not_said_to_be_of_an_append(
     said = _refused(daemon, fake, write_id, "invalid_value")
 
     assert said.endswith(
-        f"was reverted in part by write {half['write_id']}, and {NOT_KNOWN}: read_body, then bring "
-        f"back from the page history in Notion what is left of the delete: {', '.join(gone[1:])}"
+        f"was reverted in part by write {half['write_id']}, and {NOT_KNOWN}: read_body, then see "
+        "that none of them stands on another page now (brought back, it would be there twice), then "
+        f"bring back from the page history in Notion what is left of the delete: {', '.join(gone[1:])}"
     ), said
 
 

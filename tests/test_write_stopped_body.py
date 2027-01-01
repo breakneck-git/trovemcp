@@ -68,7 +68,7 @@ def test_the_body_a_killed_write_may_have_changed_is_read_anew_after_the_next_st
     assert {page: q["reason"] for page, q in queued.items()} == {P1: "refresh"}
     due = queued[P1]["not_before"]
     if op in TEMPLATES:  # Notion fills it in after it answers
-        waits = datetime.fromisoformat(due) - datetime.fromisoformat(queued[P1]["queued_at"])
+        waits = datetime.fromisoformat(due) - datetime.fromisoformat(row["finished_at"])
         assert waits == timedelta(seconds=60)
     else:
         assert due is None

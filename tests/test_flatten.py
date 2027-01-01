@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from trove.errors import TroveError, UnknownType
-from trove.flatten import PageMeta, capped, flatten_page, flatten_value
+from trove.flatten import PageMeta, answered_after, capped, flatten_page, flatten_value
 
 A = "00000000-0000-4000-8000-0000000000a1"
 B = "00000000-0000-4000-8000-0000000000b1"
@@ -215,3 +215,16 @@ def _mentions(kind: str, n: int) -> list[dict]:
 )
 def test_capped(prop: dict, expected: bool) -> None:
     assert capped(prop) is expected
+
+
+@pytest.mark.parametrize(("kept", "told"), [
+    ({"left_as": "a mark", "fields": {"enam": "a mark"}, "above": ["a page"], "written": 2},
+     {"written": 2}),
+    ({"left_as": "a mark", "above": ["a page"]}, None),  # as with nothing in the row
+    ({}, {}),
+    (["above"], ["above"]),
+])
+def test_the_after_of_a_write_is_answered_without_what_trove_alone_reads(
+    kept: object, told: object
+) -> None:
+    assert answered_after(kept) == told

@@ -35,6 +35,9 @@ CALLER_MAX = 200
 # the profile that reads the journal may hold no right to those pages. Not in the row of a
 # create_page: Notion marks the page above edited itself (seen live).
 ABOVE = "above"
+# Why a body read after a write, or a revert, may be another with no edit in it: the one wording
+# of every answer that says so.
+OTHER_FORM = "Notion keeps the text in another form"
 
 
 def cut(text: str, most: int) -> str:

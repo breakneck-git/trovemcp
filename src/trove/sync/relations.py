@@ -49,6 +49,7 @@ from trove.version import object_of, page_version
 log = logging.getLogger("trove.sync")
 
 _FAILURES = (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete)
+Failure = NotionHTTPError | NotionUnavailable | RateLimited | NotionIncomplete
 
 
 class _OverLimit(Exception):
@@ -56,7 +57,7 @@ class _OverLimit(Exception):
 
 
 def complete(
-    client: NotionClient, page: dict, limit: int
+    client: NotionClient, page: dict, limit: int, failed: dict[str, Failure] | None = None
 ) -> tuple[dict[str, Any], dict[str, dict[str, int]] | None]:
     """A copy of the page's properties, keyed by property id, with every cut field whole.
 
@@ -67,25 +68,29 @@ def complete(
     cut by `limit` alone also says `"limit": limit`: another try with that limit
     would meet it again, which a failure's does not (`write.unchanged`). After a
     429 that outlasted the retries the page's remaining cut fields are not read
-    at all: they keep their slices and go into the second value too.
+    at all: they keep their slices and go into the second value too. `failed`: filled with
+    what the reading of each field failed on, by its id, that 429 for those not read after it.
     """
     props: dict[str, Any] = {prop["id"]: dict(prop) for prop in page["properties"].values()}
     incomplete: dict[str, dict[str, int]] = {}
-    rate_limited = False
+    rate_limited: RateLimited | None = None
     for pid, prop in props.items():
         if not capped(prop):
             continue
         kind = prop["type"]
-        if rate_limited:
-            incomplete[pid] = {"known": len(prop.get(kind) or [])}
-            continue
         try:
+            if rate_limited is not None:
+                raise rate_limited
             values = _read_all(client, page["id"], pid, kind, limit)
-        except (_OverLimit, *_FAILURES) as exc:
-            rate_limited = isinstance(exc, RateLimited)
+        except _OverLimit:
+            incomplete[pid] = {"known": len(prop.get(kind) or []), "limit": limit}
+            continue
+        except _FAILURES as exc:
+            if isinstance(exc, RateLimited):
+                rate_limited = exc
+            if failed is not None:
+                failed[pid] = exc
             incomplete[pid] = {"known": len(prop.get(kind) or [])}
-            if isinstance(exc, _OverLimit):
-                incomplete[pid]["limit"] = limit
             continue
         if kind == "relation":
             prop["relation"] = [{"id": v["id"]} for v in values]
@@ -93,15 +98,6 @@ def complete(
         else:
             prop[kind] = values
     return props, incomplete or None
-
-
-def to_store(
-    client: NotionClient, page: dict, limit: int
-) -> tuple[dict[str, Any], dict[str, dict[str, int]] | None]:
-    """The page's properties as the sync stores them: `complete`, through
-    `strip_volatile`, and the fields left cut."""
-    props, incomplete = complete(client, page, limit)
-    return strip_volatile(props), incomplete
 
 
 def listed_version(page: dict) -> str:
@@ -114,12 +110,12 @@ def row_of(
     client: NotionClient, page: dict, fetched_at: str, limit: int, version: str | None = None
 ) -> Row:
     """The page of an answer that came at `fetched_at` as the row to write, its cut fields
-    read whole (`to_store`). `version`, where it is known already, is its
-    `listed_version`."""
+    read whole (`complete`), through `strip_volatile`. `version`, where it is known
+    already, is its `listed_version`."""
     if version is None:
         version = listed_version(page)
-    props, incomplete = to_store(client, page, limit)
-    return Row(page, props, version, incomplete, fetched_at)
+    props, incomplete = complete(client, page, limit)
+    return Row(page, strip_volatile(props), version, incomplete, fetched_at)
 
 
 def _read_all(

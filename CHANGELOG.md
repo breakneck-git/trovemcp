@@ -132,11 +132,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its body, where `delete_blocks` takes a page or a database with a block, or where a `revert`
   of a `create_page` or a `restore_page` sends the page to the trash; a move of the page out
   of the area of the profile; so with the page another is made under or moved to. The page is
-  read once more after those above it, one request more a look. `delete_blocks` of such a block
-  reads the page and its body again: one call works on a body of some 55 requests to read with
-  4 pages above, and of some 40 with 15, not of about 125, and is refused `body_too_large` past
-  that, or `busy` where it has no time left for it; the `revert` of that `delete_blocks` looks at
-  the place of the page again.
+  read once more after those above it, one request more a look. A write of a body, under any
+  right, reads the page once more right before its first request too, one request more a call;
+  so do `apply_template_destructive`, and `add_comment` on a block or in a discussion.
+  `delete_blocks` of such a block reads the page and its body again: one call works on a body of
+  some 55 requests to read with 4 pages above, and of some 40 with 15, not of about 125, and is
+  refused `body_too_large` past that, or `busy` where it has no time left for it; the `revert`
+  of that `delete_blocks` looks at the place of the page again.
 - The `revert` of a `create_database` or a `restore_database` counts the rows that go to the
   trash before it sends the request: the rights are checked again after the count.
 - `update_schema_destructive` that deletes or converts a files property and removes options in
@@ -155,12 +157,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version: the answer is `ok` with `body_version` null, or `outcome_unknown` where the answer of
   Notion was lost. A page back by then is read whole. Two requests more to read a body for each
   block Notion says has children and lists none of, and none for any other.
+- A write, a `revert` or an `add_comment` with an `anchor` whose page went to the trash while its
+  body was read, and out of what the profile holds too, is refused `forbidden`, as for any page the
+  profile does not hold, with no word of the trash. The place of the page is looked at before the
+  trash is told of, only where the body was cut by the trash. Where Notion finds the page no more,
+  the refusal is `body_not_kept`, and says that it is in the trash or that the integration has no
+  access to it any more.
 - The body of a page that is in the trash itself is refused `body_not_kept`, naming what to restore,
   by `read_body`, `list_comments`, a write of the body and the `revert` of one, and `read_body`
   answers the copy of the sync, where it keeps one, with a `warning`. Before, the code was
   `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error` still for a page
   deleted for good or not shared with the integration. The page is looked at only after such a 404,
   and where it is out of the trash by then its body is asked for once more.
+- `read_body` of a page whose body is given empty and which Notion then finds no more says that
+  the page is in the trash or that the integration has no access to it any more, and how to go on
+  in both cases; so does `list_comments`. The error the sync keeps for such a body says it too, and
+  so does `read_body` where it answers from the copy. Before, both said that the page was in the
+  trash, as if that were known. The code is `body_not_kept`, as before.
 - `list_comments` of a page under a page or a database in the trash is refused `body_not_kept`,
   naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
@@ -189,17 +202,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where the body is empty, and none for any other; what a write counts for its requests holds them.
 - An `append_body`, a `replace_body` or a `revert` that writes in several requests, and whose page,
   or a page or a database above it, goes to the trash between two of them, says what to restore
-  where a look of Trove found it there, and its own `revert` goes on once that is back. Before, it could say that another block stood in the
-  place of one it had made, and the `revert` was refused.
+  where a look of Trove found it there, and its own `revert` goes on once that is back. Before, it
+  could say that another block stood in the place of one it had made, and the `revert` was refused.
 - A write of a body, or a `revert` of one, that Notion refused part-way with its 400 for a page in
   the trash, can be undone or gone on with once the page is back. So the `revert` of a
   `replace_body` that had written a part of the body before back is called again and writes it
   whole; before, it was refused, and the way on was by hand. Where someone edited the body since the
   part was written, before the page went to the trash or once it is back, it is refused
   `version_conflict` and nothing is written over.
-- The `revert` of an `append_body`, a `replace_body` or a `delete_blocks` whose body could not be
-  read after it says that, and how to undo the write by hand. Before, it said that the body had
-  changed, though nobody had edited it. The code is `version_conflict`, as before.
+- The `revert` of an `update_block` or a `delete_blocks` whose body could not be read after it, or
+  was not as the write leaves it, says that, and how to undo the write by hand. So does that of an
+  `append_body` or a `replace_body` an older version made so. Before, it said that the body had
+  changed, which was not known. The code is `version_conflict`, as before.
 - The `revert` of a `replace_body`, done or stopped part-way, or of another `revert` that is undone
   by the body before it, refused `version_conflict` because someone edited the body since, names the
   write whose `before` holds that body, and how to put it back by hand with the edit kept. Before,
@@ -215,7 +229,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the body again.
 - So does the `revert` of an `append_body` or a `replace_body` that meets an edit as it sends the
   trash of a block again: it says how to trash by hand the blocks it left, in the words the next
-  `revert` would. Before, it named them and said only to read the body. Those words leave a block
+  `revert` would: where the answer to that trash was lost, that the first of them may be in the
+  trash already. Before, it named them and said only to read the body. Those words leave a block
   with an edit in a block inside it out of those to trash. Before, they did not say so. Where all
   that was changed is where a numbered list starts, it says only how to set that back for the call,
   and so does any other `revert`. Where a block still to trash is gone from the body too, one like
@@ -228,9 +243,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the journal does not hold it.
   Before, it named every block that stood before the body put back, and an edit was trashed with
   them.
-- The refused `revert` of an `append_body` whose body after is not known, telling which of its blocks
-  to trash by hand, leaves out one with an edit in a block inside it. Before, only a block edited
-  itself was left out, or none was spoken of, and what someone had put inside one went with it.
+- The refused `revert` of an `append_body` whose body after is not known, telling which of its
+  blocks to trash by hand, leaves out one with an edit in a block inside it. Before, only a block
+  edited itself was left out, or none was spoken of, and what someone had put inside one went with
+  it.
 - The `revert` of an `append_body` or a `replace_body` whose own `revert`, stopped part-way, was
   reverted in turn, but not to the end, or reverted once more after that, names the writes to revert
   first, in their order, each until `left` is empty; after them it goes on. None of them is one that
@@ -254,9 +270,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `writes_keep_days` where it is not: of one reverted since, it names the first call. Where the
   first is, and the body the later one left is not known, it says so. Before, it named the later
   row, which holds a body the first had changed.
-- The `revert` of a `revert` that was stopped at its second call or a later one, the body it left not
-  known, names the row of the first call as the one that holds the body to put back by hand. Before,
-  it named the row of the stopped call, which holds the body with a part of that work in it.
+- The `revert` of a `revert` that was stopped at its second call or a later one, the body it left
+  not known, names the row of the first call as the one that holds the body to put back by hand.
+  Before, it named the row of the stopped call, which holds the body with a part of that work in it.
 - `create_page` whose answer was lost no longer names `body` in `not_as_asked` where the page it
   finds is under a database in the trash: its body is not known then, and not another than asked.
 - `attach_file` that looks for a file whose answer was lost, on a page that is in the trash or under
@@ -281,11 +297,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and where the person did it while a `trash_page` or a `restore_page` waited to be sent: its row
   in `list_writes` keeps the page as last read before the request. The refusal names the tool that
   does it all the same, and so does that of a write reverted by such a revert.
+- A page put in the trash in Notion while `append_body`, `replace_body`, `update_block`,
+  `delete_blocks`, the `revert` of one of them, `apply_template`, `apply_template_destructive`,
+  `add_comment` or an `attach_file` into its body was on its way is no longer written: the call is
+  refused `invalid_value`, "is in the trash: restore it first", and says that it may be a page or a
+  database above it that is to be restored. Before, the request was sent all the same: a change
+  went into the trashed page, or Notion's own error came back. Where the page is in the trash
+  before its body is read, the call is refused `body_not_kept`, as `read_body` is. `apply_template`,
+  `attach_file` and an `add_comment` with no `anchor` do not read the body.
 - The `revert` of a `create_page` or a `restore_page` whose page a person has put in the trash since
   says `ok`, with the page where it is, `in_trash` true before and after in `diff` and `inside`
   empty. Before, it was refused `notion_error`, HTTP 404: Notion does not give the body of a page in
   the trash, and the `revert` asked for it. A body Notion does not give of a page out of the trash
   stops the `revert` as before.
+- The `revert` of a `restore_page`, or of the `revert` of a `trash_page`, no longer sends to the
+  trash an edit a person made as the page came back, where Notion's answer to that request was
+  lost. Before, the page read after it was taken for the page as the write left it, the edit with
+  it, and the `revert` trashed it with no word. After a lost answer that `revert` is now refused
+  `version_conflict` each time, on a page nobody edited too, for Trove cannot tell the two apart:
+  to trash the page all the same, use `trash_page` with `expected_version`, as the refusal says.
+  Where the edit is of a field, the `version` the write answers with is of the page before it, so
+  a write by that version is refused too.
+- So it is where Notion's answer came, and the person edited the body before Trove had read it: the
+  `revert` is refused `version_conflict`. Before, the edit was taken for the body the page came
+  back with, and went to the trash with it. The page is read once more after its body for this, one
+  request more for a `restore_page` and for the `revert` of a `trash_page`; where that read fails,
+  the page is back all the same, and the `revert` is refused.
+- The `revert` of a `create_page` no longer sends to the trash with the page an edit a person made
+  before the call had ended: of the body, or of a relation or a people list of 25 or more the
+  call set, between Notion's answer and the read of the body, or of the rest of the list, after
+  it; of the body or of a field the call did not set, where the answer was lost; of any of these
+  or of a field it set, where `trove-sync` stopped before the write was done and a call with the
+  same `idempotency_key` took the page up. Before, the edit was taken for what the write had left,
+  and the `revert` trashed it with no word. Now it is refused `version_conflict` and names
+  `trash_page` with `expected_version` as the way; `not_as_asked` in the answer names such a
+  list, and after a lost answer or such a stop a field a person filled in too. A field that an
+  automation of the database fills in a new page is then named the same, and the `revert` refused.
+- The `revert` of a `create_page`, of a `restore_page`, or of the `revert` of a `trash_page`, no
+  longer sends the page to the trash where Notion did not give, after the write, the rest of a
+  relation or a people list of 25 or more, or of a text with 25 page or user mentions. Before,
+  where it did not give it at the `revert` either, the page was taken for unchanged, and what a
+  person had added to the list went to the trash with no word. Now the `revert` is refused
+  `version_conflict`, on a page nobody edited too, that of a write made by an earlier version too.
+  The refusal names the list, and `trash_page` with `expected_version` as the way. So it is where
+  the list has grown past what `relation_page_limit` lets Trove read since, but for a
+  `restore_page` or a `revert` made by an earlier version, whose row does not tell. A list longer
+  than that both after the write and at the `revert` stops it no more than before: an edit a person
+  made in it goes to the trash with the page, with no word.
+- The same `revert` where Notion gave such a list after the write and refuses to give it now is
+  refused `version_conflict` too, with `trash_page` as the way. Before, it failed with
+  `notion_error`, however often it was called. It still does where what stopped the list is not a
+  refusal of that page: Notion is busy or down, does not accept the token, or answers with a list
+  Trove cannot read, and then for as long as that lasts. An edit seen in another field is named
+  whether the list can be read or not.
+- That refusal, and the one for a list Notion did not give after the write, say when `trash_page`
+  with `expected_version` works. Where Notion gave the list at one of the two and not at the other,
+  that call may be refused too until a full pass of the sync has read the page again
+  (`full_interval_s`): call it after that, with the version `query` gives then.
+- An `update_page`, or the `revert` of one, of a page that is in the trash in Notion, which the sync
+  has not seen yet, is refused `invalid_value`, "is in the trash: restore it first", with nothing
+  sent, and so is its `dry_run`. Before, the request was sent and Notion's own error came back, and
+  the `dry_run` said that the write would go.
+- The `revert` of an `update_page`, or of the `revert` of one, no longer writes over an edit a
+  person made in a property the write set, between the write and the read of the page after it.
+  Before, the edit was taken for what the write had left, `diff` in the answer gave it as written,
+  and the `revert` erased it with no word. Now `not_as_asked` in the answer names the property,
+  `diff` tells what was asked for, and the `revert` is refused `version_conflict`: use
+  `update_page` with the values you want. So it is with a value an automation of the database
+  gives such a property in those seconds.
+- A `create_page` found after a lost answer is no longer said to be `not_as_asked` for a relation
+  to a page in the trash, nor its `revert` refused. Notion takes such a relation and shows it
+  without that page. Trove asks Notion whether each page the relation lacks is in the trash. A
+  retry with the same `idempotency_key` takes such a page; before, it was refused
+  `ambiguous_retry`.
+- The `revert` of an `update_page`, or of the `revert` of one, no longer takes out of a relation
+  its link to a page in the trash that the write had set. Notion keeps the link and does not show
+  it, so the `revert` wrote the list before without it, and the page was not in the relation once
+  it was restored. Now `warning` in the answer names such pages, and the `revert` asks Notion about
+  each before it writes. One still in the trash keeps its link, one the write itself added too; the
+  `revert` is refused where they make a list of more than 100. One restored and taken out of the
+  relation since is not put back, and `warning` names it. Where Notion finds no such page the
+  `revert` is refused `invalid_value`, and where it does not tell it fails with `notion_error`;
+  nothing is written. After the last of them the page is read again: one edited, moved or put in the
+  trash while Notion was asked is not written over, and the `revert`, or its `dry_run`, is refused.
+  Where the call has no time to ask about them all, for there are many, the page has long lists or
+  Notion is slow, nothing is written, and the refusal says to revert again later, and how to put
+  the values back by hand if that ends the same way. A write made by an earlier version is
+  reverted as before, without such links.
+- An `update_page` whose answer was lost is known for one that landed where all the relation lacks
+  is in the trash; before, it was `outcome_unknown`. Where all it added is in the trash the page
+  does not tell, and the list is sent once more. Where Notion does not say whether such a page is
+  in the trash, the write is `outcome_unknown`.
+- The end of a date range whose offset is not that of its start is kept as the moment asked for.
+  Notion keeps one offset for both, that of the start, with the hours of the end as sent: an end
+  of `11:00-05:00` after a start at `+02:00` became `11:00+02:00`, seven hours early, with no
+  word. Now Trove sends the end at the offset of the start: `18:00+02:00`. So does the `revert`
+  of a write of a range that runs over a change of the clocks: before, it put the end back an
+  hour off.
+- A write whose answer was lost is known for one that landed also where Notion keeps the value in
+  another form: a whole number past 2^53, rounded to a double; a time with seconds, kept to the
+  minute; a day in a range with a time, kept as its midnight; a status set to null, which takes
+  its default option; a file given twice by one name and link, kept once. So it is where the
+  option it set was renamed since, and where a `revert` put back a verification past its end, or a
+  relation that held a page twice. Before, it was `outcome_unknown`. The `revert` counts such a
+  page once: a relation of 100 pages with one of them twice was refused.
 - `trove-sync` starts on a journal of writes with a row that cannot be read: it is no JSON, is
   nested too deep, or holds half of a character or a file whose type is no name. Before, it
   ended with a traceback, at every start. What such a row held is dropped, for it may be of a
@@ -315,7 +430,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write itself. Where the row does not say any more what a revert did, the refusal counts the
   blocks it may have written among those to delete by hand. And where the body, or the page, is
   not as a write of any kind left it, and the row of a later write of its chain cannot be read,
-  the refusal names that row, and does not lay it to an edit. `list_writes` shows
+  the refusal names that row, and does not lay it to an edit. Where a row does not say which write
+  it reverted, and it is not known whether it took out a part of the body to bring back, the
+  `revert` of a later revert is refused `invalid_value` and names it. `list_writes` shows
   the bytes it cannot read as `�`. A
   `create_page` or an `add_comment` whose answer was lost, called again with its
   `idempotency_key`, is refused `invalid_value` where the row does not say when it was sent:
@@ -382,7 +499,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   So is the `revert` of a write of a body, or of a `move_page`, `create_page`, `trash_page` or
   `restore_page`, where a list of blocks, the id of what they stood in, a count, a flag, a place
   or a version in its row was spoiled: before, it was `internal_error`, or went on by what the row
-  held.
+  held. So is that of an `update_page` whose list of pages in the trash, or of properties not as
+  asked, was spoiled, and that of a `delete_blocks` whose row says of other parents which blocks
+  stood in them than what stood before, or does not say where one of its blocks stood: the refusal
+  names both keys, for nothing tells which one is spoiled.
+  So is that of a write or a `revert` whose row names a block twice, or fewer blocks than it says it
+  moved, and that of an `update_block` whose row names no block: before, the first ended part-way
+  with the body back, the second was `ok` with blocks left where the write had put them, and the
+  third said that `block_id` must be the id of a block, which a `revert` does not take.
   So is that of a write of a body where the rows of the reverts below it name one another in a
   ring, and the refusal names the way by hand to the body before: before, it went on, or said that
   the body had changed, and that of a revert in the ring was `internal_error`.
@@ -398,6 +522,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Notion took anything of it, says that there is nothing to revert.
   A profile with no right to what the write changed is told `forbidden`, as for a row that is
   whole.
+- A `revert` of a body carried out to its end, with the body it left not the one before the write,
+  says so in its `warning`: someone edited the body since or while the write ran, or Notion keeps
+  the text in another form, or the journal does not name every block the write moved. Before, it
+  was `ok` with no word of it. It takes no request more, and nothing is said where the body was not
+  read after.
+- The refused `revert` of an `append_body` whose last request had no answer says how to set the
+  start of a numbered list back where that alone was changed since, as that of any other write of
+  a body does. Before, it said only that the write may or may not have landed, and to look at the
+  page first.
 - A `create_page` or an `add_comment` with the `idempotency_key` of a write whose journal row was
   spoiled in the file of the database is refused `invalid_value` before anything is written, in
   its `dry_run` too, where a value it goes by is not of the form a write keeps there: an id has to
@@ -580,9 +713,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   U+E007F. A write of a body with one not known
   before, U+2029 say, answered `body_version` null with "someone edited it meanwhile", and its
   `revert` was refused `version_conflict`.
-- A text of more than 2,000 characters goes in pieces, and none ends inside a flag written with tags,
-  such as England's, unless the flag is longer than a piece. Before, such a flag could go in two
-  halves, and Notion left a black flag of it. Where that makes more pieces than the 100 Notion
+- A text of more than 2,000 characters goes in pieces, and none ends inside a flag written with
+  tags, such as England's, unless the flag is longer than a piece. Before, such a flag could go in
+  two halves, and Notion left a black flag of it. Where that makes more pieces than the 100 Notion
   takes, the refusal says so. Where marks or a link divide such a flag, the `warning` says that its
   tags are not kept.
 - An `update_page` of a `url`, an `email` or a `phone_number` with such a character, whose answer
@@ -607,6 +740,136 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the words of the refusal are not known, it says both to revert again and the way by hand.
 - An `update_block` that Notion refused, and a `revert` of one that it refused, have no
   `version_after` in the journal. Before, they held the version from before the edit.
+- The `revert` of the `revert` of an `append_body` that wrote nested blocks puts back only those
+  blocks, as it says. Before, it wrote the whole body anew and sent the blocks around them to the
+  trash, their comments and the links to them with them; beside a block markdown does not carry,
+  a table say, it was refused `invalid_value`.
+- An `append_body` or a `replace_body` whose body could not be read after it, one that failed part
+  way too, has a `revert`: it reads the body, and goes on where that is the body the write left.
+  Before, it was refused though nobody edited the page. A write made by an older version still is.
+- A page with a relation of more than 25 links, some of them to pages in the trash, so that fewer
+  than 25 show, or none, is written with the `version` that `query` gives. Before, `update_page`
+  of any property, its `dry_run` and `trash_page` were refused `version_conflict` each time,
+  though nobody edited the page, and a full pass did not help. Nothing has to be synced again.
+- The `revert` of an `update_page` that wrote the icon is refused `version_conflict`, its `dry_run`
+  too, where someone changed the icon since. Before, only an icon Notion hosts stopped it, and
+  any other was written over, which the `dry_run` did not say. A custom emoji is told by its id:
+  one renamed since, or with another picture, is no change.
+- The `revert` of a `create_page` or a `restore_page` is refused `version_conflict`, its `dry_run`
+  too, where someone put, changed or took off the icon or the cover of the page since, or where one
+  of them is a file Notion hosts, which does not tell. Before, the page went to the trash with that
+  edit, and nothing said so. A `create_page` that takes up a page it made earlier names an icon or a
+  cover put there meanwhile in `not_as_asked`. A write made by an older version is reverted as
+  before, but for a `create_page` of 0.4.0 that was asked for an icon: the journal keeps that
+  icon, and its `revert` is refused where the page has another now, or none.
+- A write that changes the icon of a database or of its collection, or the `revert` of one, whose
+  answer was lost, tells a custom emoji by its id. Before, one renamed at that moment, or given
+  another picture, left the write `outcome_unknown`.
+- The `revert` of a write to the icon or the cover of a database, or to the icon of its collection,
+  is refused `version_conflict`, its `dry_run` too, where Notion hosts the image the write left and
+  the one there now: nothing tells whether it is the same one. Before, an image someone uploaded
+  since was written over.
+- A write over an icon or a cover uploaded in Notion of a database, or over such an icon of its
+  collection, whose answer was lost, is `outcome_unknown` where someone uploaded another image at
+  that moment. Before, the answer said that the write did not land, though it had.
+- An `update_page_destructive` that writes over a page's icon uploaded in Notion, and whose answer
+  was lost, does not write over another image someone uploaded there at that moment: it is
+  `outcome_unknown`. Before, it was sent again and that image was lost, the answer `ok`.
+- The `revert` of an `update_page` or a `trash_page` goes on where a property was added to the
+  collection since, or left it, and that of a `create_page` or a `restore_page` where one was added
+  and is empty. Before, each was refused `version_conflict` though nobody edited the page. The
+  refusal names the property that stops it, one the write did not set too. The `revert` of a write
+  made by 0.4.0 or older is still refused.
+- The `revert` of an `update_page` is refused `version_conflict` where a property it would put back
+  is not on the page now, or is of another type, and names it.
+- The `revert` of a `replace_body` that wrote the body before back and could not read it goes on
+  when called again: it trashes what is left. Before, it was refused `invalid_value`, both bodies
+  left on the page.
+- The `revert` of a `create_page` whose body could not be read after it was made trashes the page
+  where the body is the one it was made with. Before, it was refused.
+- An `append_body` or a `delete_blocks` whose outcome is not known, an answer lost or `trove-sync`
+  killed in the middle, has a `revert`: it tells by the body what landed and takes that back.
+  Before, it was refused. An `append_body` whose last request landed with no answer still is, and
+  the refusal names the blocks known to be its own. So is a write an older version was
+  killed in.
+- The `revert` of a `delete_blocks` is refused `version_conflict`, its `dry_run` too, where a block
+  of it was brought back since, moved to another page or under another block, and deleted there.
+  Before, that block came out of the trash there, on a page the profile may have no `write` on.
+  Each block is read first, those one call has the time to bring back: the rest are in `left`, as
+  they are where the requests take the time. With no time for one, it is `busy`. One moved after
+  it was read is named in `warning`, with the place it came back in.
+- The `revert` of a `delete_blocks` goes on when called again after one whose request, its answer
+  lost, brought a block back only once the call had ended. Before, it was refused
+  `version_conflict` each time. One with no time left to send such a request again is
+  `outcome_unknown`; before, it was done with that block in `left`.
+- So do the `revert` of a `delete_blocks` whose own request landed late, and a `revert` of an
+  `append_body` or a `replace_body` called again after one whose request did. Before, each was
+  refused each time: `version_conflict`, or `invalid_value` where the answer lost was to the first
+  trash of a `delete_blocks`. A call that sends blocks to the trash is
+  `outcome_unknown` where the answer to a request was lost and the block had not gone when last
+  read, whatever ended the call; before, it was done with that block in `left`, `partial_write` or
+  `notion_error`. The `revert` of a `replace_body` that ends so goes on where the request landed
+  late too, and sends that block to the trash again before it writes the body before. Where it is
+  the first of the old blocks, it alone comes back as a new one, and the others keep their ids.
+- The `revert` of a `delete_blocks` whose block may go to the trash yet sends it there again,
+  and then brings it back with the others: a request that lands before that takes nothing away.
+  One that lands after it, as before, puts the block in the trash once more, to be brought back
+  from the page history. Where the `revert` cannot send it there again, or someone has put a page
+  or a database in that block since, the block is left where it stands and `warning` names it, in
+  the `dry_run` too.
+- A `revert` whose trash Notion refuses with 400, 403 or 404, or with the 429
+  `public_api_request_blocked`, names the block, to be trashed in Notion before the `revert` is
+  called again. Before, it said only to call it again, which was refused so too.
+- The `revert` of a `delete_blocks` that finds a block of it moved elsewhere, or brings one back
+  in another place and then fails, says to move it back before the `revert` is called again, and
+  to trash it there where that revert is to find it in the trash.
+  Before, one that stood elsewhere was counted as brought back, and `warning` said only that the
+  body was not the one the write left; after such a failure it said only to call it again.
+- A `revert` called again after one whose outcome is not known reads the body once, not twice.
+  Before, it was refused `body_too_large` each time for a body whose reads take most of a call.
+- The `revert` of a `delete_blocks` brings a page inside the body back. Before, Notion refused
+  it, and the refusal said to revert again, which was refused so too; the blocks after the page
+  stayed in the trash with it.
+- The `revert` of a `delete_blocks` of more blocks than one call brings back goes in parts: each
+  call brings back those it has time for, from the first, and names the rest in `left`; call it
+  again until `left` is empty. Before, one of 39 blocks or more was refused `body_too_large`, and
+  where the outcome of the delete was not known, it could be `busy` each time. Such a delete stays
+  `unknown` in `list_writes` until each of its blocks was read.
+- The `revert` of a `delete_blocks` in a large body leaves out the read of the body after it where
+  one call has no time for it: the blocks are back, `body_version` is null, and `warning` says to
+  `read_body` before the next write of the body. Before, it was refused `body_too_large`. It still
+  is where the body is too large to be read once and one block brought back; the refusal comes
+  with the first call, before anything is written, and names the blocks and the page history in
+  Notion. Where Notion slows down between the calls, or while the blocks come back, it may come
+  with a later one: the blocks brought back stay, and it names the others. A look at the place of
+  the page that a wait alone asked for makes it `busy`.
+- A `delete_blocks` in a body too large for its `revert` to bring one block back is refused
+  `body_too_large`, with nothing written, its `dry_run` too: delete the blocks in Notion. Before,
+  it went through, and its `revert` was refused.
+- The `revert` of a `delete_blocks` that finds a block a revert before brought back gone again, as
+  where a trash whose answer was lost lands late, names it and the blocks left to bring back from
+  the page history.
+- A write that has landed answers in time where Notion asks for a long pause at the read after it:
+  a pause that would end past the wait for the answer is not waited out, and what was not read is
+  not known (`body_version` null, or `db_fresh` false). A long list of the page, the page on the
+  other side of a relation and the schema a write changed are then left to a later pass. Before,
+  the caller was told that the outcome of a write that was done is not known.
+- A write is not sent where Notion asks for a wait so long, or a request hung so long, that its
+  answer would come after the 180 s it is waited for, and the same call made again has the time:
+  it is refused `notion_error` at once, with nothing written, and says to call again. Before, the
+  wait was waited out, other writes were kept waiting with it, and the write landed after the
+  caller was told that its outcome is not known. An edit of a body was refused `busy` once such a
+  wait was over; it is `notion_error` now, at once. README, *Refusal codes*, says where an answer
+  may still come later.
+- Where the `revert` of a `delete_blocks` sends to the page history for blocks it did not read in
+  the trash, it says to see first that none of them stands on another page now. Before, it did not:
+  a block someone had moved there, brought back, stood in both places.
+- The `revert` of a `replace_body` refused `version_conflict` says that a `revert` before left a
+  part of the body before at the end of the page also where one after that lost the answer to its
+  first request and wrote nothing. Before, it said only that the body had changed.
+- The `revert` of a `delete_blocks` whose block may go to the trash yet leaves that block where it
+  stands also where slow reads leave no time to send it there again. Before, it was `busy` each
+  time.
 - A day given to a date as `20260115` or `2026-W03-4` is written as that day. Before, Notion kept
   `20260115` as the midnight of the day, a time.
 - A date given by its week with no day, `2026-W03`, is refused `invalid_value`. Before, it was sent.
@@ -627,8 +890,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty, and `lossless` is false, as with any copy. A `delete_blocks` of an original whose copy
   is on the same page answers the `body_version` the page then has, and its `revert` brings the
   original back where it stood at the end of the page or of its block. It reads the body twice:
-  past some 60 requests to read it is refused `body_too_large`, which says to delete the copies in
-  the same call or before it. Any other write made while the original was found is refused
+  past some 60 requests to read it is refused `body_too_large`, which names the copies to delete in
+  the same call or before it, and the block to delete in place of what is in it where that would
+  leave it empty. Any other write made while the original was found is refused
   `version_conflict` by `revert`. Before, `read_body`, each write of the body and its `revert`
   were refused `notion_error` with a 404, and the sync kept the body as it was before, or none.
 - `update_view` with an empty `name`, or one of spaces alone, says that a name is not to be empty.
