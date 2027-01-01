@@ -47,6 +47,9 @@ written").
   are yours to decide in Notion.
 - Anything that needs control of the machine already: the config file, the
   environment or the database file being writable by someone else.
+- An access control list on macOS that lets another account write the profile
+  file, or a directory above it. Trove looks at the mode (`chmod`) alone and does
+  not see such a list: `ls -le` shows it, `chmod -N` takes it off.
 - A stale answer from a sync that fell behind: every answer says so in its
   freshness.
 - Text in Notion that reads like a command to an AI client. The server does not

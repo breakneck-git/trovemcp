@@ -2486,7 +2486,9 @@ each read the file; where they run as two accounts, give it to root or to the ow
 directory, or keep it in a directory nobody else may write. Give it away only with
 `[write.accounts]` filled in: with no such table its new owner is the only account that
 writes. The refusal names the file
-or the directory and its mode; `chmod g-w,o-w` on it mends it. A group may read it
+or the directory and its mode; `chmod g-w,o-w` on it mends it. Trove goes by the mode alone: an
+access control list of macOS that opens the file to others is not seen (`ls -le` shows one,
+`chmod -N` takes it off). A group may read it
 (0640 on the file, 0750 on its directory). The server looks at the profile file before it calls `trove-sync` at
 all, and then refuses a write itself, whatever the account and with no row in
 the journal: under `TROVE_PROFILE`, while the file cannot be used or lacks that
