@@ -11,7 +11,8 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Any
+from functools import partial
+from typing import Any, TypeVar
 
 from trove import db, sources, write_protocol
 from trove.flatten import page_parent
@@ -50,6 +51,8 @@ from trove.sync.write_journal import (
 from trove.version import canonical_json
 from trove.write_base import Refused
 from trove.write_values import page_id_of
+
+T = TypeVar("T")
 
 
 def template(value: Any) -> dict | None:
@@ -435,7 +438,7 @@ class Places:
             return {}
         page_id = write_area.page_of(
             block_id,
-            lambda oid: self._asked_once(self._client.get_block, oid, arrived),
+            lambda oid: self.asked_once(partial(self._client.get_block, oid), arrived),
             write_area.MAX_DEPTH)
         return {} if page_id is None else {"page_id": page_id}
 
@@ -448,18 +451,19 @@ class Places:
         if (not self._settings.bodies.enabled or parent.get("type") != "database_id"
                 or not isinstance(db_id, str)):
             return None
-        database = self._asked_once(self._client.get_database, db_id, arrived)
+        database = self.asked_once(partial(self._client.get_database, db_id), arrived)
         return None if database is None else parent_of(database)
 
-    def _asked_once(self, get: Callable[[str], dict], oid: str, arrived: float) -> dict | None:
-        """What `get` gives of `oid`, asked for as `page_above` says; None where it is not."""
-        if write_protocol.past_answer(time.monotonic() - arrived,
-                                      REQUEST_S + write_protocol.CALL_SECONDS_MAX, 1.0):
+    def asked_once(self, ask: Callable[[], T], arrived: float,
+                   after: float = write_protocol.CALL_SECONDS_MAX) -> T | None:
+        """What `ask` gives of Notion, asked for as `page_above` says; None where it is not.
+        `after`: the seconds of the requests the call may still send after it."""
+        if write_protocol.past_answer(time.monotonic() - arrived, REQUEST_S + after, 1.0):
             return None
         try:
             with self._client.raising_429(repeat_s=0):
-                return get(oid)
-        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped):
+                return ask()
+        except (NotionHTTPError, RateLimited, NotionUnavailable, Stopped, Failed):
             return None
 
     def _parent_held(self, page_id: str) -> str | None:

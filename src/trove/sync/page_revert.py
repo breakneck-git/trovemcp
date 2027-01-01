@@ -9,7 +9,7 @@ import json
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from functools import partial
 from typing import Any, Literal
@@ -218,18 +218,19 @@ class PageReverts:
                           "was written: look at what it wrote and put it back by hand")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
-        with self._unsure_told(journal, profile, row):
+        with self._unsure_told(journal, profile, row, since.at):
             return self._revert(journal, profile, request, row, since)
 
     @contextmanager
     def _unsure_told(self, journal: Journal, profile: Profile,
-                     row: sqlite3.Row) -> Iterator[None]:
+                     row: sqlite3.Row, arrived: float) -> Iterator[None]:
         """What the revert of write `row`, of whatever kind, finds other than that one left it is
         not laid to an edit where a revert after it in its chain may have left it so
         (`_unsure_after`): what the write changed is looked at then (`_stands`). As it was before
         the write, nothing is left to revert; as the write left it, the edit is of something
         else, and is said as it is; else the two are not told apart. What a page changed under
-        way is refused by is not of it: the page was as the write left it as the call came."""
+        way is refused by is not of it: the page was as the write left it as the call came, at
+        `arrived`."""
         try:
             yield
         except (Refused, BodyChanged, ChangedSince) as exc:
@@ -242,7 +243,7 @@ class PageReverts:
             if unsure is None:
                 raise
             by, lost, why = unsure
-            stands = self._stands(profile, row, done, exc)
+            stands = self._stands(profile, row, done, exc, arrived)
             if stands == "as left":
                 raise
             if stands == "as before":
@@ -295,12 +296,13 @@ class PageReverts:
             f"the outcome of write {last['id']}, a revert of write {last['reverts']}, is not "
             "known, nor whether that one left it so or someone edited it")
 
-    def _stands(self, profile: Profile, row: sqlite3.Row, done: str,
-                exc: Refused | Failed) -> Literal["as before", "as left"] | None:
+    def _stands(self, profile: Profile, row: sqlite3.Row, done: str, exc: Refused | Failed,
+                arrived: float) -> Literal["as before", "as left"] | None:
         """How what write `row` changed stands now, by its values: all of them as before the
         write, or all as it left them. None where neither, where one of them could not be read
         whole, or of a write whose values are not compared. `exc`: what its revert was refused
-        by, raised again where the values are not what it is about."""
+        by, raised again where the values are not what it is about. The refusal is known already,
+        and only its words are asked for: it waits for none of them (`Places.asked_once`)."""
         if done == "update_block":
             if not isinstance(exc, BodyChanged) or exc.live is None:
                 return None
@@ -313,20 +315,39 @@ class PageReverts:
         held = page_values.read_record(row) if done == "update_page" else None
         if held is None:
             return None
-        source, _stored = self._places.stored(row["target_id"], gone_too=True)
         try:
-            page = self._places.allow_held(profile, REVERSE_LEVEL[done], source, row["target_id"])
-            read = self._page_writes.read_whole(page)
+            now = self._values_now(profile, REVERSE_LEVEL[done], row["target_id"], held[0], arrived)
         except Refused:  # it is not where it was: no revert of its values moved it
             raise exc from None
-        except Failed:
+        if now is None:
             return None
-        if page_values.stand(page, read, *held):
+        if page_values.stand(*now, *held):
             return "as before"
         left = after_of(row)
         return "as left" if isinstance(left.get("properties"), dict) and page_values.stand(
-            page, read, {pid: left["properties"].get(pid) for pid in held[0]},
+            *now, {pid: left["properties"].get(pid) for pid in held[0]},
             left.get("icon", page_values.KEEP)) else None
+
+    def _values_now(self, profile: Profile, level: str, page_id: str, of: Container[str],
+                    arrived: float) -> tuple[dict, page_values.Read] | None:
+        """The page as read now and its properties `of`, by id, each asked for with no wait
+        (`Places.asked_once`); None where one of them was not read whole."""
+        source, _stored = self._places.stored(page_id, gone_too=True)
+        page = self._places.asked_once(
+            partial(self._places.allow_held, profile, level, source, page_id), arrived, after=0)
+        if page is None:
+            return None
+        whole: dict[str, Any] = {}
+        for name, prop in page["properties"].items():
+            if prop["id"] in of:
+                # By itself: after one that was not read no other is asked for.
+                read = self._places.asked_once(partial(
+                    self._page_writes.read_whole, {**page, "properties": {name: prop}}),
+                    arrived, after=0)
+                if read is None or read[1]:
+                    return None
+                whole.update(read[0])
+        return page, (whole, {})
 
     def _revert(self, journal: Journal, profile: Profile, request: dict, row: sqlite3.Row,
                 since: body_write.Came) -> dict:

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,7 +33,10 @@ from test_revert_held_row import (  # noqa: F401 - a fixture
 from test_write_admin import admin_daemon  # noqa: F401 - a fixture
 from test_write_update_window import MANY, OURS, crowd, set_owner
 
+from trove.notion import REQUEST_S
+from trove.sync import write_place
 from trove.sync.write_journal import STOPPED, UNSENT, landed_then_failed
+from trove.write_protocol import ANSWER_MARGIN_S, ANSWER_TIMEOUT_S
 
 KINDS = pytest.mark.parametrize("op", ["update_block", "update_page"])
 # How a revert ends with its outcome not known, and whether its request landed.
@@ -303,6 +308,98 @@ def test_a_long_list_and_an_icon_are_as_before_only_where_all_of_them_are(
     fake.clear_failures()
 
     assert (_nothing_left if edited is None else _not_told)(write_id, by) in said, said
+
+
+def _reads(daemon: Daemon, fake: FakeNotion, write_id: int, by: int) -> range:
+    """Which reads of the refused revert of `write_id` are for its words alone, those of the page
+    and of its lists that it makes again once it is refused."""
+    daemon.mark = len(fake.requests)
+    assert _nothing_left(write_id, by) in str(daemon.revert(write_id, profile="whole")["error"])
+    made = [path for method, path, _, _ in fake.requests[daemon.mark:] if method == "GET"]
+    half = len(made) // 2
+    assert made and made[:half] == made[half:], made
+    return range(half, len(made))
+
+
+@pytest.mark.parametrize("long", [False, True], ids=["a number", "a list and a number"])
+@pytest.mark.parametrize(("status", "code"), [
+    (429, "rate_limited"), (503, "service_unavailable"), (404, "object_not_found")])
+def test_a_refusal_waits_for_no_read_of_what_stands_now(
+    whole: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, long: bool, status: int,
+    code: str
+) -> None:
+    """It is refused already: a read that fails is asked for once, and is the last one."""
+    write_id = _long_written(whole, fake) if long else _asked(whole, fake, "update_page", 0)
+    by = _ended_so(whole, fake, write_id, "lost")
+    waited: list[float] = []
+    monkeypatch.setattr(whole.client, "_sleep", waited.append)
+
+    for nth in _reads(whole, fake, write_id, by):
+        whole.mark = len(fake.requests)
+        fake.fail("^/v1/", status, 99, "400" if status == 429 else None, method="GET", after=nth,
+                  code=code)
+        said = str(whole.revert(write_id, profile="whole")["error"])
+        fake.clear_failures()
+
+        assert _not_told(write_id, by) in said, (nth, said)
+        assert len(fake.requests) == whole.mark + nth + 1, nth
+        # No more than there is between any two requests.
+        assert max(waited, default=0) <= whole.client._interval_s < 1, (nth, waited)
+
+
+def test_a_refusal_reads_again_only_what_the_write_changed(
+    whole: Daemon, fake: FakeNotion
+) -> None:
+    """Not the long list beside it, which the revert has read."""
+    crowd(whole, fake, MANY)
+    write_id = int(whole.call(op="update_page", profile="whole", page_id=P4,
+                              expected_version=whole.version(P4),
+                              properties={"Amount": 7})["write_id"])
+    by = _ended_so(whole, fake, write_id, "lost")
+    whole.mark = len(fake.requests)
+
+    assert _nothing_left(write_id, by) in _said(whole, fake, write_id, "invalid_value")
+
+    read = [path for _, path, _, _ in fake.requests[whole.mark:]]
+    assert any("/properties/" in path for path in read[:-1]), read
+    assert read[-1] == read[0] == f"/v1/pages/{P4}", read
+
+
+def test_a_refusal_late_already_is_told_with_no_read_of_what_stands_now(
+    whole: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one who asked waits for it no longer than `ANSWER_TIMEOUT_S`, and a read that hangs is
+    given up after `REQUEST_S`."""
+    write_id = _asked(whole, fake, "update_page", 0)
+    by = _ended_so(whole, fake, write_id, "lost")
+    first, *_ = _reads(whole, fake, write_id, by)
+    late = ANSWER_TIMEOUT_S - ANSWER_MARGIN_S - REQUEST_S
+    clock = time.monotonic
+    for spent, reads in ((late - 5, 2 * first), (late + 1, first)):
+        began = len(fake.requests)
+        monkeypatch.setattr(write_place, "time", SimpleNamespace(
+            monotonic=lambda spent=spent: clock() + spent))
+
+        said = str(whole.revert(write_id, profile="whole")["error"])
+
+        assert len(fake.requests) == began + reads, (spent, said)
+        assert (_nothing_left if reads > first else _not_told)(write_id, by) in said, said
+
+
+def test_a_refusal_late_once_the_page_is_read_reads_no_list_of_it(
+    whole: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_id = _long_written(whole, fake)
+    by = _ended_so(whole, fake, write_id, "lost")
+    first, *_ = _reads(whole, fake, write_id, by)
+    clock, began = time.monotonic, len(fake.requests)
+    monkeypatch.setattr(write_place, "time", SimpleNamespace(monotonic=lambda: clock() + (
+        ANSWER_TIMEOUT_S if len(fake.requests) > began + first else 0)))
+
+    said = str(whole.revert(write_id, profile="whole")["error"])
+
+    assert len(fake.requests) == began + first + 1, said
+    assert _not_told(write_id, by) in said, said
 
 
 def test_a_list_grown_since_past_what_its_page_shows_is_not_as_before_where_it_cannot_be_read(

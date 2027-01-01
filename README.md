@@ -2617,9 +2617,12 @@ does not read the body again: a block taken out of the trash twice takes no edit
 not undo what came back.
 A revert of an `update_page` or an `update_block` is made by the next one where it did not
 land. Where all that the write changed is as it was before it, the next one is refused
-`invalid_value`: there is nothing to revert. Of any other value, and of an `update_schema`, an
-`update_database`, an `update_view` or a `move_page`, the refusal says that it is not known
-whether the revert before left it so or someone edited it, and nothing is sent.
+`invalid_value`: there is nothing to revert. Where all that an `update_page` changed is as it left
+it and something else of the page is not, the refusal is `version_conflict` and names what someone
+edited. Of any other value, and of an `update_schema`, an `update_database`, an `update_view` or
+a `move_page`, the refusal says that it is not known whether the revert before left it so or
+someone edited it; of an `update_block` it is `invalid_value`. So it is where Notion does not give
+at once what stands there now: a refusal waits for no such reading. Nothing is sent in any of these.
 
 **What `dry_run` answers.** For most writes `notion_request`, the request it would send. For a
 file, `name` with `block_id`, or with `property` and `beside`, the files that stay. For blocks,

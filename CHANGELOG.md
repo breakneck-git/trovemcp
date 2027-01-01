@@ -329,11 +329,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of a write whose earlier `revert` has an outcome that is not known lays what it
   finds to no edit, where that earlier one may have left it so. Where all that an `update_page` or
   an `update_block` changed is as it was before the write, it is refused `invalid_value`: there is
-  nothing to revert. Of anything else, and of an `update_schema`, an `update_database`, an
-  `update_view` or a `move_page`, the refusal names the earlier `revert`, says that it is not
-  known whether that one left it so or someone edited it, and where what was there before is;
-  before, it said that the page, the body or the database had changed. So it is where the row of
-  the earlier `revert` cannot be read. Nothing is sent to Notion in either, as before.
+  nothing to revert. Where all that an `update_page` changed is as it left it and something else
+  of the page is not, the refusal names what someone edited, as before. Of anything else, and of
+  an `update_schema`, an `update_database`, an `update_view` or a `move_page`, the refusal names
+  the earlier `revert`, says that it is not known whether that one left it so or someone edited
+  it, and where what was there before is; before, it said that the page, the body or the database
+  had changed. So it is where the row of the earlier `revert` cannot be read. Of an
+  `update_block` each of these refusals is `invalid_value`, and `list_writes` gives the call as
+  `refused`; before, `version_conflict` and `failed`. Nothing is sent to Notion in any of these, as
+  before.
 - The refusal of the `revert` of an `update_schema_destructive` says all that the write did.
   Before, one that pointed a relation elsewhere was said to have deleted a property or changed
   its type, and of one that removed options and did more, the options alone were told. Where the
