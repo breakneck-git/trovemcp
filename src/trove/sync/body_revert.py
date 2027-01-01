@@ -512,6 +512,7 @@ def unappend(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     left: list[str], expected: str, *, admit: Callable[[str], None], dry_run: bool,
     since: Came, gone: int = 0, whose: str = "append", written: int | None = None,
+    first_may_go: bool = False,
 ) -> dict:
     """The revert of an append, and of a replace once its blocks are known: the
     blocks the write (`whose`) made at the top level that are still to trash
@@ -519,12 +520,14 @@ def unappend(
     `expected`, the version the last write to it left. That version may hold a
     page or a database put in them before it was read: the level is that of the
     trash of all of them (`admit_trash`). `gone`: how many of the first of
-    `left` may be in the trash already (`_to_trash`). `written`: 0 for a call of
-    the revert that writes the body before back first (`unreplace`), which a dry
-    run of it says (`_trash_some`)."""
+    `left` may be in the trash already (`_to_trash`). `first_may_go`: the trash of
+    the first was sent by a revert before, and may land while this one runs (`Writer.may_go`).
+    `written`: 0 for a call of the revert that writes the body before back first (`unreplace`),
+    which a dry run of it says (`_trash_some`)."""
     return _trashing(conn, client, journal, page_id, whose, partial(
         _unappend_open, conn, client, journal, page_id, left, expected,
-        admit=admit, dry_run=dry_run, since=since, gone=gone, written=written))
+        admit=admit, dry_run=dry_run, since=since, gone=gone, written=written,
+        first_may_go=first_may_go))
 
 
 def left_by_hand(whose: str, left: list[str], *, first_may_go: bool = False) -> str:
@@ -655,12 +658,16 @@ def _trashing(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
 def _unappend_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     left: list[str], expected: str, writer: Writer, *, admit: Callable[[str], None],
-    dry_run: bool, since: Came, gone: int, written: int | None,
+    dry_run: bool, since: Came, gone: int, written: int | None, first_may_go: bool,
 ) -> dict:
-    with or_else(FROM_HISTORY), or_by_hand(left_by_hand(writer.whose, left)):
+    with or_else(FROM_HISTORY), or_by_hand(
+            left_by_hand(writer.whose, left, first_may_go=first_may_go)):
         waited, live, _pace = read_on(conn, client, journal, page_id, expected, since,
                                       to_trash=left[gone:])
         ours = _to_trash(live, left, gone)
+    if first_may_go and ours[:1] == left[:1]:
+        was = next(b for b in live if b["id"] == ours[0])
+        writer.may_go = was, body.render([b for b in live if b is not was]).version
     return _trash_some(conn, client, journal, page_id, live, ours, expected, writer,
                        admit=admit, dry_run=dry_run, since=since, waited=waited,
                        written=written)
@@ -953,7 +960,7 @@ def _trash_taken(
     with body_kept(conn, client, page_id, expected, writer, kept, revert=True):
         return carried_out(conn, client, journal, page_id, [], None, writer, kept=kept,
                            edited=lambda: left_by_hand(writer.whose, writer.left(),
-                                                       first_may_go=writer.lost is not None))
+                                                       first_may_go=writer.first_may_go()))
 
 
 def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: Spent,
@@ -1164,11 +1171,11 @@ def _leaves_to_go_on(kept: dict[str, Any], unkept: bool) -> bool:
 
 def _may_land(row: sqlite3.Row) -> bool:
     """Whether the revert `row`, one that ended, may have sent a request with no answer since: it
-    may land yet. One whose outcome is not known did, and one whose daemon stopped, or that is
-    told by the body as it was read then, may have, but where it says that none went
-    (`UNSENT`)."""
-    return (row["state"] == UNKNOWN or row["reason"] in (STOPPED, "not_landed")) \
-        and not says_unsent(row)
+    may land yet. One whose outcome is not known did, and one whose daemon stopped, or broke once
+    one was sent, or that is told by the body as it was read then, may have, but where it says
+    that none went (`UNSENT`)."""
+    return (row["state"] == UNKNOWN or row["reason"] in (STOPPED, "not_landed")
+            or broke_once_sent(row)) and not says_unsent(row)
 
 
 def _lost_a_trash(row: sqlite3.Row, block_id: str) -> bool:
@@ -1510,7 +1517,7 @@ class Reverts:
                 return left, now
             ended = ("whose outcome is not known" if row["state"] == UNKNOWN
                      else "that failed part way")
-            still = left_by_hand(whose, left, first_may_go=self._first_may_go(write_id, row, left))
+            still = left_by_hand(whose, left, first_may_go=self.first_may_go(write_id, left))
         elif siblings is None:
             return None  # journaled before where its blocks stood was kept
         else:
@@ -1694,7 +1701,8 @@ class Reverts:
                     if last[1].get("copied") and not last[1].get("at_start")
                     else f"the blocks of the {whose}")
                    if stopped_at else
-                   f"and {NOT_KNOWN}: {by_hand(left)}"),
+                   f"and {NOT_KNOWN}: " + (by_hand(left) if not in_body else left_by_hand(
+                       whose, left, first_may_go=self.first_may_go(write_id, left)))),
             )
         return left, after, _gone(last[1], after, left)
 
@@ -2173,13 +2181,12 @@ class Reverts:
         now = read(self._client.get_block, block_id, unreadable_none=True)
         return now is not None and not now.get("in_trash")
 
-    def _first_may_go(self, write_id: int, last: sqlite3.Row, left: list[str]) -> bool:
-        """Whether a trash of the first of `left`, the blocks of write `write_id` its `last` revert
-        left, may land yet: one that revert sent, or one before it. Where Notion refused that of
-        the last, the row of the last says nothing of it."""
+    def first_may_go(self, write_id: int, left: list[str]) -> bool:
+        """Whether a trash of the first of `left`, the blocks of write `write_id` its reverts
+        left, may land yet: one that the last sent, or one before it. Where Notion refused that
+        of the last, the row of the last says nothing of it."""
         return bool(left) and any(
-            _lost_a_trash(row, left[0])
-            for row in (last, *self._ended_reverts(write_id, last["id"])))
+            _lost_a_trash(row, left[0]) for row in self._ended_reverts(write_id))
 
     def text_may_land(self, write_id: int) -> int | None:
         """The last revert of write `write_id` whose request to write blocks may land yet

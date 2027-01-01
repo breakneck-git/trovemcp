@@ -15,21 +15,22 @@ from fake_notion import FakeNotion, _Rejected
 from test_append_body import journaled_revert
 from test_body import block
 from test_read_body import _put
-from test_revert_by_hand_walked import _walk
+from test_revert_by_hand_walked import _edit, _walk
 from test_revert_edited_by_hand import _refused, _write
 from test_revert_of_a_reverted_revert import OPS, _follow, _reverted
 from test_revert_replace_in_place import _row
+from test_write_moved_then_trashed import ANOTHER_PAGE, _moved
 
 from trove.sync import write_journal
 
 NEW = "".join(f"new {n}\n\n" for n in range(8))
 
 
-def _written(daemon: Daemon, fake: FakeNotion, op: str) -> str:
-    """Write 1; the body before it."""
+def _written(daemon: Daemon, fake: FakeNotion, op: str, markdown: str = NEW) -> str:
+    """Write 1, of `markdown`; the body before it."""
     _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
     before = daemon.read_ok()["markdown"]
-    assert _write(daemon, op, markdown=NEW)["write_id"] == 1
+    assert _write(daemon, op, markdown=markdown)["write_id"] == 1
     return before
 
 
@@ -271,3 +272,156 @@ def test_what_the_reverts_of_an_earlier_call_wrote_since_is_no_edit(
     else:
         _follow(daemon, said, asked)
     assert daemon.read_ok()["markdown"] == stood[asked]
+
+
+MAY_BE_GONE = "the first of these may be in the trash already"
+
+
+@OPS
+@pytest.mark.parametrize("edit", ["none", "added"])
+def test_a_lost_trash_that_lands_as_the_next_revert_is_told_to_wait_is_no_edit(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, edit: str
+) -> None:
+    """The body is read anew before that request is sent again: what the one before it took is
+    the revert's own."""
+    before = _written(daemon, fake, op)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+
+    def lands() -> None:
+        fake._route(*late)
+        _edit(fake, edit)
+
+    fake.fail(late[1], 429, 1, method="DELETE", code="rate_limited", retry_after="0", then=lands)
+    answer = daemon.revert(1)
+
+    if edit == "none":
+        assert answer["ok"] is True and answer["left"] == [], answer
+        assert daemon.read_ok()["markdown"] == before
+        return
+    assert answer["code"] == "version_conflict" and MAY_BE_GONE in answer["error"], answer
+    assert _row(daemon, answer["write_id"])["state"] == "failed"
+
+
+NESTED = "".join(f"- new {n}\n    - under {n}\n" for n in range(3))
+
+
+@OPS
+@pytest.mark.parametrize("markdown, edit", [
+    (NEW, "changed"), (NEW, "inside"), (NESTED, "inside"), (NESTED, "none")],
+    ids=["its text", "put in it", "changed in it", "none, with blocks in it"])
+def test_an_edit_of_the_block_itself_before_its_lost_trash_lands_is_told(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, markdown: str,
+    edit: str
+) -> None:
+    """The body without that block reads the same: the edit went to the trash with it."""
+    before = _written(daemon, fake, op, markdown)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    gone = late[1].rsplit("/", 1)[1]
+    others = [b for b in fake.block_ids(P1) if b != gone]
+
+    def lands() -> None:
+        _edit(fake, edit, fake.block_ids(P1).index(gone))
+        fake._route(*late)
+
+    fake.fail(late[1], 429, 1, method="DELETE", code="rate_limited", retry_after="0", then=lands)
+    answer = daemon.revert(1)
+
+    if edit == "none":
+        assert answer["ok"] is True and answer["left"] == [], answer
+        assert daemon.read_ok()["markdown"] == before
+        return
+    assert answer["code"] == "version_conflict", answer
+    assert f"block {gone} was edited" in answer["error"], answer
+    assert MAY_BE_GONE in answer["error"], answer
+    assert fake.block_ids(P1) == others
+
+
+@OPS
+def test_a_block_moved_away_as_the_next_revert_is_told_to_wait_is_not_taken_for_trashed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The body reads as it does with that block in the trash."""
+    _written(daemon, fake, op)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    gone = late[1].rsplit("/", 1)[1]
+    others = [b for b in fake.block_ids(P1) if b != gone]
+    fake.fail(late[1], 429, 1, method="DELETE", code="rate_limited", retry_after="0",
+              then=lambda: _moved(fake, gone, ANOTHER_PAGE, trashed=False))
+
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "version_conflict" and gone in answer["error"], answer
+    assert fake.block_ids(P1) == others and gone not in fake._trashed_blocks
+
+
+@OPS
+@pytest.mark.parametrize("how", ["listed empty", "not listed"])
+def test_a_block_whose_blocks_cannot_be_read_in_the_trash_is_not_told_to_be_as_it_was(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, how: str
+) -> None:
+    before = _written(daemon, fake, op, NESTED)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    gone = late[1].rsplit("/", 1)[1]
+
+    def lands() -> None:
+        fake._route(*late)
+        if how == "listed empty":
+            fake.put_children(gone, [])
+        else:
+            fake.fail(f"^/v1/blocks/{gone}/children", 404, 1, method="GET",
+                      code="object_not_found")
+
+    fake.fail(late[1] + "$", 429, 1, method="DELETE", code="rate_limited", retry_after="0",
+              then=lands)
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "version_conflict" and MAY_BE_GONE in answer["error"], answer
+    assert f"block {gone} is in the trash" in answer["error"], answer
+    assert "is not known" in answer["error"] and "was edited" not in answer["error"], answer
+    fake.clear_failures()
+    again = daemon.revert(1)
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == before
+
+
+@OPS
+@pytest.mark.parametrize("edit", ["changed", "added", "inside"])
+def test_an_edit_made_once_the_answer_to_a_trash_was_lost_is_refused_with_nothing_sent(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, edit: str
+) -> None:
+    _written(daemon, fake, op)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    _edit(fake, edit, fake.block_ids(P1).index(late[1].rsplit("/", 1)[1]))
+    stood, sent = fake.block_ids(P1), len(daemon.sent())
+
+    answer = daemon.revert(1)
+
+    assert answer["code"] == "version_conflict" and MAY_BE_GONE in answer["error"], answer
+    assert fake.block_ids(P1) == stood and len(daemon.sent()) == sent
+
+
+@OPS
+def test_a_trash_sent_as_the_daemon_broke_may_be_done_by_the_next_refusal(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    _written(daemon, fake, op)
+    _reverted(daemon, fake, monkeypatch, 1, "left")
+    with monkeypatch.context() as broken:
+        real, sent = daemon.client.delete_block, list[str]()
+
+        def breaks(block_id: str) -> Any:
+            sent.append(block_id)
+            real(block_id)
+            if len(sent) == 2:
+                raise ZeroDivisionError
+
+        broken.setattr(daemon.client, "delete_block", breaks)
+        broke = daemon.revert(1)
+    assert write_journal.broke_once_sent(_row(daemon, broke["write_id"])), broke
+    left = json.loads(_row(daemon, broke["write_id"])["after_json"])["left"]
+    assert left[0] not in fake.block_ids(P1)
+
+    answer = daemon.revert(1)
+
+    assert answer["ok"] is False and left[0] in answer["error"], answer
+    assert MAY_BE_GONE in answer["error"], answer

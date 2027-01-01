@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be as that one left it, says which to revert first, or gives the way by hand to the body before
   the write. Before, it said that the body had changed, which nobody had done, and named only
   blocks to trash.
+- A `revert` told by Notion to wait, as the request to trash a block that the `revert` before it
+  had lost the answer to was carried out, goes on. Before, it was refused `version_conflict`, as
+  if someone had edited the body. Where someone did, that block or any other, the refusal says that
+  the first of the blocks it names may be in the trash already, and so it does after a `revert` in
+  which `trove-sync` failed once it had sent the request.
 
 ## [0.5.0] - 2027-01-01
 

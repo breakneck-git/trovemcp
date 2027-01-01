@@ -2012,6 +2012,9 @@ class Writer:
         # Why the answer to the last request was lost, the write not there when last read
         # (`_twice`): it may land yet. None with none lost, and once it landed.
         self.lost: str | None = None
+        # A revert: the first block it trashes as read, where the trash of it a revert before
+        # sent may land as this one runs, and the version of the body without that block.
+        self.may_go: tuple[dict[str, Any], str] | None = None
         # Whether that request takes a block out of the trash, not to it.
         self.takes_out = False
         # The block Notion refused to send to the trash, where it would refuse it again.
@@ -2284,9 +2287,49 @@ class Writer:
                     self.refused = block_id
                 raise
 
-        self._twice(block_id, send, lambda lost: self._in_trash(
-            block_id, lost, f"the trash of block {block_id}"))
+        try:
+            self._twice(block_id, send, lambda lost: self._in_trash(
+                block_id, lost, f"the trash of block {block_id}"))
+        except BodyChanged as exc:
+            if not self._went_by_an_earlier(block_id, exc):
+                raise
         self.refused = None  # the refusal came of the trash landed before it
+
+    def _went_by_an_earlier(self, block_id: str, met: BodyChanged) -> bool:
+        """Whether the body `met` before the trash of `block_id` is sent again is the one that
+        trash leaves, by a request of the revert before (`may_go`): nobody edited it. An edit
+        of that block itself went to the trash with it, and the body does not tell it: the
+        block is read there, and one not as it was is `BodyChanged`. So is one whose blocks
+        inside it are not listed there, for what Notion lists in the trash is not known."""
+        if self.lost is not None or self.may_go is None or met.live is None:
+            return False
+        was, without = self.may_go
+        if was["id"] != block_id or body.render(met.live).version != without:
+            return False
+        now = self._read_lost(block_id, "by the revert before", f"the trash of block {block_id}")
+        if not now.get("in_trash"):
+            return False
+        try:
+            if body_read.holds_body(now):
+                self.repeat_in_time(write_protocol.call_seconds(body_read.reads([was])[0]))
+                now["children"] = body_read.Reader(self._client).under(None, now)
+                if not now["children"]:
+                    raise Failed("notion_error", "Notion lists nothing in it")
+        except Failed as exc:
+            raise BodyChanged(f"block {block_id} is in the trash by the revert before, and "
+                              "whether someone edited what is in it first is not known "
+                              f"({exc.message})") from None
+        if body.render([now]).version != body.render([was]).version:
+            raise BodyChanged(f"block {block_id} was edited, itself or a block inside it, before "
+                              "the trash of it that the revert before sent was carried out: the "
+                              "edit is in the trash with it")
+        return True
+
+    def first_may_go(self) -> bool:
+        """Whether the trash of the first of the blocks left may land yet: one sent by this
+        revert, its answer lost, or by one before it (`may_go`)."""
+        return self.lost is not None or (
+            self.may_go is not None and self.left()[:1] == [self.may_go[0]["id"]])
 
     def _twice(self, block_id: str, send: Callable[[], object],
                landed: Callable[[str], bool]) -> None:

@@ -180,8 +180,9 @@ class Reader:
         """The tree of the page's body."""
         return _run(self.steps(page_id))
 
-    def under(self, page_id: str, block: dict) -> list[dict]:
-        """The tree under `block`, a block of the page `page_id`, as `children` gives it."""
+    def under(self, page_id: str | None, block: dict) -> list[dict]:
+        """The tree under `block`, a block of the page `page_id`, as `children` gives it. None:
+        of a block in the trash itself, where the page does not tell why a listing is empty."""
         return _run(self._of(page_id, block))
 
     def page_of(self, page_id: str, block_id: str, cursor: str | None, *,

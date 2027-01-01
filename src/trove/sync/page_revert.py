@@ -617,7 +617,8 @@ class PageReverts:
             raise _left_not_known(write_id, self._body_by_hand(u.row))
         return body_revert.unappend(self._conn, self._client, u.journal, u.page_id, left,
                                    version, admit=u.admit, dry_run=u.dry_run,
-                                   since=u.since, gone=gone)
+                                   since=u.since, gone=gone,
+                                   first_may_go=self._reverts.first_may_go(write_id, left))
 
     def _undo_delete_blocks(self, u: _Undo) -> dict:
         """The blocks it trashed out of the trash."""
@@ -710,7 +711,8 @@ class PageReverts:
             return body_revert.unappend(self._conn, self._client, u.journal, u.page_id, rest,
                                        version, admit=u.admit, dry_run=u.dry_run,
                                        since=u.since, gone=gone, whose=whose,
-                                       written=0)
+                                       written=0,
+                                       first_may_go=self._reverts.first_may_go(write_id, rest))
         if version == VERSION_UNKNOWN:
             raise _left_not_known(write_id, self._body_by_hand(u.row))
         part_by = self._reverts.part_left(write_id)
