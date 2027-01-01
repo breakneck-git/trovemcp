@@ -1104,6 +1104,15 @@ class Journal:
             raise Ambiguous([found["id"]], made=made, not_as_asked=not_as_asked)
         return not_as_asked
 
+    def may_be_of_before(self, found: dict) -> bool:
+        """Whether `found`, taken for the one the lost POST of the row made (`held_to_asked`), may
+        be one that another program with the token made before the call all the same: only a
+        clock ahead now finds it, not a right one nor that the row tells of. The row's own is no
+        different where the clock was ahead at the call and no answer had told of it yet. In a
+        row this call opened itself (not by `take`), the clock of now is that of its opening."""
+        return bool(self._was_by) and (
+            datetime.fromisoformat(found["created_time"]) < self._made_from(0.0))
+
     def again(self, ahead_s: float) -> None:
         """The taken row, whose lost request made nothing, is `pending` again: its request goes
         now, by a clock `ahead_s` ahead of Notion's (`CLOCK_AHEAD_AGAIN`), in one UPDATE. An

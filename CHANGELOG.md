@@ -69,7 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the repeat is refused `ambiguous_retry`: so it may be, while the clock is off or once it was
   set, for a page or comment that another program with the same token made in as many minutes
   before the call as the clock was off. One that it made then with all that the call asked is
-  still taken for the one the call made, where the clock has been set ahead since.
+  still taken for the one the call made, where the clock has been set ahead since. The `revert` of
+  such a page is refused `version_conflict`, for the page may be the other program's, and names
+  `trash_page` as the way; so is that of the page the call did make, where the clock was ahead and
+  no answer of Notion's had told of it before the call. The descriptions of both tools say to look
+  at what an `ambiguous_retry` names before a new key is used.
 
 ## [0.5.0] - 2027-01-01
 

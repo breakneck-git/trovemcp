@@ -135,7 +135,8 @@ class _Found(NamedTuple):
     page: dict
     fetched_at: str | None
     not_as_asked: tuple[str, ...] = ()
-    # False: its body could not be read to be held to what was asked.
+    # False: its body could not be read to be held to what was asked, or the page, all as asked,
+    # may be another's (`Journal.may_be_of_before`). Its revert does not trash it then.
     body_told: bool = True
     read_since: bool = False
 
@@ -641,10 +642,9 @@ class PageCreates:
             return None
         page = self._whole(found, create, lost)
         body_told, differs = self._not_as_asked(create, page, body_plain, body_kept)
-        return _Found(page, listed_at[found["id"]],
-                      tuple(journal.held_to_asked(
-                          page, differs, clock_off(self._client), "page")), body_told,
-                      read_since=True)
+        not_as_asked = journal.held_to_asked(page, differs, clock_off(self._client), "page")
+        return _Found(page, listed_at[found["id"]], tuple(not_as_asked),
+                      body_told and not journal.may_be_of_before(page), read_since=True)
 
     def _not_as_asked(self, create: _Create, page: dict, body_plain: str | None,
                       body_kept: bool = True) -> tuple[bool, list[str]]:
@@ -776,8 +776,9 @@ class PageCreates:
     ) -> dict:
         """The made page into the row at once, then into the database from the
         answer it came in, then the row done. One found holding something not as
-        asked, or whose body could not be read, keeps no body version: its revert
-        does not trash what may be another's. Nor does one a person edited since: a list
+        asked, or whose body could not be read, or that may be of before the call
+        (`body_told`), keeps no body version: its revert does not trash what may
+        be another's. Nor does one a person edited since: a list
         the page came cut, whose rest, read after it, is not as asked, or a body, read after the
         row is written, that is not the one asked. `differed`: made by another request,
         whose row does not keep its markdown to hold the body to."""

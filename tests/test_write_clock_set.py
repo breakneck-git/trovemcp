@@ -30,6 +30,7 @@ from test_write_create import create, created_ids
 
 from trove import db
 from trove.sync import write_journal
+from trove.sync.page_create import PageCreates
 
 
 class Op(NamedTuple):
@@ -92,11 +93,15 @@ def _edited(fake: FakeNotion, op: Op) -> str:
     return made
 
 
-def _another_makes_one(daemon: Daemon, op: Op) -> None:
+def _another_makes_one(daemon: Daemon, op: Op, name: str = "Another",
+                       body: str | None = None) -> None:
     """Another program with the same token."""
     if op.names == "id":
+        children = [] if body is None else [
+            {"type": "paragraph", "paragraph": {"rich_text": text(body)}}]
         daemon.client.create_page({"parent": {"data_source_id": DS_MAIN},
-                                   "properties": {"Name": {"title": text("Another")}}})
+                                   "properties": {"Name": {"title": text(name)}},
+                                   **({"children": children} if children else {})})
     else:
         daemon.client.create_comment({"parent": {"page_id": P1}, "rich_text": text("Another")})
 
@@ -386,6 +391,98 @@ def test_one_another_made_before_the_call_is_not_taken_though_the_clock_ran_ahea
         assert op.made(fake) == [theirs]
     (row,) = daemon.writes()
     assert (row["state"], row["reason"]) == ("unknown", "ambiguous_retry")
+
+
+def _revert(daemon: Daemon, answer: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    daemon.mark = len(daemon.fake.requests)
+    return daemon.revert(answer["write_id"], profile="wide", **extra)
+
+
+def _left_by_a_revert(daemon: Daemon, fake: FakeNotion, answer: dict[str, Any]) -> None:
+    """The revert is refused, in a dry run too, with nothing sent, and says what to do."""
+    for dry in (True, False):
+        refused = _revert(daemon, answer, dry_run=dry)
+        assert refused.get("code") == "version_conflict" and daemon.sent() == [], refused
+        assert f"trash_page page_id={answer['id']} with expected_version" in refused["error"]
+    assert not fake.page(answer["id"])["in_trash"]
+
+
+@pytest.mark.parametrize("body", [None, "a line"], ids=["no body", "a body"])
+@pytest.mark.parametrize("stopped", [False, True], ids=["at once", "once its row knew the page"])
+@pytest.mark.parametrize(("now", "minutes"), [(600, 4), (600, 9), (300, 4), (DAY, 9)])
+def test_the_same_page_another_made_before_the_call_is_left_by_a_revert(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    now: int, minutes: int, stopped: bool, body: str | None
+) -> None:
+    """Another program with the token made all the call asked, and the call made none: by the
+    clock, set ahead since, it may be the one of the call, and is answered as that."""
+    asked = {**PAGE, **({"body": body} if body else {})}
+    clock.runs_ahead(0)
+    _another_makes_one(daemon, OPS["create_page"], "Fresh", body)
+    (theirs,) = created_ids(fake)
+    clock.notion += timedelta(minutes=minutes)
+    _page_lost_once_looked(daemon, fake, landed=False, **asked)
+    clock.notion += timedelta(minutes=15)
+    clock.runs_ahead(now)
+    if stopped:  # the next call takes the page by its id
+        with monkeypatch.context() as broken:
+            broken.setattr(PageCreates, "_filled_since", lambda *_: 1 / 0)
+            create(daemon, **asked)
+        (row,) = daemon.writes()
+        assert (row["target_id"], row["state"]) == (theirs, "failed"), row
+
+    answer = create(daemon, **asked)
+
+    assert answer["id"] == theirs and answer["created"] is False, answer
+    assert "not_as_asked" not in answer and created_ids(fake) == [theirs], answer
+    _left_by_a_revert(daemon, fake, answer)
+
+
+def test_its_own_page_is_left_by_a_revert_where_no_answer_had_told_of_a_clock_ahead(
+    daemon: Daemon, fake: FakeNotion, clock: Clock  # noqa: F811
+) -> None:
+    """Nothing tells it from one another program made. What the refusal says to do does it."""
+    clock.ahead_s = 600
+    _page_lost_once_looked(daemon, fake, **PAGE)
+    clock.notion += timedelta(minutes=15)
+    clock.runs_ahead(600)
+
+    answer = create(daemon, **PAGE)
+
+    assert answer["ok"] is True and created_ids(fake) == [answer["id"]], answer
+    _left_by_a_revert(daemon, fake, answer)
+    gone = daemon.call(op="trash_page", profile="wide", page_id=answer["id"],
+                       expected_version=answer["version"])
+    assert gone["ok"] is True and fake.page(answer["id"])["in_trash"], gone
+
+
+@pytest.mark.parametrize(("then", "now"), [
+    (0, 0), (0, 600), (0, DAY), (600, 600), (600, 0), (600, DAY), (-600, 600), (-600, -600)])
+def test_its_own_page_is_trashed_by_a_revert_where_an_answer_had_told_of_the_clock(
+    daemon: Daemon, fake: FakeNotion, clock: Clock, then: int, now: int  # noqa: F811
+) -> None:
+    clock.runs_ahead(then)
+    _page_lost_once_looked(daemon, fake, **PAGE)
+    clock.notion += timedelta(minutes=15)
+    clock.runs_ahead(now)
+
+    answer = create(daemon, **PAGE)
+
+    assert answer["created"] is False and created_ids(fake) == [answer["id"]], answer
+    assert _revert(daemon, answer)["ok"] is True and fake.page(answer["id"])["in_trash"]
+
+
+def test_a_page_found_by_the_call_that_lost_its_answer_is_trashed_by_a_revert(
+    daemon: Daemon, fake: FakeNotion, clock: Clock  # noqa: F811
+) -> None:
+    """The lost answer is the first to tell of a clock ahead, and its row is of this clock."""
+    clock.ahead_s = 600
+    fake.fail("^/v1/pages$", 503, times=1, method="POST", applied=True)
+
+    answer = create(daemon, **PAGE)
+
+    assert answer["ok"] is True and created_ids(fake) == [answer["id"]], answer
+    assert _revert(daemon, answer)["ok"] is True and fake.page(answer["id"])["in_trash"]
 
 
 def test_one_another_made_before_the_call_is_not_taken_by_a_clock_behind_all_along(

@@ -2259,10 +2259,14 @@ token before the call, the retry is refused `ambiguous_retry`, and nothing is ma
 clock is off, or once it was set, a retry may be refused for a page or comment that such a
 program made in as many minutes before the call as the clock was off. What is left:
 
-- a clock that was set after the last answer of Notion's before the call, ahead or back: a
-  second one may be made, or another's answered as this one's;
+- a clock that was set after the last answer of Notion's before the call, and set again before the
+  retry: a second one may be made. Set again or not, one that such a program made in as many
+  minutes before the call as the clock was set by may be answered as this one's;
 - one that such a program made in those minutes with all that the call asked, where the clock
-  has been set ahead since the call: it is taken for the one the call made;
+  has been set ahead since the call: it is taken for the one the call made. The `revert` of such a
+  page does not trash it, for it may be the other program's: `version_conflict`. So is the `revert`
+  of the page the call did make, where the clock was ahead and no answer of Notion's had told of
+  it before the call. Look at the page: `trash_page` with `expected_version` trashes it;
 - where the call made none, one that such a program made in the two minutes before it, or as
   many more as the clock was behind then and is no longer, or after it until two minutes past
   the lost answer: it is taken too, and the answer names what differs
