@@ -82,6 +82,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once it had sent one. It says that `made` names them but for those of that request, which only the
   page history in Notion tells, or goes by their text. Before, the blocks of such a request were
   named by no row, and the way left them on the page as if someone else had added them.
+- A refused `revert` that names the blocks to trash by hand says so too, of an `append_body` that did
+  not get the answer to a request: the blocks of that request may stand on the page as well, and only
+  the page history in Notion tells them. Before, they stayed there with no word of them, or with the
+  word that nothing was to trash by hand.
+- The way by hand a refused `revert` gives no longer speaks of blocks that a `revert` wrote where
+  that one had only blocks to trash and `trove-sync` was stopped as it trashed them. Before, a block
+  someone had added with the text of one of the page was to be looked up in the page history.
 - A `revert` told by Notion to wait, as the request to trash a block that the `revert` before it
   had lost the answer to was carried out, goes on. Before, it was refused `version_conflict`, as
   if someone had edited the body. Where someone did edit another block, the refusal says that the

@@ -177,6 +177,8 @@ SAME_TEXT = ("only the page history in Notion tells one from a block someone add
              "text")
 # The blocks the row of a write does not name beside those it does (`named_by`).
 UNANSWERED = "those of a request whose answer its row does not hold"
+# Them, with what tells them, beside blocks named by their ids.
+BY_HISTORY = f"{UNANSWERED}, which only the page history in Notion tells"
 _BRING_ONE_BACK = "bring a block back"
 # Where a delete_blocks has no revert, or its revert no way on, for the blocks
 # it sent to the trash: the one wording of every refusal that says so.
@@ -547,17 +549,33 @@ def unappend(
 _FIRST_MAY_BE_THERE = "the first of these may be in the trash already; "
 
 
-def left_by_hand(whose: str, left: list[str], *, first_may_go: bool = False) -> str:
-    """How the blocks a revert of an append or a replace (`whose`) left to trash
+def left_by_hand(row: sqlite3.Row, whose: str, left: list[str], *,
+                 first_may_go: bool = False) -> str:
+    """How the blocks a revert of `row`, an append or a replace (`whose`), left to trash
     (`left`) are trashed by hand, where a revert again does not take them up: the
-    one text of every refusal that names them. It left none: nothing is. `first_may_go`: the
+    one text of every refusal that names them. Where the write may have written more, by a
+    request with no answer (`_may_have_written_more`), no row names those, and it says so. It left
+    none, and wrote no more: nothing is. `first_may_go`: the
     trash of the first of them was sent and may land yet; delete_blocks refuses one gone."""
-    if not left:
+    named = [", ".join(left)] if left else []
+    if _may_have_written_more(row):
+        named.append(BY_HISTORY)
+    if not named:
         return (f"the revert left none of the {whose}'s blocks to trash: nothing is to "
                 "trash by hand")
     gone = _FIRST_MAY_BE_THERE if first_may_go else ""
     return (f"{gone}to trash by hand what the revert left: read_body, then delete_blocks, with its "
-            f"body_version, {UNEDITED} the {whose}'s blocks not yet trashed: {', '.join(left)}")
+            f"body_version, {UNEDITED} the {whose}'s blocks not yet trashed: "
+            + ", and ".join(named))
+
+
+def _left_of(conn: sqlite3.Connection, journal: Journal, writer: Writer, left: list[str],
+             first_may_go: bool) -> str:
+    """`left_by_hand` of the write the revert under way reverts."""
+    assert journal.reverts is not None
+    row = row_of(conn, journal.reverts)
+    assert row is not None
+    return left_by_hand(row, writer.whose, left, first_may_go=first_may_go)
 
 
 class Part(NamedTuple):
@@ -680,7 +698,7 @@ def _unappend_open(
     dry_run: bool, since: Came, gone: int, written: int | None, first_may_go: bool,
 ) -> dict:
     with or_else(FROM_HISTORY), or_by_hand(
-            left_by_hand(writer.whose, left, first_may_go=first_may_go)):
+            partial(_left_of, conn, journal, writer, left, first_may_go)):
         waited, live, _pace = read_on(conn, client, journal, page_id, expected, since,
                                       to_trash=left[gone:])
         ours = _to_trash(live, left, gone)
@@ -988,8 +1006,8 @@ def _trash_taken(
     writer.until = since.at + write_protocol.CALL_SECONDS_MAX
     with body_kept(conn, client, page_id, expected, writer, kept, revert=True):
         return carried_out(conn, client, journal, page_id, [], None, writer, kept=kept,
-                           edited=lambda: left_by_hand(writer.whose, writer.left(),
-                                                       first_may_go=writer.first_may_go()))
+                           edited=lambda: _left_of(conn, journal, writer, writer.left(),
+                                                   writer.first_may_go()))
 
 
 def _trashes_in_one_call(live: list[dict[str, Any]], blocks: list[str], waited: Spent,
@@ -1317,6 +1335,12 @@ def _names_them(key: str, ids: Sequence[int]) -> str:
             f"({LIST_WRITES} {', '.join(f'id={n}' for n in ids)})")
 
 
+def _had_none_to_write(progress: Mapping[str, Any]) -> bool:
+    """Whether the row of a write of a body, `progress` in it, says that it had no block to write:
+    a revert with blocks to trash alone, one whose daemon stopped too (`told_by_stopped`)."""
+    return progress.get("of") == 0
+
+
 def _may_have_written(row: sqlite3.Row) -> bool:
     """Whether the write `row` of a body wrote a block, or may have. Its row says how many
     landed, `written`, but for a request whose answer was lost, unless that was a trash
@@ -1325,10 +1349,11 @@ def _may_have_written(row: sqlite3.Row) -> bool:
     so does one past the keep, or it says nothing at all. Of one whose state or whose `after_json`
     cannot be read (`says_no_more`) it is not known. A revert whose daemon stopped and that a later
     one closed, the body not moved by then (`not_landed`), may have sent blocks that come yet, but
-    for one with `left` in its row: that one had blocks to trash and none to write."""
-    if row["state"] in ("refused", "dry_run") or says_unsent(row):
-        return False
+    for one with `left` in its row: that one had blocks to trash and none to write. So had one
+    that says so itself (`_had_none_to_write`), however it ended."""
     progress = after_of(row)
+    if row["state"] in ("refused", "dry_run") or says_unsent(row) or _had_none_to_write(progress):
+        return False
     if past_keep(row) or progress.get("written") or broke_once_sent(row) \
             or says_no_more(row) or isinstance(row["state"], bytes):
         return True
@@ -1607,7 +1632,7 @@ class Reverts:
     def _by_hand_after(self, row: sqlite3.Row, progress: dict[str, Any]) -> str:
         """How the write of a body `row` is undone by hand, its body edited since."""
         if "made" in progress:
-            return left_by_hand("append", progress["made"])
+            return left_by_hand(row, "append", progress["made"])
         first = self.began(row)
         return self._back_by_hand(
             row, progress, first["id"],
@@ -1648,7 +1673,7 @@ class Reverts:
                     self._seen_gone(since, write_id, left, found, page_id)
             ended = ("whose outcome is not known" if row["state"] == UNKNOWN
                      else "that failed part way")
-            still = left_by_hand(whose, left, first_may_go=self.first_may_go(write_id, left))
+            still = self._left_by_hand(write_id, whose, left)
         elif siblings is None:
             return None  # journaled before where its blocks stood was kept
         else:
@@ -1667,22 +1692,21 @@ class Reverts:
             f"read it again with read_body; nothing was written; {still}", says_way=True)
 
     @overload
-    def left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str,
-                         by_hand: Callable[[list[str]], str], *, since: Came, in_body: bool,
+    def left_by_reverts(self, write_id: int, page_id: str, made: list[str], version: str, *,
+                         since: Came, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append") -> tuple[list[str], str, int]: ...
 
     @overload
-    def left_by_reverts(self, write_id: int, page_id: str, made: None, version: str,
-                         by_hand: Callable[[list[str]], str], *, since: Came, in_body: bool,
+    def left_by_reverts(self, write_id: int, page_id: str, made: None, version: str, *,
+                         since: Came, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append", began: int | None = None,
                          lost_start: str | None = None,
                          ) -> tuple[list[str] | None, str, int]: ...
 
     def left_by_reverts(self, write_id: int, page_id: str, made: list[str] | None,
-                         version: str, by_hand: Callable[[list[str]], str], *,
-                         since: Came, in_body: bool,
+                         version: str, *, since: Came, in_body: bool,
                          siblings: dict[str, list[str]] | None = None,
                          whose: str = "append", began: int | None = None,
                          lost_start: str | None = None,
@@ -1702,9 +1726,10 @@ class Reverts:
         taken up from where that revert can have left it: where its row tells the one it
         left, from that one (`settled`), else by `_taken_up`; or
         its body after not known otherwise, refused: the caller is told what to do
-        by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to
-        trash may be in the trash already (`_gone`). `since`: the call; the body read to close
-        a row is read by it alone; that of `_taken_up` is the one the revert goes on from.
+        by hand with the blocks left (`left_by_hand`, `delete_by_hand`). Last, how many of the
+        first of the blocks to trash may be in the trash already (`_gone`). `since`: the call; the
+        body read to close a row is read by it alone; that of `_taken_up` is the one the revert
+        goes on from.
 
         The last such revert of a replace may have stopped before the body before
         stood written back and read (`copied` false in its row:
@@ -1764,7 +1789,8 @@ class Reverts:
         One closed `unknown` with `copied` false and nothing else kept nothing of
         its own: it may have been writing the body before back, or, the blocks
         before the write all standing, only trashing those of the write
-        (`unreplace`). The refusal says of it no more than that.
+        (`unreplace`). The refusal says of it no more than that, but where its row says which
+        (`_had_none_to_write`).
         Such a one is not closed so where the body read is the one before the
         write and its row keeps the body it read, at the version it went on
         from: nothing is left to carry back, whichever way the body came to be
@@ -1795,8 +1821,10 @@ class Reverts:
                 assert made is None  # only the revert of a replace writes a body back
                 return None, after, 0
             # A row that ended by itself says what it wrote; one closed for a daemon
-            # stopped keeps nothing, and may have written none: it only trashed.
-            how = ("stopped before it had the body before written back and read"
+            # stopped says at the most that it had none to write, and only trashed.
+            how = (f"was stopped under way, as it sent blocks to the trash ({MAY_HAVE_GONE})"
+                   if _had_none_to_write(last[1]) else
+                   "stopped before it had the body before written back and read"
                    if "written" in last[1] else
                    "was stopped under way (its row keeps nothing of what it did: blocks "
                    "sent to the trash, or a part of the body before written back; "
@@ -1828,13 +1856,13 @@ class Reverts:
                 + (f"and {NOT_KNOWN}, and reverts made since write {by} have moved the body on: "
                    f"{self.way_by_hand(self._row(write_id))[1]}" if moved_on else
                    self._stopped_trashing(
-                    left, in_the_body.get(by), by_hand,
+                    write_id, whose, left, in_the_body.get(by),
                     "the blocks that stood before the body before, written back whole"
                     if last[1].get("copied") and not last[1].get("at_start")
                     else f"the blocks of the {whose}")
                    if stopped_at else
-                   f"and {NOT_KNOWN}: " + (by_hand(left) if not in_body else left_by_hand(
-                       whose, left, first_may_go=self.first_may_go(write_id, left)))),
+                   f"and {NOT_KNOWN}: " + (self._left_by_hand(write_id, whose, left)
+                                           if in_body else delete_by_hand(left))),
             )
         return left, after, _gone(last[1], after, left)
 
@@ -1846,7 +1874,7 @@ class Reverts:
         if lost is None and not isinstance(before_of(began), str):
             lost = began["version_before"] or VERSION_UNKNOWN
         return self.left_by_reverts(
-            row["id"], page_id, None, row["version_after"], partial(left_by_hand, whose),
+            row["id"], page_id, None, row["version_after"],
             since=since, in_body=True, whose=whose, began=began["id"], lost_start=lost)
 
     @contextmanager
@@ -2243,7 +2271,8 @@ class Reverts:
         only trashed and trashed all, where it wrote the body before back whole
         and had no block to trash after it, and where the body was brought to
         the one before the write by hand. Its row is then left with no block and
-        nothing else (`left` empty, and no `copied`, which `kept_moved` holds
+        nothing else but that it had none to write, where it says so (`told_by_stopped`; `left`
+        empty, and no `copied`, which `kept_moved` holds
         for a row closed `unknown`: one that failed with `copied` and no block
         moved is passed over, `_moved_by_reverts`, and the revert after would
         not go on from this one). A list, though empty (a revert before it had
@@ -2340,9 +2369,13 @@ class Reverts:
             told = joined(told, told_in(after_of(one)))
         return told
 
-    @staticmethod
-    def _stopped_trashing(left: list[str], there: list[str] | None,
-                          by_hand: Callable[[list[str]], str], what: str) -> str:
+    def _left_by_hand(self, write_id: int, whose: str, left: list[str]) -> str:
+        """`left_by_hand` of write `write_id`, by what its reverts tell of the first of `left`."""
+        return left_by_hand(self._row(write_id), whose, left,
+                            first_may_go=self.first_may_go(write_id, left))
+
+    def _stopped_trashing(self, write_id: int, whose: str, left: list[str],
+                          there: list[str] | None, what: str) -> str:
         """What the refusal says of a revert whose daemon stopped with blocks to
         send to the trash (`what` they are: those of an append or a replace, or
         those that stood before the body before a revert of a replace had written
@@ -2356,11 +2389,16 @@ class Reverts:
         tells, and with all of them there the list that follows names nothing to
         trash, which is said.
         With `left` empty (the revert before it had left none) there is no block
-        to say that of: only that none is to trash by hand.
+        to say that of: only that none is to trash by hand. Of blocks that write `write_id`
+        (`whose`) wrote by a request with no answer it is said in each of these
+        (`left_by_hand`).
 
         A revert that ended by itself is not said so: its row tells what it
         trashed, and only the body it left is not known."""
         said = f"which was stopped before or while it sent to the trash {what}: "
+        row = self._row(write_id)
+        by_hand = partial(left_by_hand, row, whose)
+        more = _may_have_written_more(row)
         if there is None:
             if not left:  # it went on from one that left none: no block to speak of
                 return said + by_hand(left)
@@ -2368,11 +2406,12 @@ class Reverts:
                     "of them, may be in the trash already, and how many is not known "
                     "without a read of the body: read_body with_ids first, and trash only "
                     "those that stand in the body (delete_blocks refuses a block that is "
-                    "not in the body), and with none of them in the body nothing is left to "
-                    f"trash; {MAY_HAVE_GONE}; {by_hand(left)}")
+                    "not in the body), and with none of them in the body nothing "
+                    f"{'of them ' if more else ''}is left to trash; {MAY_HAVE_GONE}; "
+                    f"{by_hand(left)}")
         if not there:
             return (f"{said}none of the blocks it had left to trash is in the body now, and "
-                    "nothing of them is left to trash")
+                    "nothing of them is left to trash" + (f"; {by_hand([])}" if more else ""))
         return f"{said}{_FIRST_MAY_BE_THERE}{by_hand(there)}"
 
     def _as_it_is(self, block_id: str) -> dict[str, Any] | None:

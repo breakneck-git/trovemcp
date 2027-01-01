@@ -154,5 +154,9 @@ def told_in(progress: Any) -> dict[str | None, Fate]:
 def told_by_stopped(own: Mapping[str, Any], keeps: Mapping[str, Any]) -> dict[str, Any]:
     """`keeps`, what the row of a call whose daemon stopped is closed with, and what `own`, its
     `after_json` till then, tells of blocks gone. How the last it was to trash was read is asked
-    of `own` as it is closed, and tells nothing after."""
-    return _both({key: held for key, held in keeps.items() if key != AS_READ}, own)
+    of `own` as it is closed, and tells nothing after but this: a revert keeps that before its
+    first request only where it has blocks to trash alone (`body_write.Writer.last_read`), and one
+    that wrote some first says how many. So it wrote none, and had none to write, which the row
+    says from then on."""
+    none = {"written": 0, "of": 0} if held_as_read(own) and "written" not in own else {}
+    return _both({**{key: held for key, held in keeps.items() if key != AS_READ}, **none}, own)

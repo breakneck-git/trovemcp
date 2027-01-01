@@ -2878,9 +2878,11 @@ what is next: to append less in one call while a smaller piece still fits (a pie
 blocks of the top level, each whole with what is under it), or that it refuses even the
 smallest piece, which is then added by hand in Notion. Blocks left after an edit between the
 calls (`version_conflict`) are named in the refusal: `read_body`, then `delete_blocks`
-those nobody edited, themselves or a block inside them. A `revert` broken off while it wrote
-the body before back leaves a part of it at the end of the page, or all of it where only the
-read of it back failed; where it
+those nobody edited, themselves or a block inside them. Of an `append_body` that did not get the
+answer to one of its requests the refusal says that the blocks of that request may stand there too:
+no row names them, and only the page history in Notion tells which they are. A `revert` broken
+off while it wrote the body before back leaves a part of it at the end of the page, or all of it
+where only the read of it back failed; where it
 was writing the first block alone, the others having stayed, it leaves that at the start.
 Where only reading it back failed, call `revert` again: it checks the body and trashes what
 is left, without writing the body again. Where the body was edited after that

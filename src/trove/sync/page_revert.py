@@ -212,8 +212,7 @@ class PageReverts:
         if key is not None:
             way = (f'read_body with_ids, then delete_blocks {UNEDITED} the blocks "made" in '
                    f"{ROW_AFTER} names")
-            return way if whole else (f"{way}, and {body_revert.UNANSWERED}, which only the page "
-                                      "history in Notion tells")
+            return way if whole else f"{way}, and {body_revert.BY_HISTORY}"
         # `made` is not all it made, or (an older row) not only that
         return _REMOVE_BY_HAND
 
@@ -637,8 +636,7 @@ class PageReverts:
         # Only the blocks the append made and no revert of it trashed yet, at
         # the version the last write to take some of them left.
         left, version, gone = self._reverts.left_by_reverts(
-            write_id, u.page_id, made, u.row["version_after"],
-            partial(body_revert.left_by_hand, "append"), since=u.since, in_body=True)
+            write_id, u.page_id, made, u.row["version_after"], since=u.since, in_body=True)
         if version == VERSION_UNKNOWN:
             raise _left_not_known(write_id, self._body_by_hand(u.row))
         return body_revert.unappend(self._conn, self._client, u.journal, u.page_id, left,
@@ -683,7 +681,6 @@ class PageReverts:
         # version the last write to restore some of them left.
         left, version, _gone = self._reverts.left_by_reverts(
             write_id, u.page_id, trashed, u.row["version_after"],
-            body_revert.delete_by_hand,
             since=u.since, in_body=False, siblings=siblings)
         if yet is not None and yet.landed is not None:
             left = [*left, yet.block_id]

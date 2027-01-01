@@ -1004,7 +1004,8 @@ def test_a_revert_of_an_append_stopped_after_its_last_trash_is_closed_and_the_ap
 
     answer = daemon.call(op="revert", profile="editor", write_id=write_id)
 
-    reverted_past_a_stopped_revert(daemon, write_id, stopped, {}, answer)
+    # How it read the last block says that it had blocks to trash alone.
+    reverted_past_a_stopped_revert(daemon, write_id, stopped, {"written": 0, "of": 0}, answer)
     assert {method for method, _path, _body, _ in fake.requests[since:]} == {"GET"}
     assert fake.deletes() == trashed
     assert daemon.read_ok()["markdown"] == "kept\n"
