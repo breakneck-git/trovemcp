@@ -710,9 +710,10 @@ def test_a_body_a_revert_emptied_takes_one_look_at_the_trash_each_time_it_is_rea
     # The page for its rights; the body to tell what the revert before left, with the look and
     # the listing after it; the body again, read before a write, and its own: the first says
     # nothing of a read after it. A revert that lost an answer is told from the body the write
-    # goes on from (`Came.reads`), and the block it may have moved is read by itself.
-    assert asked == [f"/v1/pages/{P1}", *body, *(
-        body if how == "stopped" else [f"/v1/blocks/{b}" for b in standing])]
+    # goes on from (`Came.reads`). The last block either may have moved is read by itself, to
+    # tell an edit that went to the trash with it.
+    assert asked == [f"/v1/pages/{P1}", *body, f"/v1/blocks/{standing[-1]}",
+                     *(body if how == "stopped" else [])]
 
 
 @CUT_SHORT
