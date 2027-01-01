@@ -12,10 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Three tools have new names, `inspect_sync`, `list_writes` and `list_comments`: change them in
 scripts and permission rules, and update `trove-sync` and the server together. `revert` undoes
 more, a write cut off half-way among it, and is refused in more of the cases where it sees that
-it would undo an edit a person made since. A body the trash hides is no longer read as empty:
-`read_body` gives the copy the sync keeps, with a `warning`, or is refused and names what to
-restore. It gives that copy also where Notion does not answer. The database keeps its schema;
-with page bodies on, some are read again once. README, *Upgrading*, has the steps.
+it would undo an edit a person made since. Where `read_body` would read a body from Notion and
+the trash hides it, the body no longer passes for empty: the call gives the copy the sync keeps,
+with a `warning`, or is refused and names what to restore. It gives that copy also where Notion
+does not answer. The database keeps its schema; with page bodies on, some are read again once.
+README, *Upgrading*, has the steps.
 
 ### Added
 
@@ -193,9 +194,10 @@ with page bodies on, some are read again once. README, *Upgrading*, has the step
   trash is told of, only where the body was cut by the trash. Where Notion finds the page no more,
   deleted for good or closed to the integration, the refusal is `notion_error`, with HTTP 404, and
   has no word of the trash.
-- The body of a page that is in the trash itself is refused `body_not_kept`, naming what to restore,
-  by `read_body`, `list_comments`, a write of the body and the `revert` of one, and `read_body`
-  answers the copy of the sync, where it keeps one, with a `warning`. Before, the code was
+- Read from Notion, the body of a page that is in the trash itself is refused `body_not_kept`,
+  naming what to restore, by `read_body`, `list_comments`, a write of the body and the `revert` of
+  one, and `read_body` answers the copy of the sync, where it keeps one, with a `warning`. Before,
+  the code was
   `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error` still for a page
   deleted for good or not shared with the integration. The page is looked at only after such a 404,
   and where it is out of the trash by then its body is asked for once more.
