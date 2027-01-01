@@ -1230,6 +1230,12 @@ the `sqlite3` command line tool.
    - `list_writes` is offered only with a `[write]` table in `trove.toml`, and `search` only
      with `[bodies] enabled = true`. A rule or a script that names a tool which is not offered
      finds none;
+   - some calls that 0.4.0 took are refused: a condition on `archived` that no page meets, such
+     as `{"archived": true}`; a week with no day, such as `2026-W03`, as a date in a condition,
+     in `since` of `list_writes` or in a write; a path of `attach_file` that leads into a folder
+     of `upload_from` by a link outside it; an empty title of a database, in `update_database`
+     and `set_title`; a name that another change of the same `update_schema` frees. The
+     changelog has the rarer ones;
    - update `trove-sync` and the server together, and restart both, the servers of sessions
      already open too: between 0.4.0 and 0.5.0 the comments of a page are refused, and a 0.5.0
      server sends no file through a 0.4.0 `trove-sync`

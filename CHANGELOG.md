@@ -11,10 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Three tools have new names, `inspect_sync`, `list_writes` and `list_comments`: change them in
 scripts and permission rules, and update `trove-sync` and the server together. `revert` undoes
-more, a write cut off half-way among it, and no longer writes over what a person changed since.
-What a page in the trash holds is refused by name instead of read as empty. `read_body` answers
-from its copy when Notion does not. The database keeps its schema; with page bodies on, some
-are read again once. README, *Upgrading*, has the steps.
+more, a write cut off half-way among it, and is refused in more of the cases where it sees that
+it would undo an edit a person made since. A body the trash hides is no longer read as empty:
+`read_body` gives the copy the sync keeps, with a `warning`, or is refused and names what to
+restore. It gives that copy also where Notion does not answer. The database keeps its schema;
+with page bodies on, some are read again once. README, *Upgrading*, has the steps.
 
 ### Added
 
