@@ -1647,7 +1647,7 @@ class Reverts:
         left, by = last[1].get("left"), last[0]["id"]
         after = version_held(last[0]["version_after"])
         if last[1].get("copied") is False:
-            if after not in (None, VERSION_UNKNOWN):
+            if after is not None and after != VERSION_UNKNOWN:
                 assert made is None  # only the revert of a replace writes a body back
                 return None, after, 0
             # A row that ended by itself says what it wrote; one closed for a daemon
