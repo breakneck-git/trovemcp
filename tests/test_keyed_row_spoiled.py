@@ -133,6 +133,8 @@ CASES: list[tuple[str, Callable[..., int], str, str, list[Any]]] = [
       for key in ("text", "block_id", "anchor")),
     ("add_comment", _landed, "Two", "block_id", [*NO_ID, GONE]),
     ("add_comment", _landed, "Two", "discussion_id", NO_ID),
+    *((op, _lost, words, "clock_ahead_s", [WORDS, [WORDS], None, True, 1.5, 10**12])
+      for op in CALLS for words in ("One", "Two")),
     *((op, _broke, "One", "unsent", [1, NUMBER, WORDS, [WORDS], None]) for op in CALLS),
 ]
 

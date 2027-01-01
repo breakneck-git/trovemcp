@@ -2251,7 +2251,8 @@ before calling again, as a retry may do it twice. Only `create_page` (with a col
 parent) and `add_comment` take an `idempotency_key`, by which a retry finds what the first
 call made. It looks for a page in the collection that has the name now: where the config gave
 that name to another collection since the first call, the page is not found and a second one is
-made. An `attach_file` needs none: call it again with the same file, and it looks for
+made. It is found however far the clock of the host is from Notion's: the daemon goes by the
+time in Notion's answers. An `attach_file` needs none: call it again with the same file, and it looks for
 that file first ([above](#files-from-this-machine)). Where
 Notion's answer was lost the daemon reads what the write changes, and gives this code
 too if that holds neither what was there before nor what was sent: someone edited it

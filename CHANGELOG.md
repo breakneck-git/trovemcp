@@ -60,6 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too. Before the sync had marked the page, such a `dry_run` said the write would go through, and
   the write was sent to Notion. For this `create_page`, `create_database` and `move_page` under a
   page read that page once more, where the rights of the profile do not already need it read.
+- `create_page` and `add_comment` called again with their `idempotency_key` after a lost answer
+  find what the first call made however far the clock of the host is from Notion's, and where it
+  was set in between. Before, with a clock more than two minutes ahead, a second page or comment
+  was made; with one that far behind, the page of another lost call could be answered as this
+  one's.
 
 ## [0.5.0] - 2027-01-01
 

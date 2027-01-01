@@ -1314,9 +1314,10 @@ class NotionClient:
     def clock_ahead_s(self) -> float:
         """How many seconds the host's clock is ahead of Notion's, by the Date of the last
         answer to any thread: a time of the host's is so much later than Notion would
-        have it. 0 where the clock is behind, and where the answer told no time."""
+        have it. Below 0 where the clock is behind; 0 before any answer, and where the last
+        one told no time."""
         with self._lock:
-            return max(self._ahead_s, 0.0)
+            return self._ahead_s
 
     def _clock_seen(self, answer: Answer, received_at: str) -> None:
         """Keep how far ahead the host's clock is by an answer that came at `received_at`.

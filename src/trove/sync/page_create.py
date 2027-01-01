@@ -56,6 +56,7 @@ from trove.sync.write_journal import (
     before_repeat,
     by_itself,
     by_type,
+    clock_kept,
     dry_run_keyed,
     failure,
     held_to_asked,
@@ -63,7 +64,6 @@ from trove.sync.write_journal import (
     key_checked,
     key_mismatch,
     keyed_before,
-    made_from,
     made_since,
     one_made,
     open_before,
@@ -303,7 +303,7 @@ class PageCreates:
         self._places.of_collection(create.source, create.template)
         # The template from the start, None too: a page met before the row is done waits for
         # it (`write_journal.filling_until`).
-        kept: dict[str, Any] = {"template": create.template}
+        kept: dict[str, Any] = {"template": create.template, **clock_kept(self._client)}
         if key is not None:
             kept |= {"asked": create.asked, "body_plain": _body_plain(create),
                      **({"people": create.people} if create.people else {})}
@@ -614,19 +614,20 @@ class PageCreates:
         made: one opened before the page was made and lost after it (each less or
         plus `LOOK_BACK`) whose page is not known (else a page
         is answered as another's and the values asked are lost)."""
-        assert journal.created_at is not None
-        since = made_from(journal.created_at)
-        flt = {"timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)}}
         # When the answer that listed each page came: the listing may go on after it.
         listed_at: dict[str, str] = {}
 
-        def listed() -> Iterator[dict]:
+        def listed(since: datetime) -> Iterator[dict]:
+            flt = {"timestamp": "created_time", "created_time": {"on_or_after": db.stamp(since)}}
             for _seq, at, page in self._client.iter_query_at(create.source.data_source_id, flt):
                 listed_at[page["id"]] = at
                 yield page
 
         try:
-            candidates = made_since(self._conn, journal.id, listed(), self.bot(), since,
+            # First: a daemon that has just started learns by the answer how far its clock is off.
+            me = self.bot()
+            since = journal.made_from(self._client.clock_ahead_s())
+            candidates = made_since(self._conn, journal.id, listed(since), me, since,
                                     op="create_page", named="target_id", indexed=True)
         except (NotionHTTPError, NotionUnavailable, RateLimited, NotionIncomplete,
                 Stopped) as exc:
@@ -707,12 +708,12 @@ class PageCreates:
         """Another create of the collection without an outcome that may have made
         `page`, or None (`open_before`)."""
         return open_before(db.rows_read(
-            self._conn, f"SELECT id, state, created_at, finished_at, {SENT_ONCE} "
+            self._conn, f"SELECT id, state, created_at, finished_at, after_json, {SENT_ONCE} "
             "FROM writes WHERE op = 'create_page' "
             f"AND id != ? AND collection = ? AND {WITHOUT_OUTCOME} "
             "AND target_id IS NULL ORDER BY id",
             (journal.id, create.source.name),
-        ), datetime.fromisoformat(page["created_time"]))
+        ), datetime.fromisoformat(page["created_time"]), self._client.clock_ahead_s())
 
     def _whole(self, page: dict, create: _Create, lost: str) -> dict:
         """The page found with the lists it was asked to hold whole: one of 25 or

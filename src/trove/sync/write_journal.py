@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 from trove import body_held, db, write_protocol
 from trove.flatten import strip_record
 from trove.notion import (
+    CLOCK_AHEAD_OK_S,
     NOT_SENT,
     REFUSED,
     NotionClient,
@@ -33,7 +34,7 @@ from trove.profiles import PAGE_PREFIX, Profile
 from trove.settings import bare, canonical_or_same, is_id, spelled_starts
 from trove.sync import body_queue, write
 from trove.sync.rewrite import rewrite, spoiled_write
-from trove.sync.row_form import Form, is_flag, missing, spoiled
+from trove.sync.row_form import Form, is_count, is_flag, missing, spoiled
 from trove.version import canonical_json, object_of, read_json
 from trove.write_base import (
     ABOVE,
@@ -196,14 +197,45 @@ WITHOUT_OUTCOME = (f"(state IN ('pending', '{UNKNOWN}') OR (state = 'failed' "
 SENT_ONCE = "idempotency_key IS NULL AS sent_once"
 
 
-def made_from(created_at: str) -> datetime:
-    """The earliest time Notion may give what a request of the row opened at `created_at`
-    made: `LOOK_BACK` before it, cut to the minute as Notion cuts its own."""
-    return _less_look_back(datetime.fromisoformat(created_at))
+# The key of `after_json` of a create_page or an add_comment left open: how many whole seconds
+# the clock of this machine was ahead of Notion's as the row was opened, below 0 where it was
+# behind. The times of the row are of that clock, and Notion dates what it made by its own.
+CLOCK_AHEAD = "clock_ahead_s"
+# A row that says more, three centuries, is spoiled: a time so far off may be none.
+_CLOCK_AHEAD_MAX_S = 10**10
 
 
-def _less_look_back(opened: datetime) -> datetime:
-    return (opened - LOOK_BACK).replace(second=0, microsecond=0)
+def clock_kept(client: NotionClient) -> dict[str, int]:
+    """What a row opened now keeps of the clock (`CLOCK_AHEAD`): nothing where no answer told
+    of it, nor where it is as good as right, for `LOOK_BACK` covers that."""
+    ahead = client.clock_ahead_s()
+    return {CLOCK_AHEAD: round(ahead)} if abs(ahead) > CLOCK_AHEAD_OK_S else {}
+
+
+def _is_clock_ahead(held: Any) -> bool:
+    return is_count(held) and abs(held) <= _CLOCK_AHEAD_MAX_S
+
+
+def _clock_ahead(row: sqlite3.Row) -> timedelta | None:
+    """How far ahead the clock was as the row was opened (`CLOCK_AHEAD`), zero where the row
+    does not say; None where that cannot be read."""
+    if unlike_kept(row, CLOCK_AHEAD, _is_clock_ahead) is not None:
+        return None
+    return timedelta(seconds=after_of(row).get(CLOCK_AHEAD, 0))
+
+
+def made_from(row: sqlite3.Row, ahead_s: float) -> datetime | None:
+    """The earliest time Notion may give what a request of the row made: `LOOK_BACK` before it
+    was opened, cut to the minute as Notion cuts its own. By Notion's clock: that of this
+    machine was ahead by what the row keeps, or by `ahead_s`, what it is by now, whichever is
+    more. It may have been set since, or the row opened before any answer told of it, and to
+    look too far back may end in `Ambiguous`, where to look too little makes a second one.
+    None where the row does not tell its time."""
+    opened, ahead = moment_of(row["created_at"]), _clock_ahead(row)
+    if opened is None or ahead is None:
+        return None
+    return (opened - max(ahead, timedelta(seconds=ahead_s)) - LOOK_BACK).replace(
+        second=0, microsecond=0)
 
 
 def lost_long_before(lost_at: datetime | None, made: datetime) -> bool:
@@ -238,12 +270,22 @@ def ended_at(row: sqlite3.Row) -> datetime | None:
     return None if row["state"] == "pending" else moment_of(row["finished_at"])
 
 
-def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
+def _by_notion(row: sqlite3.Row, moment: datetime | None) -> datetime | None:
+    """The `moment` of the row, a time of this machine's clock, by Notion's, as far as the row
+    tells how far apart they were (`CLOCK_AHEAD`); None where either is not known. Not by how
+    far apart they are now: what another made later would be taken for the row's own."""
+    ahead = _clock_ahead(row)
+    return None if moment is None or ahead is None else moment - ahead
+
+
+def open_before(rows: Iterable[sqlite3.Row], made: datetime,
+                ahead_s: float = 0.0) -> int | None:
     """The first of `rows` (other writes left without an outcome, each with its
-    `id`, `state`, `created_at`, `finished_at` and `sent_once`) that may have made what Notion
-    made at `made`, or None: one opened before it and, unless it is still pending, whose
-    POST was lost after it (each less or plus `LOOK_BACK`) — a row lost long
-    before cannot have made it now. One whose time cannot be read (`moment_of`) may have,
+    `id`, `state`, `created_at`, `finished_at`, `after_json` and `sent_once`) that may have
+    made what Notion made at `made`, or None: one opened before it and, unless it is still
+    pending, whose POST was lost after it (each less or plus `LOOK_BACK`) — a row lost long
+    before cannot have made it now. `ahead_s`: how far ahead of Notion's the clock of this
+    machine is now (`made_from`). One whose time cannot be read (`moment_of`) may have,
     but for a row `sent_once`, by one call alone (`SENT_ONCE`): it was lost within a day of its
     opening, `db.SWEEP_S`. The longest a call lasts after it is what it waits after 429s
     (`RETRY_AFTER_MAX_S` each, two for a request): a quarter of an hour for a create, and
@@ -251,8 +293,10 @@ def open_before(rows: Iterable[sqlite3.Row], made: datetime) -> int | None:
     Which rows could have made it at all is the caller's: a create of the same collection, a
     comment on the same page or block."""
     for row in rows:
-        opened, ended = moment_of(row["created_at"]), ended_at(row)
-        if opened is not None and _less_look_back(opened) > made:
+        since = made_from(row, ahead_s)
+        opened = _by_notion(row, moment_of(row["created_at"]))
+        ended = _by_notion(row, ended_at(row))
+        if since is not None and since > made:
             continue
         if ended is None and opened is not None and row["sent_once"] and row["state"] != "pending":
             ended = opened + timedelta(seconds=db.SWEEP_S)
@@ -335,9 +379,11 @@ def keyed_before(conn: sqlite3.Connection, key: str | None) -> sqlite3.Row | Non
 
 
 def refuse_unread_time(earlier: sqlite3.Row, made: str) -> None:
-    """Refused where the time of `earlier`, a write left without an outcome, cannot be read: what
-    its lost POST may have made is looked for from when it was sent, and made anew only once
-    Notion lists one that fresh (`listing_wait`), and neither can be told."""
+    """Refused where the time of `earlier`, a write left without an outcome, cannot be read, or
+    how far the clock it is of was from Notion's (`CLOCK_AHEAD`): what its lost POST may have
+    made is looked for from when it was sent, and made anew only once Notion lists one that
+    fresh (`listing_wait`), and neither can be told."""
+    kept_by_key(earlier, CLOCK_AHEAD, _is_clock_ahead, made)
     if moment_of(earlier["created_at"]) is None or (
             earlier["finished_at"] is not None and moment_of(earlier["finished_at"]) is None):
         raise Refused(
@@ -516,8 +562,10 @@ _CALLED_BY = ("caller", "profile", "profiles_sha", "peer_uid")
 # revert (`past_keep`).
 PAST_KEEP = "past_writes_keep_days"
 # Of `after_json`, what a row keeps past the keep: ids, no body, that a call with
-# the key of a done row answers again (`retry_keyed`), and that no request of it went.
-_KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked", UNSENT)
+# the key of a done row answers again (`retry_keyed`), that no request of it went, and how far
+# the clock was, by which one with the key of a `failed` row looks for what it made.
+_KEPT_PAST_KEEP = ("comment_id", "discussion_id", "block_id", "not_as_asked", UNSENT,
+                   CLOCK_AHEAD)
 # The key of the row of an attach_file into a files property that says its file was told by
 # its name alone, its answer lost: a person may have put it there (`attach_repeat`).
 BY_NAME = "by_name"
@@ -970,7 +1018,7 @@ class Journal:
         # A taken row keeps the time it ended, `unknown` or `failed`, until this
         # call sends a POST of its own.
         self.keeps_lost_at = False
-        # When a taken row ended, `unknown` or `failed`: no POST of it went after;
+        # When a taken row ended, `unknown` or `failed`, by Notion's clock: no POST went after;
         # what a candidate made later is held to (`held_to_asked`).
         self.lost_at: datetime | None = None
         # Whether a request of the row went before this call took it up: all but
@@ -995,12 +1043,22 @@ class Journal:
             return f"see whether the {what} was made before making it again"
         return write_protocol.look_first(what) + late
 
+    def made_from(self, ahead_s: float) -> datetime:
+        """The earliest time Notion may give what a request of the open row made (`made_from`,
+        which see for `ahead_s`). A row whose time cannot be read is never taken up
+        (`refuse_unread_time`)."""
+        (row,) = db.rows_read(
+            self._conn, "SELECT id, created_at, after_json FROM writes WHERE id = ?", (self.id,))
+        since = made_from(row, ahead_s)
+        assert since is not None
+        return since
+
     def take(self, row: sqlite3.Row) -> None:
         """Go on with a row an earlier call left open, instead of a row of its own."""
         self.id, self.created_at = row["id"], row["created_at"]
         self.keeps_lost_at = True
         # Of a row `unknown` or `failed`: no POST of it went after it ended.
-        self.lost_at = ended_at(row)
+        self.lost_at = _by_notion(row, ended_at(row))
         self.sent_before = not says_unsent(row)
         self._was_by = {key: row[key] for key in _CALLED_BY}
 

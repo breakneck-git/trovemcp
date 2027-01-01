@@ -72,6 +72,7 @@ from trove.sync.write_journal import (
     after_of,
     before_repeat,
     by_type,
+    clock_kept,
     dry_run_keyed,
     failure,
     held_to_asked,
@@ -80,7 +81,6 @@ from trove.sync.write_journal import (
     key_checked,
     key_mismatch,
     keyed_before,
-    made_from,
     made_since,
     one_made,
     open_before,
@@ -245,9 +245,10 @@ class _Post(NamedTuple):
         """What the open row keeps of the request until the comment is made: where it
         goes (a reply's discussion too, None when it starts one) and its text, so a
         lost POST of it is looked for as it asked, by another request with its key
-        too (`_instead`)."""
-        return {**self.where, "discussion_id": self.payload.get("discussion_id"),
-                "text": self.text}
+        too (`_instead`); and how far the clock its times are of was from Notion's
+        (`clock_kept`)."""
+        return {**clock_kept(self.client), **self.where,
+                "discussion_id": self.payload.get("discussion_id"), "text": self.text}
 
     def took(self, made: dict, *, created: bool | None, not_as_asked: list[str] | None = None,
              differed: bool = False) -> dict:
@@ -375,10 +376,10 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
     the markdown asked (`held_to_asked`): with what it holds not as asked, or None. A
     text this version does not read is not known to be the one it holds: `text`.
     Notion lists only unresolved comments: one resolved since is not found."""
-    assert journal.created_at is not None
-    since = made_from(journal.created_at)
     try:
+        # First: a daemon that has just started learns by the answer how far its clock is off.
         me = bot()
+        since = journal.made_from(client.clock_ahead_s())
         listed = list(_listed(client, on, body_read.Reader(client)))
     except (Failed, body_read.OutOfGets, NotionHTTPError, NotionUnavailable, RateLimited,
             NotionIncomplete, Stopped) as exc:
@@ -391,13 +392,13 @@ def _look(conn: sqlite3.Connection, client: NotionClient, journal: Journal, on: 
 
     def open_other(found: dict) -> int | None:
         return open_before(db.rows_read(
-            conn, f"SELECT id, state, created_at, finished_at, {SENT_ONCE} "
+            conn, f"SELECT id, state, created_at, finished_at, after_json, {SENT_ONCE} "
             "FROM writes WHERE op = 'add_comment' "
             f"AND id != ? AND {WITHOUT_OUTCOME} "
             f"AND COALESCE({says('block_id')}, target_id) = ? "
             f"AND {says('comment_id')} IS NULL ORDER BY id",
             (journal.id, on),
-        ), datetime.fromisoformat(found["created_time"]))
+        ), datetime.fromisoformat(found["created_time"]), client.clock_ahead_s())
 
     found = one_made(candidates, open_other, "comment")
     if found is None:
