@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ from test_write_stopped import _restart, _row, started  # noqa: F401 - a fixture
 from test_write_trash_window import break_reads
 
 from trove.settings import bare
+from trove.sync import write_journal
 
 APPENDS = rf"^/v1/blocks/{P1}/children$"
 LANDS = pytest.mark.parametrize("landed", [True, False], ids=["landed", "not_landed"])
@@ -458,6 +460,70 @@ def test_a_delete_of_an_older_version_whose_outcome_is_unknown_is_refused_as_bef
 
     assert answer["code"] == "invalid_value", answer
     assert "is unknown: it may or may not have landed" in answer["error"], answer
+
+
+def test_a_row_that_cannot_take_what_landed_does_not_stop_the_append(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    real = write_journal.Journal.update
+
+    def update(self: write_journal.Journal, **fields: object) -> None:
+        if "left_as" in str(fields.get("after_json")):
+            raise sqlite3.OperationalError("database is locked")
+        real(self, **fields)
+
+    monkeypatch.setattr(write_journal.Journal, "update", update)
+
+    done = _append(daemon, TEXT)
+
+    assert done["ok"] is True, done
+    assert "line 99" in daemon.read_ok()["markdown"]
+
+
+def test_an_append_whose_second_answer_was_lost_and_its_body_read_is_reverted(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its row keeps the version of the body read then: the revert goes by that."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    before = daemon.read_ok()["markdown"]
+    fake.fail(APPENDS, 502, 9, method="PATCH", after=1)
+    lost = _append(daemon, TEXT)
+    fake.clear_failures()
+    assert _row(daemon, lost["write_id"])["state"] == "unknown", lost
+
+    answer = daemon.revert(lost["write_id"])
+
+    assert answer["ok"] is True, answer
+    assert daemon.read_ok()["markdown"] == before
+
+
+def test_an_append_killed_whose_row_does_not_keep_the_body_it_left_is_refused(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    _put(fake, P1, [block("paragraph", "kept")])
+    d, write_id = _killed(started, short_dir, fake, "PATCH", APPENDS, 2, False,
+                          op="append_body", markdown=TEXT)
+    with d.conn:
+        d.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.left_as') "
+                       "WHERE id = ?", (write_id,))
+    d.mark = len(fake.requests)
+
+    answer = d.revert(write_id, profile="wide")
+
+    assert answer["code"] == "invalid_value" and "100 of 101" in answer["error"], answer
+    assert _sent(d) == []
+
+
+def test_a_delete_killed_that_landed_whole_is_kept_as_done_with_no_reason(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    d, write_id = _all_trashed(started, short_dir, fake, [_nested(fake)["d"]])
+
+    d.revert(write_id, profile="wide", dry_run=True)
+
+    row = _row(d, write_id)
+    assert (row["state"], row["reason"]) == ("done", None)
 
 
 def test_what_an_append_writes_to_the_disk(daemon: Daemon, fake: FakeNotion) -> None:

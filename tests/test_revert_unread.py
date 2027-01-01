@@ -27,10 +27,13 @@ from test_body import block
 from test_delete_blocks import _delete
 from test_read_body import _put
 from test_replace_body import _replace
+from test_revert_append_put_back import _past_keep
 from test_update_block import _update
 from test_write_trash_revert import PROFILES_2
 
+from trove import body, write_protocol
 from trove.catalog import Catalog
+from trove.sync import body_read
 from trove.sync.write_journal import trim_past_keep
 
 BODY = f"^/v1/blocks/{P1}/children"
@@ -593,3 +596,74 @@ def test_the_revert_of_a_delete_blocks_whose_body_after_was_not_read_says_so(
         + "read_body, then see that none of them stands on another page now (brought back, it "
         "would be there twice), then bring back from the page history in Notion what is left of "
         f"the delete: {under['id']}")
+
+
+# -- the way by hand beside a revert made in several calls --
+
+
+def _taken_out_in_two(daemon: Daemon, fake: FakeNotion,
+                      monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
+    """An append of three blocks, its revert R1 that stopped at one block, and R2 that took the
+    rest; the row of R2 made to say that the body after it was not read. A revert that only
+    trashes reads no body after, so the row is written here."""
+    _paragraphs(fake, "kept")
+    wrote = _append(daemon, "a\n\nb\n\nc\n")["write_id"]
+    monkeypatch.setattr(write_protocol, "trashes_max", lambda: 1)
+    first = daemon.revert(wrote)
+    monkeypatch.undo()
+    second = daemon.revert(wrote)
+    assert first["left"] and second["ok"] and not second["left"], (first, second)
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET version_after = 'unknown', after_json = "
+            "json_set(after_json, '$.left_as', ?) WHERE id = ?",
+            (body.kept_as(body_read.tree(daemon.conn, daemon.client, P1)), second["write_id"]))
+    fake.put_children(P1, [*fake._children[P1], block("paragraph", "mine")])
+    return first["write_id"], second["write_id"]
+
+
+def test_the_way_by_hand_of_a_revert_in_two_calls_names_the_row_of_the_first(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The body before the revert is whole in that row alone."""
+    first, second = _taken_out_in_two(daemon, fake, monkeypatch)
+
+    said = _refused(daemon, second)
+
+    assert f"in 'before' of write {first} " in said, said
+
+
+def test_the_way_by_hand_does_not_name_a_first_row_past_the_keep(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _taken_out_in_two(daemon, fake, monkeypatch)
+    _past_keep(daemon, first)
+
+    said = _refused(daemon, second)
+
+    assert "in 'before' of write" not in said, said
+
+
+@pytest.mark.parametrize("past", [False, True], ids=["kept", "past the keep"])
+def test_the_way_by_hand_of_a_broken_off_revert_of_a_later_part_names_a_row_kept(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, past: bool
+) -> None:
+    """A `replace_body` reverted in two calls, the revert of the second of them not read: the
+    rows before it are named while the keep holds the first."""
+    _paragraphs(fake, "a", "b")
+    wrote = _replace(daemon, "n1\n\nn2\n")["write_id"]
+    monkeypatch.setattr(write_protocol, "trashes_max", lambda: 1)
+    first = daemon.revert(wrote)
+    monkeypatch.undo()
+    second = daemon.revert(wrote)
+    assert first["left"] and not second["left"], (first, second)
+    third = _unread(fake, lambda: daemon.revert(second["write_id"]))
+    assert "left_as" in _after(daemon, third["write_id"]), third
+    if past:
+        _past_keep(daemon, first["write_id"])
+    fake.put_children(P1, [*fake._children[P1], block("paragraph", "mine")])
+
+    said = _refused(daemon, second["write_id"])
+    _refused(daemon, third["write_id"])
+
+    assert ("in 'before' of write" in said) is not past, said

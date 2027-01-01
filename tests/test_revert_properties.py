@@ -453,3 +453,69 @@ def test_the_journal_as_answered_does_not_show_what_tells_the_properties(
     # Nor a template that was not asked for.
     assert row["after"] == {k: v for k, v in kept.items()
                             if k != "fields" and (k, v) != ("template", None)}
+
+
+# -- a property that left, and what else happens to the page --
+
+
+def test_people_edited_past_the_25th_beside_a_property_that_left_stop_the_revert(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    version = _start(daemon, fake)
+    done = daemon.call(profile="editor", page_id=P4, expected_version=version,
+                       properties={"Done": True})
+    assert done["ok"] is True, done
+    del _props(fake, P4)["Site"]
+    _props(fake, P4)["Who"]["people"].append({"object": "user", "id": page_id(499)})
+
+    answer = daemon.revert(done["write_id"])
+
+    assert answer["ok"] is False and "Who" in answer["error"], answer
+
+
+def test_a_revert_goes_again_after_a_429_past_a_property_that_left(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write = _update(daemon, Amount=5)
+    del _props(fake)["Owner"]
+    fake.fail(f"/v1/pages/{P1}$", 429, times=1, method="PATCH", retry_after="0")
+
+    answer = daemon.revert(write)
+
+    assert answer["ok"] is True, answer
+    assert _props(fake)["Amount"]["number"] == 1
+
+
+def test_a_page_comes_back_after_a_429_past_a_property_that_left(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    pid, write = _trashed(daemon)
+    _leaves(fake)
+    fake.fail(f"/v1/pages/{pid}$", 429, times=1, method="PATCH", retry_after="0")
+
+    answer = daemon.revert(write, profile="wide")
+
+    assert answer["ok"] is True, answer
+    assert not fake.page(pid).get("in_trash")
+
+
+def test_a_property_that_left_as_the_page_came_back_does_not_stop_the_revert(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row of the restore keeps the properties of the page as the PATCH answered it."""
+    _trashed(daemon)
+    real = daemon.client.patch_page
+
+    def patch(page_id: str, request: dict) -> dict:
+        _leaves(fake)
+        return real(page_id, request)
+
+    monkeypatch.setattr(daemon.client, "patch_page", patch)
+    done = daemon.call(op="restore_page", profile="wide", page_id=P1)
+    monkeypatch.undo()
+    assert done["ok"] is True, done
+    _comes(fake)
+
+    answer = daemon.revert(done["write_id"], profile="wide")
+
+    assert answer["ok"] is True, answer

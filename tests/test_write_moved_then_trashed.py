@@ -19,7 +19,7 @@ from test_append_body import Clock, priced
 from test_body import block
 from test_delete_blocks import _delete, _restores
 from test_read_body import _put
-from test_write_killed_body import _five, _killed, _nested, _sent
+from test_write_killed_body import _all_trashed, _five, _killed, _nested, _sent
 from test_write_stopped import _row, started  # noqa: F401 - a fixture
 
 ANOTHER_PAGE = "00000000-0000-4000-8000-0000000000aa"
@@ -523,3 +523,18 @@ def test_a_delete_killed_whose_blocks_take_the_call_to_read_is_busy(
     assert clock.now - start <= 28 + 10, busy  # no block is read past the time
     assert d.revert(write_id, profile="wide")["restored"] == 2
     assert d.read_ok()["markdown"] == before
+
+
+def test_a_parent_moved_to_another_page_with_all_its_children_trashed_is_not_written_into(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    """No child of it is left to tell where it stands: the parent itself is read."""
+    ids = _nested(fake)
+    d, write_id = _all_trashed(started, short_dir, fake, [ids["y"], ids["x"]])
+    _moved(fake, ids["t"], ANOTHER_PAGE, trashed=False)
+    d.mark = len(fake.requests)
+
+    answer = d.revert(write_id, profile="wide")
+
+    assert answer["ok"] is False and _sent(d) == [], answer
+    assert _row(d, write_id)["state"] == "unknown"

@@ -138,6 +138,23 @@ def test_the_icon_found_after_a_pause_is_the_one_before(
     assert '"icon":{' in row["before_json"] and "files.example.com" not in row["before_json"]
 
 
+def test_a_revert_whose_answer_was_lost_is_not_told_that_nothing_was_written(
+        daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
+    page = _page(daemon, fake, THEIRS)
+    done = _write(daemon, page, "update_page")
+    assert done["ok"] is True, done
+    path = f"^/v1/pages/{page['id']}$"
+    fake.fail(path, 502, 1, method="PATCH")
+    fake.fail(path, 429, 1, method="PATCH", retry_after="0", code="rate_limited")
+    _person(fake, page, {"type": "emoji", "emoji": "🍀"}, after=3)
+
+    answer = daemon.revert(done["write_id"], profile="keeper")
+
+    assert answer["code"] == "outcome_unknown", answer
+    assert "nothing was written" not in answer["error"], answer
+    assert _patches(fake, page) == 3
+
+
 def test_a_write_of_a_field_alone_goes_again_whoever_changed_the_icon(
         daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
     page = _page(daemon, fake, uploaded("a"))
