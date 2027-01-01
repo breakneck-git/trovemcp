@@ -917,7 +917,8 @@ def test_a_body_a_revert_the_daemon_broke_in_may_have_moved_is_not_laid_to_an_ed
         daemon.conn.execute(
             "UPDATE writes SET reason = ?, version_after = 'unknown', after_json = json_set("
             "json_remove(after_json, '$.versions'), '$.trashed', 0, '$.left', "
-            "(SELECT json_extract(after_json, '$.made') FROM writes WHERE id = 1)) WHERE id = 2",
+            "json((SELECT json_extract(after_json, '$.made') FROM writes WHERE id = 1))) "
+            "WHERE id = 2",
             (landed_then_failed(ValueError()),))
     assert NOT_KNOWN in _refused(daemon, fake, 1, "invalid_value")
     with daemon.conn:
