@@ -302,7 +302,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `list_writes` refused every row listed with it, and a `revert` of the row or a call with its
   `idempotency_key` was an `internal_error`; so was the `revert` of an `append_body`, a
   `replace_body` or a revert of one, where the row was of another of its reverts, or of the
-  write itself. `list_writes` shows the bytes it cannot read as `�`. A
+  write itself. Where the row does not say any more what a revert did, the refusal counts the
+  blocks it may have written among those to delete by hand. And where the body, or the page, is
+  not as a write of any kind left it, and the row of a later write of its chain cannot be read,
+  the refusal names that row, and does not lay it to an edit. `list_writes` shows
+  the bytes it cannot read as `�`. A
   `create_page` or an `add_comment` whose answer was lost, called again with its
   `idempotency_key`, is refused `invalid_value` where the row does not say when it was sent:
   whether it made the page or the comment cannot be looked for. Where it is the

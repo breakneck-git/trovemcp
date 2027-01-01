@@ -571,6 +571,16 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
         at = (found[-1][1], found[-1][0])
 
 
+def says_no_more(row: sqlite3.Row) -> bool:
+    """Whether what the revert `row` did is lost with its `after_json`: spoiled in the file, left
+    as `null` by a start since (`rewrite.spoiled_write`), or none where every revert that ended so
+    keeps one: done, or with the version of the body it left. One refused before its first
+    request, by an older daemon, has none and says all by that."""
+    if row["after_json"] is not None:
+        return object_of(row["after_json"]) is None
+    return row["state"] == "done" or row["version_after"] is not None
+
+
 def before_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
     """`before_json` of a row of the journal parsed, None where it has none or it cannot be
     read (`read_json`): the state before is lost then, and no refusal sends to it."""
@@ -639,16 +649,16 @@ def after_of(row: Mapping[str, Any] | sqlite3.Row) -> Any:
 
 
 # The row, those it undoes up to the write, and every revert below that one: what a revert goes
-# by is in no other.
+# by is in no other. A revert is told by `reverts`, which no other write has: its `op` may be no
+# text that can be read (`db.rows_read`).
 _CHAIN = """
 WITH RECURSIVE undone(id) AS (
     SELECT ?
     UNION SELECT one.reverts FROM writes AS one JOIN undone ON one.id = undone.id
-    WHERE one.op = 'revert' AND one.reverts IS NOT NULL),
+    WHERE one.reverts IS NOT NULL),
 chain(id) AS (
     SELECT id FROM undone
-    UNION SELECT one.id FROM writes AS one JOIN chain ON one.reverts = chain.id
-    WHERE one.op = 'revert')
+    UNION SELECT one.id FROM writes AS one JOIN chain ON one.reverts = chain.id)
 SELECT * FROM writes WHERE id IN (SELECT id FROM chain) ORDER BY id
 """
 

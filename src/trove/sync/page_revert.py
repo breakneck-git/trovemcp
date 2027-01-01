@@ -9,7 +9,8 @@ import json
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from functools import partial
 from typing import Any
 
@@ -29,7 +30,14 @@ from trove.sync import (
 from trove.sync.attach_field import Row
 from trove.sync.attach_repeat import Earlier, kept_by
 from trove.sync.attach_revert import TAKE_BY_HAND, TAKE_OFF, TAKE_OUT
-from trove.sync.body_revert import NOT_KNOWN, UNEDITED, Reverts, moved_blocks
+from trove.sync.body_revert import (
+    NOT_KNOWN,
+    UNEDITED,
+    ChangedSince,
+    Reverts,
+    moved_blocks,
+)
+from trove.sync.body_write import BodyChanged
 from trove.sync.page_move import PageMoves
 from trove.sync.page_write import PageWrites
 from trove.sync.pages import by_id, flagged_gone, names_by_id
@@ -47,6 +55,7 @@ from trove.sync.write_journal import (
     all_the_same,
     before_of,
     broke_once_sent,
+    chain_of,
     changed_nothing,
     in_trash,
     lost_before,
@@ -54,6 +63,7 @@ from trove.sync.write_journal import (
     past_keep,
     revert_again,
     row_of,
+    says_no_more,
     says_unsent,
     target_name,
 )
@@ -69,9 +79,8 @@ log = logging.getLogger("trove.sync.write")
 # their PATCH is sent (`PageWrites.carry_out`, `PageWrites.flip`): a page that still
 # holds it shows the write did not land, or was undone since.
 _BEFORE_SENT = frozenset({"update_page", "trash_page", "restore_page"})
-# Where a delete_blocks has no revert, or its revert no way on, for the blocks
-# it sent to the trash: the one wording of every refusal that says so.
-_DELETE_FROM_HISTORY = "bring back from the page history in Notion what is left of the delete"
+# The writes whose revert goes by the version of the body.
+_OF_A_BODY = frozenset({"append_body", "replace_body", "delete_blocks", "update_block"})
 # How what a write of a body wrote is undone where its row does not tell its blocks from others.
 _REMOVE_BY_HAND = f"read_body and remove by hand {UNEDITED} the blocks it wrote"
 # What undoes each operation.
@@ -101,8 +110,8 @@ REVERSE_LEVEL: Mapping[str, str] = {
 
 
 # The columns of a row its revert goes by, beside what it holds from before and from after.
-_GOES_BY = ("op", "target_kind", "target_id", "collection", "reason", "version_before",
-            "version_after")
+_GOES_BY = ("op", "state", "target_kind", "target_id", "collection", "reason",
+            "version_before", "version_after")
 
 
 def _whole_among_others(write_id: int, by: int) -> str:
@@ -158,7 +167,7 @@ class PageReverts:
         not known."""
         progress = after_of(row)
         if "trashed_ids" in progress:
-            return _delete_by_hand(progress["trashed_ids"])
+            return body_revert.delete_by_hand(progress["trashed_ids"])
         if "made" not in progress:
             began = self._reverts.began(row)
             if self._reverts.lost_start(row, began) is not None:
@@ -204,6 +213,55 @@ class PageReverts:
                           "was written: look at what it wrote and put it back by hand")
         journal.note(target_kind=row["target_kind"], target_id=row["target_id"],
                      collection=row["collection"])
+        with self._unread_told(row):
+            return self._revert(journal, profile, request, row, since)
+
+    @contextmanager
+    def _unread_told(self, row: sqlite3.Row) -> Iterator[None]:
+        """What the revert of write `row`, of whatever kind, finds other than that one left it is
+        not laid to an edit where the row of a write after it in its chain cannot be read: that
+        one may have left it so (`_unread_after`). What a page changed under way is refused by is
+        not of it: the page was as the write left it as the call came."""
+        try:
+            yield
+        except (Refused, BodyChanged, ChangedSince) as exc:
+            of_body = self._done_op(row) in _OF_A_BODY
+            # Of a body, a Refused is of what the row of the write itself does not say.
+            if exc.code != "version_conflict" or isinstance(exc, Refused) == of_body:
+                raise
+            unread = self._unread_after(row)
+            if unread is None:
+                raise
+            why = (f"the journal row of write {unread} cannot be read: whether that one left it "
+                   "so or someone edited it is not known")
+            if not of_body:
+                raise Refused(exc.code, f"{exc.message}; {why}") from None
+            raise Refused(
+                "invalid_value",
+                f"the body is not as write {row['id']} left it, nor as a revert the journal tells "
+                f"of did, and {why}; nothing was written: {self._way_by_hand(row)}") from None
+
+    def _way_by_hand(self, row: sqlite3.Row) -> str:
+        """How the body before the write `row`, one of `_OF_A_BODY`, is put back by hand."""
+        done, progress = self._done_op(row), after_of(row)
+        if done == "delete_blocks":
+            return body_revert.delete_by_hand(progress.get("trashed_ids") or [])
+        if done == "update_block":
+            return body_write.update_by_hand(progress["block_id"], row["id"])
+        return self._reverts.way_by_hand(row)[1]
+
+    def _unread_after(self, row: sqlite3.Row) -> int | None:
+        """The first row of the chain of `row` made after it that does not say whether it moved
+        what the write did, or to which version, for its text cannot be read; None with no such
+        one."""
+        return next((one["id"] for one in chain_of(self._conn, row["id"]) if one["id"] > row["id"]
+                     and (says_no_more(one) or any(isinstance(one[held], bytes) for held in (
+                         "state", "reason", "version_after")))), None)
+
+    def _revert(self, journal: Journal, profile: Profile, request: dict, row: sqlite3.Row,
+                since: body_write.Came) -> dict:
+        """`revert` of the write `row`."""
+        write_id = row["id"]
         try:
             held_row.check(self._conn, row, self._done_op)
         except Refused:
@@ -399,7 +457,7 @@ class PageReverts:
                         f"write {write_id} was journaled before where its blocks stood was "
                         "kept: Notion brings a block out of the trash to the end of its "
                         "parent, and whether that is where they stood is not known; they stay "
-                        f"in the trash: {_DELETE_FROM_HISTORY}")
+                        f"in the trash: {body_revert.DELETE_FROM_HISTORY}")
                 trashed = progress.get("trashed_ids") or []
                 if not body_write.revertible(trashed, siblings):
                     raise Refused(
@@ -407,7 +465,7 @@ class PageReverts:
                         f"write {write_id} trashed blocks that did not stand at the end of "
                         f"their parent ({', '.join(trashed)}): Notion brings a block out of "
                         "the trash to the end of its parent, not where it stood; they stay in "
-                        f"the trash: {_DELETE_FROM_HISTORY}")
+                        f"the trash: {body_revert.DELETE_FROM_HISTORY}")
                 _admit_restore(write_id, progress.get("own"), admit)
                 # A row that does not say what its blocks held (None) may hold a page.
                 journal.carries_pages = progress.get("own") != []
@@ -415,12 +473,12 @@ class PageReverts:
                 # version the last write to restore some of them left.
                 left, version, _gone = self._reverts.left_by_reverts(
                     write_id, page_id, trashed, row["version_after"],
-                    _delete_by_hand, since=since, in_body=False,
+                    body_revert.delete_by_hand, since=since, in_body=False,
                     siblings=siblings)
                 left = body_revert.as_they_stood(left, siblings)
                 return body_revert.undelete(self._conn, self._client, journal, page_id, left,
                                            siblings, version, progress.get("reads"),
-                                           edited=_delete_by_hand(left), dry_run=dry_run, since=since)
+                                           edited=body_revert.delete_by_hand(left), dry_run=dry_run, since=since)
             if reverse == "update_block":
                 # The block's markdown before, at the version the update left.
                 text = before_of(row)
@@ -689,7 +747,7 @@ class PageReverts:
         what the row it reverts did, by `reverts`; a row older than it, by
         `reverted_by`, which only a revert done left. A revert's row comes after
         the one it reverts, so the chain ends; "" where one that was spoiled does not."""
-        if row["op"] != "revert":
+        if row["op"] != "revert" and row["reverts"] is None:
             return row["op"]
         if row["reverts"] is not None:
             undone = self._row(row["reverts"])
@@ -757,11 +815,6 @@ def _admit_restore(write_id: int, own: list[str] | None,
             out = "call by a profile that holds the level"
         raise Refused(exc.code, f"{why}, and its revert takes level {level}, as {restore} "
                       f"does; {exc.message}; nothing was written: {out}") from None
-
-
-def _delete_by_hand(blocks: list[str]) -> str:
-    """How `blocks` a delete_blocks sent to the trash are brought back by hand."""
-    return f"read_body, then {_DELETE_FROM_HISTORY}: {', '.join(blocks)}"
 
 
 def _body_partly_written(row: sqlite3.Row, op: str) -> bool:

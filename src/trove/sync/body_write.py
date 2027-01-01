@@ -212,6 +212,15 @@ def update_block(
         dry_run=request["dry_run"], since=since, back_of=back_of, parse=parse))
 
 
+def update_by_hand(block_id: str, write_id: int) -> str:
+    """How the block `block_id` is put back by hand as it was before the update_block
+    `write_id`: the one text of every refusal of its revert."""
+    return (f"read_body, then update_block block {block_id} with 'before' of write {write_id} "
+            f"(tool {LIST_WRITES}), any edit of it carried over into it; where the body holds "
+            "that block no more, append_body that text where it stood, or, where that was inside "
+            "another block, add it there by hand in Notion")
+
+
 def _update_open(
     conn: sqlite3.Connection, client: NotionClient, journal: Journal, page_id: str,
     block_id: str, markdown: str, expected: str, writer: Writer, *, dry_run: bool,
@@ -219,11 +228,7 @@ def _update_open(
     parse: Callable[[str], body.Parsed],
 ) -> dict:
     waited = since.spent(client)
-    way = None if back_of is None else (
-        f"read_body, then update_block block {block_id} with 'before' of write {back_of} (tool "
-        f"{LIST_WRITES}), any edit of it carried over into it; where the body holds that block "
-        "no more, append_body that text where it stood, or, where that was inside another "
-        "block, add it there by hand in Notion")
+    way = None if back_of is None else update_by_hand(block_id, back_of)
     with or_by_hand(way):
         live, pace = read_paced(conn, client, journal, page_id, expected, arrived=since.at)
     writer.pace = pace

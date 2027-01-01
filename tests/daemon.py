@@ -230,7 +230,7 @@ class Daemon:
         return dict(self.conn.execute("SELECT * FROM pages WHERE id = ?", (pid,)).fetchone())
 
     def writes(self) -> list[dict]:
-        return [dict(r) for r in self.conn.execute("SELECT * FROM writes ORDER BY id")]
+        return [dict(r) for r in db.rows_read(self.conn, "SELECT * FROM writes ORDER BY id")]
 
     def spoiled(self, write_id: int, column: str = "after_json") -> None:
         """The row of the write as a start leaves one whose text cannot be read: it says
