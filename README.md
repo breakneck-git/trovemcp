@@ -277,6 +277,54 @@ TROVE_CONFIG=/path/to/trove.toml /path/to/uvx trovemcp@0.5.0
 
 A server that can start prints nothing there and waits: end it with Ctrl-D.
 
+**Codex CLI:**
+
+```bash
+codex mcp add trove -- /path/to/uvx trovemcp@0.5.0
+```
+
+Variables go before the name, as in `codex mcp add --env TROVE_PROFILE=example-editor trove
+-- …`. The command writes this to `~/.codex/config.toml`, where you can write it by hand
+too:
+
+```toml
+[mcp_servers.trove]
+command = "/path/to/uvx"
+args = ["trovemcp@0.5.0"]
+
+[mcp_servers.trove.env]                     # only if you need it
+TROVE_PROFILE = "example-editor"
+```
+
+Codex (0.143.0) cuts the middle out of an answer longer than its limit. The end stays,
+`next_offset` with it, so a model that reads on from there misses the items cut out, and the
+mark Codex leaves does not say how many they are. Raise the limit in the same file, above
+its first `[table]`:
+
+```toml
+tool_output_token_limit = 40000
+```
+
+or have the model ask for less at a time, with a smaller `limit`.
+
+**Zed**, as its documentation has it: in `settings.json` (the command palette, `zed: open
+settings file`):
+
+```json
+{
+  "context_servers": {
+    "trove": {
+      "command": "/path/to/uvx",
+      "args": ["trovemcp@0.5.0"],
+      "env": {}
+    }
+  }
+}
+```
+
+The settings of Zed list the server under *AI → MCP Servers*, with a green dot while it is
+active.
+
 ### Keeping the sync running
 
 Both examples start `trove-sync` when you log in and again whenever it ends, and read
