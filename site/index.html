@@ -372,7 +372,7 @@
           <button type="button" data-copy><span>Copy all</span></button>
           <pre><code><span>git clone https://github.com/<wbr>breakneck-git/<wbr>trovemcp.git
 </span><span>cd trovemcp
-</span><span>git checkout v0.4.0
+</span><span>git checkout v0.5.0
 </span><span>uv sync
 </span><span>uv run python examples/make_demo_db.py
 </span><span>
@@ -410,14 +410,14 @@
             <p>Start the sync and leave it running. The first start downloads packages, so it takes longer than later&nbsp;ones.</p>
             <div class="code bare">
               <button type="button" data-copy aria-label="Copy the sync command"><span>Copy</span></button>
-              <pre><code><span>(set -a &amp;&amp; <span class="nb">. ~/.config/trove/env</span> &amp;&amp; uvx --from trovemcp@0.4.0 <span class="nb">trove-sync)</span></span></code></pre>
+              <pre><code><span>(set -a &amp;&amp; <span class="nb">. ~/.config/trove/env</span> &amp;&amp; uvx --from trovemcp@0.5.0 <span class="nb">trove-sync)</span></span></code></pre>
             </div>
           </li>
           <li>
             <p>Once the sync log says “full pass done” for each database, add Trove to Claude Code in another terminal. Without <span class="nb">trove.toml</span> and the database the sync creates, the server will not start. Before the first sync is done, answers warn that it&nbsp;is&nbsp;not.</p>
             <div class="code bare">
               <button type="button" data-copy aria-label="Copy the Claude Code command"><span>Copy</span></button>
-              <pre><code><span>claude mcp add <span class="nb">--scope user</span> trove <span class="nb">-- uvx</span> trovemcp@0.4.0</span></code></pre>
+              <pre><code><span>claude mcp add <span class="nb">--scope user</span> trove <span class="nb">-- uvx</span> trovemcp@0.5.0</span></code></pre>
             </div>
           </li>
           <li>
@@ -433,7 +433,7 @@
 </span><span>  "mcpServers": {
 </span><span>    "trove": {
 </span><span>      "command": "uvx",
-</span><span>      "args": ["trovemcp@0.4.0"]
+</span><span>      "args": ["trovemcp@0.5.0"]
 </span><span>    }
 </span><span>  }
 </span><span>}</span></code></pre>
@@ -485,7 +485,7 @@
     <li><a href="https://pypi.org/project/trovemcp/">PyPI</a></li>
     <li><a href="https://github.com/breakneck-git/trovemcp/blob/main/CHANGELOG.md">Changelog</a></li>
   </ul>
-  <p>Beta, version 0.4.0. MIT license, ©&nbsp;2026&nbsp;breakneck.<br>TroveMCP is an independent open-source project, not affiliated with&nbsp;Notion.</p>
+  <p>Beta, version 0.5.0. MIT license, ©&nbsp;2026&nbsp;breakneck.<br>TroveMCP is an independent open-source project, not affiliated with&nbsp;Notion.</p>
 </footer>
 
 </body>

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+Three tools have new names, `inspect_sync`, `list_writes` and `list_comments`: change them in
+scripts and permission rules, and update `trove-sync` and the server together. `revert` undoes
+more, a write cut off half-way among it, and no longer writes over what a person changed since.
+What a page in the trash holds is refused by name instead of read as empty. `read_body` answers
+from its copy when Notion does not. The database keeps its schema; with page bodies on, some
+are read again once. README, *Upgrading*, has the steps.
+
 ### Added
 
 - `list_views` gives `property_ids`, the id of each property by its name: a `configuration` of
@@ -150,8 +159,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages above the page were read for that right, up to 16 reads: an edit of the page, where the
   write names a version (`update_page`, `trash_page` with `expected_version`, a `revert`), or of
   its body, where `delete_blocks` takes a page or a database with a block, or where a `revert`
-  of a `create_page` or a `restore_page` sends the page to the trash; a move of the page out
-  of the area of the profile; so with the page another is made under or moved to. The page is
+  of a `create_page` or a `restore_page` sends the page to the trash; so with the page another
+  is made under or moved to. The page is
   read once more after those above it, one request more a look. A write of a body, under any
   right, reads the page once more right before its first request too, one request more a call;
   so do `apply_template_destructive`, and `add_comment` on a block or in a discussion.
@@ -690,9 +699,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meanwhile, every pass was a full one, and the answers said `schema changed at` a time to come,
   until the clock came there; and the age of the data could be below zero. Until the first pass
   after the clock is set right, the answers say `no successful sync pass yet`.
-- An answer that tells of an internal error names its kind alone, and so do the errors kept in the
-  database. Before, the text of some of them could hold a value of a page. The log has the text,
-  and the words of SQLite itself, `database or disk is full` say, are told as before.
 - A body with U+0085 or one of U+001C to U+001F at the edge of a line, or a control character
   beside a mark, comes back from its markdown as it was. Before, `read_body` called it
   `lossless`, and `replace_body` with that markdown, or a `revert`, wrote U+FFFD in place of the
@@ -816,12 +822,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it was refused. An `append_body` whose last request landed with no answer still is, and
   the refusal names the blocks known to be its own. So is a write an older version was
   killed in.
-- The `revert` of a `delete_blocks` is refused `version_conflict`, its `dry_run` too, where a block
-  of it was brought back since, moved to another page or under another block, and deleted there.
-  Before, that block came out of the trash there, on a page the profile may have no `write` on.
-  Each block is read first, those one call has the time to bring back: the rest are in `left`, as
-  they are where the requests take the time. With no time for one, it is `busy`. One moved after
-  it was read is named in `warning`, with the place it came back in.
 - The `revert` of a `delete_blocks` goes on when called again after one whose request, its answer
   lost, brought a block back only once the call had ended. Before, it was refused
   `version_conflict` each time. One with no time left to send such a request again is
@@ -953,13 +953,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asked to wait, and says to restore the page first. Before, it took the file off.
 - The `revert` of an `attach_file` in a body, and its `dry_run`, say in `warning` that the
   comments on the block of the file go to the trash with it.
-- Naming another folder in `upload_from` in place of the one a file is being sent from stops the
-  file, as taking `upload_from` out does: `forbidden`, with nothing put on the page. Before, it was
-  put there. A file for which Notion asks to wait right before it is put on the page is stopped
-  so too, by `write` taken out as well: before, what was changed in that wait stopped nothing.
-  **Update `trove-sync` and the server together and restart both**: until `trove-sync`
-  is restarted it refuses `attach_file` from a new server, `invalid_value`, with no byte of the file
-  sent. A server of 0.4.0 that is at work yet sends files as before.
 - `attach_file` asks the system nothing of a path written as one outside the folders of
   `upload_from`. Before, a look at one could mount a share or wait for a server that is gone. So a
   path by a link elsewhere that leads into a folder is refused `forbidden`: give the path through
@@ -967,9 +960,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `trove-sync` older than the server, which does not take all that a call gives it, is said to
   be older, and to be updated and restarted, as one that has no such tool is. Before, the refusal
   was only `takes no` and a name.
-- A file that is moved to another folder as `attach_file` opens it is refused `forbidden`, and one
-  that is deleted or replaced by then `invalid_value`, on macOS and Linux alike: call again. Before,
-  one moved under a hidden folder could be sent.
 - `outcome_unknown` of an `update_page`, `update_page_destructive` or `revert` whose answer
   `trove-sync` did not give says what to do next. Before, it said only that a retry may do it twice.
 - What Notion says of a list of files it refused is given on whole but for the links of those
@@ -1017,6 +1007,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sort` by a relation or by people puts an item that holds a value left from before the field
   held ids after those that hold ids, `asc` and `desc` alike, and where no item holds an id
   `degraded` no longer says that they go by the ids. Before, such items came among the others.
+
+### Security
+
+- The `revert` of a `delete_blocks` is refused `version_conflict`, its `dry_run` too, where a block
+  of it was brought back since, moved to another page or under another block, and deleted there.
+  Before, that block came out of the trash there, on a page the profile may have no `write` on.
+  Each block is read first, those one call has the time to bring back: the rest are in `left`, as
+  they are where the requests take the time. With no time for one, it is `busy`. One moved after
+  it was read is named in `warning`, with the place it came back in.
+- A write by a right of `page:<id>` looks at the place of the page once more after the pages
+  above it were read: one moved out of the area of the profile meanwhile is not written.
+- Naming another folder in `upload_from` in place of the one a file is being sent from stops the
+  file, as taking `upload_from` out does: `forbidden`, with nothing put on the page. Before, it was
+  put there. A file for which Notion asks to wait right before it is put on the page is stopped
+  so too, by `write` taken out as well: before, what was changed in that wait stopped nothing.
+  **Update `trove-sync` and the server together and restart both**: until `trove-sync`
+  is restarted it refuses `attach_file` from a new server, `invalid_value`, with no byte of the file
+  sent. A server of 0.4.0 that is at work yet sends files as before.
+- A file that is moved to another folder as `attach_file` opens it is refused `forbidden`, and one
+  that is deleted or replaced by then `invalid_value`, on macOS and Linux alike: call again. Before,
+  one moved under a hidden folder could be sent.
+- An answer that tells of an internal error names its kind alone, and so do the errors kept in the
+  database. Before, the text of some of them could hold a value of a page. The log has the text,
+  and the words of SQLite itself, `database or disk is full` say, are told as before.
 
 ## [0.4.0] - 2026-12-25
 
@@ -3590,7 +3604,8 @@ Changes since the first public commit:
   in `status` as a failed `writeback` run and makes the heartbeat down, as a
   failed pass does; the export and the next tick still go.
 
-[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/breakneck-git/trovemcp/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.5.0
 [0.4.0]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.4.0
 [0.3.2]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.2
 [0.3.1]: https://github.com/breakneck-git/trovemcp/releases/tag/v0.3.1

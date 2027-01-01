@@ -78,7 +78,7 @@ To see it answer before you give it anything, take
 3. **Start the sync** and leave it running:
 
    ```bash
-   (set -a && . ~/.config/trove/env && uvx --from trovemcp@0.4.0 trove-sync)
+   (set -a && . ~/.config/trove/env && uvx --from trovemcp@0.5.0 trove-sync)
    ```
 
    It works when the log of this first start has both of these for every database you
@@ -94,7 +94,7 @@ To see it answer before you give it anything, take
 4. **Add the server** to your client, here Claude Code, in another terminal:
 
    ```bash
-   claude mcp add --scope user trove -- uvx trovemcp@0.4.0
+   claude mcp add --scope user trove -- uvx trovemcp@0.5.0
    ```
 5. **Ask** "what does trove hold?" in a new session. The answer names your databases.
 
@@ -105,13 +105,13 @@ Then [keep the sync running](#keeping-the-sync-running) without the terminal.
 From PyPI, with nothing installed by hand — the command a client starts:
 
 ```bash
-uvx trovemcp@0.4.0
+uvx trovemcp@0.5.0
 ```
 
 and the sync, from the same package:
 
 ```bash
-uvx --from trovemcp@0.4.0 trove-sync
+uvx --from trovemcp@0.5.0 trove-sync
 ```
 
 **Keep the version in the command**, the same for the server and the sync. Without it
@@ -129,14 +129,14 @@ Or clone the repository, at the latest release:
 ```bash
 git clone https://github.com/breakneck-git/trovemcp.git
 cd trovemcp
-git checkout v0.4.0
+git checkout v0.5.0
 uv sync
 ```
 
 or let a client start it straight from git, with nothing installed by hand:
 
 ```bash
-uvx --from git+https://github.com/breakneck-git/trovemcp@v0.4.0 trove
+uvx --from git+https://github.com/breakneck-git/trovemcp@v0.5.0 trove
 ```
 
 These commands come with it:
@@ -229,12 +229,12 @@ stale. Generate it again to have it fresh.
    ```
 
    Installed from PyPI, the last word of that command is replaced:
-   `uvx --from trovemcp@0.4.0 trove-sync` instead of `uv run trove-sync`. It keeps
+   `uvx --from trovemcp@0.5.0 trove-sync` instead of `uv run trove-sync`. It keeps
    running and keeps the database in step; [run it as a
    service](#keeping-the-sync-running) to keep it going. One `trove-sync` works on a
    database at a time (see *One sync on a database*).
 5. **Add the server** as in the demo, with your `TROVE_CONFIG` and without `TROVE_DB`.
-   From PyPI the `command` is `uvx` and the `args` are `["trovemcp@0.4.0"]`. The server
+   From PyPI the `command` is `uvx` and the `args` are `["trovemcp@0.5.0"]`. The server
    needs no token.
 
 ### Keeping the sync running
@@ -257,7 +257,7 @@ of your terminal. First stop a `trove-sync` you started by hand.
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>set -a; . "$HOME/.config/trove/env"; exec /path/to/uvx --from trovemcp@0.4.0 trove-sync 2&gt;&gt;"$HOME/Library/Logs/trove-sync.log"</string>
+    <string>set -a; . "$HOME/.config/trove/env"; exec /path/to/uvx --from trovemcp@0.5.0 trove-sync 2&gt;&gt;"$HOME/Library/Logs/trove-sync.log"</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -284,7 +284,7 @@ Description=Trove sync
 
 [Service]
 EnvironmentFile=%h/.config/trove/env
-ExecStart=/path/to/uvx --from trovemcp@0.4.0 trove-sync
+ExecStart=/path/to/uvx --from trovemcp@0.5.0 trove-sync
 Restart=always
 RestartSec=30
 
@@ -593,7 +593,7 @@ Two things to know of one:
   (`full_error` in `inspect_sync`), and pages deleted from it are not noticed. Where no pass
   of it has gone through yet, as on a new installation, edits to the rows that can be
   read come with the full passes alone, every `full_interval_s`; one read whole before
-  gets edits as usual. A window
+  gets them so too. A window
   ([above](#keeping-only-the-recent-part-of-a-database)) that leaves fewer than 10,000
   rows of that minute lets the pass through.
 - **A full pass of it takes long**: about 2 minutes for 10,000 rows. That is an
@@ -1016,7 +1016,7 @@ version. The way back is a copy made before the upgrade ([below](#going-back)).
 
 A newer `trove-sync` moves the database to its schema when it starts, and
 nothing moves it back: the way back is a copy made before. Below, from `v0.1.0`
-(schema 10) to `v0.4.0` (schema 13); `/path/to/trove.db` is your
+(schema 10) to `v0.5.0` (schema 13); `/path/to/trove.db` is your
 database, your `db_path` (`TROVE_DB`, if you set it). The copy takes
 the `sqlite3` command line tool.
 
@@ -1222,6 +1222,36 @@ the `sqlite3` command line tool.
      version takes the file for a broken one: every write is refused, and a server with
      `TROVE_PROFILE` does not start. With `quiet_interval_s` neither its `trove-sync` nor its
      server starts.
+
+   In 0.5.0:
+   - three tools have new names: `status` is `inspect_sync`, `writes` is `list_writes`,
+     `comments` is `list_comments`. The old names are gone: change them in scripts, agents
+     and permission rules. Their arguments are the same;
+   - `list_writes` is offered only with a `[write]` table in `trove.toml`, and `search` only
+     with `[bodies] enabled = true`. A rule or a script that names a tool which is not offered
+     finds none;
+   - update `trove-sync` and the server together, and restart both, the servers of sessions
+     already open too: between 0.4.0 and 0.5.0 the comments of a page are refused, and a 0.5.0
+     server sends no file through a 0.4.0 `trove-sync`
+     ([When the versions differ](#when-the-versions-differ));
+   - `trove-sync` does not start on a database whose file has another name, a hard link: leave
+     it one name ([One sync on a database](#one-sync-on-a-database));
+   - the schema stays 13 and nothing is migrated. `trove.toml` and the profile file need no
+     change, and have no new key;
+   - with `[bodies]` on, `trove-sync` reads some bodies from Notion again, once: those with a
+     numbered list, with a block shown as `<!-- notion:… -->` alone, or of a few rarer kinds
+     the changelog names. They go between the passes, at `[bodies] rpm` at most: 1,000 flat
+     bodies take about 17 minutes at the default of 60, nested ones longer. Until a body is
+     read, `read_body` reads it from Notion where `trove-sync` has `[write]`, and otherwise
+     gives the copy with `body_stale: true`;
+   - with `[bodies]` on, it also builds the index of bodies again, with no request to Notion.
+     The index before answers until then, and `degraded` says so. The database file may grow
+     by that;
+   - a file of 4 KiB, `<database>-sync.state`, appears beside the database: `trove-sync` says
+     there why it stopped. It needs no copy and no care;
+   - a write that 0.4.0 or older made is reverted as before, but for a few cases. Some that
+     were refused still are, and some are refused now where the revert could take an edit of
+     a person with it: the changelog names them.
 2. **Stop `trove-sync`**, and see that it has ended before you start another: 0.3.2 and
    older know no lock, so the old one and the new one would both work on the database.
    Copy the database, as the account that runs it:
@@ -1242,14 +1272,14 @@ the `sqlite3` command line tool.
 
    ```bash
    git fetch --tags
-   git checkout v0.4.0
+   git checkout v0.5.0
    uv sync
    ```
 
    From PyPI, put the new version in every command that starts Trove, the clients' and
-   the service's: `trovemcp@0.4.0`. A command with no version may have taken the new
+   the service's: `trovemcp@0.5.0`. A command with no version may have taken the new
    release already: give it one. Straight from git, put the tag there:
-   `git+https://github.com/breakneck-git/trovemcp@v0.4.0`.
+   `git+https://github.com/breakneck-git/trovemcp@v0.5.0`.
 4. **Start `trove-sync`**, and restart the clients so that they start the new
    server.
 
@@ -1266,8 +1296,26 @@ the `sqlite3` command line tool.
   `TROVE_PROFILE` set too.
 - An older `trove-sync` does not start on a database a newer one has migrated:
   `database schema 13 is newer than this code (11)`.
+- 0.4.0 and 0.5.0 read each other's database: the schema is the same. What does not work
+  while one of the two programs is still 0.4.0:
+  - `list_comments` of a 0.5.0 server with a 0.4.0 `trove-sync`, and `comments` the other way
+    round, are refused;
+  - `attach_file` of a 0.5.0 server with a 0.4.0 `trove-sync` is refused `invalid_value`, which
+    says that `trove-sync` is older; no byte of the file is sent;
+  - with `[bodies]` on, a server takes no body the other version made for current: it reads
+    the page from Notion, or gives the copy with `body_stale: true`, and `degraded` says that
+    the index is not of its version yet.
 
 ### Going back
+
+**To 0.4.0, leave the database as it is**, and `trove.toml` and the profile file too: the
+schema is 13 there, and both files are read as they are. First undo with 0.5.0 what you want
+undone of its writes: 0.4.0 may refuse the `revert` of some. Then stop `trove-sync` and the
+clients, and go on to step 4: steps 1 to 3 are for older versions. Put the old names of the
+three tools back in your scripts and rules. With `[bodies]` on, 0.4.0 reads every body from
+Notion again, at `[bodies] rpm`, and builds its index again; until then `read_body` and
+`search` answer as they do after an upgrade. Nothing reads `<database>-sync.state` there:
+delete it or leave it.
 
 1. First `revert`, with the version you have, what you want undone of an `attach_file`, of
    an `update_page` that wrote a list with a file Notion hosts, or of a write to a body with
