@@ -704,12 +704,18 @@ def _moved_the_body(row: sqlite3.Row) -> bool:
     return _moved_a_block(row) or row["state"] != "failed"
 
 
-def _may_have_moved(row: sqlite3.Row) -> bool:
-    """Whether the revert `row`, which names no block it moved, may have moved one all the same,
-    its state not read: not where it says that no request of it went, nor where it left the body
-    at the version it found it at."""
-    return isinstance(row["state"], bytes) and not _names_moved(row) and not says_unsent(row) \
-        and row["version_after"] != row["version_before"]
+def _may_have_moved(row: sqlite3.Row, found: str | bytes | None) -> bool:
+    """Whether the revert `row`, which names no block the next goes on from, may have moved one
+    all the same before a later one found the body at `found`. Not where it found the body at that
+    version too, nor where it says that no request of it went. Where it found another, and sent
+    one, something moved the body between the two: that request may have landed once its row was
+    closed. With one of the versions not known, it is told by the rest of its row: it may have
+    where that is gone, or its state cannot be read."""
+    at = row["version_before"]
+    if isinstance(at, str) and at == found:
+        return False
+    return past_keep(row) or says_no_more(row) or not says_unsent(row) and (
+        isinstance(row["state"], bytes) or isinstance(at, str) and isinstance(found, str))
 
 
 def _may_have_written(row: sqlite3.Row) -> bool:
@@ -1478,8 +1484,9 @@ class Reverts:
         """What a refusal says where no row holds the body before what `row` did
         (`lost_start`): the one wording."""
         undone = row["reverts"]
-        # Of all of them: past the keep a row no longer says whether it moved the body.
-        trimmed = any(map(past_keep, self._ended_reverts(undone, row["id"], unread=True)))
+        # Of all before it: past the keep a row no longer says whether it moved the body.
+        trimmed = any(map(past_keep, self._ended_reverts(
+            undone, self.began(row)["id"], unread=True)))
         return (f"write {row['id']} is one of the reverts that took write {undone} out in parts, "
                 "and " + (f"the journal row of the first is past writes_keep_days: the body write "
                           f"{undone} left is no longer kept" if trimmed else
@@ -1491,9 +1498,8 @@ class Reverts:
         where a revert before `row` took a part of that write out and its bodies are gone
         past [sync] writes_keep_days: `began` then found the body at another version
         than the write left, which a row keeps past the keep. Where one of the two cannot be
-        read, it is told by those reverts: each found the body as the one before left it, the
-        first as the write did, and where the row of each says whether it moved the body that one
-        is `began`."""
+        read, it is told by the reverts before `began`, none of which may have moved the body
+        (`_may_have_moved`): those after it read a body that is not asked for."""
         if row["reverts"] is None:
             return None
         undone = row_of(self._conn, row["reverts"])
@@ -1501,8 +1507,8 @@ class Reverts:
             return None
         left, found = undone["version_after"], began["version_before"]
         if isinstance(left, bytes) or isinstance(found, bytes):
-            whole = not any(past_keep(one) or says_no_more(one) or _may_have_moved(one)
-                            for one in self._ended_reverts(undone["id"], row["id"], unread=True))
+            whole = not any(_may_have_moved(one, found) for one in self._ended_reverts(
+                undone["id"], began["id"], unread=True))
         else:
             whole = left == found
         return None if whole else version_held(left) or VERSION_UNKNOWN

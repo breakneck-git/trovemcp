@@ -2488,9 +2488,10 @@ brought back is not seen. The `body_version` of that `revert` then holds the edi
 the next write by it is no `version_conflict` and may erase the edit: `read_body` first, where
 someone may have edited such a block. A `revert` that ends by sending blocks to the trash, as that of
 an `append_body` or a `replace_body` does, does not read the body after them: of an edit made as
-they go its answer has no `warning`, and its `body_version` is that of the body without the edit. The
-next write by it is refused `version_conflict`, the `revert` of that `revert` too, and the edit
-stays. An edit that only rewrites a web address in another form of the
+they go its answer has no `warning`, and its `body_version` is that of the body without the edit. An
+edit inside a block that is still to go to the trash goes there with the block, and the next write is
+not refused. Any other stays in the body: the next write by that `body_version` is refused
+`version_conflict`, and the `revert` of that `revert` too. An edit that only rewrites a web address in another form of the
 same address (`https://example.com` and `https://example.com/`), or adds or removes
 a character Notion leaves out of a text, is not seen as an edit: `revert` takes it away with
 the write. Those characters are U+0000 to U+0008, U+000B to U+001F, U+200B (a
