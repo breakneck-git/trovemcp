@@ -9,6 +9,7 @@ file iCloud keeps in the cloud, which no user can set.
 from __future__ import annotations
 
 import fcntl
+import gc
 import hashlib
 import os
 import pwd
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -112,12 +114,55 @@ def once_told(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[], object]
     return plan
 
 
+_fstat = os.fstat  # a test may have its own in place of it still (`at_look`)
+
+
+def _descriptors() -> dict[str, tuple[int, int, int]]:
+    """The open descriptors by number, and the file behind each: a number is given anew
+    once it is closed. The one the listing itself takes is closed by then, and is not told."""
+    found = {}
+    for fd in os.listdir("/dev/fd"):
+        with suppress(OSError):
+            st = _fstat(int(fd))
+            found[fd] = (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
+    return found
+
+
+def _opened_since(before: dict[str, tuple[int, int, int]]) -> dict[str, tuple[int, int, int]]:
+    """The descriptors open now that were not in `before`. One closed since says nothing: a
+    test before may have left it to the garbage collector, or to a thread of its own."""
+    return {fd: file for fd, file in _descriptors().items() if before.get(fd) != file}
+
+
 @pytest.fixture(autouse=True)
 def _no_descriptor_is_left() -> Iterator[None]:
     """Whatever a test ends in, each descriptor opened in it is closed."""
-    before = sorted(os.listdir("/dev/fd"))
+    gc.collect()  # what it closes now gives no number to a descriptor of the test
+    before = _descriptors()
     yield
-    assert sorted(os.listdir("/dev/fd")) == before
+    assert _opened_since(before) == {}
+
+
+def test_a_descriptor_another_test_left_may_be_closed_in_this_one(tmp_path: Path) -> None:
+    other = os.open(tmp_path, os.O_RDONLY)
+    before = _descriptors()
+    os.close(other)
+    assert _opened_since(before) == {}
+
+
+def test_a_descriptor_left_open_is_told_by_a_number_closed_meanwhile_too(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_bytes(b"hello")
+    other = os.open(tmp_path, os.O_RDONLY)
+    before = _descriptors()
+    first = os.open(tmp_path / "a.txt", os.O_RDONLY)
+    os.close(other)
+    second = os.open(tmp_path / "a.txt", os.O_RDONLY)
+    try:
+        assert second == other
+        assert set(_opened_since(before)) == {str(first), str(second)}
+    finally:
+        os.close(first)
+        os.close(second)
 
 
 @pytest.fixture
