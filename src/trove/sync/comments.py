@@ -139,7 +139,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
         return warned(post.dry_run() if earlier is None else dry_run_keyed(
             journal, earlier, request_hash, op="add_comment", made="comment",
             done=partial(_done, earlier), other=partial(_kept_request, earlier, page_id),
-            shown=post.dry_run, refused=asked.refused), asked.cut)
+            shown=post.dry_run, refused=post.not_sent()), asked.cut)
     if earlier is not None:
         answer = _again(conn, client, earlier, request_hash, on, bot, post)
         # The comment of another request does not hold this one's text.
@@ -192,13 +192,16 @@ class _Post(NamedTuple):
     keyed: bool
     gone: bool
 
+    def not_sent(self) -> Refused | None:
+        """Why `send` would not send it, by what is known before: its text, or the page in the
+        trash, as the look at it right before the request says; None where it would. What an
+        earlier call with the key made is answered all the same."""
+        return self.refused or (in_trash(self.page_id) if self.gone else None)
+
     def dry_run(self) -> dict:
-        """The request `send` would make, and nothing sent: refused as the look at the page
-        right before it refuses `send`."""
-        if self.refused is not None:
-            raise self.refused
-        if self.gone:
-            raise in_trash(self.page_id)
+        """The request `send` would make, and nothing sent."""
+        if (refused := self.not_sent()) is not None:
+            raise refused
         self.journal.open("pending", after_json=canonical_json(self.asked()))
         return self.journal.dry_run(notion_request={
             "method": "POST", "path": "/v1/comments", "body": self.payload})

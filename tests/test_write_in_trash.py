@@ -12,13 +12,14 @@ from typing import Any
 import pytest
 from daemon import MAIN, P1, P2, Daemon
 from fake_notion import FakeNotion
-from test_attach_file import _described
+from test_attach_file import PDF, Sender, _described
 from test_body import block
 from test_read_body import _put
+from test_write_create import age
 from test_write_files import HOSTED
-from test_write_outside import CHILD, STRAY, outside_daemon  # noqa: F401 - a fixture
+from test_write_outside import CHILD, ROOT, STRAY, outside_daemon  # noqa: F401 - a fixture
 
-from trove import db, sources
+from trove import db, sources, write_protocol
 from trove.sync import outside, passes
 
 Ask = Callable[[Daemon, str, list[dict]], dict[str, Any]]
@@ -90,6 +91,9 @@ def writing(daemon: Daemon, tmp_path: Path) -> Daemon:
 [profiles.all]
 admin = ["*"]
 upload_from = ["{folder}"]
+
+[profiles.above]
+admin = ["page:{ROOT}"]
 
 [profiles.beside]
 admin = ["other_db", "page:{STRAY}"]
@@ -192,6 +196,94 @@ def test_nothing_is_put_under_a_page_in_the_trash(
     answer = d.call(op=op, profile="all", dry_run=dry_run, **UNDER[op](pid))
 
     assert _refused(d, answer, "invalid_value") == _says(pid)
+
+
+@DRY
+@MARKED
+@pytest.mark.parametrize("op", ["create_page", "create_database"])
+def test_nothing_is_put_under_it_by_a_profile_that_holds_a_page_above_it(
+    d: Daemon, fake: FakeNotion, op: str, marked: bool, dry_run: bool
+) -> None:
+    """Its rights are found by the pages above, each read: the page is not read for them again."""
+    _to_trash(d, fake, CHILD, marked=marked)
+
+    answer = d.call(op=op, profile="above", dry_run=dry_run, **UNDER[op](CHILD))
+
+    assert _refused(d, answer, "invalid_value") == _says(CHILD)
+
+
+KEYED: dict[str, Any] = {"op": "add_comment", "profile": "all", "page_id": P1, "text": "note",
+                         "idempotency_key": "note-1"}
+
+
+@MARKED
+@pytest.mark.parametrize("lost", [False, True], ids=["answered", "answer lost"])
+def test_a_comment_made_before_the_page_went_there_is_answered_to_its_key(
+    d: Daemon, fake: FakeNotion, lost: bool, marked: bool
+) -> None:
+    if lost:
+        fake.fail("^/v1/comments$", 503, times=1, method="POST", applied=True)
+    first = d.call(**KEYED)
+    assert first["ok"] is not lost, first
+    age(d, first["write_id"], 61)
+    _to_trash(d, fake, P1, marked=marked)
+
+    shown, again = d.call(**KEYED, dry_run=True), d.call(**KEYED)
+
+    assert shown["ok"] is True and ("warning" in shown) is lost, shown
+    assert again["ok"] is True and again["created"] is False, again
+    assert [c["id"] for c in fake.comments()] == [again["comment_id"]]
+
+
+@MARKED
+def test_a_dry_run_says_that_a_comment_not_found_by_its_key_is_refused(
+    d: Daemon, fake: FakeNotion, marked: bool
+) -> None:
+    fake.fail("^/v1/comments$", 503, times=1, method="POST")
+    first = d.call(**KEYED)
+    assert first["code"] == "outcome_unknown", first
+    age(d, first["write_id"], 61)
+    _to_trash(d, fake, P1, marked=marked)
+
+    shown, again = d.call(**KEYED, dry_run=True), d.call(**KEYED)
+
+    assert shown["ok"] is True and "notion_request" not in shown, shown
+    assert f"only when there is none is refused: invalid_value: {_says(P1)}" in shown["warning"]
+    assert again["code"] == "invalid_value" and _says(P1) in again["error"], again
+    assert fake.comments() == []
+
+
+def _sends(d: Daemon, **changed: Any) -> dict[str, Any]:
+    """The answer to an attach_file sent as the server sends it, with its bytes if asked for."""
+    one = Sender(d, profile="all", **changed)
+    answer = one.heard()
+    if answer == write_protocol.GO:
+        one.send(PDF)
+        answer = one.heard()
+    one.leave()
+    return answer
+
+
+@MARKED
+@pytest.mark.parametrize("lost", [False, True], ids=["answered", "answer lost"])
+def test_a_file_put_there_before_the_page_went_to_the_trash_is_answered_alike(
+    d: Daemon, fake: FakeNotion, lost: bool, marked: bool
+) -> None:
+    """To the call and to its dry run: both look for it first, and it is not put there again."""
+    if lost:
+        fake.fail("/children$", 503, times=1, method="PATCH", applied=True)
+        fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
+    first = _sends(d)
+    fake.clear_failures()
+    assert first["ok"] is not lost, first
+    _to_trash(d, fake, P1, marked=marked)
+
+    shown, again = _sends(d, dry_run=True), _sends(d)
+
+    assert shown["ok"] is again["ok"], (shown, again)
+    assert shown.get("code") == again.get("code") != "invalid_value", (shown, again)
+    assert shown.get("block_id") == again.get("block_id"), (shown, again)
+    assert d.sent() == []
 
 
 @MARKED
