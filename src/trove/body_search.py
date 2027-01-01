@@ -223,14 +223,6 @@ def matching(conn: sqlite3.Connection, data_source_id: str, text: str) -> frozen
         (data_source_id, phrase(text))))
 
 
-def read(conn: sqlite3.Connection, data_source_id: str) -> frozenset[str]:
-    """The ids of the data source's pages whose body is kept with text: the
-    ones a condition on the body can look into."""
-    return frozenset(row[0] for row in conn.execute(
-        "SELECT p.id FROM pages p JOIN bodies b ON b.page_id = p.id "
-        "WHERE p.data_source_id = ? AND b.markdown IS NOT NULL", (data_source_id,)))
-
-
 def _create(conn: sqlite3.Connection) -> None:
     conn.execute(f"CREATE VIRTUAL TABLE {NEXT} USING fts5(text, content='', "
                  f"contentless_delete=1, tokenize='{_TOKENIZE}')")

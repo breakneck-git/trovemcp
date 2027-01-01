@@ -402,21 +402,22 @@ def fragment(markdown: str | None, text: str) -> str | None:
     if not markdown:
         return None
     seen = spelled(visible(markdown))
-    # A letter may be longer with its case aside (ß → ss): find the match in the
-    # caseless text, then where it starts and ends in the body.
-    letters = LETTER.findall(seen)
-    lowered = [caseless(letter) for letter in letters]
-    ends: list[int] = []
-    end, wanted = 0, folded(text)
-    for letter, low in zip(letters, lowered):
-        end += len(low)
-        # Each of its characters has an end of its own, the last one that of the letter.
-        ends += range(end - len(letter) + 1, end + 1)
-    at = "".join(lowered).find(wanted)
+    lowered, wanted = caseless(seen), folded(text)
+    at = lowered.find(wanted)
     if at < 0:
         return None
-    start = bisect_right(ends, at)
-    stop = bisect_left(ends, at + len(wanted)) + 1
+    start, stop = at, at + len(wanted)
+    # A letter may be longer with its case aside (ß → ss), and none is shorter: in a text as
+    # long as before the match is where it was found. In a longer one, letter by letter, which
+    # is slow, where it starts and ends in the body.
+    if len(lowered) != len(seen):
+        ends: list[int] = []
+        end = 0
+        for letter in LETTER.findall(seen):
+            end += len(caseless(letter))
+            # Each of its characters has an end of its own, the last one that of the letter.
+            ends += range(end - len(letter) + 1, end + 1)
+        start, stop = bisect_right(ends, start), bisect_left(ends, stop) + 1
     left, right = max(0, start - FRAGMENT_SIDE), min(len(seen), stop + FRAGMENT_SIDE)
     # The spaces of what was looked for stay; those at the ends of what is beside it go.
     return (("…" if left else "") + seen[left:start].lstrip() + seen[start:stop]

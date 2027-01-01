@@ -231,3 +231,13 @@ def test_the_fragment_is_around_a_letter_whose_capital_is_two_characters(held: s
     said = server.fragment(seen, held.replace("\u03aa\u0301", "\u0390").lower())
 
     assert said == f"…{seen[at - 80:stop + 80]}…"
+
+
+@pytest.mark.parametrize("sought", ["hinge", "HINGE", "stra\u00dfe", "STRASSE"], ids=ascii)
+def test_the_fragment_is_around_the_match_past_letters_longer_with_no_case(sought: str) -> None:
+    """Each of them counts for one character of the body, before the match and in it."""
+    seen = "\u00df" * 200 + " a hinge, stra\u00dfe " + "y" * 200
+    held = "hinge" if sought.lower() == "hinge" else "stra\u00dfe"
+    at = seen.index(held)
+
+    assert server.fragment(seen, sought) == f"…{seen[at - 80:at + len(held) + 80]}…"

@@ -232,8 +232,10 @@ _KEPT = (
     "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id) "
     "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
 )
-_SEARCHED_BEHIND = ("SELECT p.id FROM pages p JOIN bodies b ON b.page_id = p.id "
-                    f"WHERE p.data_source_id = ? AND b.markdown IS NOT NULL AND {_OF_BEFORE}")
+# The pages of a data source whose body is kept with text, and of each whether that is the one
+# of before. In one query: each pass over the bodies is a large part of the time of a search.
+_SEARCHED = (f"SELECT p.id, {_OF_BEFORE} FROM pages p JOIN bodies b ON b.page_id = p.id "
+             "WHERE p.data_source_id = ? AND b.markdown IS NOT NULL")
 
 
 # How long `inspect_sync` says that the database was made anew.
@@ -1212,12 +1214,11 @@ class Answer:
             # One snapshot: a body the sync reads between the searches and the list
             # of bodies kept would be a page looked into that matches nothing.
             with _snapshot(conn):
-                return BodyMatches(
-                    {text: body_search.matching(conn, source_id, text) for text in texts},
-                    body_search.read(conn, source_id),
-                    frozenset(page_id for (page_id,) in conn.execute(
-                        _SEARCHED_BEHIND, (source_id, *_BEHIND))),
-                    body_search.current(conn))
+                found = {text: body_search.matching(conn, source_id, text) for text in texts}
+                kept = conn.execute(_SEARCHED, (*_BEHIND, source_id)).fetchall()
+                current = body_search.current(conn)
+        return BodyMatches(found, frozenset(page_id for page_id, _ in kept),
+                           frozenset(page_id for page_id, before in kept if before), current)
 
     def body(self, page_id: str) -> KeptBody | None:
         """The body the sync keeps of the page; None where `kept_body` says why
