@@ -120,9 +120,10 @@ move the database to its own schema, with no copy made before and no way back, a
 a server of another version may refuse the database. With it, [upgrading](#upgrading)
 is a step you choose.
 
-Started by hand in a terminal, the server prints nothing and waits: it talks to a client
-over stdin. Do not shorten the command to `uvx trove`: the package of that name on PyPI
-is another project.
+Started by hand in a terminal before there is a `trove.toml`, the server says `no trove
+config found` with the places it looked in, and ends. With the config and the database in
+place it prints nothing and waits: it talks to a client over stdin. Do not shorten the
+command to `uvx trove`: the package of that name on PyPI is another project.
 
 Or clone the repository, at the latest release:
 
