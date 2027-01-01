@@ -200,6 +200,12 @@ README, *Upgrading*, has the steps.
   the code was `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error`
   still for a page deleted for good or not shared with the integration. The page is looked at only
   after such a 404, and where it is out of the trash by then its body is asked for once more.
+  This refusal of a write, and each one below of a write to a page in the trash, is given until the
+  sync marks the page as gone, which a `trash_page` of Trove's does at once. From then on the
+  write, an `attach_file` sent again too, is refused `unknown_collection`, as before, which says
+  that the page is not in Trove, with no word of the trash: bring back with `restore_page` the
+  page, or the one above that it went there with. `read_body`, `list_comments` and a `revert`, but
+  for that of a `move_page`, answer after that too as told here.
 - `list_comments` of a page under a page or a database in the trash is refused `body_not_kept`,
   naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
