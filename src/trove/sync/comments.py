@@ -75,6 +75,7 @@ from trove.sync.write_journal import (
     dry_run_keyed,
     failure,
     held_to_asked,
+    in_trash,
     kept_by_key,
     key_checked,
     key_mismatch,
@@ -99,11 +100,12 @@ from trove.write_protocol import SECOND_COMMENT
 
 
 def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal,
-                page_id: str, request: dict, bot: Callable[[], str]) -> dict:
+                page_id: str, request: dict, bot: Callable[[], str], *, gone: bool) -> dict:
     """The comment made, on the page or on the block of `anchor`, or in its
     discussion `discussion_id`: its id, its discussion's, and its block's. With
     `idempotency_key` a retry answers the comment its key made (`_again`); `bot`
-    is the id of the token's user, asked when a lost answer is looked into."""
+    is the id of the token's user, asked when a lost answer is looked into. `gone`: the
+    page is in the trash."""
     text = request.get("text")
     if not isinstance(text, str):
         raise Refused("invalid_value", "text must be the comment, a text")
@@ -132,7 +134,7 @@ def add_comment(conn: sqlite3.Connection, client: NotionClient, journal: Journal
     request_hash = _request_hash(page_id, block_id, payload.get("discussion_id"), text)
     journal.note(request_hash=request_hash)
     post = _Post(client, journal, page_id, payload, where, text, asked.refused,
-                 keyed=key is not None)
+                 keyed=key is not None, gone=gone)
     if request["dry_run"]:
         return warned(post.dry_run() if earlier is None else dry_run_keyed(
             journal, earlier, request_hash, op="add_comment", made="comment",
@@ -188,11 +190,15 @@ class _Post(NamedTuple):
     text: str
     refused: Refused | None
     keyed: bool
+    gone: bool
 
     def dry_run(self) -> dict:
-        """The request `send` would make, and nothing sent."""
+        """The request `send` would make, and nothing sent: refused as the look at the page
+        right before it refuses `send`."""
         if self.refused is not None:
             raise self.refused
+        if self.gone:
+            raise in_trash(self.page_id)
         self.journal.open("pending", after_json=canonical_json(self.asked()))
         return self.journal.dry_run(notion_request={
             "method": "POST", "path": "/v1/comments", "body": self.payload})

@@ -15,13 +15,14 @@ from trove.profiles import OP_LEVEL, Profile
 from trove.settings import Source, bare, hyphenated
 from trove.sync import body_write, page_values, passes, write, write_place, writes_admin
 from trove.sync.page_write import PageWrites
-from trove.sync.pages import names_by_id, same_parent
+from trove.sync.pages import flagged_gone, names_by_id, same_parent
 from trove.sync.write_journal import (
     Failed,
     Journal,
     Unknown,
     as_failures,
     before_repeat,
+    in_trash,
     look_failed,
     once_sent,
     whether_landed,
@@ -72,6 +73,8 @@ class PageMoves:
             if self._client.asked() != asked:
                 page = self._places.read_again(profile, level, page_id, source, page,
                                                under=write_place.parent_of(page))
+            if flagged_gone(page):
+                raise in_trash(page_id)
             return page, target, to
 
         page, target, to = places(expected)

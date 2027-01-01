@@ -358,7 +358,7 @@ class PageReverts:
                     arrived: float) -> tuple[dict, page_values.Read] | None:
         """The page as read now and its properties `of`, by id, each asked for with no wait
         (`Places.asked_once`); None where one of them was not read whole."""
-        source, _stored = self._places.stored(page_id, gone_too=True)
+        source, _stored = self._places.stored(page_id)
         page = self._places.asked_once(
             partial(self._places.allow_held, profile, level, source, page_id), arrived, rest=0)
         if page is None:
@@ -415,7 +415,7 @@ class PageReverts:
         if reverse == "move_page":
             return self._undo_move(journal, profile, row, dry_run=request["dry_run"],
                                    arrived=since.at)
-        source, stored = self._places.stored(page_id, gone_too=True)
+        source, stored = self._places.stored(page_id)
         journal.note(collection=source.name)
         with (self._places.held(profile, REVERSE_LEVEL[reverse], source,
                                 page_id) as (live, admit),
@@ -946,7 +946,7 @@ class PageReverts:
             return  # nobody has a revert of it
         if reverse == "move_page":
             journal.reverts = row["id"]
-        source, _stored = self._places.stored(page_id, gone_too=True)
+        source, _stored = self._places.stored(page_id)
         journal.note(collection=source.name)
         look = self._places.at_place if reverse == "move_page" else self._places.allow_held
         try:
@@ -968,7 +968,7 @@ class PageReverts:
         next revert to look again."""
         write_id, page_id = row["id"], row["target_id"]
         done = self._done_op(row)
-        source, stored = self._places.stored(page_id, gone_too=True)
+        source, stored = self._places.stored(page_id)
         page = self._places.allow_held(profile, REVERSE_LEVEL[REVERSE[done]], source, page_id)
         try:
             as_before = row["version_before"] is None or (

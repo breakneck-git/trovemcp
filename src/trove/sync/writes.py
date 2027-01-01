@@ -157,10 +157,12 @@ from trove.sync.page_create import PageCreates
 from trove.sync.page_move import PageMoves
 from trove.sync.page_revert import REVERSE_LEVEL, PageReverts
 from trove.sync.page_write import PageWrites
+from trove.sync.pages import flagged_gone
 from trove.sync.write_journal import (
     UNKNOWN,
     as_failures,
     close_stopped,
+    in_trash,
     outcome_unknown,
     sweep_after_start,
 )
@@ -678,12 +680,7 @@ class WriteService:
                                                   wait_s=self._write_wait_s)
                 return body_write.warned(answer, left_out("name", request["name"]))
             page_id = call.page()
-            source, stored = self._places.stored(
-                page_id, gone_too=op not in ("update_page", "update_page_destructive",
-                                             "append_body", "replace_body",
-                                             "update_block", "delete_blocks",
-                                             "add_comment", "apply_template",
-                                             "apply_template_destructive"))
+            source, stored = self._places.stored(page_id)
             journal.note(collection=source.name)
             with self._places.held(profile, LEVEL[op], source, page_id) as (live, admit):
                 if op in ("update_page", "update_page_destructive"):
@@ -707,9 +704,10 @@ class WriteService:
                                                     admit=admit, since=since)
                 if op == "add_comment":
                     return comments.add_comment(self._conn, self._client, journal, page_id,
-                                                request, self._page_creates.bot)
+                                                request, self._page_creates.bot,
+                                                gone=flagged_gone(live))
                 if op in ("apply_template", "apply_template_destructive"):
-                    return self._apply_template(journal, request, page_id, source,
+                    return self._apply_template(journal, request, page_id, source, live,
                                                 erase=op == "apply_template_destructive")
                 expected = request.get("expected_version")
                 if expected is not None and (not isinstance(expected, str) or not expected):
@@ -833,7 +831,7 @@ class WriteService:
     # -- apply_template ---------------------------------------------------
 
     def _apply_template(self, journal: _Journal, request: dict, page_id: str, source: Source,
-                        *, erase: bool) -> dict:
+                        page: dict, *, erase: bool) -> dict:
         """A template of the page's collection applied to it by one PATCH: its content
         after the body, or, with `erase`, in place of the body read at
         `expected_body_version`. Notion applies it after it answers; nothing tells
@@ -846,6 +844,8 @@ class WriteService:
             raise Refused("invalid_value", 'template is required: "default" or the id of a '
                           "template page of the collection")
         self._places.of_collection(source, template)
+        if not erase and flagged_gone(page):  # with `erase` the read of the body says so
+            raise in_trash(page_id)
         api: dict[str, Any] = {"template": template}
         expected: str | None = None
         if erase:

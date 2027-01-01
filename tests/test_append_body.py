@@ -421,7 +421,7 @@ def test_a_page_in_the_trash_is_not_written(daemon: Daemon, fake: FakeNotion) ->
 
     answer = _append(daemon, "x", expected_body_version=version)
 
-    assert answer["code"] == "unknown_collection", answer
+    assert answer["code"] == "body_not_kept" and "trash" in answer["error"], answer
     assert fake.appends() == []
 
 

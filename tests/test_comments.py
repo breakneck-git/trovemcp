@@ -94,7 +94,7 @@ def test_a_page_in_the_trash_is_not_commented(daemon: Daemon, fake: FakeNotion) 
 
     answer = _comment(daemon)
 
-    assert answer["code"] == "unknown_collection", answer
+    assert answer["code"] == "invalid_value" and "trash" in answer["error"], answer
     assert fake.comments() == []
 
 

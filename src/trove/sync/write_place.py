@@ -228,13 +228,15 @@ class Places:
                     f"{source.name!r}: list_templates gives them",
                 )
 
-    def stored(self, page_id: str, *, gone_too: bool = False) -> tuple[Source, sqlite3.Row]:
+    def stored(self, page_id: str) -> tuple[Source, sqlite3.Row]:
         """The page's collection and row as Trove holds them; when it holds none, refused
-        as `not_stored` says. A page gone to the trash counts only with `gone_too`."""
+        as `not_stored` says. One the sync marked gone (`gone_at`) is given as any other: the
+        page as Notion has it now says whether it is in the trash, to a profile that holds
+        its place alone, and it may be out of it again."""
         row = self._conn.execute(
             "SELECT p.*, d.collection, d.schema_json FROM pages p "
             "JOIN data_sources d ON d.id = p.data_source_id "
-            "WHERE p.id = ?" + ("" if gone_too else " AND p.gone_at IS NULL"),
+            "WHERE p.id = ?",
             (page_id,),
         ).fetchone()
         if row is None:
@@ -368,9 +370,12 @@ class Places:
                    every: str = db.PAGES) -> None:
         """Refused `forbidden` unless the profile's area holds the page outside databases
         `page_id`, one another is put under: read last where pages above it are
-        (`_read_last`). `every` as in `write_area.refusal`."""
-        self._read_last(page_id, None, lambda page: self._climb(
+        (`_read_last`). In the trash it is refused too, once the rights were found. `every` as
+        in `write_area.refusal`."""
+        page = self._read_last(page_id, None, lambda page: self._climb(
             profile, level, page_id, page, every=every))
+        if flagged_gone(self._target(page_id) if page is None else page):
+            raise in_trash(page_id)
 
     def _read_last(self, page_id: str, page: dict | None,
                    climb: Callable[[dict | None], dict | None]) -> dict | None:

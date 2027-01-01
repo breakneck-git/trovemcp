@@ -36,6 +36,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it names may be in the trash already, and so it does after a `revert` in which `trove-sync`
   failed once it had sent the request. A block with blocks in it is refused so, edited or not, for
   Notion does not list them once it is in the trash: the next `revert` goes on.
+- A write to a page in the trash says so whether or not the sync has marked the page gone. Once
+  it had, every write but `trash_page`, `restore_page` and most reverts was refused
+  `unknown_collection`, "is not in Trove". Now it is `invalid_value`, "is in the trash: restore it
+  first", or for a write that reads the body `body_not_kept`, which names what to restore. A
+  profile that does not hold the page is told `forbidden` and nothing of the trash. A page someone
+  took out of the trash in Notion can be written before the sync has seen it.
+- `create_page`, `create_database` and `move_page` that put something under a page in the trash,
+  a `move_page` of one, and the `dry_run` of `add_comment` and `apply_template` are refused so
+  too. Before the sync had marked the page, such a `dry_run` said the write would go through, and
+  the write was sent to Notion. For this `create_page`, `create_database` and `move_page` under a
+  page read that page once more, where the rights of the profile do not already need it read.
 
 ## [0.5.0] - 2027-01-01
 
