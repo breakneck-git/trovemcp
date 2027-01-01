@@ -573,16 +573,18 @@ def test_with_the_body_the_last_revert_left_not_known_nobody_is_said_to_have_edi
         fake.clear_failures()
     else:
         stopped = _reverted(daemon, fake, monkeypatch, rows[1], "left")
+        assert stopped == rows[1] + 1
         with daemon.conn:  # as the row stood while it wrote that body
             daemon.conn.execute(
                 "UPDATE writes SET state = 'pending', after_json = NULL, version_after = NULL "
                 "WHERE id = ?", (stopped,))
 
+    last = tuple(_row(daemon, rows[1] + 1))
+
     said = _refused(daemon, fake, rows[0], "invalid_value")
 
     assert "changed" not in said and "the body it left is not known" in said, said
-    if how == "its daemon stopped":
-        assert _row(daemon, stopped)["state"] == "unknown"
+    assert tuple(_row(daemon, rows[1] + 1)) == last  # its own next call says how it ended
     _walk(daemon, fake, said, rows[0], NEW)
     assert daemon.read_ok()["markdown"] == before
 

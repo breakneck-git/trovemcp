@@ -1096,3 +1096,31 @@ def test_a_revert_of_a_revert_whose_op_cannot_be_read_is_reverted(
 
     assert answer["ok"] is True and not answer.get("left"), answer
     assert daemon.read_ok()["markdown"] == before
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_call_whose_later_one_was_reverted_by_a_revert_whose_state_cannot_be_read_is_told_so(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """That the later one was reverted its own row says."""
+    _broken(daemon, fake, monkeypatch, op, ((1, "broken"), (1, "done"), (3, "done")))
+    _spoil(daemon, 4, "state")
+
+    said = _refused(daemon, fake, 2, "invalid_value")
+
+    assert "write 2 is already reverted by write 4, as write 3, " in said, said
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_after_an_edit_the_body_a_revert_whose_state_cannot_be_read_found_is_the_one_named(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Nor can the version the write left: the later call found a body the first had moved."""
+    _broken(daemon, fake, monkeypatch, op, ((1, "broken"), (1, "done")))
+    _spoil(daemon, 1, "version_after")
+    _spoil(daemon, 2, "state")
+    _edit(fake, "added")
+
+    said = _refused(daemon, fake, 3, "version_conflict")
+
+    assert "'before' of write 2 " in said and "'before' of write 3 " not in said, said

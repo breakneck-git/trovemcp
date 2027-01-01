@@ -10,7 +10,7 @@ import math
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
@@ -663,10 +663,36 @@ SELECT * FROM writes WHERE id IN (SELECT id FROM chain) ORDER BY id
 """
 
 
+# Every row the chain of a write names, and those these name: in a journal nobody spoiled, the
+# chain.
+_NAMED = """
+WITH RECURSIVE named(id) AS (
+    SELECT ?
+    UNION SELECT one.id FROM writes AS one JOIN named ON one.reverts = named.id
+    UNION SELECT one.reverts FROM writes AS one JOIN named ON one.id = named.id
+    UNION SELECT one.reverted_by FROM writes AS one JOIN named ON one.id = named.id)
+SELECT * FROM writes WHERE id IN (SELECT id FROM named)
+"""
+
+
 def chain_of(conn: sqlite3.Connection, write_id: int) -> list[sqlite3.Row]:
     """The rows of the write `write_id` is, or in the end undoes, and of every revert below
     that write, the first made first."""
     return db.rows_read(conn, _CHAIN, (write_id,))
+
+
+@contextmanager
+def chain_aside(conn: sqlite3.Connection, write_id: int) -> Iterator[sqlite3.Connection]:
+    """The rows a revert of write `write_id` goes by (`_NAMED`) as they stand, in a journal of
+    their own in memory: what is written there the journal never holds. Its columns are of no
+    type, so that a cell is there what it was read as, a spoiled one too."""
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as aside:
+        aside.row_factory = sqlite3.Row
+        columns = [column[1] for column in conn.execute("PRAGMA table_info(writes)")]
+        aside.execute(f"CREATE TABLE writes({', '.join(columns)}, PRIMARY KEY (id))")
+        aside.executemany(f"INSERT INTO writes VALUES ({', '.join('?' * len(columns))})",
+                          map(tuple, db.rows_read(conn, _NAMED, (write_id,))))
+        yield aside
 
 
 def row_of(conn: sqlite3.Connection, write_id: int) -> sqlite3.Row | None:

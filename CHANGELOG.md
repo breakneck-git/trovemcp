@@ -242,10 +242,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   body before the write.
 - So does the `revert` of an earlier call of a `revert` made in several, and of a `revert` after which
   the write above was reverted anew: it names the later call to revert in its place, which undoes
-  both, and what to revert before that one. Where the later call was reverted to its end already, it
-  says that the earlier one is reverted with it, and where no `revert` leads back, it names the way
-  by hand. Before, these too were refused `version_conflict` as if the body had been edited, and
-  named only the way by hand.
+  both, and what to revert before that one. Where the later call stands reverted to its end, it says
+  that the earlier one is reverted with it, and where no `revert` leads back, it names the way by
+  hand. Before, these too were refused `version_conflict` as if the body had been edited, and no way
+  back was named.
 - A request of a `revert` of an `append_body`, a `replace_body` or a `delete_blocks` whose answer was
   lost may reach Notion late, after the next `revert` was refused at its first request: the one after
   goes on. Before, it was refused `version_conflict` as if someone had edited the body.
