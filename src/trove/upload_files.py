@@ -131,9 +131,9 @@ def read_upload(path: str, folders: Sequence[str], limit: int) -> Upload:
     try:
         fd, at = _opened(path, folder, Path(*parts[:depth]), names)
         try:
+            st = os.fstat(fd)  # before its name is told: what changes since is refused
             names = _known(path, fd, names, at)
-            st = os.fstat(fd)
-            if st.st_nlink == 0:  # macOS tells the name it had
+            if os.fstat(fd).st_nlink == 0:  # macOS tells the name it had
                 raise _gone(path)
             block = block_of(path, names)
             data = _bytes(path, fd, st, limit)
@@ -317,8 +317,8 @@ def _known(path: str, fd: int, names: Sequence[str], at: Path | None) -> tuple[s
 
 
 def _bytes(path: str, fd: int, st: os.stat_result, limit: int) -> bytes:
-    """All of the open file, `st` as it was just looked at; Refused where it is no file to
-    send, or changed meanwhile."""
+    """All of the open file, `st` as it was looked at before its name was asked for; Refused
+    where it is no file to send, or changed since."""
     if not stat.S_ISREG(st.st_mode):
         raise Refused("invalid_value", f"{path!r} is no regular file")
     if st.st_nlink != 1:

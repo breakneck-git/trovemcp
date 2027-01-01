@@ -76,17 +76,39 @@ def once_open(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, Callable[[], ob
 
 @pytest.fixture
 def at_look(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[], object]], None]:
-    """`at_look(do)`: `do` runs once, right after the open file was looked at."""
+    """`at_look(do)`: `do` runs once, right after the open file was looked at for the second
+    time: the last before it is read."""
     real = os.fstat
 
     def plan(do: Callable[[], object]) -> None:
+        looks: list[int] = []
+
         def fstat(fd: int) -> os.stat_result:
             st = real(fd)
             if stat.S_ISREG(st.st_mode):
-                monkeypatch.setattr(os, "fstat", real)
-                do()
+                looks.append(fd)
+                if len(looks) == 2:
+                    monkeypatch.setattr(os, "fstat", real)
+                    do()
             return st
         monkeypatch.setattr(os, "fstat", fstat)
+    return plan
+
+
+@pytest.fixture
+def once_told(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[], object]], None]:
+    """`once_told(do)`: `do` runs once, right after the system told the name of the open file."""
+    def plan(do: Callable[[], object]) -> None:
+        module, name = (fcntl, "fcntl") if sys.platform == "darwin" else (os, "readlink")
+        real = getattr(module, name)
+
+        def told(at: int | str, *args: object) -> object:
+            said = real(at, *args)
+            if stat.S_ISREG(os.stat(at).st_mode):
+                monkeypatch.setattr(module, name, real)
+                do()
+            return said
+        monkeypatch.setattr(module, name, told)
     return plan
 
 
@@ -534,6 +556,29 @@ def test_a_file_that_is_gone_once_it_is_open_is_refused(
     once_open("a.txt", path.unlink if since != "replaced"
               else lambda: os.replace(home / "private" / "key.txt", path))
     assert "was deleted or replaced as it was read: call again" in _refused("invalid_value", path)
+
+
+@pytest.mark.usefixtures("told_by")
+def test_a_file_deleted_once_its_name_is_told_is_refused(
+    home: Path, once_told: Callable[..., None]
+) -> None:
+    path = home / "reports" / "a.txt"
+    once_told(path.unlink)
+    assert "was deleted or replaced as it was read: call again" in _refused("invalid_value", path)
+
+
+@pytest.mark.usefixtures("told_by")
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_file_rewritten_once_its_name_is_told_is_refused(
+    home: Path, once_told: Callable[..., None], moved: bool
+) -> None:
+    """Moved out of the folder first, it would send what was never in it."""
+    path = home / "reports" / "a.txt"
+
+    def rewrite() -> None:
+        (path.rename(home / "private" / "a.txt") if moved else path).write_bytes(SECRET)
+    once_told(rewrite)
+    assert "changed while it was read" in _refused("invalid_value", path)
 
 
 @macos
