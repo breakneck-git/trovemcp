@@ -47,6 +47,8 @@ authors by `Imprint` and for the manuscripts by `Imprint` with `where`
   domain socket, where the daemon learns who connected from the kernel's peer
   credentials, and the sync imports modules only Unix has
 - Python 3.11 or newer
+- to keep page bodies too (`[bodies]`, off by default): a Python whose SQLite is 3.43 or
+  newer, for `trove-sync` and the server alike ([how to check](#sqlite-for-page-bodies))
 - [uv](https://docs.astral.sh/uv/)
 - for your own data: a Notion workspace where you may add an integration
 
@@ -387,6 +389,36 @@ systemctl --user enable --now trove-sync
 
 `systemctl --user stop trove-sync` stops it, `journalctl --user -u trove-sync` shows the
 log. To keep it going while you are logged out, run `loginctl enable-linger` once.
+
+### SQLite for page bodies
+
+`[bodies]` needs SQLite 3.43 or newer. Trove uses the SQLite of the Python it runs on, not
+the `sqlite3` command, and `uvx` may take a Python the system has: that of Debian 12 is
+3.11, with SQLite 3.40. See which SQLite `uvx` gives:
+
+```bash
+uvx python -c "import sqlite3; print(sqlite3.sqlite_version)"
+```
+
+Where it is older than 3.43, name a newer Python, which uv downloads if it is not there, and
+ask again:
+
+```bash
+uvx --python 3.13 python -c "import sqlite3; print(sqlite3.sqlite_version)"
+```
+
+Then put the same `--python 3.13` right after `uvx` in **every** command that starts Trove,
+that of the service and those of the clients:
+
+```text
+/path/to/uvx --python 3.13 --from trovemcp@0.5.0 trove-sync
+/path/to/uvx --python 3.13 trovemcp@0.5.0
+```
+
+With an older SQLite `trove-sync` ends with 2 and says `[bodies] is on, and SQLite 3.40.1
+cannot build the index of page bodies`. A server left on the older one starts, but refuses
+questions about the text of bodies: `cannot be read: unrecognized option:
+"contentless_delete"`. The database is not damaged: change the command of that client.
 
 ### The config
 
@@ -946,6 +978,14 @@ Let the service manager start `trove-sync` again after 1 and 2 alike: a volume t
 mounted yet is a 2 as well.
 
 ## A damaged database
+
+`cannot be read` alone does not mean damage. In two cases the database is whole, and is not
+to be moved or made anew:
+
+- `unrecognized option: "contentless_delete"`: the server runs on a SQLite older than 3.43
+  ([SQLite for page bodies](#sqlite-for-page-bodies));
+- `disk I/O error`, with `trove-sync` ended and the disk full: free some space, and start
+  `trove-sync` if the service manager does not.
 
 The log of `trove-sync` ends with `database disk image is malformed` or `file is
 not a database`, it ends with 1 at every start, and calls of the server are
