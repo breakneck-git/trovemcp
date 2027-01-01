@@ -816,7 +816,8 @@ class Reverts:
         one that failed with no block moved is passed over, and the version is that of the one
         before it. What it had `left` is that of the one before too, or `made`; with `made`
         None no other row may name those blocks, and they are taken from its own
-        (`_left_unmoved`). Its body after `unknown`, the body is read now and
+        (`_left_unmoved`). Its body after `unknown`, such a one after it, which read that
+        body, says what stood in it and its version; with none, the body is read now and
         taken up from where that revert can have left it (`_taken_up`); else, or
         its body after not known otherwise, refused: the caller is told what to do
         by hand with the blocks left (`by_hand`). Last, how many of the first of the blocks to
@@ -897,9 +898,9 @@ class Reverts:
             write_id if began is None else began)["version_before"]
         in_the_body = self._close_those_stopped(write_id, page_id, made, version, before,
                                                 since=since, in_body=in_body)
-        last = self.last_revert(write_id, made is not None)
+        last, unmoved = self.last_revert(write_id, made is not None), self._left_unmoved(write_id)
         if last is None:
-            return self._left_unmoved(write_id) if made is None else made, version, 0
+            return unmoved[0] if made is None and unmoved else made, version, 0
         left, by = last[1].get("left"), last[0]["id"]
         after = version_held(last[0]["version_after"])
         if last[1].get("copied") is False:
@@ -922,6 +923,9 @@ class Reverts:
         if left is None:  # journaled before `left` was kept: all the append made
             assert made is not None
             left = made
+        if after == VERSION_UNKNOWN and unmoved is not None \
+                and (read := unmoved[1]) not in (None, VERSION_UNKNOWN):
+            return unmoved[0], read, 0  # the body `by` left, which that one read, with these in it
         if after == VERSION_UNKNOWN:
             with since.reads_body(self._client):
                 taken = self._taken_up(write_id, by, last[1], page_id, made or [], version,
@@ -1126,7 +1130,7 @@ class Reverts:
                 left = made if earlier is None or earlier[1].get("left") is None \
                     else earlier[1]["left"]
                 if left is None:
-                    left = self._left_unmoved(write_id, below=row["id"])
+                    left = (self._left_unmoved(write_id, below=row["id"]) or (None,))[0]
                 moved, there = self._close_stopped(
                     since, row["id"], page_id, left,
                     version if earlier is None else earlier[0]["version_after"],
@@ -1269,18 +1273,21 @@ class Reverts:
         return ((row, kept) for row, kept in self._moved_by_reverts(write_id, below)
                 if unkept or "left" in kept or "copied" in kept)
 
-    def _left_unmoved(self, write_id: int, below: int | None = None) -> list[str] | None:
+    def _left_unmoved(self, write_id: int, below: int | None = None,
+                      ) -> tuple[list[str], str | None] | None:
         """The blocks of write `write_id` still to trash by its last revert (below row `below`)
         that had only them to trash and failed with none moved, where none has moved the body
-        since: that of a write whose own row does not name them (a replace: `unreplace`). None
-        with no such revert, or with the write written anew after it (`begun_anew`): those that
-        stand now are others."""
+        since, and the version of the body that one read (None: its row holds none): that of a
+        write whose own row does not name them (a replace: `unreplace`), or after one that left
+        the body not known. None with no such revert, or with the write written anew after it
+        (`begun_anew`): those that stand now are others."""
         for row in self._ended_reverts(write_id, below):
             if _moved_the_body(row):
                 return None
             kept = after_of(row)
             if "left" in kept:
-                return None if self.begun_anew(write_id, row["id"]) else kept["left"]
+                return None if self.begun_anew(write_id, row["id"]) \
+                    else (kept["left"], version_held(row["version_after"]))
         return None
 
     def _moved_by_reverts(self, write_id: int, below: int | None = None,

@@ -230,6 +230,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The refused `revert` of an `append_body` whose body after is not known, telling which of its blocks
   to trash by hand, leaves out one with an edit in a block inside it. Before, only a block edited
   itself was left out, or none was spoken of, and what someone had put inside one went with it.
+  Where another `revert` read the body since and trashed nothing of it, the blocks named are those
+  that one found there; before, one in the trash already might be named too.
 - The `revert` of an `append_body` or a `replace_body` whose own `revert`, stopped part-way, was
   reverted in turn, but not to the end, or reverted once more after that, names the writes to revert
   first, in their order, each until `left` is empty; after them it goes on. None of them is one that
@@ -362,7 +364,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or a version in its row was spoiled: before, it was `internal_error`, or went on by what the row
   held.
   So is that of a write of a body where the rows of the reverts below it name one another in a
-  ring, and the refusal names the way by hand to the body before: before, it was `internal_error`.
+  ring, and the refusal names the way by hand to the body before: before, it went on, or said that
+  the body had changed, and that of a revert in the ring was `internal_error`.
   So is the `revert` of an `attach_file` whose row lost the block or the property the file is in:
   before, it was `internal_error`. So is that of an `update_view` whose name, filter, sorts, quick
   filters or configuration were spoiled: before, what the row held went to Notion as it was. So is
