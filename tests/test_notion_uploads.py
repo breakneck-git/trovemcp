@@ -331,7 +331,8 @@ def test_a_file_goes_in_small_pieces_and_little_of_it_waits_in_the_system(
 
     (first, _, held), *then = [one for one in on_sockets if one[1] == port]
     assert first == "buffer"
-    assert 0 < held <= 128 * 1024
+    # Enough for some 40 Mbit/s at 100 ms to Notion; at the slowest it goes in 1.5 s.
+    assert held == 512 * 1024
     assert {what for what, _, _ in then} == {"send"}
     sizes = [size for _, _, size in then]
     assert sum(sizes) > 5 * MIB

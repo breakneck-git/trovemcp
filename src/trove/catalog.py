@@ -94,6 +94,7 @@ from trove.notion import (
     GONE,
     IN_TRASH,
     REFUSED,
+    SOURCE_NOT_FOUND,
     STOPPED,
     TOKEN_REFUSED,
     token_refused,
@@ -114,7 +115,7 @@ from trove.schema_map import (
 )
 from trove.settings import Settings, Source, bare, canonical_id, zone_of
 from trove.sources import is_pages, merge, unknown_targets
-from trove.version import read_json, schema_hash, stored_version
+from trove.version import canonical_json, read_json, schema_hash, stored_version
 from trove.write_base import CALLER_MAX, cut
 from trove.write_values import page_id_of
 
@@ -212,18 +213,18 @@ _EDITS_READ = ("SELECT min(finished_at) AS since, "
                "AND started_at >= substr(?2, 1, 13) AND finished_at > ?2")
 # A queue row of these says the page was edited or written since its body was
 # read; `first`, `sweep` and `render` only check a body that may
-# well be current. A body made by another version of `body.render` is not
-# current either (`KeptBody.current`, set in `Answer.kept_body`): its version is
-# not the one a write meets.
+# well be current, unless the last try to read it failed (`last_error`), whatever
+# the reason: what it is now is then not known. A body made by another version of
+# `body.render` is not current either (`KeptBody.current`, set in
+# `Answer.kept_body`): its version is not the one a write meets.
 _BEHIND = ("edited", "same_minute", "refresh")
 _KEPT = (
     "SELECT p.data_source_id, p.gone_at, b.page_id IS NOT NULL, p.last_edited_time, "
     "b.markdown, b.body_version, b.lossless, b.page_edited_at, b.synced_at, b.too_large, "
     "b.render_rev, "
-    "EXISTS(SELECT 1 FROM body_queue q "
-    f"WHERE q.page_id = p.id AND q.reason IN ({', '.join('?' * len(_BEHIND))})), "
-    "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id "
-    "AND instr(q.last_error, ?) > 0) "
+    "EXISTS(SELECT 1 FROM body_queue q WHERE q.page_id = p.id "
+    f"AND (q.last_error IS NOT NULL OR q.reason IN ({', '.join('?' * len(_BEHIND))}))), "
+    "(SELECT q.last_error FROM body_queue q WHERE q.page_id = p.id) "
     "FROM pages p LEFT JOIN bodies b ON b.page_id = p.id WHERE p.id = ?"
 )
 
@@ -260,9 +261,15 @@ class KeptBody:
     # Read at the page's last edit as the file knows it, and not queued to be
     # read anew: what a live read of the same tree would answer.
     current: bool
-    # The error of a queuing that holds the body (`body_held.held`): a page
-    # above is in the trash, and Notion gives the body empty. None otherwise.
-    held: str | None = None
+    # Why the sync's last try to read it anew failed; None where none has since the read
+    # that made it.
+    failed: str | None = None
+
+    @property
+    def held(self) -> str | None:
+        """The error that holds the body (`body_held.held`): the page or one above is in
+        the trash, and Notion gives the body empty. None otherwise."""
+        return self.failed if self.failed is not None and body_held.HELD in self.failed else None
 
 
 @dataclass(frozen=True)
@@ -735,9 +742,9 @@ class Answer:
         raw property objects the row holds as JSON, by `strip_record`: a row an older
         version wrote may not be cleaned yet; `after` without what a row keeps for the
         daemon (`answered_after`). `row_id` is that row alone, `before_id` the rows older
-        than that one. A `before` or `after` of more than `value_chars` characters is None,
-        with `<key>_cut` and `<key>_chars`; one that cannot be read as JSON is left out. Of
-        any other text the bytes that are no UTF-8 are shown as U+FFFD."""
+        than that one. A `before` or `after` of more than `value_chars` characters, counted as
+        answered, is None, with `<key>_cut` and `<key>_chars`; one that cannot be read as JSON
+        is left out. Of any other text the bytes that are no UTF-8 are shown as U+FFFD."""
         clauses: list[str] = []
         args: list[Any] = []
         if since is not None:
@@ -769,14 +776,15 @@ class Answer:
                     else held.decode(errors="replace") for key, held in dict(row).items()}
             for key in ("before", "after"):
                 raw = item.pop(f"{key}_json")
-                if raw is not None and value_chars is not None and len(raw) > value_chars:
-                    item.update({key: None, f"{key}_cut": True, f"{key}_chars": len(raw)})
-                else:
-                    answered = answered_after if key == "after" else strip_record
-                    try:
-                        item[key] = None if raw is None else answered(read_json(raw))
-                    except (ValueError, RecursionError):
-                        continue  # what it said is lost, and the other rows are not
+                answered = answered_after if key == "after" else strip_record
+                try:
+                    item[key] = None if raw is None else answered(read_json(raw))
+                except (ValueError, RecursionError):
+                    continue  # what it said is lost, and the other rows are not
+                # Counted as answered: the row may hold more.
+                if value_chars is not None and raw is not None and len(raw) > value_chars \
+                        and (chars := len(canonical_json(item[key]))) > value_chars:
+                    item.update({key: None, f"{key}_cut": True, f"{key}_chars": chars})
             out.append(item)
         return out
 
@@ -1196,14 +1204,14 @@ class Answer:
         if key is None:
             raise NotKept(f"{page_id!r} is not a page id")
         with self._reading() as conn:
-            rows = conn.execute(_KEPT, (*_BEHIND, body_held.HELD, key)).fetchall()
+            rows = conn.execute(_KEPT, (*_BEHIND, key)).fetchall()
         source_id = rows[0][0] if rows else None
         source = next((s for s in self._known.values() if s.data_source_id == source_id), None)
         if source is None:
             raise NotKept("the page is not in Trove's database: it is in no collection "
                           "the sync reads, or out of its collection's window")
         (_, gone_at, read, edited_at, markdown, version, lossless, read_at, synced_at,
-         too_large, render_rev, queued, held) = tuple(rows[0])
+         too_large, render_rev, queued, failed) = tuple(rows[0])
         if gone_at is not None:
             raise NotKept(f"the page of {source.name} is gone: the sync found it "
                           "trashed, archived or deleted in Notion, or moved where the "
@@ -1222,7 +1230,7 @@ class Answer:
             synced_at=synced_at,
             too_large=None if too_large is None else json.loads(too_large),
             current=read_at == edited_at and not queued and render_rev == body.RENDER_REV,
-            held=held,
+            failed=failed,
         )
 
     def _state(self, name: str) -> dict[str, Any]:
@@ -1312,7 +1320,10 @@ def _gone(status: int, error: str | None) -> str:
     cause, error = _cause(status, error)
     if cause == BROUGHT_BACK:
         return f"the data source is not read yet: {cause}"
-    reason = f"the data source is gone: {cause}"
+    if cause == IN_TRASH:
+        reason = f"the data source is gone: {cause}"
+    else:
+        reason = f"Notion does not give the data source: {cause}; {SOURCE_NOT_FOUND}"
     if error is None:
         return reason
     if error == STOPPED:

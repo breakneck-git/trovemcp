@@ -68,11 +68,11 @@ _BODY_OPS = ("append_body", "replace_body", "update_block", "delete_blocks", "at
 # database in it.
 _CARRY_PAGES = ("trash_page", "restore_page", "delete_blocks", "trash_database",
                 "restore_database", "revert")
-# The key of `after_json` a revert of a body, and an attach_file whose file is still
-# on its way to Notion, open their row with: no request that changes the page has gone
-# yet. Taken off before the first goes (`Journal.sending`): a row stopped with it
-# changed no page, whatever the page reads since. A create or
-# a comment with a key that a bug ends before its POST has its `failed` row say it
+# The key of `after_json` a delete_blocks, a revert of a body, and an attach_file whose file
+# is still on its way to Notion, open their row with: no request that changes the page has
+# gone yet. Taken off before the first goes (`Journal.sending`, or an `after_json` written
+# in its place): a row stopped with it changed no page, whatever the page reads since. A
+# create or a comment with a key that a bug ends before its POST has its `failed` row say it
 # too (`Journal.sent_none`): the same request again makes it at once
 # (`Journal.again_unsent`).
 UNSENT = "unsent"
@@ -134,15 +134,12 @@ class CutByTrash(Failed):
     (`body_read.in_trash`): what Notion gives of it then is not the body, a part of it or
     nothing. `kept` holds the body in the sync until that one is back (`body_held.held`).
     `instead`: the refusal of a call that may not know what became of the page, told in place
-    of that; the row says it all the same (`reason`). `lost`: Notion finds the page itself no
-    more, and the trash is one of the reasons it may have."""
+    of that; the row says it all the same (`reason`)."""
 
-    def __init__(self, found: str, instead: Refused | None = None, *, lost: bool = False
-                 ) -> None:
+    def __init__(self, found: str, instead: Refused | None = None) -> None:
         super().__init__(
-            "body_not_kept",
-            f"{body_held.trashed(found, lost=lost)}; {body_held.restore(found, lost=lost)}",
-            answered=True, kept=body_held.held(found, lost=lost))
+            "body_not_kept", f"{body_held.trashed(found)}; {body_held.restore(found)}",
+            answered=True, kept=body_held.held(found))
         if instead is not None:
             self.code, self.message = instead.code, instead.message
             self.args = (instead.message,)  # `str` of it tells no more than the refusal does
@@ -458,7 +455,7 @@ def dry_run_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, 
         other()  # looks for what `earlier` made whatever its flag says
     else:
         kept_by_key(earlier, UNSENT, is_flag, made)
-    if _ended_unsent(earlier):
+    if ended_unsent(earlier):
         return shown()
     if made_id is None or earlier["request_hash"] != request_hash:
         refuse_unread_time(earlier, made)
@@ -489,7 +486,7 @@ def retry_keyed(journal: Journal, earlier: sqlite3.Row, request_hash: str, *, ma
     if earlier["request_hash"] != request_hash:
         return other()
     kept_by_key(earlier, UNSENT, is_flag, made)
-    if made_id is None and not _ended_unsent(earlier):
+    if made_id is None and not ended_unsent(earlier):
         refuse_unread_time(earlier, made)
     journal.take(earlier)
     if made_id is None and journal.again_unsent(earlier):
@@ -546,11 +543,14 @@ def says(key: str) -> str:
     return f"CASE WHEN json_valid(after_json) THEN json_extract(after_json, '$.{key}') END"
 
 
-# Closed rows created before the cut that still hold a body, after the row
-# (`created_at`, `id`) the last batch ended on. A row with a key that is not done
+# Closed rows created and ended before the cut that still hold a body, after the row
+# (`created_at`, `id`) the last batch ended on: a write begun long ago may have been ended
+# by a later call (`Journal.take`). `created_at < ?` says nothing more, but where the clock was
+# set back since: it bounds the part of the index that is read. A row with a key that is not done
 # is left whole: a call with its key takes it up again (`retry_keyed`).
 _TRIMMABLE = (
     "SELECT id, created_at, after_json, op FROM writes WHERE created_at < ? "
+    "AND finished_at < ? "
     f"AND (created_at, id) > (CAST(? AS TEXT), ?) AND {_CLOSED} "
     "AND (idempotency_key IS NULL OR state = 'done') "
     f"AND (before_json IS NOT NULL OR (after_json IS NOT NULL AND {says(PAST_KEEP)} IS NULL)) "
@@ -563,7 +563,7 @@ _TRIM = ("UPDATE writes SET before_json = NULL, after_json = ? WHERE id = ? "
 
 
 def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
-    """Take the bodies out of the closed rows created before `older_than`:
+    """Take the bodies out of the closed rows created and ended before `older_than`:
     `before_json` goes, `after_json` keeps the ids of `_kept` and says when
     (`PAST_KEEP`); the rest of the row stands. A row left `pending` or `unknown`
     is never touched, nor one with a key that a call may take up again. The rows are found outside the writer's lock, and written
@@ -571,7 +571,7 @@ def trim_past_keep(conn: sqlite3.Connection, older_than: str, now: str) -> int:
     rows, and the next call goes on where it stopped. How many rows changed."""
     total, at = 0, ("", 0)
     while True:
-        found = db.rows_read(conn, _TRIMMABLE, (older_than, *at, TRIM_BATCH))
+        found = db.rows_read(conn, _TRIMMABLE, (older_than, older_than, *at, TRIM_BATCH))
         if found:
             with write.transaction(conn):
                 for rid, _created, after, op in found:
@@ -953,8 +953,9 @@ class Journal:
         # The row this call reverts: its own row's `reverts` when it opens, and
         # the reverted row's `reverted_by` when this one is done.
         self.reverts: int | None = None
-        # Whether that row is an attach_file, whose file this call takes off its page.
-        self.takes_file_off = False
+        # What to do once the outcome is not known, where the target alone does not say it
+        # (`next_step`).
+        self.way_on: str | None = None
         # Whether the write sends a files property as a whole list that a file Notion hosts is
         # in or is lost by (`attach_field.FileList`, `PageWrites.carry_out`).
         self.sends_list = False
@@ -980,19 +981,18 @@ class Journal:
     def next_step(self) -> str:
         """What to look at before a write whose outcome is not known is made again: its
         target, or, for one that makes a database or a view, whether it was made. An
-        attach_file looks itself, and so does the revert of one. Nothing is read for it: it
-        is said where the database fails too."""
-        late = f"; in a files property, {write_protocol.LATE_LIST}" if self.sends_list else ""
+        attach_file looks itself, and so does the revert of one (`way_on`). Nothing is read
+        for it: it is said where the database fails too."""
+        late = write_protocol.LATE_IN_FILES if self.sends_list else ""
         if self._fields.get("op") == "attach_file":
             return ("read the page; the same file sent again is looked for there first, and put "
                     f"there only where Notion says it is not{late}")
-        if self.takes_file_off:
-            assert self.reverts is not None
-            return revert_again(self.reverts) + late
+        if self.way_on is not None:
+            return self.way_on + late
         what = target_name(self._fields.get("target_kind"))
         if what != "page" and self._fields.get("target_id") is None:
             return f"see whether the {what} was made before making it again"
-        return f"read the {what} before writing it again{late}"
+        return write_protocol.look_first(what) + late
 
     def take(self, row: sqlite3.Row) -> None:
         """Go on with a row an earlier call left open, instead of a row of its own."""
@@ -1019,13 +1019,23 @@ class Journal:
         with client.telling(lambda: named(self._fields), lambda: named(self._was_by)):
             yield
 
+    def let_by(self, profiles_sha: str | None) -> None:
+        """The profile file the call was let by, or refused by, last, for its row, open or
+        still to be opened. A taken row (`take`) names it once a request of this call goes
+        (`by_this_call`)."""
+        if self._fields.get("profiles_sha") == profiles_sha:
+            return
+        self.note(profiles_sha=profiles_sha)
+        if self.id is not None and not self._was_by:
+            self.update(profiles_sha=profiles_sha)
+
     def again_unsent(self, row: sqlite3.Row) -> bool:
         """Whether the taken row `row` (`take`) ended `failed` before any request of
         it went (`UNSENT`, `sent_none`): then it made nothing, and it is `pending`
         again, no longer saying so, in one UPDATE, so the call sends its request at
         once, with no look and no wait. No lost answer of it has a time a later one
         keeps."""
-        if not _ended_unsent(row):
+        if not ended_unsent(row):
             return False
         with write.transaction(self._conn):
             again = self._conn.execute(
@@ -1106,7 +1116,7 @@ class Journal:
         with write.transaction(self._conn):
             self._conn.execute(
                 "UPDATE writes SET after_json = json_patch(json_remove(after_json, ?), ?) "
-                "WHERE id = ? AND after_json IS NOT NULL",
+                "WHERE id = ? AND json_type(after_json) = 'object'",
                 (f"$.{UNSENT}", canonical_json(learnt), self.id))
 
     def sent_none(self) -> str | None:
@@ -1155,10 +1165,13 @@ class Journal:
         # What tells a file from those of its name while the outcome is not known, no longer.
         may_be = state in ("done", UNKNOWN) or (state == "failed" and broke_once_sent(row))
         known = self.sends_list and state == "failed" and not may_be
+        if known and row.get("after_json") is not None:
+            row["after_json"] = canonical_json(
+                {key: held for key, held in after_of(row).items() if key != "namesakes"})
         with write.transaction(self._conn):
             self._conn.execute(
                 f"UPDATE writes SET {', '.join(f'{k} = ?' for k in row)}"
-                f"{_NO_NAMESAKES if known else ''} WHERE id = ?",
+                f"{_NO_NAMESAKES if known and 'after_json' not in row else ''} WHERE id = ?",
                 (*row.values(), self.id),
             )
             # A revert that leaves some of what it reverts for the next call
@@ -1233,7 +1246,7 @@ def says_unsent(row: sqlite3.Row) -> bool:
     return after_of(row).get(UNSENT) is True
 
 
-def _ended_unsent(row: sqlite3.Row) -> bool:
+def ended_unsent(row: sqlite3.Row) -> bool:
     """Whether the row ended `failed` before any request of it went: it made nothing."""
     return row["state"] == "failed" and says_unsent(row)
 

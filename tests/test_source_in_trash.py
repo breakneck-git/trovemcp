@@ -28,6 +28,7 @@ from test_body import block
 from trove import db
 from trove.catalog import Catalog
 from trove.errors import CollectionUnavailable
+from trove.notion import SOURCE_NOT_FOUND
 from trove.server import Tools
 from trove.settings import BodySettings, Source, SyncSettings
 from trove.sync import bodies, write
@@ -39,7 +40,8 @@ T0 = datetime(2026, 10, 17, 7, 0, tzinfo=UTC)
 INTERVAL_S = 15
 FULL_S = SyncSettings().full_interval_s
 IN_TRASH = "the data source is gone: it is in the trash in Notion"
-NOT_FOUND = "the data source is gone: Notion answered 404 (object_not_found)"
+NOT_GIVEN = "Notion does not give the data source: Notion answered 404"
+NOT_FOUND = f"{NOT_GIVEN} (object_not_found); {SOURCE_NOT_FOUND}"
 
 
 def title(text: str) -> list[dict]:
@@ -155,6 +157,37 @@ def stand(new: Stand) -> Stand:
     assert new.freshness()["stale"] is False
     assert new.query()[0]["Name"] == "Row 1"
     return new
+
+
+# -- what a 404 is told as ----------------------------------------------------
+
+
+def _log_of(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("loans: ")]
+
+
+def test_the_log_says_what_to_look_at_where_notion_does_not_find_it(
+    stand: Stand, caplog: pytest.LogCaptureFixture
+) -> None:
+    stand.unshare()
+    stand.tick()
+    stand.start()
+
+    passed, at_start = _log_of(caplog)
+    assert "pass failed" in passed and "schema not read at start" in at_start
+    for line in (passed, at_start):
+        assert line.endswith(f"Notion answered 404 (object_not_found); {SOURCE_NOT_FOUND}")
+
+
+def test_one_in_the_trash_is_told_of_the_trash_alone(
+    stand: Stand, caplog: pytest.LogCaptureFixture
+) -> None:
+    stand.trash()
+    stand.full()
+
+    (line,) = _log_of(caplog)
+    assert line.endswith("it is in the trash in Notion")
+    assert stand.query() == IN_TRASH
 
 
 # -- in the trash ------------------------------------------------------------
@@ -428,7 +461,7 @@ def test_a_failure_other_than_a_404_is_no_second_404(
 
     stand.full()
 
-    assert stand.query().startswith("the data source is gone: Notion answered 404")
+    assert stand.query().startswith(NOT_GIVEN)
     assert stand.confirmed() is None
     assert stand.freshness()["stale"] is True
 

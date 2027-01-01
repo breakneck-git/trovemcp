@@ -1022,7 +1022,8 @@ def test_a_body_read_empty_of_a_page_notion_refuses_keeps_the_body_before(
     worker_for(conn, fake, clock).drain(60, threading.Event())
 
     assert stored(conn, CHILD)["markdown"] == "kept text\n"
-    assert stored(conn, CHILD)["error"] == body_held.held(page_id(CHILD), lost=True)
+    assert stored(conn, CHILD)["error"] != body_held.held(page_id(CHILD))
+    assert "404" in stored(conn, CHILD)["error"]
 
 
 def test_a_body_read_empty_of_a_page_notion_refuses_with_a_403_is_not_held_gone(

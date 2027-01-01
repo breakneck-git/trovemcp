@@ -59,8 +59,10 @@ UPLOAD_S = 60.0
 # over TLS too, so one of the whole file would end at it while its bytes still move.
 _PIECE = 16 * 1024
 # The most of a file the system holds unsent. Left to itself it takes megabytes ahead of a
-# slow network, and the wait for the answer would end before they have gone.
-_SEND_BUFFER = 128 * 1024
+# slow network, and the wait for the answer would end before they have gone. At 100 ms to
+# Notion and back this much carries some 40 Mbit/s, and it goes in 1.5 s at the slowest a
+# file of 20 MiB may go.
+_SEND_BUFFER = 512 * 1024
 # How long a write that has gone is waited for once a stop is asked for: within the 20 s
 # launchd gives a process to end.
 STOP_WRITE_S = 10.0
@@ -104,6 +106,13 @@ def token_refused(token_env: str | None) -> str:
             "in the environment of trove-sync, and restart trove-sync")
 
 
+# What to look at where Notion answers 404 for a data source: it answers so for one that
+# was deleted and for one the integration has no access to, and does not say which.
+SOURCE_NOT_FOUND = ("it is deleted, or the integration has no access to it: look in Notion that "
+                    "it is there, that the integration is connected to its database, and that "
+                    "the token is of that integration")
+
+
 class NotionHTTPError(TroveError):
     """A 4xx other than 429: a request Notion refuses; retrying cannot help."""
 
@@ -117,8 +126,8 @@ class NotionHTTPError(TroveError):
         # Notion's own words, as it sent them; not in str(): the sync's
         # journal keeps the short form.
         self.message = message
-        # What to do about it (`token_refused`), None for a refusal that has no advice;
-        # not in str() either: `advised` says it.
+        # What to do about it (`token_refused`, `SOURCE_NOT_FOUND`), None for a refusal that
+        # has no advice; not in str() either: `advised` says it.
         self.advice = advice
 
 
@@ -443,14 +452,15 @@ class _Form:
 # What may not stand in a quoted string of a header, as it is: its end, its escape and
 # the control characters, line ends among them.
 _NOT_QUOTED = re.compile(r'[\x00-\x1f\x7f"\\]')
-_HEADER_VALUE = re.compile(r"[\x20-\x7e]+")
+# A content type, parameters and all: printable ASCII, so that a header can carry it.
+CONTENT_TYPE = re.compile(r"[!-.0-~]+/[ -~]+")
 
 
 def _file_form(name: str, content_type: str, data: bytes) -> _Form:
     """A file as the field `file` of a form. A sign of its name that would break the header
     goes percent-encoded, as browsers send it; the name Notion keeps is the one the upload
-    was created with. ValueError for a type that is no value of a header."""
-    if _HEADER_VALUE.fullmatch(content_type) is None:
+    was created with. ValueError for a type that is none (`CONTENT_TYPE`)."""
+    if CONTENT_TYPE.fullmatch(content_type) is None:
         raise ValueError("the content type of a file is not one a header can carry")
     quoted = _NOT_QUOTED.sub(lambda sign: f"%{ord(sign[0]):02X}", name)
     boundary = secrets.token_hex(16)
@@ -1589,8 +1599,12 @@ class NotionClient:
             raise _Retry("rate limited", pause, limited=True)
         if status >= 500:
             raise _Retry(f"HTTP {status}", _backoff(attempt), status=status)
-        raise NotionHTTPError(status, code, message,
-                              token_refused(self._token_env) if status == UNAUTHORIZED else None)
+        advice = None
+        if status == UNAUTHORIZED:
+            advice = token_refused(self._token_env)
+        elif status in GONE and "/data_sources/" in request.full_url:
+            advice = SOURCE_NOT_FOUND
+        raise NotionHTTPError(status, code, message, advice)
 
     def _exchanged(self, request: _Request, write: bool, attempt: int) -> _Reply:
         """The answer to a request, within its `limit_s` and as the stop lets it."""

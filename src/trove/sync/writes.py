@@ -120,6 +120,7 @@ from trove import body as body_blocks
 from trove import db, sources, write_protocol
 from trove.errors import ConfigInvalid, kind_without_values
 from trove.notion import (
+    REFUSED,
     NotionClient,
     Stopped,
     WriteTurn,
@@ -219,7 +220,8 @@ KEYS: Mapping[str, frozenset[str]] = {
     "delete_blocks": frozenset(COMMON_KEYS | {"page_id", "block_ids", "expected_body_version"}),
     "add_comment": frozenset(COMMON_KEYS | {"page_id", "text", "discussion_id", "anchor",
                                              "idempotency_key"}),
-    "attach_file": frozenset(COMMON_KEYS | {"page_id", "name", "size", "sha256", "property"}),
+    "attach_file": frozenset(COMMON_KEYS | {"page_id", "name", "size", "sha256", "property",
+                                             "folder"}),
     "apply_template": frozenset(COMMON_KEYS | {"page_id", "template"}),
     "apply_template_destructive": frozenset(
         COMMON_KEYS | {"page_id", "template", "expected_body_version"}
@@ -347,10 +349,13 @@ def _read_failed(exc: Exception) -> dict:
 def _nothing_written(journal: _Journal, args: Mapping[str, Any]) -> str:
     """What a call says that ended before any request of it went. One with a key that
     ended with no row of its own, nor an earlier one taken up, may have ended before it
-    looked for that: it cannot say that an earlier call with the key made nothing."""
+    looked for that: it cannot say that an earlier call with the key made nothing. Nor can an
+    attach_file or a revert, which goes on with an earlier write left without an outcome."""
     if journal.id is None and args.get("idempotency_key") is not None:
         return ("nothing was written by this call; an earlier one with its idempotency_key "
                 "may have landed: retry with the same key")
+    if args.get("op") in ("attach_file", "revert"):
+        return "nothing was written by this call"
     return "nothing was written"
 
 
@@ -508,8 +513,12 @@ class WriteService:
             with_ids = request.get("with_ids", False)
             if not isinstance(with_ids, bool):
                 raise Refused("invalid_value", "with_ids must be true or false")
-            return body_read.read_body_asked(self._conn, self._client, page_id,
-                                             with_ids=with_ids)
+            try:
+                return body_read.read_body_asked(self._conn, self._client, page_id,
+                                                 with_ids=with_ids)
+            except _Failed as exc:
+                # Whether the server may give its copy instead (`server._copy_serves`).
+                return {**refusal(exc.code, exc.message), "withheld": exc.status in REFUSED}
         except (Refused, _Failed) as exc:
             return refusal(exc.code, exc.message)
         except Exception as exc:  # noqa: BLE001 - logged and answered there
@@ -630,13 +639,9 @@ class WriteService:
             return journal.sent_before or self._client.writes_sent() != sent
 
         def allowed() -> Profile:
-            """The profile as its file gives it now: the row of the call, open or still to
-            be opened, names the file it was let by, or refused by, last."""
+            """The profile as its file gives it now, which the row of the call is to name."""
             now = self._profiles.load()
-            if now.sha != loaded.sha:
-                journal.note(profiles_sha=now.sha)
-                if journal.id is not None:
-                    journal.update(profiles_sha=now.sha)
+            journal.let_by(now.sha)
             return self._allowed(call, now)
 
         try:

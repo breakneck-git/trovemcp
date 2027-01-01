@@ -673,7 +673,7 @@ class Worker:
             self._unexpected(reading, exc)
         else:
             if trashed is not None:
-                self._failed(reading, body_held.held(trashed.by, lost=trashed.lost))
+                self._failed(reading, body_held.held(trashed))
             else:
                 self._store(reading, (rendered.markdown, rendered.version,
                                       int(rendered.lossless)), None)
@@ -699,7 +699,7 @@ class Worker:
         return (row is None or row[0] != "" or row[1] != edited_at
                 or row[2] in _UNSEEN_BY_EDIT_TIME)
 
-    def _in_trash(self, reading: _Reading) -> body_read.InTrash | None:
+    def _in_trash(self, reading: _Reading) -> str | None:
         """What `body_read.in_trash` finds of the page, read by the body's reader."""
         began, tries = self._clock(), self._tries(reading)
         try:

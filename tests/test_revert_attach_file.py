@@ -544,6 +544,8 @@ def test_a_delete_notion_asked_to_wait_with_goes_again(
     fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE")
 
     _off(daemon, _undo(daemon, made["write_id"]), made)
+    # The page and the block are looked at once more, and the page right before each request.
+    assert sorted(_gets(daemon)) == ["block", "block", "me", *["page"] * 4]
 
 
 def test_with_no_time_left_nothing_is_sent(
@@ -649,7 +651,7 @@ def _settled_by_the_next(daemon: Daemon, fake: FakeNotion, made: dict[str, Any],
     again = _undo(daemon, made["write_id"])
 
     _off(daemon, again, made)
-    assert (again["write_id"] == lost["id"]) is landed
+    assert again["write_id"] == lost["id"] and len(daemon.writes()) == 2
     assert len(daemon.sent()) == (0 if landed else 1)
 
 
@@ -753,17 +755,157 @@ def test_a_revert_whose_outcome_is_unknown_is_settled_by_the_next(
     # It does not say that a file off the page would be taken off it.
     assert ("off the page already" in tried["warning"]) is landed
     assert (f"write {lost}" in tried["warning"]) is landed
+    assert "comments people left on its block go to the trash with it" in tried["warning"]
 
     answer = _undo(daemon, made["write_id"])
 
     _off(daemon, answer, made)
-    if landed:
-        # Its own request had done it: that write is done, and no other is made.
-        assert answer["write_id"] == lost and daemon.sent() == []
-    else:
-        row = daemon.writes()[1]
-        assert (row["id"], row["state"], row["reason"]) == (lost, "failed", "not_landed")
-        assert answer["write_id"] != lost and len(daemon.sent()) == 1
+    # The row of that write goes on, and is done, whichever request did it.
+    assert answer["write_id"] == lost and len(daemon.sent()) == (0 if landed else 1)
+    assert [row["state"] for row in daemon.writes()] == ["done", "done", "dry_run"]
+
+
+@pytest.mark.parametrize("fails", [
+    {"status": 400}, {"status": 429, "retry_after": "1"}, {"status": 503},
+], ids=["refused", "asked to wait", "lost"])
+def test_a_revert_sent_again_that_fails_leaves_the_one_before_it_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any, fails: dict[str, Any]  # noqa: F811
+) -> None:
+    """The DELETE of the first call comes to the page once the second one has ended."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    fake.fail("/blocks/", times=99, method="DELETE", **fails)
+
+    answer = _undo(daemon, made["write_id"])
+
+    fake.clear_failures()
+    may_have_landed(answer)
+    assert answer["write_id"] == lost, answer
+    assert f"revert write {made['write_id']} again" in answer["error"]
+    assert [row["state"] for row in daemon.writes()] == ["done", "unknown"]
+    fake._trash_block(made["block_id"])
+    settled = _undo(daemon, made["write_id"])
+    _off(daemon, settled, made)
+    assert settled["write_id"] == lost and daemon.sent() == []
+
+
+@pytest.mark.parametrize("fails", [
+    {"status": 400}, {"status": 429, "retry_after": "1"},
+], ids=["refused", "asked to wait"])
+def test_a_page_trashed_as_a_revert_is_sent_again_leaves_the_one_before_it_unknown(
+    daemon: Daemon, fake: FakeNotion, sender: Any, fails: dict[str, Any]  # noqa: F811
+) -> None:
+    """The look at what became of the first DELETE is refused, for the page is in the trash:
+    that does not end `failed` a write whose request may land yet."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+
+    def trashed() -> None:
+        fake.trash(P1)
+        fake.fail("/blocks/", 404, times=99, method="GET", code="object_not_found")
+
+    fake.fail("/blocks/", times=1, method="DELETE", then=trashed, **fails)
+
+    answer = _undo(daemon, made["write_id"])
+
+    may_have_landed(answer)
+    assert answer["write_id"] == lost, answer
+    assert [row["state"] for row in daemon.writes()] == ["done", "unknown"]
+
+
+def test_a_revert_that_lands_as_the_one_after_it_waits_is_told_by_that_one(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The DELETE of the first call comes to the page while Notion asks the second to wait."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE",
+              then=lambda: fake._trash_block(made["block_id"]))
+
+    answer = _undo(daemon, made["write_id"])
+
+    _off(daemon, answer, made)
+    assert answer["write_id"] == lost and len(daemon.sent()) == 1
+
+
+def test_a_revert_sent_again_is_pending_and_lost_at_a_time_of_its_own(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET finished_at = created_at WHERE id = ?", (lost,))
+    seen: list[dict[str, Any]] = []
+    fake.slow("DELETE", lambda: seen.append(daemon.writes()[-1]))
+    fake.fail("/blocks/", 503, times=99, method="DELETE")
+
+    may_have_landed(_undo(daemon, made["write_id"]))
+
+    fake.clear_failures()
+    assert {(row["id"], row["state"], row["reason"]) for row in seen} == {(lost, "pending", None)}
+    row = daemon.writes()[-1]
+    assert (row["id"], row["state"]) == (lost, "unknown")
+    assert row["finished_at"] > row["created_at"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_page_that_cannot_be_read_any_more_does_not_say_that_the_file_is_off_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any, dry_run: bool  # noqa: F811
+) -> None:
+    """The integration loses its access between the read of the page and that of the block:
+    Notion answers as for a block that is not there."""
+    made = _sent(sender)
+    lost = _unknown(daemon, fake, made, landed=False)
+    fake.fail("/blocks/", 404, times=9, method="GET", code="object_not_found")
+    fake.fail(f"/pages/{P1}$", 404, times=9, after=1, method="GET", code="object_not_found")
+
+    answer = _undo(daemon, made["write_id"], dry_run=dry_run)
+
+    fake.clear_failures()
+    assert answer["ok"] is False and daemon.sent() == [], answer
+    assert daemon.writes()[1]["state"] == "unknown"
+    assert fake.block_ids(P1) == [made["block_id"]]
+    settled = _undo(daemon, made["write_id"])
+    _off(daemon, settled, made)
+    assert settled["write_id"] == lost
+
+
+def test_a_page_put_in_the_trash_while_notion_asked_to_wait_keeps_its_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+    fake.fail("/blocks/", 429, times=1, retry_after="1", method="DELETE",
+              then=lambda: fake.trash(P1))
+
+    answer = _undo(daemon, made["write_id"])
+
+    assert answer["code"] == "invalid_value" and "restore it first" in answer["error"], answer
+    assert len(daemon.sent()) == 1 and daemon.writes()[0]["reverted_by"] is None
+
+
+def test_the_comments_on_the_block_are_said_to_go_with_it(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Whether there are any is not asked of Notion."""
+    made = _sent(sender)
+
+    said = [_undo(daemon, made["write_id"], dry_run=dry_run)["warning"]
+            for dry_run in (True, False)]
+
+    for warning in said:
+        assert "comments people left on its block go to the trash with it" in warning
+        assert "storage" in warning
+
+
+def test_what_is_read_and_sent_to_take_a_file_off(
+    daemon: Daemon, sender: Any  # noqa: F811
+) -> None:
+    made = _sent(sender)
+
+    _off(daemon, _undo(daemon, made["write_id"]), made)
+
+    # The page once more right before the request.
+    assert sorted(_gets(daemon)) == ["block", "me", "page", "page"] and len(daemon.sent()) == 1
 
 
 def test_a_revert_refused_leaves_the_one_before_it_unknown(
@@ -792,7 +934,8 @@ def _there_for_now(answer: dict[str, Any], made: dict[str, Any], lost: int) -> b
     said = answer.get("warning", "")
     return ((answer["ok"], answer["created"]) == (True, False)
             and f"the outcome of write {lost}" in said and "may still land" in said
-            and "attach_file again later" in said and f"revert write {made['write_id']}" in said)
+            and "attach_file again later" in said and f"revert write {made['write_id']}" in said
+            and "where that is refused, take the file off by hand" in said)
 
 
 def _left(daemon: Daemon, write_id: int, state: str) -> None:
@@ -891,7 +1034,8 @@ def test_a_bug_of_ours_as_the_revert_before_is_settled_says_what_may_have_landed
         assert answer["write_id"] == lost
     else:
         assert answer["code"] == "internal_error", answer
-        assert "nothing was written" in answer["error"] and answer["write_id"] != lost
+        assert "nothing was written by this call" in answer["error"]
+        assert answer["write_id"] != lost
     _off(daemon, _undo(daemon, made["write_id"]), made)
 
 

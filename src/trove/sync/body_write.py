@@ -138,6 +138,7 @@ from trove.sync import body_read, write, write_area
 from trove.sync.pages import edited_since
 from trove.sync.write_journal import (
     UNKNOWN,
+    UNSENT,
     VERSION_UNKNOWN,
     CutByTrash,
     EarlierLevel,
@@ -281,8 +282,9 @@ def delete_blocks(
     are ids as the API spells them, none twice. `admit` refuses `forbidden` a
     level the call may not have on the page."""
     expected = expected_version(request)
-    journal.open("pending")
+    journal.open_unsent()
     writer = Writer(client, 0)
+    writer.unsent = journal
     writer.mode = "delete"
     writer.until = since.at + write_protocol.CALL_SECONDS_MAX
     return guarded(conn, journal, page_id, writer, partial(
@@ -2001,8 +2003,8 @@ class Writer:
         self.written = 0
         self.trashed = 0
         self.sent = False
-        # The row of a revert opened saying no request went (`Journal.open_unsent`):
-        # told before the first goes.
+        # The row of a delete_blocks or a revert opened saying no request went
+        # (`Journal.open_unsent`): told before the first goes.
         self.unsent: Journal | None = None
         # What ended a request that landed all the same (`_twice`): the next is
         # not sent.
@@ -2086,11 +2088,12 @@ class Writer:
 
     def kept(self) -> dict[str, Any]:
         """Of `after_json`, what a delete_blocks knows of its blocks before the
-        first is sent to the trash."""
+        first is sent to the trash, and that none was sent yet (`UNSENT`)."""
         return {**({"reads": self.reads} if self.reads else {}),
                 **({"siblings": self.siblings, "stood_after": self.stood_after}
                    if self.siblings else {}),
-                **({"own": self.own} if self.own is not None else {})}
+                **({"own": self.own} if self.own is not None else {}),
+                **({UNSENT: True} if self.unsent is not None and not self.sent else {})}
 
     def left(self) -> list[str]:
         """The revert of an append: its blocks not trashed yet, in order."""

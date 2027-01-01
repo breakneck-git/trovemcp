@@ -155,6 +155,13 @@ def no_operation(op: Any) -> str:
     return f"no operation {op!r}"
 
 
+def takes_no(what: Any) -> str:
+    """How keys that `what` does not have are refused, before their names. A server sends a
+    daemon those of its own version alone, so of an operation the words say that the daemon is
+    of an earlier one."""
+    return f"{what} takes no "
+
+
 # What a create_page whose answer is lost says when nothing can find its page
 # again: the daemon's, and the server's when the daemon's own answer is lost.
 SECOND_PAGE = ("a retry without idempotency_key makes a second page; look under the "
@@ -164,6 +171,13 @@ SECOND_COMMENT = "a retry without idempotency_key adds a second one"
 # So of a write of a files property, which goes as a whole list.
 LATE_LIST = ("a list of it that lands late takes out what was added since: see that "
              "the other files are there")
+# The same after the words of what to do next.
+LATE_IN_FILES = f"; in a files property, {LATE_LIST}"
+
+
+def look_first(what: str) -> str:
+    """What to do before `what` is written again, the outcome of a write of it not known."""
+    return f"read the {what} before writing it again"
 
 
 # The operation a question over old data asks with (`[sync] quiet_interval_s`), and, with

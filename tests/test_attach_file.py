@@ -797,8 +797,18 @@ TAKEN = [
 ]
 
 
+def _named(folder: str) -> Callable[..., None]:
+    """The profile names `folder` in place of its own."""
+    return _written(lambda text: f'{text[:text.index("upload_from")]}upload_from = ["{folder}"]\n')
+
+
+# Of a file whose folder the request says, too.
+TAKEN_OR_FOLDER = [
+    *TAKEN, pytest.param(_named("/srv/reports"), "forbidden", "upload_from", id="the folder")]
+
+
 @pytest.mark.parametrize("waits", ["for the upload", "for the turn of bodies"])
-@pytest.mark.parametrize(("take", "code", "why"), TAKEN)
+@pytest.mark.parametrize(("take", "code", "why"), TAKEN_OR_FOLDER)
 def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
     daemon: Daemon, fake: FakeNotion, folder: Path, held: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str, waits: str
@@ -830,6 +840,72 @@ def test_a_right_taken_back_while_the_file_is_on_its_way_stops_it(
     # Every turn was given back: the next call goes, the right given again.
     daemon.profiles_path.write_text(PROFILES + _sender(folder))
     assert _payload(_attach(daemon, folder / "q3.pdf"))["ok"] is True
+
+
+@pytest.mark.parametrize(("take", "code", "why"), TAKEN_OR_FOLDER)
+def test_a_right_taken_back_while_notion_asks_to_wait_stops_the_file(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any,
+    monkeypatch: pytest.MonkeyPatch, take: Callable[..., None], code: str, why: str
+) -> None:
+    with monkeypatch.context() as patch:
+        fake.fail("/children$", 429, times=1, retry_after="1", method="PATCH",
+                  then=lambda: take(daemon, folder, patch))
+        answer = _sent(sender, folder=str(folder))
+        refused_by = daemon.service._profiles.load().sha
+
+    row = _nothing_put(daemon, answer, code)
+    assert why in answer["error"], answer
+    assert _uploads(daemon) == ALL_SENT  # the last one is the one Notion did not take
+    assert (row["state"], row["reason"], row["profiles_sha"]) == ("failed", code, refused_by)
+
+
+def test_the_row_names_the_profile_file_the_last_request_was_let_by(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any, held: Any  # noqa: F811
+) -> None:
+    """The one the call began with, too, put back meanwhile."""
+    as_it_began = daemon.profiles_path.read_text()
+    release = held("/send$")
+    fake.fail("/children$", 429, times=1, retry_after="1", method="PATCH",
+              then=lambda: daemon.profiles_path.write_text(as_it_began))
+    one = sender()
+    one.heard()
+    one.send(PDF)
+    _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+    daemon.profiles_path.write_text(f"{as_it_began}\n# changed\n")
+    release.set()
+
+    assert one.heard()["ok"] is True
+    sha = hashlib.sha256(as_it_began.encode()).hexdigest()
+    assert daemon.writes()[-1]["profiles_sha"] == sha
+
+
+def test_a_server_that_does_not_say_the_folder_sends_from_the_profile_that_names_another(
+    daemon: Daemon, fake: FakeNotion, folder: Path, sender: Any, held: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One of 0.4.0, at work until its client is started again."""
+    release = held("/send$")
+    one = sender()
+    assert one.heard() == write_protocol.GO
+    one.send(PDF)
+    _until(lambda: _reached(daemon, "POST", "/send"), "the file on its way to Notion")
+    _named("/srv/reports")(daemon, folder, monkeypatch)
+    release.set()
+
+    answer = one.heard()
+
+    assert answer["ok"] is True and fake.block_ids(P1) == [answer["block_id"]], answer
+
+
+@pytest.mark.parametrize(("said", "code"), [
+    ("/srv/reports", "forbidden"), (7, "invalid_value"), ("", "invalid_value")])
+def test_a_folder_the_profile_does_not_name_is_refused_before_the_bytes(
+    daemon: Daemon, folder: Path, sender: Any, said: Any, code: str
+) -> None:
+    answer = sender(folder=said).heard()
+
+    assert (answer.get("ok"), answer.get("code")) == (False, code), answer
+    assert "folder" in answer["error"] and daemon.sent() == []
 
 
 def test_a_profile_file_changed_meanwhile_that_still_gives_the_right_stops_nothing(
@@ -881,8 +957,8 @@ def test_with_no_time_left_to_put_it_there_the_file_is_not_put(
 # -- what breaks on the way -------------------------------------------------------------
 
 
-def _sent(sender: Any) -> dict[str, Any]:
-    one = sender()
+def _sent(sender: Any, **changed: Any) -> dict[str, Any]:
+    one = sender(**changed)
     assert one.heard() == {"go": True}
     one.send(PDF)
     return one.heard()
@@ -1166,10 +1242,30 @@ def test_a_daemon_of_an_older_version_gets_no_byte_and_is_told_of(
     older = daemon.service.handle({"op": "attach_file"}, None)
     assert older["error"].startswith("invalid_value: no operation 'attach_file'")
 
+    spelled = f"{folder}/"
+    _named(spelled)(daemon, folder, monkeypatch)
+
     said, (line, after) = _attach_to(daemon, folder, write_protocol.json_line(older))
 
-    assert after == b"" and str(folder) not in line.decode()
+    # Of where the file lies the daemon hears the folder alone, as the profile spells it.
+    assert after == b"" and str(folder / "q3.pdf") not in line.decode()
+    assert json.loads(line)["folder"] == spelled
     assert "older" in said and "update" in said and "nothing was sent" not in said
+
+
+def test_a_daemon_that_knows_no_folder_of_a_file_is_told_to_be_older_too(
+    daemon: Daemon, folder: Path, sender: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One of 0.4.0: it has the tool, and the request says more than it takes."""
+    monkeypatch.setitem(writes.KEYS, "attach_file", writes.KEYS["attach_file"] - {"folder"})
+    older = sender(folder=str(folder)).heard()
+    assert older["error"] == "invalid_value: attach_file takes no folder"
+
+    said, (_line, after) = _attach_to(daemon, folder, write_protocol.json_line(older))
+
+    assert after == b"" and said == (
+        "invalid_value: trove-sync is of an older version than this server and its attach_file "
+        "takes no folder: update it and restart it; nothing was written")
 
 
 def _may_be_there(said: str) -> None:

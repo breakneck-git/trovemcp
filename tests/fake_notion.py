@@ -11,8 +11,10 @@ path fails loudly. Every id and value is invented.
 
 from __future__ import annotations
 
+import base64
 import copy
 import email.utils
+import hashlib
 import json
 import math
 import mimetypes
@@ -26,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from trove.write_base import kept_text, units
@@ -1426,7 +1428,7 @@ class FakeNotion:
             with self._lock:
                 self._signed_links += 1
                 n = self._signed_links
-                signed = self._links[urlsplit(url).path] = f"{url}?X-Amz-Signature={n:064x}"
+                signed = self._links[urlsplit(url).path] = f"{url}?{_signature(n)}"
             return {"url": signed,
                     "expiry_time": _stamp(self._now() + timedelta(hours=1))}
         return {key: self._signed(one) for key, one in value.items()}
@@ -2386,6 +2388,16 @@ def _mib(size: int) -> str:
     """A count of bytes as a refusal of Notion says it: 5 MiB, and a byte more 5.001 MiB."""
     return f"{math.ceil(size * 1000 / (1 << 20)) / 1000:g} MiB"
 
+
+def _signature(n: int) -> str:
+    """What the link of a file is signed with, the `n`th time: the keys of S3, invented values."""
+    signed = hashlib.sha256(str(n).encode()).hexdigest()
+    return urlencode({
+        "X-Amz-Algorithm": "AWS4-HMAC-SHA256", "X-Amz-Content-Sha256": "UNSIGNED-PAYLOAD",
+        "X-Amz-Credential": f"EXAMPLEKEY{n:08d}/20260101/us-west-2/s3/aws4_request",
+        "X-Amz-Date": "20260101T000000Z", "X-Amz-Expires": "3600",
+        "X-Amz-Security-Token": base64.b64encode(f"example token {signed}".encode()).decode(),
+        "X-Amz-Signature": signed, "X-Amz-SignedHeaders": "host", "x-id": "GetObject"})
 
 def _invalid(message: str) -> _Rejected:
     return _Rejected(400, "validation_error", message)

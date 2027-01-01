@@ -334,6 +334,22 @@ def test_a_file_may_be_sent_again_long_after_its_row_was_opened(
     assert f"write {old['id']}" in answer["error"], answer
 
 
+@pytest.mark.parametrize("column", ["state", "after_json"])
+def test_a_delete_whose_row_cannot_be_read_hides_whether_the_file_is_ours(
+    daemon: Daemon, fake: FakeNotion, sender: Any, column: str  # noqa: F811
+) -> None:
+    beside = block("paragraph", "beside")
+    _put(fake, P1, [beside, block("paragraph", "left")])
+    in_body._spelled_anew(fake, _sent_file(sender)["block_id"])
+    assert in_body._on_the_page(daemon, "delete_blocks", beside["id"])["ok"] is True
+    _spoil(daemon, daemon.writes()[-1]["id"], column)
+
+    answer, asked = in_body._again(daemon, sender)
+
+    assert (answer["code"], asked) == ("version_conflict", False), answer
+    assert "or a later delete_blocks on the page hides whether it was" in answer["error"]
+
+
 @EACH_COLUMN
 @pytest.mark.parametrize("put", [in_body, in_property_repeat], ids=["body", "property"])
 def test_the_file_of_the_row_sent_again_is_answered_or_refused_in_words(

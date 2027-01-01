@@ -492,8 +492,9 @@ class Places:
         return sources.is_pages(source) or _elsewhere(self._parent_held(page_id))
 
     @contextmanager
-    def held(self, profile: Profile, level: str, source: Source,
-             page_id: str) -> Iterator[tuple[dict, Callable[[str], None]]]:
+    def held(self, profile: Profile, level: str, source: Source, page_id: str, *,
+             now: Callable[[], Profile] | None = None,
+             ) -> Iterator[tuple[dict, Callable[[str], None]]]:
         """The page as `allow_held` reads it, for a write sent inside: its place is
         looked at again, the page read anew, before each time a request of the write
         is sent again after a 429, and before any request once the client paused
@@ -512,7 +513,10 @@ class Places:
         place of both.
 
         A read inside of the body, which finds the page in the trash, looks at the page's place
-        before it says so (`body_read.cut_by_trash`)."""
+        before it says so (`body_read.cut_by_trash`).
+
+        `now`: the profile as each later look is to go by it, asked before that look; None: the
+        call goes to its end by the one it began with."""
         since = self._client.pauses()
         live = self.allow_held(profile, level, source, page_id)
         levels = [level]
@@ -539,12 +543,13 @@ class Places:
 
         def look() -> None:
             nonlocal seen, asked_at
-            seen = self.at_place(profile, level, page_id, source, also=levels[1:])
+            seen = place()
             asked_at = self._client.asked()
             stands(seen)
 
-        def place() -> None:
-            self.at_place(profile, level, page_id, source, also=levels[1:])
+        def place() -> dict:
+            return self.at_place(profile if now is None else now(), level, page_id, source,
+                                 also=levels[1:])
 
         def last() -> None:
             nonlocal seen, asked_at

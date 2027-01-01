@@ -32,6 +32,7 @@ from test_attach_file_property import (  # noqa: F401 - a fixture
 )
 from test_attach_file_repeat import _again, _block, _gets, _kept
 from test_attach_file_repeat import _lost as _lost_in_body
+from test_server_write import Session, _config, _payload, _session
 
 from trove import db, write_protocol
 from trove.sync import page_write
@@ -70,6 +71,42 @@ def _new_format(fake: FakeNotion) -> None:
 def _nothing_sent(daemon: Daemon, answer: dict[str, Any], asked: bool, code: str) -> str:
     assert (answer["code"], asked, daemon.sent()) == (code, False, []), answer
     return answer["error"]
+
+
+def test_the_journal_answers_nothing_a_repeat_alone_reads(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """The hashes the same file is known by stay in the row, and are no use to who reads it."""
+    made, _ = _put(daemon, sender)
+    _lost(daemon, fake, sender, landed=False, data=OTHER)
+    first, last = map(_kept, daemon.writes())
+    assert "path_hash" in first and "namesakes" in last
+
+    async def body(s: Session) -> Any:
+        return await s.call("list_writes")
+
+    rows = _payload(_session(_config(daemon), body))["writes"]
+
+    assert [row["after"] for row in rows] == [
+        {key: held for key, held in kept.items() if key not in ("path_hash", "namesakes")}
+        for kept in (last, first)]
+    assert rows[1]["after"]["name"] == "q3.pdf" and rows[1]["id"] == made["write_id"]
+
+
+def test_a_row_is_not_cut_for_the_length_of_what_is_not_answered(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Thirty files of its name were there: their hashes alone pass the bound of the list."""
+    _files(fake).extend(_by_hand("q3.pdf", n) for n in range(30))
+    row = _lost(daemon, fake, sender, landed=False)
+    assert len(row["after_json"]) > write_protocol.WRITE_VALUE_CHARS_MAX
+
+    async def body(s: Session) -> Any:
+        return await s.call("list_writes")
+
+    [listed] = _payload(_session(_config(daemon), body))["writes"]
+
+    assert listed["after"]["name"] == "q3.pdf" and "after_cut" not in listed
 
 
 # -- a write whose outcome is known -----------------------------------------------------------
@@ -169,9 +206,9 @@ def test_a_file_that_cannot_be_told_from_a_namesake_is_not_put_beside_it(
 
 
 def _lost(daemon: Daemon, fake: FakeNotion, sender: Any, landed: bool,  # noqa: F811
-          **changed: Any) -> dict[str, Any]:
+          patched: int = 1, **changed: Any) -> dict[str, Any]:
     """The row of a call whose PATCH lost its answer, `landed` or not, and that could read
-    nothing after it."""
+    nothing after it; `patched`: how many times it sent one, the last of them lost."""
     fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=landed)
     fake.fail("/file_uploads/[^/]+$", 503, times=99, method="GET")
     answer, _ = _put(daemon, sender, **changed)
@@ -179,7 +216,7 @@ def _lost(daemon: Daemon, fake: FakeNotion, sender: Any, landed: bool,  # noqa: 
     row = daemon.writes()[-1]
     assert (answer["code"], row["state"]) == ("outcome_unknown", "unknown"), answer
     assert "takes out what was added since" in answer["error"], answer
-    assert answer["write_id"] == row["id"] and _patched(daemon) == 1
+    assert answer["write_id"] == row["id"] and _patched(daemon) == patched
     return row
 
 
@@ -407,10 +444,10 @@ def test_one_that_lands_while_the_repeat_waits_its_turn_is_known_by_its_name(
     assert daemon.sent() == [] and _files(fake) == [_by_hand("q3.pdf", 6)]
 
 
-def _late_inside(fake: FakeNotion) -> None:
-    """The first PATCH lands as the fake answers the second."""
-    body = next(body for method, path, body, _ in fake.requests
-                if method == "PATCH" and "/pages/" in path)
+def _late_inside(fake: FakeNotion, which: int = 0) -> None:
+    """The first PATCH, or the one at `which` of them, lands as the fake answers another."""
+    body = [body for method, path, body, _ in fake.requests
+            if method == "PATCH" and "/pages/" in path][which]
     fake.last_links_only = False
     fake._patch_page(P1, body)
     fake.last_links_only = True
@@ -520,6 +557,96 @@ def test_a_file_that_landed_and_cannot_be_told_leaves_the_outcome_unknown(
         assert said in error and "under another name" in error
     assert _files(fake) == held and daemon.writes()[0]["state"] == "unknown"
     assert daemon.writes()[0]["id"] == row["id"]
+
+
+@pytest.mark.parametrize("refused", ["at once", "once Notion asked to wait"])
+def test_a_namesake_of_the_first_list_put_back_since_is_not_taken_for_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any, refused: str  # noqa: F811
+) -> None:
+    """A person put another file of its name in place of the one the first list held, and the
+    list sent again was refused. Then the person takes that back, the first list lands, and
+    the file of the write is removed."""
+    held, since = _by_hand("q3.pdf", 5), _by_hand("q3.pdf", 6)
+    _files(fake).append(held)
+    row = _lost(daemon, fake, sender, landed=False)
+    _files(fake)[:] = [since]
+    if refused != "at once":
+        fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH")
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
+    assert _put(daemon, sender)[0]["code"] == "outcome_unknown"
+    _files(fake)[:] = [held]
+    _late_inside(fake)
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
+    _gone(fake)
+
+    error = _nothing_sent(daemon, *_put(daemon, sender), "outcome_unknown")
+
+    assert "renamed or removed" in error and _files(fake) == [held]
+    [still] = daemon.writes()
+    assert (still["id"], still["state"]) == (row["id"], "unknown")
+    assert _kept(still)["namesakes"] == [link_hash(held), link_hash(since)]
+
+
+@pytest.mark.parametrize("lost", ["once", "twice"])
+def test_a_namesake_of_a_list_that_notion_asked_to_wait_with_is_not_taken_for_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any, lost: str  # noqa: F811
+) -> None:
+    """A person put another file of its name in place of the one held as the call began, while
+    that call waited; the list it sent then lost its answer, and where `lost` twice, so did
+    that of a second call. The last list lands, the person takes the first file back and
+    removes the other two."""
+    held, since = _by_hand("q3.pdf", 5), _by_hand("q3.pdf", 6)
+    _files(fake).append(held)
+
+    def swapped() -> None:
+        _files(fake)[:] = [since]
+
+    fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH", then=swapped)
+    row = _lost(daemon, fake, sender, landed=False, patched=2)
+    if lost == "twice":
+        fake.fail(TO_PAGE, 503, times=1, method="PATCH", applied=False)
+        assert _put(daemon, sender)[0]["code"] == "outcome_unknown"
+        fake.clear_failures()
+    _late_inside(fake, -1)
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
+    _files(fake)[:] = [held]
+
+    error = _nothing_sent(daemon, *_put(daemon, sender), "outcome_unknown")
+
+    assert "renamed or removed" in error and _files(fake) == [held]
+    [still] = daemon.writes()
+    assert (still["id"], still["state"]) == (row["id"], "unknown")
+    assert _kept(still)["namesakes"] == [link_hash(held), link_hash(since)]
+
+
+def test_a_namesake_of_a_repeat_that_notion_asked_to_wait_is_not_taken_for_the_file(
+    daemon: Daemon, fake: FakeNotion, sender: Any  # noqa: F811
+) -> None:
+    """Each list of the second call held another file of the name than the first call's did. The
+    person takes the first one back, the first list lands, and the person puts the one the
+    second call found in place of both."""
+    held, found, since = (_by_hand("q3.pdf", n) for n in (5, 6, 7))
+    _files(fake).append(held)
+    row = _lost(daemon, fake, sender, landed=False)
+    _files(fake)[:] = [found]
+
+    def swapped() -> None:
+        _files(fake)[:] = [since]
+
+    fake.fail(TO_PAGE, 429, times=1, retry_after="1", method="PATCH", then=swapped)
+    fake.fail(TO_PAGE, 400, times=1, method="PATCH", code="validation_error")
+    assert _put(daemon, sender)[0]["code"] == "outcome_unknown"
+    _files(fake)[:] = [held]
+    _late_inside(fake)
+    assert _names(fake) == ["q3.pdf", "q3.pdf"]
+    _files(fake)[:] = [found]
+
+    error = _nothing_sent(daemon, *_put(daemon, sender), "outcome_unknown")
+
+    assert "renamed or removed" in error and _files(fake) == [found]
+    [still] = daemon.writes()
+    assert (still["id"], still["state"]) == (row["id"], "unknown")
+    assert _kept(still)["namesakes"] == [link_hash(one) for one in (held, found, since)]
 
 
 def test_two_writes_of_one_name_without_an_outcome_are_not_taken_for_each_other(

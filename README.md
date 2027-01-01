@@ -479,7 +479,9 @@ full pass of a collection is under way, the last check of it failed or Notion as
 fewer requests a moment ago, the question is of more than three collections, `search`
 names none, or it is of the pages outside databases, which no check reads. `read_body`
 reads the page in Notion instead, and gives its copy, with `body_stale: true` and the
-reason in `warning`, where that is refused too.
+reason in `warning`, where that fails too, unless Notion refuses the page or a block in it
+(403 or 404); for one in the trash the copy answers, unless that read meets a 403 for a page
+above it.
 
 After a pass that Notion did not serve (no network, a 5xx, a 429) the next one does not
 wait for `quiet_interval_s`: it comes as without the key, until one goes through. So does
@@ -744,7 +746,8 @@ refused, and the refusal names that error.
 
 **When Notion no longer accepts the token**, revoked or replaced in Notion, the answers from
 the copy go on, with `stale` true, and what is read or written in Notion is refused
-`notion_error`. `warning`, those refusals and the log of `trove-sync` say `401` and what to
+`notion_error`, but for a body the sync keeps: `read_body` without `with_ids` gives that copy,
+marked `body_stale`. `warning`, those refusals and the log of `trove-sync` say `401` and what to
 do: check the secret of the integration, put a valid one in the variable `[sync] token_env`
 names (`TROVE_NOTION_TOKEN` by default), where the service of `trove-sync` takes its
 environment from, and restart `trove-sync`. It reads the token only as it starts. The server
@@ -1356,7 +1359,7 @@ tools; the rest appear only when you allow them.
 | `aggregate` | the whole collection grouped and measured — counts, sums, extremes; the names of the people it is grouped by, in `people` | always |
 | `inspect_sync` | how far behind the database is and what the last sync passes did | always |
 | `list_writes` | the journal of writes made through Trove: one row a call that reached `trove-sync`, refusals and dry runs included. A call the server refuses before that has no row: arguments the tool's schema does not take, a tool not offered, no profile to write by (`forbidden`), a broken profile file (`config_invalid`), a daemon that cannot be reached (`sync_down`), a file `attach_file` may not or cannot send (outside the folders, hidden, a link, not there, empty, over 20 MiB, of an extension Notion does not list). What `trove-sync` itself refuses has a row, `forbidden` for a collection the profile may not write, or for an account the profile is not given to, included. A row keeps the `caller` the client names and the uid of the account that connected (`peer_uid`, as the kernel told it) | with `[write]` |
-| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); a body read live while the page, or a page or a database above it, is in the trash, where Notion gives it empty, in part or not at all, is refused `body_not_kept`, naming what to restore, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept` | with `[write]` or `[bodies]` |
+| `read_body` | the body of one page as markdown: the sync's copy while it is current (with `[bodies]` on), else read live from Notion (with `[write]`; without it only the copy answers); `with_ids` reads it live alone, refused `sync_down` without `[write]` or with the daemon down, and `body_not_kept` while the sync holds the body (the page or one above it is in the trash); a body read live while the page, or a page or a database above it, is in the trash, where Notion gives it empty, in part or not at all, is refused `body_not_kept`, naming what to restore, unless the sync keeps a copy of it, not one stopped too large: that copy answers, an empty one too, marked `body_stale`, and `with_ids` is refused `body_not_kept`. Where that live read meets a 403 for a page above, the call is refused `notion_error` instead: with a copy, without one and `with_ids` alike | with `[write]` or `[bodies]` |
 | `list_comments` | the unresolved comments on one page, read live | with `[write]` |
 | `list_templates` | the templates of one collection, read live | with `[write]` |
 | `update_page`, `update_page_destructive` | changes properties or the icon of a page; the second may lose files Notion hosts, which the first keeps ([Files in a property](#files-in-a-property)) | profile: `write` |
@@ -1778,7 +1781,9 @@ comments *Read comments* and *Insert comments*. The server holds no token: it pa
 to `trove-sync`, which checks the profile, the page's version and the value
 against the schema, writes to Notion, puts the fresh page into the database at
 once and journals the call. An edit of the profile file takes effect without a
-restart, and the server tells the client its tools changed.
+restart, and the server tells the client its tools changed. A write whose turn has come goes on
+to its end by the profile as it was then, all the requests of a `replace_body` or a `revert` too:
+only an `attach_file` is stopped on its way ([below](#files-from-this-machine)).
 
 ### Files from this machine
 
@@ -1794,7 +1799,8 @@ What can be sent:
   or from `~/`. `/`, your home folder and any folder that holds it are not taken: with one of
   them in the list the profile sends nothing. `problems` in `inspect_sync` names such a folder,
   and one that is not there now or cannot be looked at: that may change, so none stops the
-  server;
+  server. Give the path of a file through the folder, as it is written there or as it lies: a path
+  by a link elsewhere that leads into the folder is not taken;
 - under a name whose extension is in [Notion's
   list](https://developers.notion.com/guides/data-apis/working-with-files-and-media), up to 900
   bytes long, or 100 characters in a property, an emoji counted as two;
@@ -1823,9 +1829,9 @@ file.
 folder, or add a folder to a profile file it may write. A secret with an ordinary extension,
 such as `credentials.json`, is sent like any other file. Whoever can put a symbolic link in
 place of the folder chooses what is sent. So name a folder kept for sending, not one you work
-in. The folder is checked before the file goes: naming another one does not stop a file already
-on its way. Taking `upload_from` or `write` out of the profile does, while the file is being
-uploaded.
+in. The folder is looked for in the profile again once the file is uploaded, before it is put on
+the page, and again where Notion asks to wait with that: a file on its way is stopped by taking
+its folder or `write` out of the profile, or naming another folder in place of that one.
 
 **In Notion** whoever can see the page can open the file. Notion's API deletes no file from its
 storage: `revert` takes it off the page and no more.
@@ -1836,15 +1842,22 @@ knows it by its link, so a caption, a new name in a property or a move within th
 nothing. One that a person or a `revert` took off is put there anew, and so is one whose block was
 taken to another page. The call is refused `version_conflict`, with nothing written, where that
 cannot be told: someone put another file in the block, or the property holds one of that name that
-Trove does not know. Look there, and if the file is not there send it under another name. A
-`warning` says that a `revert` of the file, its outcome not known, may still take it off.
+Trove does not know. So it is where Notion changed the path of the link and a `delete_blocks` went
+to the page since, though it took other blocks. Look there, and if the file is not there send it
+under another name. A `warning` says that a `revert` of the file, its outcome not known, may still
+take it off.
 `not_as_asked` in an answer names the files the property does not hold as sent: a person may have
 changed it meanwhile.
 
 **After `outcome_unknown`** send the same file again: Trove looks for it before it puts it there.
 Where it cannot tell, the answer is `outcome_unknown` again and says why; with the page or one
-above it in the trash it names what to restore first. Look at the page after that, whatever the
-second answer was, for the first request may still land:
+above it in the trash it names what to restore first. A block that someone
+moved into another block is not looked for, and one that appeared more than two minutes after the
+answer was lost is not taken for the file: the answer stays `outcome_unknown`. So it does in a
+body, where Notion says that the file was attached, after a later `delete_blocks` on the page,
+whose `revert` would hide that a person had changed the block; one refused before Trove sent Notion
+a request to delete hides nothing. Look at the page; to send the file again, give it another name.
+Look at the page whatever the second answer was, for the first request may still land:
 
 - in a body the file may then be there twice. Trove looks for a block of its kind made since with
   the same token. Where its own is gone and another program put one there, it takes that one for
@@ -2094,28 +2107,28 @@ the journal does not keep the body it was asked with; none, it did not land, and
 goes to the new request. A row that keeps no request, and a comment on another page than the
 earlier one, are refused `idempotency_mismatch`.
 
-**How long the journal keeps what was written.** A row of `writes` holds what
-the write overwrote and what it wrote (`before`, `after`): property values, or
-the markdown of a whole body for a body write. By default the journal keeps
-every row whole for ever, and the database grows by each write; a row of two
-1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days`
-limits it: once a tick that reads the collections whole, `trove-sync` takes
-`before` and `after` out of every row created more than that many days ago, and
-that row keeps its metadata (id, op, profile, caller, `peer_uid`, target,
-state, times, `reverts` and `reverted_by`) and the ids a repeat with its
-`idempotency_key` answers, with `after` saying `{"past_writes_keep_days":
-"<when>"}`, and `"unsent": true` where the row said before that no request of the write went
-(rows that 0.4.0 or older took them out of do not say it). A `revert` of such a row is refused
-`invalid_value`: what it overwrote is no longer kept. So is the `revert` of a revert that
-went in several calls, once the first of them is such a row: that one held the body to bring
-back. One that had written that body back before then still goes on, called again: it only
-trashes what is left. The key is how far back a revert reaches. A row
-left `pending` or `unknown` keeps everything, however old, and so does a row
-with an `idempotency_key` that is not `done`: a repeat with its key takes it up
-again. The row of an `attach_file` keeps past its days what the same file is known by when it is
-sent again: its name, its `upload_id`, the block or the property it is in, `path_hash`, a
-hash of the path of its link, whether its block was sent with that name, and one hash of the page,
-the place on it, the name of the file and its content.
+**How long the journal keeps what was written.** A row of `writes` holds what the write overwrote
+and what it wrote (`before`, `after`): property values, or the markdown of a whole body for a body
+write. By default the journal keeps every row whole for ever, and the database grows by each write;
+a row of two 1,000-character values takes about 4 KB of the file. `[sync] writes_keep_days` limits
+it: once a tick that reads the collections whole, `trove-sync` takes `before` and `after` out of
+every row whose write began and ended more than that many days ago (a repeat may end one left
+without an outcome long before), and that row keeps its metadata (id, op, profile, caller,
+`peer_uid`, target, state, times, `reverts` and `reverted_by`) and the ids a repeat with its
+`idempotency_key` answers, with `after` saying `{"past_writes_keep_days": "<when>"}`, and
+`"unsent": true` where the row said before that no request of the write went (rows that 0.4.0 or
+older took them out of do not say it). A `revert` of such a row is refused `invalid_value`: what it
+overwrote is no longer kept. So is the `revert` of a revert that went in several calls, once the
+first of them is such a row: that one held the body to bring back. One that had written that body
+back before then still goes on, called again: it only trashes what is left. The key is how far back
+a revert reaches. A row left `pending` or `unknown` keeps everything, however old, and so does a
+row with an `idempotency_key` that is not `done`: a repeat with its key takes it up again. The row
+of an `attach_file` keeps past its days what the same file is known by when it is sent again: its
+name, its `upload_id`, the block or the property it is in, `path_hash`, a hash of the path of its
+link, whether its block was sent with that name, and one hash of the page, the place on it, the
+name of the file and its content. `list_writes` answers `path_hash` in no row, nor `namesakes`, the
+hashes of the files of the same name that a row holds while its outcome is not known: a repeat
+alone reads them.
 
 Taking values out does not shrink the file, and does not always stop it growing.
 A row shorter than a page of SQLite (4 KB) lies inside a page of the table;
@@ -2125,8 +2138,7 @@ lies partly in the table and partly in pages of its own; taken out, those go to 
 file's free list and new values reuse them, but the part in the table stays, and the
 file grows on by up to a page (4 KB) a row: little beside a whole body.
 Measured: 300,000 rows of two 1,000-character values made a file of 1,203 MB, the same
-after `writes_keep_days`
-took them out, and 1,323 MB after 30,000 rows more; 60,000 rows of two
+after `writes_keep_days` took them out, and 1,323 MB after 30,000 rows more; 60,000 rows of two
 8,000-character values made 989 MB, the same after they were taken out, and 1,241 MB
 after as many were written again.
 
@@ -2838,11 +2850,13 @@ that part off as the whole.
 
 **A missing collection is not an empty one.** If the sync has not registered a
 collection, its schema cannot be read, or Notion answers 404 for its data source
-(removed, or not shared with the integration), the honest answer is "this source is
-unavailable", not `0`. A 403 (the token lacks a permission, or the workspace is past
-a limit) says nothing of the data source being gone: its rows are served as stale,
-with a warning that names the refusal and when the rows were read. The second one is worse than an error, because every
-other number in the response stays correct.
+(deleted, or the integration has no access to it: Notion answers the same for both), the
+honest answer is "this source is unavailable", not `0`. That `0` would be worse than an
+error, because every other number in the response stays correct. The refusal says what to
+look at: that the database is there in Notion, that the integration is connected to it,
+and that the token is of that integration. A 403 (the token lacks a permission, or the
+workspace is past a limit) says nothing of the data source being gone: its rows are served
+as stale, with a warning that names the refusal and when the rows were read.
 
 A database that is gone does not hold back the rest. One the sync found by itself, put
 in the trash or no longer shared with the integration, is refused by its name as above,
@@ -2902,17 +2916,28 @@ the answer of a tool that writes, that of its `dry_run` included, nor a refusal.
   too, marks only the original's page edited, so the copy in another page's body may be as
   far behind. Read live (a page edited since, or `with_ids`), a body is current.
   `read_body` then answers from that copy
-  while the page has not been edited since and the sync is not behind, and
-  reads live otherwise; with the daemon down, or with no `[write]`, a copy that
-  may be behind comes marked `body_stale`. The requests spent on the bodies of a collection, and
-  how many bodies they read, add up in its `sync_runs` row of kind `bodies`,
-  one an hour.
+  while the page has not been edited since, the sync is not behind and its last read of
+  the body did not fail, and reads live otherwise; with the daemon down, with no
+  `[write]`, or where Notion fails the live read, however it does, a copy that may be
+  behind comes marked `body_stale`, with the reason in `warning`. Where Notion asks to
+  wait, that copy may take up to three minutes to come: the wait is waited out first, and
+  the page read again. Where Notion refuses the page or a block in it (403 or 404), the
+  copy is not given and the call is refused `notion_error`, for the page may be deleted
+  for good, or closed to the integration; for one in the trash the copy answers, unless
+  the live read meets a 403 for a page above it. A copy the sync holds, having found the
+  page or one above it in the trash, is given with no live read, so a 403 that comes later
+  does not withhold it. A page with no copy, and a read `with_ids`, whose ids no copy
+  holds, have nothing to fall back on: any failure of the live read refuses the call. The
+  requests spent on the bodies of
+  a collection, and how many bodies they read, add up in its `sync_runs` row of kind
+  `bodies`, one an hour.
   With bodies kept, `query` also takes `where: {"body": {"contains": "text"}}`:
   the pages whose title or body holds the text (3 characters or more, case
   aside), found by a full-text index of the text as it is read, without the
   signs of markdown: `snake_case`, or a phrase with a bold word in it, is found
   as you see it in Notion, and a text copied from `read_body` with its
-  backslashes is not. The `fragment` of `search` is of that same text. The sync
+  backslashes is not. The `fragment` of `search` is of that same text. `search` and `query`
+  find the text as the sync last read it, also where a later read of the page failed. The sync
   builds the index from the bodies it keeps, with no request to Notion, between
   its passes, and by itself again when a new version reads the text in another
   way: about 15 seconds for 5,000 pages of 4,000 characters while no body is

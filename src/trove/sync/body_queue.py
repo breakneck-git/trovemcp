@@ -98,7 +98,7 @@ def clock_set_back(conn: sqlite3.Connection, later: str, anew: str) -> None:
 
 
 # A queuing of these only checks a copy that may well be the body as it is: `read_body`
-# answers from it (`catalog._BEHIND` are the others).
+# answers from it until a try to read it fails (`catalog._BEHIND` are the others).
 _CHECKED = ("first", "sweep", "render")
 
 
@@ -137,8 +137,7 @@ def release(conn: sqlite3.Connection, page_id: str, database_id: str | None = No
     written live. So are those held for `database_id`, the database it is a row of: a
     row is live only where its database is. Inside the caller's transaction; run again,
     it changes none. Run for every page written: found by the index `ensure` makes."""
-    held = [body_held.held(page_id), body_held.held(page_id, lost=True),
-            body_held.held_before(page_id)]
+    held = [body_held.held(page_id), body_held.held_before(page_id)]
     if database_id is not None:
         held.append(body_held.held(body_held.database(database_id)))
     conn.execute(

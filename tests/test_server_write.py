@@ -50,7 +50,7 @@ from trove.write_access import Access
 from trove.write_base import (
     Refused,
 )
-from trove.write_protocol import READ_OPS, json_line
+from trove.write_protocol import LATE_LIST, READ_OPS, json_line
 
 # With [write] in trove.toml: read_body reads Notion through the daemon.
 READ_TOOLS = {"describe", "query", "aggregate", "inspect_sync",
@@ -273,6 +273,29 @@ def test_an_edit_of_the_profile_file_is_announced_as_list_changed(daemon: Daemon
     assert "update_page" in first
     assert "update_page" not in narrowed_set
     assert "update_page" in widened
+
+
+def test_a_server_with_no_write_table_announces_no_change_at_its_first_call(
+    daemon: Daemon,
+) -> None:
+    async def body(s: Session) -> bool:
+        for _ in range(2):  # what the first had sent before its answer is here by the second's
+            _payload(await s.call("inspect_sync"))
+        return s.changed.is_set()
+
+    assert _session(_config(daemon, write=False), body) is False
+
+
+def test_the_tools_offered_at_the_start_are_those_found_then(daemon: Daemon) -> None:
+    """The file edited since is a change to announce, not what the server started with."""
+    catalog = Catalog(daemon.settings, now=lambda: datetime.now(UTC))
+    access = Access.from_env(load_settings(_config(daemon)), {"TROVE_PROFILE": "editor"},
+                             lambda: catalog.names)
+    daemon.profiles_path.write_text(PROFILES.replace(
+        '[profiles.editor]\nwrite = ["example_db"]', "[profiles.editor]"))
+
+    assert "update_page" in access.offered_at_start()
+    assert "update_page" not in access.tools()
 
 
 def test_the_server_says_it_announces_tool_changes(daemon: Daemon) -> None:
@@ -500,7 +523,8 @@ def test_a_write_the_daemon_took_and_gave_no_answer_to_is_outcome_unknown(
 ) -> None:
     """The call was sent: it may have landed, so it is not `sync_down`, which is
     a call that never left."""
-    text, stub = _stubbed(daemon, reply)
+    text, stub = _stubbed(daemon, reply, "append_body", page_id=P1, markdown="a line",
+                          expected_body_version="v")
 
     assert len(stub.requests) == 1
     assert text.startswith("outcome_unknown: "), text
@@ -524,6 +548,23 @@ def test_a_lost_answer_speaks_of_a_key_only_where_the_write_takes_one(
     assert ("idempotency_key" in said) is ("idempotency_key" in writes.KEYS[op]), said
     if op == "add_comment":
         assert said.endswith("; a retry without idempotency_key adds a second one"), said
+
+
+@pytest.mark.parametrize(("op", "way_on"), [
+    ("update_page", "read the page before writing it again"),
+    ("update_page_destructive", "read the page before writing it again"),
+    ("revert", "revert the same write again: it looks first at what this one did"),
+])
+def test_a_lost_answer_says_what_to_do_next(short_dir: Path, op: str, way_on: str) -> None:
+    stub = Stub(short_dir / "stub.sock", b"")
+    try:
+        with pytest.raises(Refused) as lost:
+            Access(profile="editor", socket_path=short_dir / "stub.sock").send(op, {})
+    finally:
+        stub.close()
+
+    said = lost.value.message
+    assert said.endswith(f"; {way_on}; in a files property, {LATE_LIST}"), said
 
 
 def _wrote_nothing(text: str) -> None:

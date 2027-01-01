@@ -23,6 +23,7 @@ from trove.settings import Source
 from trove.sync import page_values
 from trove.sync.page_write import PageWrites, patch_page
 from trove.sync.pages import by_id
+from trove.sync.row_form import is_texts
 from trove.sync.write_journal import Journal, before_repeat
 from trove.version import canonical_json
 from trove.write_base import Refused, as_compared
@@ -75,6 +76,22 @@ def named(files: Files, name: str) -> list[str]:
     """The `path_hash` of each hosted file called `name`, "" of one without a link."""
     return [path_hash(one) or "" for one in files
             if hosted(one) and as_compared(str(one.get("name"))) == as_compared(name)]
+
+
+def namesakes(before: list[str], files: Files, name: str) -> list[str]:
+    """What a row keeps of the files called `name` beside its own: those `before`, of a list
+    sent earlier, and those among `files`, of the one to go now. One of the earlier list that
+    is gone may be there again, put back by a person or by that list, landing late: it is not
+    the file of the write for that."""
+    return list(dict.fromkeys([*before, *named(files, name)]))
+
+
+def held_namesakes(kept: Mapping[str, Any]) -> list[str]:
+    """The files of its name that the row which says `kept` keeps as seen beside its own
+    (`namesakes`); none where it does not say, or not as a write keeps them: any that is there
+    may be its own."""
+    held: Any = kept.get("namesakes")
+    return held if is_texts(held) else []
 
 
 def missing(sent: Files, now: Files) -> list[str]:
@@ -201,9 +218,9 @@ class InField:
         self._upload_id = upload_id
         return self._list.read_anew(page, again)
 
-    def learnt(self) -> dict:
+    def learnt(self, kept: Mapping[str, Any]) -> dict:
         """What the file is told by where the answer is lost: those of its name before it."""
-        return {"namesakes": named(self._list.held, self._name)}
+        return {"namesakes": namesakes(held_namesakes(kept), self._list.held, self._name)}
 
     def put(self) -> dict:
         self._page, now = self._list.patch()

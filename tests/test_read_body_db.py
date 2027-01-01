@@ -304,9 +304,8 @@ def _hold(setup: Setup, page: str) -> None:
         (page, "edited", NOW, body_held.held(page)))
 
 
-def _held_under(setup: Setup, markdown: str | None, lost: bool = False) -> None:
-    """The body of LOAN held while MEMBER, above it, is in the trash, or is found no more
-    (`lost`)."""
+def _held_under(setup: Setup, markdown: str | None) -> None:
+    """The body of LOAN held while MEMBER, above it, is in the trash."""
     setup.keep((LOAN, [block("paragraph", "Kept text")]))
     if markdown is None:
         setup.sync.conn.execute(
@@ -315,25 +314,23 @@ def _held_under(setup: Setup, markdown: str | None, lost: bool = False) -> None:
             (json.dumps({"blocks": 20001, "gets": 201}), LOAN))
     setup.sync.conn.execute(
         "INSERT INTO body_queue(page_id, reason, queued_at, last_error) VALUES (?, ?, ?, ?)",
-        (LOAN, "edited", NOW, body_held.held(MEMBER, lost=lost)))
+        (LOAN, "edited", NOW, body_held.held(MEMBER)))
     setup.daemon_up({**LIVE, "markdown": ""})
 
 
-@pytest.mark.parametrize("lost", [False, True], ids=["in the trash", "found no more"])
 @pytest.mark.parametrize(("markdown", "args"), [
     ("Kept text", {}),               # the copy answers, stale
     ("Kept text", {"with_ids": True}),  # refused: the copy holds no ids
     (None, {}),                      # refused: the copy has no text
 ])
 def test_a_held_body_says_how_to_read_it_again_as_the_daemon_does(
-    setup: Setup, markdown: str | None, args: dict[str, Any], lost: bool
+    setup: Setup, markdown: str | None, args: dict[str, Any]
 ) -> None:
     """Held or still refused live, the body under a page in the trash comes back
     the same way: the advice of the daemon's refusal, word for word."""
-    _held_under(setup, markdown, lost)
-    advice = f"restore {MEMBER} from the trash" + (
-        ", or give the integration access to the page, to read it" if lost else " to read it")
-    assert advice in str(CutByTrash(MEMBER, lost=lost))
+    _held_under(setup, markdown)
+    advice = f"restore {MEMBER} from the trash to read it"
+    assert advice in str(CutByTrash(MEMBER))
 
     result = setup.read(LOAN, args)
     text = (_payload(result)["warning"] if markdown is not None and not args

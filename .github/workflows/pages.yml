@@ -2,13 +2,19 @@ name: Pages
 
 # site/ is the product's web page, served by GitHub Pages. It is deployed after a
 # release has succeeded, from the commit of its tag, and by hand for a fix of the
-# page between releases; a push alone deploys nothing.
+# page between releases, from the commit given; a push alone deploys nothing.
 
 on:
   workflow_run:
     workflows: [Release]
     types: [completed]
+  # Run on main, the one branch the environment lets deploy; the page is of `ref`.
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or full commit SHA to take site/ from, with src/ as in the last release
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -38,24 +44,82 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ inputs.ref || github.event.workflow_run.head_sha }}
+          # The step below needs the tag of the release.
+          fetch-depth: 0
           persist-credentials: false
+      # Until a release main names the version before it, the latest on PyPI, while
+      # its page may describe what only main has. So the code beside the page has to
+      # be that of the release it names, and every tool the page lists has to be in
+      # that code: site/ of main on a branch from the tag passes the first alone.
+      # tests/test_site.py reads the versions of the page by the same pattern, and
+      # runs the scripts of this job.
+      - name: The page is of code that is released
+        run: |
+          set -euo pipefail
+          version="$({ grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html || true; } | sort -u | paste -sd' ' -)"
+          if [ -z "$version" ]; then
+            echo "::error::site/index.html names no version, so there is no release to compare src/ with"
+            exit 1
+          fi
+          tag="v$version"
+          if ! git rev-parse --verify --quiet "refs/tags/$tag^{commit}" > /dev/null; then
+            echo "::error::site/index.html names version $version, and there is no tag $tag"
+            exit 1
+          fi
+          if ! git diff --quiet "refs/tags/$tag" HEAD -- src/; then
+            echo "::error::the page is of code that release $tag does not have: src/ differs from that of the tag. Make a branch from the tag $tag, change only the page of the tag there (do not take site/ from main), run uv run pytest tests/test_site.py on it, and run this workflow on main with that branch as ref"
+            exit 1
+          fi
+          # The list is the items of the tools section. Each has to be read as a name,
+          # or a tool written another way would be shown and never compared.
+          list="$(sed -n '/<section class="tools"/,/<\/section>/p' site/index.html)"
+          items="$({ grep -oiE '<li([[:space:]>]|$)' <<< "$list" || true; } | wc -l)"
+          tools="$({ grep -oE '<li><span>[a-z_]+</span></li>' <<< "$list" || true; } | sed -E 's/<[^>]*>//g')"
+          if [ -z "$tools" ]; then
+            echo "::error::site/index.html lists no tool in the way this step reads the list"
+            exit 1
+          fi
+          read="$(wc -l <<< "$tools")"
+          if [ "$items" -ne "$read" ]; then
+            echo "::error::site/index.html has $((items)) list items among its tools, and this step reads $((read)) of them as names: write each as <li><span>name</span></li>"
+            exit 1
+          fi
+          # A tool is registered by `@tool(` with `name=` on the next line, which gives
+          # the name itself or a constant of src/ that holds it. Nothing else counts:
+          # src/ has many other names and constants.
+          registered="$(find src -name '*.py' -exec cat {} + | awk '
+            /^[A-Z_]+ = "[a-z_]+"$/ { split($0, part, "\""); constant[$1] = part[2] }
+            after && /^ *name=/ { sub(/^ *name=/, ""); sub(/,$/, ""); given[++count] = $0 }
+            { after = /^ *@tool\($/ }
+            END {
+              for (at = 1; at <= count; at++) {
+                value = given[at]
+                if (value ~ /^"[a-z_]+"$/) { gsub(/"/, "", value); print value }
+                else if (value in constant) print constant[value]
+              }
+            }')"
+          for tool in $tools; do
+            if ! grep -qxF "$tool" <<< "$registered"; then
+              echo "::error::site/index.html names the tool $tool, which release $tag does not have: change only the page of the tag, do not take site/ from main"
+              exit 1
+            fi
+          done
+          echo "PAGE_VERSION=$version" >> "$GITHUB_ENV"
       # The page tells a visitor to install the version it names, so it is
       # deployed only while that is the latest one on PyPI: not one PyPI lacks,
       # and not an older one, which a run again of an old release would bring back.
       # PyPI serves the latest version from a cache for up to 15 minutes, so just
       # after a release the step waits for it.
-      # tests/test_site.py reads the versions of the page by the same pattern.
       - name: Wait for the version of the page to be the latest on PyPI
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          named="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' site/index.html | sort -u | paste -sd' ' -)"
           package="$(jq -e -r '.packages[0].identifier' server.json)"
           url="https://pypi.org/pypi/$package/json"
           until latest="$(curl --fail --silent --show-error --location --max-time 30 "$url" \
-            | jq -e -r .info.version)" && [ "$named" = "$latest" ]; do
-            echo "site/index.html names version $named, the latest on PyPI is ${latest:-not read}"
+            | jq -e -r .info.version)" && [ "$PAGE_VERSION" = "$latest" ]; do
+            echo "site/index.html names version $PAGE_VERSION, the latest on PyPI is ${latest:-not read}"
             sleep 30
           done
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

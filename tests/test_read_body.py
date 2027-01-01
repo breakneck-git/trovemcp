@@ -8,21 +8,29 @@ invented.
 
 from __future__ import annotations
 
+import dataclasses
+import re
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from daemon import DS_MAIN, EDITED, P1, Daemon, page_id
+from daemon import DS_MAIN, EDITED, NOW, P1, Daemon, page_id
 from fake_notion import FakeNotion, database_of
+from support import aged
 from test_body import block, other
 
-from trove import body_held, notion
+from trove import db, notion
 from trove.body import REQUEST_BLOCKS_MAX, render
+from trove.catalog import Catalog
 from trove.notion import PAGE_SIZE, Stopped
-from trove.sync import body_read
+from trove.server import Tools
+from trove.settings import BodySettings, Settings
+from trove.sync import bodies, body_read
 from trove.write_access import Access
 from trove.write_base import (
     Refused,
@@ -303,6 +311,227 @@ def test_a_daemon_stopping_is_sync_down(
     assert answer["code"] == "sync_down" and "stopping" in answer["error"], answer
 
 
+# -- which failures of Notion the copy answers for ------------------------------
+
+
+def _synced(daemon: Daemon) -> Settings:
+    """A round of the bodies of a sync beside the daemon, by its settings."""
+    settings = dataclasses.replace(daemon.settings, bodies=BodySettings(enabled=True, rpm=600))
+    worker = aged(bodies.Worker(daemon.conn, daemon.client, settings, db.now_utc))
+    worker.start()
+    worker.drain(60, threading.Event())
+    return settings
+
+
+def behind(daemon: Daemon, fake: FakeNotion) -> Tools:
+    """The tools of a server beside the daemon, whose sync keeps the body of P1, edited since."""
+    _put(fake, P1, [block("paragraph", "kept", children=[block("paragraph", "below")])])
+    settings = _synced(daemon)
+    daemon.conn.execute(
+        "INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, 'edited', ?) "
+        "ON CONFLICT(page_id) DO UPDATE SET reason = 'edited'", (P1, db.utc_now()))
+    return Tools(Catalog(settings, now=db.now_utc), Access(socket_path=daemon.socket_path))
+
+
+def _answers(status: int, **how: Any) -> Callable[[Daemon, FakeNotion], None]:
+    return lambda _daemon, fake: fake.fail("/blocks/", status, 99, **how)
+
+
+def _no_connection(daemon: Daemon, fake: FakeNotion) -> None:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    daemon.client._base_url = re.sub(r":\d+", f":{port}", fake.base_url)
+
+
+@pytest.mark.parametrize(("breaks", "said"), [
+    *((_answers(status), str(status)) for status in (400, 401, 408, 409, 500, 503)),
+    (_answers(529), "rate_limited"),
+    (_answers(429, retry_after="0"), "rate_limited"),
+    (_answers(200, raw=b"<html>"), "JSON"),
+    (_no_connection, "Notion is unavailable"),
+], ids=["400", "401", "408", "409", "500", "503", "529", "429", "not json", "no connection"])
+def test_a_copy_behind_answers_where_notion_fails(
+    daemon: Daemon, fake: FakeNotion, breaks: Callable[[Daemon, FakeNotion], None], said: str
+) -> None:
+    tools = behind(daemon, fake)
+    assert tools.read_body(P1)["source"] == "live"
+    breaks(daemon, fake)
+
+    answer = tools.read_body(P1)
+
+    assert (answer["source"], answer["markdown"], answer["body_stale"]) == (
+        "db", "kept\n\nbelow\n", True), answer
+    assert said in answer["warning"] and "notion_error" in answer["warning"], answer
+
+
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("path", [
+    f"/blocks/{P1}$", f"/blocks/{P1}/children", f"/blocks/(?!{P1})",
+], ids=["the page", "its blocks", "a block below"])
+def test_no_copy_answers_for_a_page_notion_refuses(
+    daemon: Daemon, fake: FakeNotion, status: int, path: str
+) -> None:
+    tools = behind(daemon, fake)
+    fake.fail(path, status, 99)
+
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1)
+
+    assert refused.value.code == "notion_error" and f"HTTP {status}" in refused.value.message
+
+
+@pytest.mark.parametrize("synced", [False, True], ids=["before the sync reads it", "after"])
+def test_no_copy_answers_for_a_page_gone_whose_body_reads_empty(
+    daemon: Daemon, fake: FakeNotion, synced: bool
+) -> None:
+    """Notion gives no body for a page deleted for good or closed to the integration, and
+    404 for the page: the sync that met it first keeps its copy, and does not hold it."""
+    tools = behind(daemon, fake)
+    _put(fake, P1, [])
+    fake.fail(rf"^/v1/pages/{P1}$", 404, 99, code="object_not_found", method="GET")
+    if synced:
+        _synced(daemon)
+        (error,) = daemon.conn.execute(
+            "SELECT last_error FROM body_queue WHERE page_id = ?", (P1,)).fetchone()
+        assert "404" in error, error
+    kept = daemon.conn.execute("SELECT markdown FROM bodies WHERE page_id = ?", (P1,)).fetchone()
+    assert kept[0] == "kept\n\nbelow\n"
+
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1)
+
+    assert (refused.value.code, refused.value.withheld) == ("notion_error", True)
+    assert "HTTP 404" in refused.value.message
+
+
+def _read_again(daemon: Daemon, fake: FakeNotion, status: int | None, *,
+                write: bool = True, reason: str = "sweep") -> Tools:
+    """The tools of a server whose data is fresh, over a body of a page not edited since it was
+    read, which the sync then set to read again for `reason` and, with `status`, could not."""
+    _put(fake, P1, [block("paragraph", "kept")])
+    settings = _synced(daemon)
+    daemon.conn.execute("INSERT INTO body_queue(page_id, reason, queued_at) VALUES (?, ?, ?)",
+                        (P1, reason, db.utc_now()))
+    if status is not None:
+        _put(fake, P1, [])
+        fake.fail(rf"^/v1/pages/{P1}$", status, 99, method="GET")
+        _synced(daemon)
+    soon = datetime.fromisoformat(NOW) + timedelta(seconds=5)
+    daemon.mark = len(fake.requests)
+    return Tools(Catalog(settings, now=lambda: soon),
+                 Access(socket_path=daemon.socket_path if write else None))
+
+
+@pytest.mark.parametrize("reason", ["sweep", "render"])
+@pytest.mark.parametrize("status", [403, 404])
+def test_no_copy_answers_for_a_page_the_sync_was_refused_when_it_read_it_again(
+    daemon: Daemon, fake: FakeNotion, status: int, reason: str
+) -> None:
+    tools = _read_again(daemon, fake, status, reason=reason)
+
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1)
+
+    assert (refused.value.code, refused.value.withheld) == ("notion_error", True)
+    assert f"HTTP {status}" in refused.value.message
+
+
+def test_a_copy_the_sync_could_not_read_again_is_not_given_as_current(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    answer = _read_again(daemon, fake, 400).read_body(P1)
+
+    assert (answer["markdown"], answer["source"], answer["body_stale"]) == (
+        "kept\n", "db", True), answer
+    assert "HTTP 400" in answer["warning"], answer
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_with_no_live_read_the_warning_names_what_the_sync_could_not_read(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    answer = _read_again(daemon, fake, status, write=False).read_body(P1)
+
+    assert (answer["markdown"], answer["body_stale"]) == ("kept\n", True), answer
+    assert "the sync's last read of it failed: " in answer["warning"], answer
+    assert f"HTTP {status}" in answer["warning"] and "no [write]" in answer["warning"], answer
+    assert fake.requests[daemon.mark:] == []
+
+
+@pytest.mark.parametrize("write", [True, False])
+def test_a_copy_only_set_to_be_read_again_is_given_as_current(
+    daemon: Daemon, fake: FakeNotion, write: bool
+) -> None:
+    answer = _read_again(daemon, fake, None, write=write).read_body(P1)
+
+    assert (answer["markdown"], answer["source"]) == ("kept\n", "db"), answer
+    assert "body_stale" not in answer and "warning" not in answer, answer
+    assert fake.requests[daemon.mark:] == []
+
+
+@pytest.mark.parametrize("synced", [False, True], ids=["before the sync reads it", "after"])
+def test_the_copy_answers_for_a_page_in_the_trash(
+    daemon: Daemon, fake: FakeNotion, synced: bool
+) -> None:
+    tools = behind(daemon, fake)
+    _put(fake, P1, [])
+    fake.trash(P1)
+    if synced:
+        _synced(daemon)
+
+    answer = tools.read_body(P1)
+
+    assert (answer["source"], answer["markdown"], answer["body_stale"]) == (
+        "db", "kept\n\nbelow\n", True), answer
+    assert f"restore {P1} from the trash" in answer["warning"], answer
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_403_for_a_page_above_one_in_the_trash_withholds_the_copy_and_a_404_does_not(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    """A 404 there says nothing of the page itself; a 403 may be of the whole workspace."""
+    tools = behind(daemon, fake)
+    _put(fake, P1, [])
+    fake.trash(P1)
+    fake.set_parent(P1, {"type": "page_id", "page_id": TOP})
+    fake.fail(rf"^/v1/pages/{TOP}$", status, 99, method="GET")
+
+    if status == 404:
+        answer = tools.read_body(P1)
+        assert (answer["source"], answer["markdown"], answer["body_stale"]) == (
+            "db", "kept\n\nbelow\n", True), answer
+        assert f"restore {P1} from the trash" in answer["warning"], answer
+        return
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1)
+    assert (refused.value.code, refused.value.withheld) == ("notion_error", True)
+    assert "HTTP 403" in refused.value.message
+
+
+@pytest.mark.parametrize("with_ids", [False, True], ids=["no copy", "with_ids"])
+def test_a_403_for_a_page_above_one_in_the_trash_is_told_where_no_copy_may_answer(
+    daemon: Daemon, fake: FakeNotion, with_ids: bool
+) -> None:
+    """Not `body_not_kept`: whether the page above is in the trash is not known."""
+    if with_ids:
+        tools = behind(daemon, fake)
+    else:
+        tools = Tools(Catalog(daemon.settings, now=db.now_utc),
+                      Access(socket_path=daemon.socket_path))
+    _put(fake, P1, [])
+    fake.trash(P1)
+    fake.set_parent(P1, {"type": "page_id", "page_id": TOP})
+    fake.fail(rf"^/v1/pages/{TOP}$", 403, 99, method="GET")
+
+    with pytest.raises(Refused) as refused:
+        tools.read_body(P1, with_ids=with_ids)
+
+    assert refused.value.code == "notion_error"
+    assert "HTTP 403" in refused.value.message
+
+
 # -- reads at once: the daemon takes each call while it lives -------------------
 
 
@@ -564,15 +793,44 @@ def test_a_body_with_text_asks_nothing_of_the_pages_above(
 def test_a_page_deleted_for_good_is_not_told_to_be_restored(
     daemon: Daemon, fake: FakeNotion
 ) -> None:
-    """A page whose body is read empty and which is gone when read by id next
-    (deleted for good in between) is taken for the trash: the refusal's advice
-    holds for both, as the sync cannot tell them apart."""
+    """A page whose body is read empty and which is gone when read by id next (deleted for
+    good in between) is not in the trash, which Notion serves: the page itself is refused."""
     _family(fake)
     _put(fake, CHILD, [])
     fake.fail(rf"^/v1/pages/{CHILD}$", 404, times=1, code="object_not_found", method="GET")
 
     answer = _read(daemon, CHILD)
 
-    assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
-    assert "deleted for good" in answer["error"], answer
-    assert body_held.trashed(CHILD, lost=True) in answer["error"], answer
+    assert (answer["ok"], answer["code"], answer["withheld"]) == (
+        False, "notion_error", True), answer
+    assert "404" in answer["error"] and "restore" not in answer["error"], answer
+
+
+def test_a_page_in_the_trash_under_one_gone_is_the_one_to_restore(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    _family(fake)
+    _put(fake, CHILD, [])
+    fake.trash(CHILD)
+    fake.fail(rf"^/v1/pages/{TOP}$", 404, times=1, code="object_not_found", method="GET")
+
+    answer = _read(daemon, CHILD)
+
+    assert (answer["ok"], answer["code"]) == (False, "body_not_kept"), answer
+    assert f"restore {CHILD} from the trash" in answer["error"], answer
+
+
+@pytest.mark.parametrize("status", [403, 503])
+def test_a_page_above_one_in_the_trash_that_could_not_be_read_is_a_failed_read(
+    daemon: Daemon, fake: FakeNotion, status: int
+) -> None:
+    """Whether it is in the trash too is not known, so neither is which page to restore."""
+    _family(fake)
+    _put(fake, CHILD, [])
+    fake.trash(CHILD)
+    fake.fail(rf"^/v1/pages/{TOP}$", status, times=99, method="GET")
+
+    answer = _read(daemon, CHILD)
+
+    assert (answer["ok"], answer["code"]) == (False, "notion_error"), answer
+    assert f"HTTP {status}" in answer["error"] and "restore" not in answer["error"], answer

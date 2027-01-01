@@ -2,15 +2,19 @@
 of it (`attach_field`).
 
 The daemon may read none of the user's files and asks for no path: the MCP server reads
-the file (`upload_files`) and describes it by its name, its size and its sha256. Here
-the description is held to its form, and the profile to a folder in `upload_from`: which
-folder it was, only the server knows. A call goes:
+the file (`upload_files`) and describes it by its name, its size and its sha256, and says
+which folder of `upload_from` it was in, as the profile names it. Here the description is held
+to its form, and the profile to naming that folder, once the file is uploaded too; a server
+of 0.4.0 does not say it, and then to naming any. A call goes:
 
     the turn of files → the place and the rights → what became of the same file sent there
     before (`attach_repeat`) → the limit of the plan → the bytes, held to their description
     → journal `pending`, `unsent` → upload created → bytes sent → the turn of bodies → the
     rights and the place again → journal, `unsent` off → the block, or the list of the
     property → `done`
+
+The rights and the place are asked for again before that last request goes again after a 429,
+too: a person may have taken them back in the pause.
 
 The bytes are asked for only once nothing refuses the call, and are kept nowhere but in
 memory: one file at a time (`Attachments.turn`). An upload takes as long as the network
@@ -51,6 +55,7 @@ from typing import Any, NamedTuple
 
 from trove import write_protocol
 from trove.notion import (
+    CONTENT_TYPE,
     UPLOAD_S,
     NotionClient,
     NotionHTTPError,
@@ -71,7 +76,7 @@ from trove.sync.attach_repeat import (
     Unclear,
     Waiting,
     made_of,
-    told,
+    taken_up,
     too_late,
 )
 from trove.sync.body_write import LAST_LOOK, then_queued
@@ -101,8 +106,6 @@ from trove.write_protocol import UPLOAD_MAX
 
 _LEVEL = OP_LEVEL["attach_file"]
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# A content type, parameters and all: printable ASCII, so that a header can carry it.
-_CONTENT_TYPE = re.compile(r"[!-.0-~]+/[ -~]+")
 
 _NOT_PUT = "nothing was put on the page"
 # Where the request of an earlier write may have put the file there.
@@ -110,12 +113,14 @@ _NOT_BY_THIS_CALL = f"{_NOT_PUT} by this call"
 
 
 class Described(NamedTuple):
-    """The file as the server describes it, and the kind of block that shows it."""
+    """The file as the server describes it, and the kind of block that shows it; `folder`: the
+    one of `upload_from` it was read out of, None where the server does not say it."""
 
     name: str
     size: int
     sha256: str
     block: str
+    folder: str | None
 
     @classmethod
     def of(cls, request: Mapping[str, Any]) -> Described:
@@ -135,7 +140,11 @@ class Described(NamedTuple):
             raise Refused("invalid_value", f"size must be the bytes of the file, 1 to {UPLOAD_MAX}")
         if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
             raise Refused("invalid_value", "sha256 must be that of the file, in 64 hex digits")
-        return cls(name, size, sha256, block_of(name, (name,)))
+        folder = request.get("folder")
+        if folder is not None and (not isinstance(folder, str) or not folder):
+            raise Refused("invalid_value", "folder must be one the profile names in "
+                                           f"{UPLOAD_FROM}, as it is written there")
+        return cls(name, size, sha256, block_of(name, (name,)), folder)
 
     def taken(self, receive: Receive) -> bytes:
         """The bytes of the file, taken off the caller; Refused where they are others."""
@@ -179,12 +188,14 @@ class InBody:
     def held(self, _page: dict, _again: Callable[[], dict],
              upload_id: str) -> AbstractContextManager[None]:
         """The page as just read, for the upload `put` there inside, and how to read it
-        again."""
+        again. The looks of `Places.held` stand here as they are, the one right before the
+        first request too."""
         self._upload_id = upload_id
         return nullcontext()
 
-    def learnt(self) -> dict:
-        """What the row is to keep of the place before the request goes."""
+    def learnt(self, _kept: Mapping[str, Any]) -> dict:
+        """What the row is to keep of the place before the request goes; `_kept`: what it
+        keeps already, of an earlier request too."""
         return {}
 
     def put(self) -> dict:
@@ -218,6 +229,10 @@ class InBody:
         return self.there(made)
 
 
+# Where a call puts its file.
+Place = InBody | InField
+
+
 class Attachments:
     """The files put on pages, one at a time: `turn` is that of the call under way."""
 
@@ -238,11 +253,12 @@ class Attachments:
         """The file described by `request`, its bytes from `receive`, put at the end of the
         body of the page, or of the files property the request names. `allowed`: the profile
         as its file gives it now, Refused where it no longer lets the caller write; asked once
-        the file is uploaded, for that takes a minute and more, and the right may be taken
-        back meanwhile. `arrived`: when the caller's wait began (`time.monotonic`); `wait_s`:
-        the longest wait for the turn of the place."""
-        _sends_files(profile)
+        the file is uploaded, for that takes a minute and more, and again after each pause
+        before the file is put on the page: the right may be taken back meanwhile. `arrived`:
+        when the caller's wait began (`time.monotonic`); `wait_s`: the longest wait for the turn
+        of the place."""
         file = Described.of(request)
+        _sends_files(profile, file.folder)
         asked = Asked(page_id, file.name, file.sha256, file.block)
         kept: dict[str, Any] = {"name": file.name, "size": file.size}
         journal.note(after_json=canonical_json(kept))
@@ -251,7 +267,7 @@ class Attachments:
         source, stored = self._places.stored(page_id)
         journal.note(collection=source.name)
         live = self._places.allow_held(profile, _LEVEL, source, page_id)
-        to: InBody | InField = InBody(self._conn, self._client, journal, asked)
+        to: Place = InBody(self._conn, self._client, journal, asked)
         if key is not None:
             if self._places.outside_rows(source, page_id):
                 raise Refused("invalid_value", f"page {page_id} is outside databases and has no "
@@ -285,8 +301,14 @@ class Attachments:
         # Of an earlier upload, and of the page after it.
         anew = 0 if waiting is None else 1 + to.last_look
         in_time = partial(_in_time, arrived, gets=to.gets + anew)
+
+        def let() -> Profile:
+            now = allowed()
+            _sends_files(now, file.folder)
+            return now
+
         if waiting is not None:
-            kept = told(waiting)
+            kept = taken_up(waiting)
         else:
             data = file.taken(receive)
             if isinstance(before, Lapsed):
@@ -302,16 +324,15 @@ class Attachments:
             with _not_put(again=waiting is not None):
                 until_done.enter_context(
                     self._turn(to, arrived, wait_s, gets=1 + anew))
-                profile = allowed()
-                _sends_files(profile)
                 live, _admit = until_done.enter_context(
-                    self._places.held(profile, _LEVEL, source, page_id))
-                until_done.enter_context(to.held(live, partial(
-                    self._places.at_place, profile, _LEVEL, page_id, source), kept["upload_id"]))
+                    self._places.held(let(), _LEVEL, source, page_id, now=let))
+                until_done.enter_context(to.held(
+                    live, lambda: self._places.at_place(let(), _LEVEL, page_id, source),
+                    kept["upload_id"]))
                 self._client.look_if_paused()
                 in_time()
                 if waiting is None:
-                    journal.sending(upload_id=kept["upload_id"], **to.learnt())
+                    _sending(journal, to, kept)
             try:
                 if waiting is not None:
                     # After the page was read (`held`): asked before it, and the file landing
@@ -331,7 +352,7 @@ class Attachments:
             raise _Settled(now)
         _in_time(arrived, gets=LAST_LOOK * self._client.last_due())
 
-    def _settled(self, journal: Journal, to: InBody | InField,
+    def _settled(self, journal: Journal, to: Place,
                  now: There | Lapsed | Unclear) -> dict:
         """The end of a call that found what became of an earlier upload, as it began or
         right before it was to put it on the page again (`_waits_still`), no request of its
@@ -387,7 +408,7 @@ class Attachments:
             raise Failed("notion_error", f"{lost}, and Notion does not have the whole file")
 
     @contextmanager
-    def _turn(self, to: InBody | InField, arrived: float, wait_s: float, *,
+    def _turn(self, to: Place, arrived: float, wait_s: float, *,
               gets: int) -> Iterator[None]:
         """The turn of the place held, waited for no longer than leaves the time for the
         `gets` that come after it, of the page and of an earlier upload, and to put the file
@@ -404,7 +425,7 @@ class Attachments:
         finally:
             turn.release()
 
-    def _put(self, journal: Journal, to: InBody | InField, asked: Asked, kept: dict[str, Any],
+    def _put(self, journal: Journal, to: Place, asked: Asked, kept: dict[str, Any],
              in_time: Callable[[], None], arrived: float, *, waiting: sqlite3.Row | None) -> dict:
         """The uploaded file put `to` its place, by one request, and the row `done` with what
         it `kept` and what was made there. That request goes again after a 429 alone, what the
@@ -417,18 +438,14 @@ class Attachments:
             journal.take(waiting)
             journal.send_again()
 
-        def learnt() -> None:
-            if kept_too := to.learnt():
-                journal.sending(**kept_too)
-
         def look() -> None:
             in_time()
             if waiting is not None:
                 self._waits_still(waiting, asked, arrived)
-            learnt()
+            _sending(journal, to, kept)
 
         if waiting is not None:
-            learnt()
+            _sending(journal, to, kept)
 
         try:
             with before_repeat(self._client, look, also=True):
@@ -450,7 +467,7 @@ class Attachments:
         raise Unknown("the answer to putting the file on the page was lost before, and it could "
                       f"not be put there now ({stop.message}); {_NOT_BY_THIS_CALL}")
 
-    def _lost(self, journal: Journal, to: InBody | InField, asked: Asked, kept: dict[str, Any],
+    def _lost(self, journal: Journal, to: Place, asked: Asked, kept: dict[str, Any],
               reason: str, arrived: float) -> dict:
         """The answer of a call whose request to the page lost its own, or was given one
         that does not say what was made (`reason`): the block where it is found there, else
@@ -475,7 +492,7 @@ class Attachments:
         assert row is not None
         return self._earlier.settled(row, asked, arrived)
 
-    def _there(self, journal: Journal, to: InBody | InField, found: There) -> dict:
+    def _there(self, journal: Journal, to: Place, found: There) -> dict:
         """The answer of a call whose file the page has: the write that put it there and what
         that made; that write is `done` now, where nobody knew its outcome."""
         if found.row["state"] == "done":
@@ -483,9 +500,9 @@ class Attachments:
                     **to.there(found.made), **found.warned()}
         journal.take(found.row)
         made = to.found(found.made, found.page, created=False)
-        return self._done(journal, to, told(found.row), made, created=False, found=found)
+        return self._done(journal, to, taken_up(found.row), made, created=False, found=found)
 
-    def _done(self, journal: Journal, to: InBody | InField, kept: dict[str, Any],
+    def _done(self, journal: Journal, to: Place, kept: dict[str, Any],
               made: Mapping[str, Any], *, created: bool, found: There | None = None) -> dict:
         """The row `done` with what it `kept` and what was `made`, and the answer; `found`:
         the look that told it, where no answer did."""
@@ -506,15 +523,26 @@ class _Settled(Unknown):
         self.now = now
 
 
+def _sending(journal: Journal, to: Place, kept: dict[str, Any]) -> None:
+    """The request that puts the file `to` its place goes now: the row keeps what is learnt of
+    the place before it, and `kept` does, for the next one of this call to add to."""
+    kept.update(to.learnt(kept))
+    journal.sending(**kept)
+
+
 def _upload_lost(exc: WriteUncertain) -> str:
     return f"the answer to the upload of the file was lost ({exc.reason})"
 
 
-def _sends_files(profile: Profile) -> None:
-    """Refused where the profile names no folder to send files from."""
+def _sends_files(profile: Profile, folder: str | None) -> None:
+    """Refused where the profile names no folder to send files from, or, now, not the `folder`
+    the file was read out of; None: the server did not say it."""
     if not profile.upload_from:
         raise Refused("forbidden", f"profile {profile.name!r} names no folder in "
                                    f"{UPLOAD_FROM}: it sends no file")
+    if folder is not None and folder not in profile.upload_from:
+        raise Refused("forbidden", f"profile {profile.name!r} does not name the folder of the "
+                                   f"file in {UPLOAD_FROM} now")
 
 
 def _created(answer: Mapping[str, Any]) -> tuple[str, str]:
@@ -524,7 +552,7 @@ def _created(answer: Mapping[str, Any]) -> tuple[str, str]:
     if not is_id(upload_id):
         raise Failed("notion_error", "Notion created an upload for the file and gave no id of "
                                      "it, so the file was not sent", answered=True)
-    if not isinstance(content_type, str) or not _CONTENT_TYPE.fullmatch(content_type):
+    if not isinstance(content_type, str) or not CONTENT_TYPE.fullmatch(content_type):
         raise Failed("notion_error", "Notion created an upload for the file and gave no content "
                                      "type to send it with, so it was not sent", answered=True)
     return upload_id, content_type

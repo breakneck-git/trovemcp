@@ -10,7 +10,7 @@ import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from trove.errors import UnknownType
 from trove.settings import bare, canonical_or_same
@@ -83,13 +83,19 @@ def file_url(element: Mapping[str, Any]) -> Any:
     return element.get("url")
 
 
-def link_path(element: Any) -> str | None:
-    """The path of the link of a file Notion hosts; None for any other. The rest of the
-    link is signed anew in every read, the path is not."""
+def signed_link(element: Any) -> SplitResult | None:
+    """The link of a file Notion hosts, in its parts; None for any other. Never given out."""
     kind = element.get("type") if hosted(element) else None
     held = element.get(kind) if isinstance(kind, str) else None
     url = held.get("url") if isinstance(held, Mapping) else None
-    return urlsplit(url).path if isinstance(url, str) else None
+    return urlsplit(url) if isinstance(url, str) else None
+
+
+def link_path(element: Any) -> str | None:
+    """The path of the link of a file Notion hosts; None for any other. The rest of the
+    link is signed anew in every read, the path is not."""
+    link = signed_link(element)
+    return None if link is None else link.path
 
 
 def path_hash(element: Any) -> str | None:
@@ -405,9 +411,11 @@ def strip_record(value: Any) -> Any:
 
 
 # What a row keeps for Trove itself to go on by: what tells the body a write left where it
-# could not be read (`left_as`), and each property of the page as it left it (`fields`), of no
-# use to who reads the journal, and the pages above (`ABOVE`), which are not for them.
-_FOR_TROVE = frozenset({"left_as", "fields", ABOVE})
+# could not be read (`left_as`), each property of the page as it left it (`fields`), and hashes
+# of the links of files (`path_hash`), by which the same file sent again, or its revert, is
+# known, of no use to who reads the journal, and the pages above (`ABOVE`), which are not for
+# them.
+_FOR_TROVE = frozenset({"left_as", "fields", "path_hash", "namesakes", ABOVE})
 
 
 def answered_after(value: Any) -> Any:

@@ -25,6 +25,7 @@ from test_body_search import Bodies, kept, kept_settings  # noqa: F401 - fixture
 
 from trove.catalog import Catalog
 from trove.server import Tools
+from trove.version import canonical_json
 from trove.write_base import Refused
 from trove.write_protocol import ANSWER_CHARS_MAX, WRITE_VALUE_CHARS_MAX
 
@@ -131,7 +132,7 @@ def journal(sync_db: SyncDb, before: Any, after: Any, n: int = 1) -> list[int]:
             "INSERT INTO writes(created_at, op, target_kind, target_id, state, "
             "before_json, after_json) VALUES ('2026-10-18T07:00:00.000Z', 'update_page', "
             "'page', ?, 'done', ?, ?)",
-            (page_id(11), json.dumps(before), json.dumps(after)))
+            (page_id(11), canonical_json(before), canonical_json(after)))
         assert cursor.lastrowid is not None
         ids.append(cursor.lastrowid)
     sync_db.conn.commit()
@@ -149,7 +150,7 @@ def test_a_long_before_is_left_out_of_the_list_and_says_how_long(sync_db: SyncDb
 
     assert row["before"] is None
     assert row["before_cut"] is True
-    assert row["before_chars"] == len(json.dumps(BIG))
+    assert row["before_chars"] == len(canonical_json(BIG))
     assert row["after"] == SMALL
     assert "after_cut" not in row
 

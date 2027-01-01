@@ -341,8 +341,8 @@ def _past_keep(daemon: Daemon, *write_ids: int) -> None:
     """The rows `write_ids`, and no other, made older than the keep and trimmed."""
     with daemon.conn:
         for write_id in write_ids:
-            daemon.conn.execute("UPDATE writes SET created_at = ? WHERE id = ?",
-                                ("2020-01-01T00:00:00.000Z", write_id))
+            daemon.conn.execute("UPDATE writes SET created_at = ?, finished_at = ? WHERE id = ?",
+                                (*["2020-01-01T00:00:00.000Z"] * 2, write_id))
     assert trim_past_keep(daemon.conn, _KEEP_FROM, _TRIMMED_AT) == len(write_ids)
 
 

@@ -26,7 +26,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Container, Generator, Iterator, Mapping
 from functools import partial
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, TypeVar
 
 from trove import body, body_held, notion
 from trove.notion import GONE, Answer, NotionClient, NotionIncomplete, next_cursor
@@ -246,8 +246,10 @@ class Reader:
         page (`holds`): most empty bodies are empty (`read_body_asked`, `Worker._emptied`).
         The page's own listing not found (`GONE`) is looked into the same way: it is of the
         page in the trash itself, or of one deleted for good or not shared: its failure stands
-        then, and where the look at the trash fails, no request is left to ask again, or the
-        listing is empty when asked again, past its first page or of a page that `holds`."""
+        then, and where the page cannot be read by id, no request is left to ask again, or the
+        listing is empty when asked again, past its first page or of a page that `holds`. Where
+        the page is in the trash and one above it cannot be read, it is the failure of that one:
+        which of them to restore is not known."""
         ask = partial(self.page, block_id, cursor)
         try:
             found = yield from self.step(ask)
@@ -255,9 +257,8 @@ class Reader:
             if page_id is None or block_id != page_id or exc.status not in GONE:
                 raise
             try:
-                trashed = yield from trash_steps(self._client, self, page_id,
-                                                 gone_is_trash=False)
-            except (Failed, OutOfGets):
+                trashed = yield from trash_steps(self._client, self, page_id, unread=exc)
+            except OutOfGets:
                 raise exc from None
             if trashed is None:
                 try:
@@ -367,8 +368,7 @@ def read_body_asked(conn: sqlite3.Connection, client: NotionClient, page_id: str
     no body, for Notion gives it empty there: `CutByTrash`, as of a body read in part
     (`Reader.listed`). The server answers that with its copy where it keeps one with
     text; the refusal says nothing of that copy: the daemon does not know it. A page gone
-    when read by id is taken for the trash (`in_trash`): it may be deleted for good, and
-    the advice says so."""
+    when read by id is not in the trash (`in_trash`): `Failed`, with the 404."""
     return _answer(whole(conn, client, page_id), with_ids)
 
 
@@ -380,25 +380,20 @@ def check_empty(client: NotionClient, reader: Reader, page_id: str) -> None:
         raise cut_by_trash(client, found)
 
 
-def cut_by_trash(client: NotionClient, found: InTrash) -> CutByTrash:
+def cut_by_trash(client: NotionClient, found: str) -> CutByTrash:
     """What a read of a body cut by the trash ends in, `found` in it: the one place that says
     so. Of a page the call holds no more nothing is told, the trash neither: where the call goes
     by rights (`NotionClient.placed`), they are looked at first, and what refuses it there is
     said instead. A page it holds in another place than Trove does (`version_conflict`) is told
-    of, and so is one gone, whose place nothing tells, to the look or to the read that `found`
-    it (`InTrash.lost`), in words that hold of one the integration may not read too. Any other
-    look that fails is that failure."""
+    of. Any other look that fails is that failure, one that finds the page no more too
+    (`in_trash`)."""
     try:
         with as_failures():
             client.look_at_place()
     except Refused as exc:
         if exc.code != "version_conflict":
-            return CutByTrash(found.by, instead=exc)
-    except Failed as exc:
-        if exc.status not in GONE:
-            raise
-        return CutByTrash(found.by, lost=True)
-    return CutByTrash(found.by, lost=found.lost)
+            return CutByTrash(found, instead=exc)
+    return CutByTrash(found)
 
 
 def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
@@ -407,16 +402,7 @@ def _answer(blocks: list[dict], with_ids: bool) -> dict[str, Any]:
             "lossless": rendered.lossless}
 
 
-class InTrash(NamedTuple):
-    """What a look up from a page found in the trash: the page `by` it, or the database, as
-    `body_held.database` names it. `lost`: Notion finds the page itself no more, taken for the
-    trash, and that it is there is one of the reasons it may have."""
-
-    by: str
-    lost: bool = False
-
-
-def in_trash(client: NotionClient, reader: Reader, page_id: str) -> InTrash | None:
+def in_trash(client: NotionClient, reader: Reader, page_id: str) -> str | None:
     """The topmost of the pages and databases in the trash from the page up, read by
     id up from it by `reader`, at most `ABOVE_MAX` in all: the one whose restore
     brings the body back (`body_queue.release`); a database is named as
@@ -428,30 +414,33 @@ def in_trash(client: NotionClient, reader: Reader, page_id: str) -> InTrash | No
     read). A row in the trash is there alone or with its database, which is read to
     tell; one the integration may not read says nothing. None too up to a parent that
     is neither (a block, the workspace) or one gone (404, `GONE`: not shared, say),
-    which says nothing of the trash beyond the pages found in it below. The page itself gone is
-    taken for the trash (`InTrash.lost`). A read that fails otherwise, a 403 too, is
-    `Failed`, as the read of the body."""
+    which says nothing of the trash beyond the pages found in it below. The page itself gone
+    is not in the trash, which Notion serves: deleted for good, or closed to the
+    integration. That, and a read that fails otherwise, a 403 too, is `Failed`, as the
+    read of the body."""
     return _run(trash_steps(client, reader, page_id))
 
 
 def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
-                gone_is_trash: bool = True) -> Generator[Failed | None, None, InTrash | None]:
-    """`in_trash`, one request at a time, as `Reader.steps`. Without `gone_is_trash` the page
-    itself gone is not taken for the trash: that is `Failed`, and None is a page out of it."""
+                unread: Failed | None = None) -> Generator[Failed | None, None, str | None]:
+    """`in_trash`, one request at a time, as `Reader.steps`. `unread`: the failure of the
+    read of the body, raised where the page itself cannot be read either."""
     current: str | None = page_id
-    found: InTrash | None = None
+    found: str | None = None
     seen: set[str] = set()
     while current is not None and current not in seen and len(seen) < ABOVE_MAX:
         seen.add(current)
         try:
             page = yield from reader.step(partial(reader.get, client.get_page, current))
         except Failed as exc:
-            if exc.status not in GONE or (current == page_id and not gone_is_trash):
-                raise
-            return InTrash(page_id, lost=True) if current == page_id else found
+            if exc.status in GONE and current != page_id:
+                return found
+            if unread is not None and current == page_id:
+                raise unread from None
+            raise
         if not pages.flagged_gone(page):
             return found  # the trash, if any, begins below this page
-        found = InTrash(current)
+        found = current
         current = pages.parent_page(page)
         above = pages.parent_database(page)
         if above is not None and len(seen) < ABOVE_MAX:
@@ -465,7 +454,7 @@ def trash_steps(client: NotionClient, reader: Reader, page_id: str, *,
                 raise
             if not pages.flagged_gone(database):
                 return found
-            found = InTrash(body_held.database(above))
+            found = body_held.database(above)
             current = pages.parent_page(database)
     return found
 

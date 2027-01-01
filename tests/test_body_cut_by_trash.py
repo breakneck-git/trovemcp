@@ -141,8 +141,8 @@ def test_a_body_cut_on_a_page_notion_finds_no_more_is_not_told_to_be_in_the_tras
 
     answer = daemon.call(op=op, page_id=P1)
 
-    assert answer["ok"] is False and answer["code"] == "body_not_kept", answer
-    assert body_held.trashed(P1, lost=True) in answer["error"], answer
+    assert answer["ok"] is False and answer["code"] == "notion_error", answer
+    assert "404" in answer["error"] and "trash" not in answer["error"], answer
 
 
 def test_a_body_cut_deeper_is_not_answered(daemon: Daemon, fake: FakeNotion) -> None:  # noqa: F811
@@ -1438,7 +1438,8 @@ def test_the_sync_does_not_say_that_a_page_notion_finds_no_more_is_in_the_trash(
     conn, sync_fake  # noqa: F811
 ) -> None:
     """Its body is given empty, and the page by a 404: so is one taken from the integration.
-    Written live, it is read at once, as one back from the trash."""
+    It is a read that failed: the body before is kept, and it is tried again at its time,
+    which a page written live does not bring nearer, as it does one back from the trash."""
     clock = FakeClock(T0, stop_after=1)
     n, _item, by = _kept(conn, sync_fake, clock, "the page")
     before = stored(conn, n)["markdown"]
@@ -1450,13 +1451,16 @@ def test_the_sync_does_not_say_that_a_page_notion_finds_no_more_is_in_the_trash(
     worker.drain(60, threading.Event())
 
     said = queued(conn)[by]["last_error"]
-    assert "is in the trash, or the integration has no access to the page any more" in said, said
+    assert "404" in said and "trash" not in said, said
     assert stored(conn, n)["markdown"] == before
     sync_fake._children[by] = whole
     clock.advance(30)
     assert datetime.fromisoformat(queued(conn)[by]["not_before"]) > clock.now
     live = {**sync_fake.page(by), "last_edited_time": db.stamp(clock.now - timedelta(minutes=5))}
     upsert_one(conn, LOANS, live, {}, "v2", None, db.stamp(clock.now))
+    worker.drain(60, threading.Event())
+    assert "404" in queued(conn)[by]["last_error"]
+    clock.advance(31)
     worker.drain(60, threading.Event())
     assert by not in queued(conn) and stored(conn, n)["error"] is None
 
@@ -1477,7 +1481,8 @@ def test_nor_does_it_say_so_of_one_found_no_more_as_its_body_is_read(
 
     worker_for(conn, sync_fake, clock).drain(60, threading.Event())
 
-    assert queued(conn)[by]["last_error"] == body_held.held(by, lost=True)
+    said = queued(conn)[by]["last_error"]
+    assert "404" in said and "trash" not in said, said
     assert stored(conn, n)["markdown"] == before
 
 

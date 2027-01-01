@@ -41,6 +41,7 @@ from trove.write_base import (
     rich_text,
     units,
 )
+from trove.write_protocol import takes_no
 
 # The kinds whose options a page write makes (page-property-values: "A new option
 # name adds an option to the schema"); a status option it never makes.
@@ -109,7 +110,7 @@ def only(what: str, keys: Iterable[str], allowed: Collection[str]) -> None:
     if extra:
         more = len(extra) - EXTRA_KEYS_SHOWN
         raise Refused("invalid_value",
-                      f"{what} takes no {', '.join(extra[:EXTRA_KEYS_SHOWN])}"
+                      f"{takes_no(what)}{', '.join(extra[:EXTRA_KEYS_SHOWN])}"
                       + (f" and {more} more" if more > 0 else ""))
 
 

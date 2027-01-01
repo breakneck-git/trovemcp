@@ -169,11 +169,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `notion_error`, with HTTP 404, and the copy was not given. It is `notion_error` still for a page
   deleted for good or not shared with the integration. The page is looked at only after such a 404,
   and where it is out of the trash by then its body is asked for once more.
-- `read_body` of a page whose body is given empty and which Notion then finds no more says that
-  the page is in the trash or that the integration has no access to it any more, and how to go on
-  in both cases; so does `list_comments`. The error the sync keeps for such a body says it too, and
-  so does `read_body` where it answers from the copy. Before, both said that the page was in the
-  trash, as if that were known. The code is `body_not_kept`, as before.
 - `list_comments` of a page under a page or a database in the trash is refused `body_not_kept`,
   naming what to restore, and so is a call with an `anchor` on it, of `add_comment` too. Notion
   lists no block of such a page: the answer was `ok` without the comments on its blocks and no
@@ -595,6 +590,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A call the daemon refuses before all of it was sent, as one too many at once or a file that
   comes too slowly, gets that refusal on macOS too. Before, such a write now and then said
   `outcome_unknown`, though nothing was written.
+- Where Notion answers 404 for the data source of a database, the refusal of a read, `problems`
+  in `inspect_sync`, the refusal of a write in the database itself (`update_schema`,
+  `update_database`, `trash_database`, `restore_database`, `create_view`), that of
+  `list_templates`, that of `create_page` and `apply_template` with a template named by its id,
+  and the log of `trove-sync` say that it is deleted or the integration has no access to it, for
+  Notion answers the same for both, and what to look at: that the database is there, that the
+  integration is connected to it and that the token is of that integration. Before, a read said
+  `the data source is gone` for both. One in the trash is told of as before.
 - `create_page` and `add_comment` called again with their `idempotency_key` after a lost answer
   find what the first call made where the clock of the host is up to two minutes ahead of
   Notion's. Before, with a clock more than a minute ahead, a second one could be made.
@@ -897,6 +900,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   were refused `notion_error` with a 404, and the sync kept the body as it was before, or none.
 - `update_view` with an empty `name`, or one of spaces alone, says that a name is not to be empty.
   It said "must be text".
+- With `[sync] writes_keep_days`, an `attach_file` left without an outcome, begun longer ago than
+  that, can be reverted once a repeat of the call found its file or put it on the page: its days
+  are counted from the end of the write too. Before, its `revert` was refused as past them.
+- `attach_file` no longer takes another file, put by a person in the block of an earlier one, for
+  its own where a `delete_blocks` of Trove and its `revert` were the last to touch that block: the
+  call is refused `version_conflict`. Before, it answered `created: false`, and the file was not
+  on the page. Where the answer of the earlier call was lost and Notion says that its file was
+  attached, the call again answers `outcome_unknown` after any later `delete_blocks` of Trove on
+  that page that sent Notion a request to delete. Before, it could take such a file for its own, and
+  a `revert` then took the file of the person off.
+- `attach_file` called again after a lost answer reads the hour an upload lives by the clock of
+  Notion. Before, with the clock of the computer ahead, it sent the file anew, and the page could
+  have it twice.
+- `attach_file` called again after a lost answer does not take a block turned into another kind for
+  the one with its file.
+- `attach_file` to a files property, called again after a lost answer, does not take for its own a
+  file of the same name that the property held before any request that was to put it there, of the
+  first call or of a later one. Before, one that a person had put another in place of, and later
+  put back, was answered as the file sent.
+- The `warning` of `attach_file` that a `revert` of the file may still land says what to do where
+  a new `revert` is refused: take the file off by hand.
+- The `revert` of an `attach_file` called again after `outcome_unknown` goes on with the write of
+  the first call, whose request may still land: its `write_id` is the same, and where Notion does
+  not take the second request either, the answer is `outcome_unknown` again, unless the first took
+  the file off meanwhile. Before, the first write was said not to have landed, the answer was
+  `notion_error`, and a file that the first request took off later was not known to be reverted.
+- That `revert`, called again, no longer says that the file is off the page where the integration
+  lost its access to the page meanwhile.
+- The `revert` of an `attach_file` leaves the file where the page was put in the trash while Notion
+  asked to wait, and says to restore the page first. Before, it took the file off.
+- The `revert` of an `attach_file` in a body, and its `dry_run`, say in `warning` that the
+  comments on the block of the file go to the trash with it.
+- Naming another folder in `upload_from` in place of the one a file is being sent from stops the
+  file, as taking `upload_from` out does: `forbidden`, with nothing put on the page. Before, it was
+  put there. A file for which Notion asks to wait right before it is put on the page is stopped
+  so too, by `write` taken out as well: before, what was changed in that wait stopped nothing.
+  **Update `trove-sync` and the server together and restart both**: until `trove-sync`
+  is restarted it refuses `attach_file` from a new server, `invalid_value`, with no byte of the file
+  sent. A server of 0.4.0 that is at work yet sends files as before.
+- `attach_file` asks the system nothing of a path written as one outside the folders of
+  `upload_from`. Before, a look at one could mount a share or wait for a server that is gone. So a
+  path by a link elsewhere that leads into a folder is refused `forbidden`: give the path through
+  the folder. A link in a folder that leads out of it is still followed before it is refused.
+- A `trove-sync` older than the server, which does not take all that a call gives it, is said to
+  be older, and to be updated and restarted, as one that has no such tool is. Before, the refusal
+  was only `takes no` and a name.
+- A file that is moved to another folder as `attach_file` opens it is refused `forbidden`, and one
+  that is deleted or replaced by then `invalid_value`, on macOS and Linux alike: call again. Before,
+  one moved under a hidden folder could be sent.
+- `outcome_unknown` of an `update_page`, `update_page_destructive` or `revert` whose answer
+  `trove-sync` did not give says what to do next. Before, it said only that a retry may do it twice.
+- What Notion says of a list of files it refused is given on whole but for the links of those
+  files: another link stays as it was, and so do the line ends. An id of such a link is taken out
+  however Notion spells it: in capitals, without dashes, or cut. Before, it was given on then.
+  So is what signs such a link, where Notion says it without its key.
+- A file goes to Notion faster over a fast network with a long way to it: up to about 40 Mbit/s at
+  100 ms, where some 10 were the most.
+- `list_writes` answers no `path_hash` and no `namesakes` of an `attach_file` or its `revert`:
+  hashes that only the same file sent again is looked for by. The journal keeps them. A long
+  `before` or `after` is left out of the list by the length of what is answered.
+- An `attach_file` or a `revert` that an error in `trove-sync` ended says "nothing was written by
+  this call": an earlier one, its answer lost, may have landed. Before, it said "nothing was
+  written".
+- `read_body` gives the copy the sync keeps, with `body_stale: true` and the reason in `warning`,
+  where Notion fails the live read, however it does. Before, it was refused `notion_error`, though
+  with `trove-sync` stopped the same copy was given. Where Notion refuses the page or a block in
+  it (403 or 404), the call is refused as before, and now also where the age of the data could not
+  be checked. Both the server and `trove-sync` are to be updated for it.
+- `read_body` of a page deleted for good, or closed to the integration, whose body Notion gives
+  empty is refused `notion_error`, with the `404` in its words, and so is `list_comments`. Before,
+  it was taken for one in the trash: the copy was given, or the refusal said to restore the page.
+- `read_body` no longer gives as current a copy that the sync could not read again. Of a page not
+  edited since, whose weekly read Notion refused, the copy came with no `body_stale` and no
+  `warning`. Now the body is read live, which refuses a page closed to the integration, and
+  without `[write]` the copy comes with `body_stale: true` and the error in `warning`.
 
 ## [0.4.0] - 2026-12-25
 
