@@ -122,6 +122,14 @@ def _closed(fake: FakeNotion) -> None:
     fake.fail(f"^/v1/pages/{A}$", 404, times=99, method="GET", code="object_not_found")
 
 
+def _refused(status: int) -> Callable[[FakeNotion], None]:
+    def since(fake: FakeNotion) -> None:
+        fake.fail(f"^/v1/pages/{A}$", status, times=99, method="GET")
+
+    since.__name__ = f"refused {status}"
+    return since
+
+
 def _moved(fake: FakeNotion) -> None:
     fake.restore(A)
     fake.set_parent(A, {"type": "data_source_id", "data_source_id": page_id(999)})
@@ -140,7 +148,8 @@ def _moved_under_a_page(fake: FakeNotion) -> None:
 
 @LISTS
 @pytest.mark.parametrize("since", [
-    _deleted, _closed, _moved, _moved_to_another_database, _moved_under_a_page])
+    _deleted, _closed, _refused(403), _refused(400), _moved, _moved_to_another_database,
+    _moved_under_a_page])
 def test_a_page_not_there_to_link_is_named_and_the_rest_goes_back(
     daemon: Daemon, fake: FakeNotion, since: Callable[[FakeNotion], None], to: list[str]
 ) -> None:
@@ -209,7 +218,7 @@ def test_a_page_linked_by_hand_in_the_trash_is_linked_once(
 
 
 @pytest.mark.parametrize("dry", [True, False])
-@pytest.mark.parametrize("status", [429, 500, 503])
+@pytest.mark.parametrize("status", [401, 429, 500, 503])
 def test_a_page_not_told_of_stops_the_revert_until_it_is(
     daemon: Daemon, fake: FakeNotion, status: int, dry: bool
 ) -> None:
@@ -221,6 +230,24 @@ def test_a_page_not_told_of_stops_the_revert_until_it_is(
     assert failed.get("code") == "notion_error" and daemon.sent() == [], failed
     for word in ("Owner", A, "nothing was written", "revert again"):
         assert word in failed["error"], failed
+    fake.clear_failures()
+    done = daemon.revert(write)
+    assert done["ok"] is True and _shown(fake, A) == [A, B], done
+
+
+@pytest.mark.parametrize("dry", [True, False])
+@pytest.mark.parametrize("status", [401, 403])
+def test_where_the_page_of_the_write_is_refused_as_well_nothing_is_written(
+    daemon: Daemon, fake: FakeNotion, status: int, dry: bool
+) -> None:
+    """The token lost its rights, and not to the page of the link alone."""
+    write = _lost(daemon, fake, B, to=[])
+    fake.fail(f"^/v1/pages/{A}$", status, times=99, method="GET", then=lambda: fake.fail(
+        PAGE, status, times=99, method="GET"))
+
+    failed = daemon.revert(write, dry_run=dry)
+
+    assert failed.get("code") == "notion_error" and daemon.sent() == [], failed
     fake.clear_failures()
     done = daemon.revert(write)
     assert done["ok"] is True and _shown(fake, A) == [A, B], done
@@ -368,6 +395,27 @@ def test_a_page_found_no_more_that_one_relation_kept_stops_the_revert_of_both(
 
     assert refused.get("code") == "invalid_value" and daemon.sent() == [], refused
     assert "Owner" in refused["error"] and _asked(daemon, [A]) == [A], refused
+
+
+@pytest.mark.parametrize("dry", [True, False])
+@pytest.mark.parametrize(("kept", "lost"), [("Owner", "Helper"), ("Helper", "Owner")])
+def test_a_page_refused_that_one_relation_kept_stops_the_revert_of_both(
+    daemon: Daemon, fake: FakeNotion, kept: str, lost: str, dry: bool
+) -> None:
+    """A refusal is no word that the page is gone, whichever relation asks first."""
+    _linked(daemon, fake, A, B)
+    _second_relation(daemon, fake, "dual_property", A, B)
+    _trash(daemon, fake, A)
+    fields: dict[str, Any] = {kept: [A], lost: []}
+    write = _write(daemon, **fields)["write_id"]
+    _refused(403)(fake)
+    daemon.mark = len(fake.requests)
+
+    failed = daemon.revert(write, dry_run=dry)
+
+    assert failed.get("code") == "notion_error" and daemon.sent() == [], failed
+    for word in (f"{kept}: page {A}", "revert again", "by hand", "'lost_links'"):
+        assert word in failed["error"], failed
 
 
 # -- the most a relation takes --

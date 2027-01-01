@@ -166,8 +166,10 @@ def test_a_page_not_told_of_stops_the_revert_until_it_is(
     failed = daemon.revert(write, dry_run=dry)
 
     assert failed.get("code") == "notion_error" and daemon.sent() == [], failed
-    for word in ("Owner", ids[1], "nothing was written", "revert again"):
+    for word in ("Owner", ids[1], "nothing was written", "revert again", "by hand",
+                 f"update_page page_id={P1}", f"'before' of write {write}", "are lost"):
         assert word in failed["error"], failed
+    assert failed["error"].index("revert again") < failed["error"].index("by hand")
     if status == 429:
         assert _asked_of(daemon, ids[1]) == 1
     fake.clear_failures()

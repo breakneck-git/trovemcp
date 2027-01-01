@@ -3034,7 +3034,8 @@ the tool that does it all the same.
 
 **Links to pages in the trash.** The `revert` of an `update_page`, or of the `revert` of one, asks
 Notion about each page that `warning` named in the answer to the write as kept in a relation or as
-taken out of it, before it writes anything, one request a page, a page named in two relations too.
+taken out of it, before it writes anything, one request a page, a page named in two relations too;
+only one that Notion refuses to give (403, 400) is asked for again.
 Of a page the write kept:
 
 - It is in the trash still: its link goes back with the list, one the write itself added too, for
@@ -3045,7 +3046,8 @@ Of a page the write kept:
 - Notion finds no such page: it was deleted for good, or closed to the integration. Notion would
   refuse the whole write, so the `revert` is refused `invalid_value`. Open the page to the
   integration and revert again, or put the values back with `update_page`, without that link.
-- Notion does not tell: `notion_error`, with nothing written. Revert again.
+- Notion does not tell, or refuses to give the page (403, 400): `notion_error`, with nothing
+  written. Revert again. If it ends the same way then, put the values back by hand, as below.
 - The call has no time left to ask: `notion_error`, with nothing written. There are many such
   pages, the page has long lists, Notion is slow, or other writes were waited for. Lists of 25 or
   more are read whole, 100 entries a request: at the usual speed of Notion there is time for some
@@ -3057,8 +3059,8 @@ Of a page whose link the write took out, by the ids in `lost_links` in `after` o
 
 - It is in the trash still, or out of it and not in the relation: its link goes back with the list,
   for it was the write that took it out.
-- Notion finds no such page, or has it in another database now: its link is not put back, `warning`
-  names it, and the rest of the `revert` goes on.
+- Notion finds no such page, or refuses to give it (403, 400), or has it in another database now:
+  its link is not put back, `warning` names it, and the rest of the `revert` goes on.
 - The list before and the pages the write kept leave no room for it in the 100 pages a relation
   takes: the same.
 - Notion does not tell, or the call has no time left to ask: `notion_error`, with nothing written, as

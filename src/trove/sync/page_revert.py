@@ -862,15 +862,18 @@ class PageReverts:
         taken out since: such a one out of the trash is not put back. Where Notion finds one it
         kept no more, the revert is refused, for it would refuse the whole write. One whose link
         the write took out is put back in the trash or out of it: nobody else took it out. Found
-        no more, or in another data source than the relation points to, it is left out, as it is
-        with no room for it. `left_out` is told of each page not put back; failed where Notion
-        does not tell. `told`: by id, the pages as Notion gave them, None for one it does not find,
-        of the relations asked for before."""
+        no more, refused (403, 400), or in another data source than the relation points to, it is
+        left out, as it is with no room for it. `left_out` is told of each page not put back;
+        failed where Notion does not tell. `told`: by id, the pages as Notion gave them, None for
+        one it does not find, of the relations asked for before; one refused is not there, for
+        another relation may have kept it."""
         write_id, name = u.row["id"], pages.name
         by_hand = (f"put the values back by hand: update_page page_id={u.page_id} with those in "
                    f"'before' of write {write_id} (tool {LIST_WRITES})"
                    + (", and in the list of a relation the ids in 'lost_links' of its 'after' too"
                       if u.progress.get("lost_links") else ""))
+        at_last = (f"if it ends the same way then, {by_hand}, and the links to pages in the trash "
+                   "that the list leaves out are lost for good")
         # After a page is asked for: the look at the page of the write, which reads no more than
         # the call did so far, and one request that hangs. The PATCH and the page read back have
         # no time of their own: past it the write is done and its row whole, the answer late.
@@ -886,13 +889,13 @@ class PageReverts:
                              f"page {one}, in the trash when write {write_id} was done, still "
                              "is: there are many such pages, the page has long lists, which are "
                              "read whole, or Notion is slow or other writes were waited for; "
-                             "nothing was written; revert again later; if it ends the same way "
-                             f"then, {by_hand}, and the links to pages in the trash that the list "
-                             "leaves out are lost for good") from None
+                             f"nothing was written; revert again later; {at_last}") from None
             except Failed as exc:
+                if one in pages.lost and exc.status in (400, 403):
+                    continue
                 raise Failed(exc.code, f"{name}: page {one} was in the trash when write "
                              f"{write_id} was done, and whether it still is could not be read: "
-                             f"{exc.message}; nothing was written; revert again",
+                             f"{exc.message}; nothing was written; revert again; {at_last}",
                              exc.status, answered=exc.answered) from None
 
         if unfound := [one for one in pages.kept if told[one] is None]:
@@ -907,7 +910,7 @@ class PageReverts:
         # A `Source` of its own: the relation may point to one that is synced no more.
         target = Source(pages.name, pages.target)
         there = [one for one in pages.lost
-                 if relations.home_of(self._conn, told[one] or {}, (target,))]
+                 if relations.home_of(self._conn, told.get(one) or {}, (target,))]
         room = max(0, pages.room - len(kept))
 
         def leave(ids: list[str], why: str) -> None:
@@ -918,7 +921,7 @@ class PageReverts:
               f"in the trash when write {write_id} was done, restored and taken out of the "
               "relation since")
         leave([one for one in pages.lost if one not in there],
-              f"write {write_id} took the link out, and Notion has no such page now in the "
+              f"write {write_id} took the link out, and Notion gives no such page now in the "
               "database the relation points to: it was deleted for good, closed to the "
               "integration or moved")
         leave(there[room:], f"write {write_id} took the link out, and a relation takes at most "

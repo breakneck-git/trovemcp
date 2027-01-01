@@ -22,11 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `revert` of an `update_page`, or of the `revert` of one, puts back the links to pages in the
   trash that the write took out of a relation, by its `lost_links`, whether the page is in the trash
   yet or was restored since. It asks Notion about each, one request a page. One deleted for good,
-  closed to the integration or moved to another database, or one past the 100 pages a relation
-  takes, is named in `warning`, and the rest goes back without it. Where Notion does not tell of
-  one, nothing is written: `notion_error`, revert again. A link the write did not name as taken out
-  is not put back, nor one of an `update_page_destructive`, which has no revert. A write journaled
-  before `lost_links` was kept is reverted as before. README, *What a revert does*, tells it all.
+  closed to the integration, refused by Notion (403, 400) or moved to another database, or one past
+  the 100 pages a relation takes, is named in `warning`, and the rest goes back without it. Where
+  Notion does not tell of one, nothing is written: `notion_error`, which says to revert again and,
+  where that ends the same way, how to put the values back by hand. A link the write did not name
+  as taken out is not put back, nor one of an `update_page_destructive`, which has no revert. A
+  write journaled before `lost_links` was kept is reverted as before. README, *What a revert does*,
+  tells it all.
 
 ### Changed
 
