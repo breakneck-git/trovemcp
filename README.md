@@ -2864,10 +2864,11 @@ the write the refusal names began. The refusal says what tells the blocks of the
 longer holds it. By the ids a block that someone added with the same text is told apart. A row has
 none to go by where it was written by an older version, or where Trove does not know all of the ids:
 an answer of Notion was lost or listed another number of blocks (`written_whole` is then false), or
-`trove-sync` stopped as it wrote. The refusal then goes by the text, and such a block only the page
-history in Notion tells apart. Do not go by `before` of any other write: one made after an edit
-holds the edit too. Where `append_body` refuses even the smallest piece of it with `body_too_large`,
-only the page history in Notion brings it back.
+`trove-sync` stopped or failed as it wrote. `made` too holds only the blocks of the requests Notion
+answered, and `made_whole` speaks of those answers alone. The refusal then goes by the text, where
+the journal holds it, and such a block only the page history in Notion tells apart. Do not go by
+`before` of any other write: one made after an edit holds the edit too. Where `append_body` refuses
+even the smallest piece of it with `body_too_large`, only the page history in Notion brings it back.
 Where Notion refuses to take the body before (HTTP 400) in words Trove does not
 know, the refusal names both: `revert` again, and, refused so again, the same way by hand. An
 `append_body` refused `body_too_large` says itself

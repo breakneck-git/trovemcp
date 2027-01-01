@@ -75,6 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be as that one left it, says which to revert first, or gives the way by hand to the body before
   the write. Before, it said that the body had changed, which nobody had done, and named only
   blocks to trash.
+- The way by hand a refused `revert` gives no longer says that `made` names all the blocks of an
+  `append_body`, or of a `revert`, that did not get the answer to a request to write them, or failed
+  once it had sent one. It goes by their text, or by the page history in Notion, or says to remove
+  the blocks the write wrote. Before, the blocks of such a request were named by no row, and the
+  way left them on the page as if someone else had added them.
 - A `revert` told by Notion to wait, as the request to trash a block that the `revert` before it
   had lost the answer to was carried out, goes on. Before, it was refused `version_conflict`, as
   if someone had edited the body. Where someone did edit another block, the refusal says that the

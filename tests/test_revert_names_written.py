@@ -18,15 +18,17 @@ from test_append_body import _append
 from test_body import block
 from test_read_body import _put
 from test_revert_append_put_back import _past_keep
-from test_revert_by_hand_walked import NEW, _broken_revert
+from test_revert_by_hand_walked import NEW, _broken_revert, _walk
 from test_revert_edited_by_hand import _before, _refused, _write
 from test_revert_lands_after_asked import _stopped_on_the_way
 from test_revert_replace_broken_off import APPENDS
 from test_revert_replace_in_place import _replace, _row, _to_the_end
 
+from trove import write_protocol
 from trove.catalog import Catalog
+from trove.notion import WriteUncertain
 from trove.server import Tools
-from trove.sync.write_journal import Journal
+from trove.sync.write_journal import Journal, close_stopped
 
 NAMES = re.compile(r"'(made|written_ids)' in 'after' of (write \d+(?: and of write \d+)*) names "
                    r"them \(list_writes id=\d+(?:, id=\d+)*\)")
@@ -220,6 +222,174 @@ def test_what_a_revert_wrote_whose_daemon_stopped_is_told_by_id_only_where_its_r
 
     assert sorted(_named(daemon, said)) == [write_id, *([stopped] if named else [])], said
     assert (SAME_TEXT in said) is not named, said
+
+
+def _walked(daemon: Daemon, fake: FakeNotion, said: str, wrote: str) -> None:
+    """The way `said` names, done by what it says alone: the body before stands, and no more."""
+    back = re.search(r"'before' of write (\d+) \(tool list_writes\)", said)
+    assert back is not None, said
+    _walk(daemon, fake, said, int(back[1]), wrote)
+    assert daemon.read_ok()["markdown"] == _before(daemon, int(back[1]))
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("lands", [True, False], ids=["it lands", "someone adds a block"])
+@pytest.mark.parametrize("how", ["lost", "stopped"])
+def test_blocks_made_by_a_request_with_no_answer_are_never_said_to_be_named(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str, lands: bool
+) -> None:
+    """The revert that puts an append back keeps in `made` what was answered, none here. The
+    chain goes on past it, and its request lands then: a second copy, which no row names."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    undone = _done(daemon.revert(_done(_append(daemon, NEW))))
+    late = list[tuple[str, dict]]()
+
+    def put(block_id: str, body: dict) -> dict:
+        late.append((block_id, body))
+        if how == "lost":
+            raise WriteUncertain("no answer")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as away:
+        away.setattr(daemon.client, "append_block_children", put)
+        if how == "lost":
+            daemon.revert(undone)
+        else:
+            with pytest.raises(json.JSONDecodeError):  # no answer at all
+                daemon.revert(undone)
+    unsure = daemon.writes()[-1]
+    assert unsure["state"] == ("unknown" if how == "lost" else "failed")
+    assert _after(daemon, unsure["id"])["made"] == []
+    again = _done(daemon.revert(undone))
+    fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=2, code="validation_error")
+    broken = daemon.revert(again)
+    assert broken["code"] == "partial_write", broken
+    last = _done(daemon.revert(broken["write_id"]))
+    if lands:
+        daemon.client.append_block_children(*late[0])
+    else:
+        _same_text_added(fake, "old 1")
+
+    for asked in (again, last):
+        said = _refused(daemon, fake, asked)
+        assert sorted(_named(daemon, said)) == [again, last], said
+        assert f"but for those of write {unsure['id']}; their text is in 'before' of" in said, said
+        assert SAME_TEXT in said, said
+    if lands:
+        _walked(daemon, fake, said, NEW)
+
+
+@pytest.mark.parametrize("asked", [1, 3])
+@pytest.mark.parametrize("how", ["lost", "stopped"])
+def test_an_append_that_lost_an_answer_is_not_said_to_name_all_it_made(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, how: str, asked: int
+) -> None:
+    """Its second request lands after the reverts that closed its row by the first."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(2)])
+    real, late = daemon.client.append_block_children, list[tuple[str, dict]]()
+    kept = list[str]()
+
+    def put(block_id: str, body: dict) -> dict:
+        late.append((block_id, body))
+        if len(late) == 2:
+            kept.append(daemon.writes()[0]["after_json"])
+            raise WriteUncertain("no answer")
+        return real(block_id, body)
+
+    with monkeypatch.context() as away:
+        away.setattr(daemon.client, "append_block_children", put)
+        assert _append(daemon, LONG)["code"] == "outcome_unknown"
+    if how == "stopped":  # the row as it stood when the request went
+        with daemon.conn:
+            daemon.conn.execute("UPDATE writes SET state = 'pending', reason = NULL, "
+                                "version_after = NULL, after_json = ?", (kept[0],))
+        close_stopped(daemon.conn)
+    with monkeypatch.context() as in_parts:
+        in_parts.setattr(write_protocol, "trashes_max", lambda: 20)
+        for row in (1, 2):
+            part = daemon.revert(row)
+            assert part["ok"] is True and part["left"], part
+    was = fake.block_ids(P1)
+    real(*late[1])
+    came = set(fake.block_ids(P1)) - set(was)
+    assert len(came) == 2 and not came & set(_after(daemon, 1)["made"])
+
+    said = _refused(daemon, fake, asked)
+
+    assert "'made' in 'after' of it" not in said and NOT_HELD in said, said
+    _walked(daemon, fake, said, LONG)
+
+
+@pytest.mark.parametrize("op", ["an append", "the revert of its revert"])
+def test_by_hand_all_the_blocks_go_of_a_write_that_failed_once_its_request_landed(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    _put(fake, P1, [block("paragraph", "old")])
+    if op != "an append":
+        undone = _done(daemon.revert(_done(_append(daemon, LONG))))
+    real, sent = daemon.client.append_block_children, list[int]()
+
+    def put(block_id: str, body: dict) -> dict:
+        answer = real(block_id, body)
+        sent.append(1)
+        if len(sent) == 2:
+            raise RuntimeError("broke")
+        return answer
+
+    with monkeypatch.context() as away:
+        away.setattr(daemon.client, "append_block_children", put)
+        broken = _append(daemon, LONG) if op == "an append" else daemon.revert(undone)
+    assert broken["code"] == "partial_write", broken
+    assert len(_after(daemon, broken["write_id"])["made"]) == 100
+    assert len(fake.block_ids(P1)) == 1 + 102
+
+    said = _refused(daemon, fake, broken["write_id"], code="invalid_value")
+
+    assert '"made"' not in said and said.endswith("the blocks it wrote"), said
+
+
+def test_an_append_notion_refused_part_way_names_all_it_made(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Every request of it was answered."""
+    _put(fake, P1, [block("paragraph", "old")])
+    fake.fail(APPENDS, 400, 1, method="PATCH", after=1, code="validation_error")
+    part = _append(daemon, LONG)
+    assert part["code"] == "partial_write", part
+    fake.clear_failures()
+    undone = _done(daemon.revert(part["write_id"]))
+    back = _done(daemon.revert(undone))
+    fake.fail("^/v1/blocks/[^/]+$", 400, 1, method="DELETE", after=2, code="validation_error")
+    broken = daemon.revert(back)
+    last = _done(daemon.revert(broken["write_id"]))
+    _same_text_added(fake, "new 1")
+
+    said = _refused(daemon, fake, last)
+
+    assert "itself wrote among them ('made' in 'after' of it names them)" in said, said
+
+
+def test_a_revert_that_lost_the_answer_to_a_trash_names_all_it_wrote(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each request that writes was answered by then."""
+    _put(fake, P1, [block("paragraph", "old 0"), block("paragraph", "old 1")])
+    write_id = _done(_replace(daemon, NEW))
+    with monkeypatch.context() as away:
+        away.setattr(daemon.client, "delete_block", _no_answer)
+        lost = daemon.revert(write_id)
+    assert lost["code"] == "outcome_unknown" and "versions" in _after(daemon, lost["write_id"])
+    last = _done(daemon.revert(write_id))
+    _same_text_added(fake, "old 1")
+
+    said = _refused(daemon, fake, last)
+
+    assert sorted(_named(daemon, said)) == [write_id, lost["write_id"]], said
+    assert SAME_TEXT not in said, said
+
+
+def _no_answer(block_id: str) -> dict:
+    raise WriteUncertain("no answer")
 
 
 def test_a_request_notion_refused_leaves_the_list_whole(

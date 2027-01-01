@@ -208,7 +208,7 @@ class PageReverts:
             if self._reverts.lost_start(row, began) is not None:
                 return f"{self._reverts.no_start(row)}; read_body, and {BRING_BACK}"
             return self._before_by_hand(row, began)
-        if body_revert.names_all_made(row):
+        if body_revert.names_all_it_may_have_made(row):
             return (f'read_body with_ids, then delete_blocks {UNEDITED} the blocks "made" in '
                     f"{ROW_AFTER} names")
         # `made` is not all it made, or (an older row) not only that

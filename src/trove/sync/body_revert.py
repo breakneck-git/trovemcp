@@ -1211,6 +1211,11 @@ def _may_land(row: sqlite3.Row) -> bool:
             or broke_once_sent(row)) and not says_unsent(row)
 
 
+# The reasons of a write that ended with a request not answered, or may have: its row keeps them
+# once a revert has closed it by the body (`Reverts.known`).
+_NOT_ANSWERED = (STOPPED, "outcome_unknown")
+
+
 def may_come_yet(row: sqlite3.Row) -> str | None:
     """What the answer of a revert says of a request of the write `row` itself, an append_body or a
     delete_blocks a part of which landed, that may land after it; None: none can. Its outcome was
@@ -1218,7 +1223,7 @@ def may_come_yet(row: sqlite3.Row) -> str | None:
     landed: it is `done` then. Of a delete the block is named: its requests go one by one, so that is the first left.
     One that the row names itself (`may_go`) the revert sends to the trash again, or speaks of."""
     progress = after_of(row)
-    if says_unsent(row) or row["reason"] not in (STOPPED, "outcome_unknown"):
+    if says_unsent(row) or row["reason"] not in _NOT_ANSWERED:
         return None
     said = f"one more request of write {row['id']} may land yet"
     if row["op"] == "append_body":
@@ -1265,11 +1270,25 @@ def names_all_made(row: sqlite3.Row) -> bool:
         and bool(progress.get("made_whole", row["state"] == "done"))
 
 
+def _may_have_written_more(row: sqlite3.Row) -> bool:
+    """Whether the write `row` of a body may have written blocks by a request whose answer it did
+    not get, which may land yet: its row says nothing of these."""
+    return broke_once_sent(row) or row["reason"] in _NOT_ANSWERED
+
+
+def names_all_it_may_have_made(row: sqlite3.Row) -> bool:
+    """Whether `made` of the row of a write of a body names every block that one may have written at
+    the top level: the rule for what a refusal says of it. Not the one the revert of an append goes
+    by (`names_all_made`, of the answers alone): that one checks the body by its version, and by
+    this rule would refuse an append that lost an answer, whose revert takes out what it made."""
+    return names_all_made(row) and not _may_have_written_more(row)
+
+
 def named_by(row: sqlite3.Row) -> str | None:
     """The key of `after` under which the row of a write of a body names every block that wrote
     at the top level: the one rule for what a refusal says of whose a block is. None where
     it does not name all of them, or what it holds there is no list of blocks."""
-    if names_all_made(row):
+    if names_all_it_may_have_made(row):
         return "made"
     after = after_of(row)
     held = after.get(WRITTEN_IDS)
@@ -2644,11 +2663,13 @@ class Reverts:
         if first["op"] not in ("append_body", "replace_body") or not _may_have_written(first):
             return ""
         left = version_held(first["version_after"])
+        key = named_by(first)
+        if key is None and names_all_made(first):
+            left = None  # the body without what may have come since: its text is in no row
         found = next((row["id"] for row in chain if row["reverts"] == first["id"]
                       and left not in (None, VERSION_UNKNOWN) and row["version_before"] == left
                       and isinstance(before_of(row), str)), None)
         text = None if found is None else f"their text is in 'before' of write {found}"
-        key = named_by(first)
         if key == "made":
             told = "'made' in 'after' of it names them"
         elif key is not None:
