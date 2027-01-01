@@ -56,7 +56,9 @@ def _edit(fake: FakeNotion, what: str, first: int = 0) -> str | None:
     theirs = block("paragraph", "theirs")
     at = first
     if what == "changed":
-        now[at] = {**now[at], "paragraph": theirs["paragraph"]}
+        kind = now[at]["type"]
+        now[at] = {**now[at], kind: {
+            **now[at][kind], "rich_text": theirs["paragraph"]["rich_text"]}}
     elif what == "added":
         at += 1
         now.insert(at, theirs)

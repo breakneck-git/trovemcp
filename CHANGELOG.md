@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   if someone had edited the body. Where someone did, that block or any other, or moved that block
   to another page and the request trashed it there, the refusal says that the first of the blocks
   it names may be in the trash already, and so it does after a `revert` in which `trove-sync`
-  failed once it had sent the request.
+  failed once it had sent the request. A block with blocks in it is refused so, edited or not, for
+  Notion does not list them once it is in the trash: the next `revert` goes on.
 
 ## [0.5.0] - 2027-01-01
 

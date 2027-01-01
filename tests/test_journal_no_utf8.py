@@ -739,6 +739,21 @@ def test_the_way_by_hand_past_a_version_not_read_is_by_the_body_the_reverts_afte
 
 
 @pytest.mark.parametrize("op", ["append_body", "replace_body"])
+def test_a_revert_that_moved_nothing_since_changes_nothing_of_the_way_by_hand(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    _broken(daemon, fake, monkeypatch, op, ((1, "left"),))
+    fake.fail("/children$", 400, 1, method="PATCH")
+    assert daemon.revert(2)["ok"] is False
+    _spoil(daemon, 2, "version_after")
+
+    said = _refused(daemon, fake, 1, "invalid_value")
+
+    assert NOT_KNOWN in said and "not yet trashed" in said, said
+    assert "moved the body on" not in said, said
+
+
+@pytest.mark.parametrize("op", ["append_body", "replace_body"])
 def test_a_list_counted_from_elsewhere_is_told_so_past_a_row_that_cannot_be_read(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:

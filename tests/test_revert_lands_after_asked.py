@@ -306,14 +306,19 @@ NESTED = "".join(f"- new {n}\n    - under {n}\n" for n in range(3))
 
 
 @OPS
-@pytest.mark.parametrize("markdown, edit", [
-    (NEW, "changed"), (NEW, "inside"), (NESTED, "inside"), (NESTED, "none")],
-    ids=["its text", "put in it", "changed in it", "none, with blocks in it"])
+@pytest.mark.parametrize("markdown, edit, told", [
+    (NEW, "changed", "was edited"), (NEW, "inside", "was edited"),
+    (NESTED, "changed", "was edited"), (NESTED, "inside", "is not known"),
+    (NESTED, "none", "is not known")],
+    ids=["its text", "put in it", "its text, with blocks in it", "changed in it",
+         "none, with blocks in it"])
 def test_an_edit_of_the_block_itself_before_its_lost_trash_lands_is_told(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, markdown: str,
-    edit: str
+    edit: str, told: str
 ) -> None:
-    """The body without that block reads the same: the edit went to the trash with it."""
+    """The body without that block reads the same: the edit went to the trash with it. Notion
+    does not list the blocks in it there: an edit of those, or that there was none, is not
+    known, and the revert after goes on."""
     before = _written(daemon, fake, op, markdown)
     late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
     gone = late[1].rsplit("/", 1)[1]
@@ -323,17 +328,18 @@ def test_an_edit_of_the_block_itself_before_its_lost_trash_lands_is_told(
         _edit(fake, edit, fake.block_ids(P1).index(gone))
         fake._route(*late)
 
-    fake.fail(late[1], 429, 1, method="DELETE", code="rate_limited", retry_after="0", then=lands)
+    fake.fail(late[1] + "$", 429, 1, method="DELETE", code="rate_limited", retry_after="0",
+              then=lands)
     answer = daemon.revert(1)
 
-    if edit == "none":
-        assert answer["ok"] is True and answer["left"] == [], answer
-        assert daemon.read_ok()["markdown"] == before
-        return
     assert answer["code"] == "version_conflict", answer
-    assert f"block {gone} was edited" in answer["error"], answer
+    assert f"block {gone} " in answer["error"] and told in answer["error"], answer
+    assert ("was edited" in answer["error"]) is (told == "was edited"), answer
     assert MAY_BE_GONE in answer["error"], answer
     assert fake.block_ids(P1) == others
+    again = daemon.revert(1)
+    assert again["ok"] is True and again["left"] == [], again
+    assert daemon.read_ok()["markdown"] == before
 
 
 @OPS
@@ -352,36 +358,6 @@ def test_a_block_moved_away_as_the_next_revert_is_told_to_wait_is_not_taken_for_
 
     assert answer["code"] == "version_conflict" and gone in answer["error"], answer
     assert fake.block_ids(P1) == others and gone not in fake._trashed_blocks
-
-
-@OPS
-@pytest.mark.parametrize("how", ["listed empty", "not listed"])
-def test_a_block_whose_blocks_cannot_be_read_in_the_trash_is_not_told_to_be_as_it_was(
-    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, how: str
-) -> None:
-    before = _written(daemon, fake, op, NESTED)
-    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
-    gone = late[1].rsplit("/", 1)[1]
-
-    def lands() -> None:
-        fake._route(*late)
-        if how == "listed empty":
-            fake.put_children(gone, [])
-        else:
-            fake.fail(f"^/v1/blocks/{gone}/children", 404, 1, method="GET",
-                      code="object_not_found")
-
-    fake.fail(late[1] + "$", 429, 1, method="DELETE", code="rate_limited", retry_after="0",
-              then=lands)
-    answer = daemon.revert(1)
-
-    assert answer["code"] == "version_conflict" and MAY_BE_GONE in answer["error"], answer
-    assert f"block {gone} is in the trash" in answer["error"], answer
-    assert "is not known" in answer["error"] and "was edited" not in answer["error"], answer
-    fake.clear_failures()
-    again = daemon.revert(1)
-    assert again["ok"] is True and again["left"] == [], again
-    assert daemon.read_ok()["markdown"] == before
 
 
 @OPS
@@ -525,3 +501,45 @@ def test_the_trash_of_an_old_block_sent_before_any_text_is_told_for_what_it_was(
         return
     assert answer["code"] == "version_conflict" and "not yet trashed" in answer["error"], answer
     assert MAY_BE_GONE not in answer["error"], answer
+
+
+@OPS
+@pytest.mark.parametrize("edit", ["trashed", "an equal one in its place"])
+def test_an_edit_met_at_the_trash_after_the_lost_one_is_told_of_that(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str, edit: str
+) -> None:
+    """The lost trash was sent again and answered: the first of the blocks named is another, and
+    it is not taken for gone by that one, though the body reads as with the one before it gone."""
+    _written(daemon, fake, op, "same\n\n" * 4)
+    late = _lost_on_the_way(daemon, fake, monkeypatch, 1, "DELETE")
+    gone = late[1].rsplit("/", 1)[1]
+    after = fake.block_ids(P1)[fake.block_ids(P1).index(gone) + 1]
+
+    def edited() -> None:
+        at = fake.block_ids(P1).index(after)
+        fake._trash_block(after)
+        if edit != "trashed":
+            fake._children[P1].insert(at, block("paragraph", "same"))
+
+    fake.fail(f"/blocks/{after}$", 429, 1, method="DELETE", code="rate_limited", retry_after="0",
+              then=edited)
+    answer = daemon.revert(1)
+
+    assert gone in fake._trashed_blocks
+    assert answer["code"] == "partial_write", answer
+    assert f"block {after} is no longer in the body" in answer["error"], answer
+    assert MAY_BE_GONE not in answer["error"], answer
+
+
+def test_a_dry_run_says_nothing_of_text_that_may_land_twice(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It wrote none itself: the text of the revert before would be there once."""
+    _written(daemon, fake, "replace_body")
+    _lost_on_the_way(daemon, fake, monkeypatch, 1)
+    _reverted(daemon, fake, monkeypatch, 1, "left")
+
+    dry = daemon.revert(1, dry_run=True)
+
+    assert dry["ok"] is True and "warning" not in dry, dry
+    assert TWICE in daemon.revert(1)["warning"]

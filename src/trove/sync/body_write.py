@@ -2306,10 +2306,10 @@ class Writer:
         """Whether the body `met` before the trash of `block_id` is sent again is the one that
         trash leaves, by a request of the revert before (`may_go`): nobody edited it. An edit
         of that block itself went to the trash with it, and the body does not tell it: the
-        block is read there, and one not as it was is `BodyChanged`. So is one whose blocks
-        inside it are not listed there, for what Notion lists in the trash is not known, and one
-        moved to another place first, where that trash took it from."""
-        if self.lost is not None or self.may_go is None or met.live is None:
+        block is read there, and one not as it was is `BodyChanged`. So is one moved to another
+        place first, where that trash took it from, and one with blocks in it: Notion lists none
+        of a block in the trash (404), and whether someone edited those is not known."""
+        if self.may_go is None or met.live is None:
             return False
         was, without, page_id = self.may_go
         if was["id"] != block_id or body.render(met.live).version != without:
@@ -2320,20 +2320,17 @@ class Writer:
         if moved := gone_from_elsewhere(now, page_id):
             raise BodyChanged(f"{moved}: someone moved it there before the trash of it that the "
                               "revert before sent was carried out")
-        try:
-            if body_read.holds_body(now):
-                self.repeat_in_time(write_protocol.call_seconds(body_read.reads([was])[0]))
-                now["children"] = body_read.Reader(self._client).under(None, now)
-                if not now["children"]:
-                    raise Failed("notion_error", "Notion lists nothing in it")
-        except Failed as exc:
-            raise BodyChanged(f"block {block_id} is in the trash by the revert before, and "
-                              "whether someone edited what is in it first is not known "
-                              f"({exc.message})") from None
-        if body.render([now]).version != body.render([was]).version:
-            raise BodyChanged(f"block {block_id} was edited, itself or a block inside it, before "
+        holds = body_read.holds_body(now)
+        alone = {key: value for key, value in was.items() if key != "children"}
+        if holds != body_read.holds_body(was) \
+                or body.render([now]).version != body.render([alone]).version:
+            raise BodyChanged(f"block {block_id} was edited, itself or the blocks in it, before "
                               "the trash of it that the revert before sent was carried out: the "
                               "edit is in the trash with it")
+        if holds:
+            raise BodyChanged(f"block {block_id} is in the trash by the revert before, and "
+                              "whether someone edited the blocks in it first is not known: "
+                              "Notion does not list them there")
         return True
 
     def first_may_go(self) -> bool:

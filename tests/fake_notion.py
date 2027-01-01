@@ -855,7 +855,8 @@ class FakeNotion:
                          "in_trash": database.get("in_trash", False)}
             if block is None:
                 raise _Rejected(404, "object_not_found", "no such block")
-            return 200, {"parent": self._parent_in_body(parts[1]), **block}
+            return 200, {"parent": self._parent_in_body(parts[1]), **block,
+                         **({"in_trash": True} if self._in_trashed_block(parts[1]) else {})}
         if method == "GET" and len(parts) == 2 and parts[0] == "pages":
             if parts[1] not in self._pages:
                 raise _Rejected(404, "object_not_found", "no such page")
@@ -1714,6 +1715,8 @@ class FakeNotion:
         if block_id not in self._children and block_id not in self._pages \
                 and block_id not in self._blocks:
             raise _Rejected(404, "object_not_found", "no such block")
+        if self._in_trashed_block(block_id):
+            raise _Rejected(404, "object_not_found", f"Could not find block with ID: {block_id}.")
         gone = self._original_in_trash(block_id)
         if gone is not None and gone == self._copied(block_id):
             raise _Rejected(404, "object_not_found", f"Could not find block with ID: {gone}.")
@@ -1761,6 +1764,17 @@ class FakeNotion:
         if itself and page == target and self._pages[page]["in_trash"]:
             raise _invalid("Can't edit block that is archived. You must unarchive the block "
                            "before editing.")
+
+    def _in_trashed_block(self, block_id: str) -> bool:
+        """Whether the block is in the trash, or is in a block that is. Live Notion serves both by
+        id, `in_trash`, the text and `has_children` as before, and answers the listing of the one
+        deleted 404, with blocks in it or none (measured, a paragraph and a toggle); that of a
+        block inside it is taken to be answered the same (ASSUMPTION)."""
+        above: str | None = block_id
+        while self._trashed_blocks and above is not None and above not in self._trashed_blocks:
+            above = next((oid for oid, blocks in self._children.items() if oid not in self._pages
+                          and any(b["id"] == above for b in blocks)), None)
+        return above in self._trashed_blocks
 
     def _original_in_trash(self, block_id: str) -> str | None:
         """The block that was deleted, where the block is a copy of a synced block: its
