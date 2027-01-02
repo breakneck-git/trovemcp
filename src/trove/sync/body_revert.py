@@ -76,9 +76,11 @@ from trove.settings import bare
 from trove.sync import body_read, body_write
 from trove.sync.body_trashed import (
     AS_READ,
+    LATE_TRASH,
     MAY_HAVE_GONE,
     Fate,
     Gone,
+    blocks_in,
     held_as_read,
     joined,
     parent_of,
@@ -465,6 +467,8 @@ def _undelete_open(
     stays = None if yet is None or going else (
         f"block {yet.block_id} stands in the body and may go to the trash yet: the answer to "
         f"its trash was lost; once it is there, {FROM_HISTORY}")
+    if yet is not None and stays is not None:
+        since.told.append(yet.block_id)
 
     def warning(whole: bool, left: int, said: str | None = None) -> dict[str, str]:
         unread = None if whole else _not_read_after(journal.reverts, left)
@@ -473,6 +477,7 @@ def _undelete_open(
 
     if dry_run:
         n = len(writer.old) - len(looked)
+        since.told += writer.old[len(looked):]
         return journal.dry_run(restore=len(looked), **({"left": n} if n else {}),
                                **warning(whole, n))
     for block in going:
@@ -517,6 +522,7 @@ def _undelete_open(
                       None if whole else VERSION_UNKNOWN, left=live,
                       back=by_parent(writer.old[:writer.trashed], siblings))
     left = writer.old[writer.trashed:]
+    since.told += left
     if writer.astray:
         after["warning"] = "; ".join([*writer.astray, to_move_back(
             journal.reverts, more=bool(left))])
@@ -1163,10 +1169,15 @@ def _told_of(progress: dict[str, Any], gone: set[str], version: str,
              ) -> tuple[bool, dict[str, Any]]:
     """Of a delete_blocks whose row kept `progress`, the body at `version` with its blocks
     `gone` (bare ids) in the trash: whether those are all, and what its row is to say. The
-    block whose trash may land yet is named while it is not one of them."""
+    block whose trash may land yet is named as one to look for while it is not one of them
+    (`may_go`), and from now on as one that may go there again (`LATE_TRASH`): before a revert
+    sends its own trash of it, which may lose its answer too."""
     asked = [*(progress.get("trashed_ids") or []), *progress["left"]]
     left = [b for b in asked if bare(b) not in gone]
+    yet = progress.get("may_go")
     kept = {k: v for k, v in progress.items() if k != "may_go" or v in left}
+    if yet is not None:
+        kept[LATE_TRASH] = [*dict.fromkeys([*blocks_in(progress, LATE_TRASH), yet])]
     return not left, {
         "after_json": canonical_json({
             **kept, "trashed_ids": [b for b in asked if bare(b) in gone], "left": left}),
@@ -1237,23 +1248,39 @@ def _may_land(row: sqlite3.Row) -> bool:
 _NOT_ANSWERED = (STOPPED, "outcome_unknown")
 
 
-def may_come_yet(row: sqlite3.Row) -> str | None:
-    """What the answer of a revert says of a request of the write `row` itself, an append_body or a
-    delete_blocks a part of which landed, that may land after it; None: none can. Its outcome was
-    not known, which its row says once it is closed too (`Reverts.known`), unless all of it
-    landed: it is `done` then. Of a delete the block is named: its requests go one by one, so that is the first left.
-    One that the row names itself (`may_go`) the revert sends to the trash again, or speaks of."""
-    progress = after_of(row)
-    if says_unsent(row) or row["reason"] not in _NOT_ANSWERED:
-        return None
-    said = f"one more request of write {row['id']} may land yet"
+def may_come_yet(row: sqlite3.Row, told: Container[str] = ()) -> str | None:
+    """What a revert of the write `row`, an append_body or a delete_blocks, says of a request of
+    that write that may land after it; None: none can. The row tells it, and so the revert, its
+    dry run and each one asked for after say the same.
+
+    Of an append_body: its outcome was not known, which its row says once it is closed too
+    (`Reverts.known`), unless all of it landed, for it is `done` then. Of a delete_blocks the
+    blocks are named, whatever came of the rest of it, for one that comes back keeps its id, and
+    any DELETE of it on its way takes it to the trash again (`_late_trash`); but for those the
+    answer has `told` of otherwise."""
     if row["op"] == "append_body":
-        return f"{said}, and put blocks of it in the body: read_body before the next write"
-    left = progress.get("left")
-    if not left or row["reason"] != STOPPED or "may_go" in progress:
+        return None if says_unsent(row) or row["reason"] not in _NOT_ANSWERED else (
+            f"one more request of write {row['id']} may land yet, and put blocks of it in the "
+            "body: read_body before the next write")
+    late = [block_id for block_id in _late_trash(row) if block_id not in told]
+    if not late:
         return None
-    return (f"{said}, and send block {left[0]} to the trash: read_body before the next write; if it "
-            "went there, bring it back from the page history in Notion")
+    requests, them, it = ("one more request", "block", "it") if len(late) == 1 else (
+        "more requests", "blocks", "one")
+    return (f"{requests} of write {row['id']} may land yet, and send {them} {' and '.join(late)} "
+            f"to the trash: read_body before the next write; if {it} went there, bring it back "
+            "from the page history in Notion")
+
+
+def _late_trash(row: sqlite3.Row) -> list[str]:
+    """The blocks of the delete_blocks `row` a DELETE of which may land yet: those its row names
+    (`LATE_TRASH`), the one still to look for (`may_go`), which the row of an older version names
+    alone, and where its daemon stopped the first left: its requests go one by one."""
+    progress = after_of(row)
+    left = progress.get("left")
+    yet = progress.get("may_go") or (
+        left[0] if left and row["reason"] == STOPPED and not says_unsent(row) else None)
+    return [*dict.fromkeys([*blocks_in(progress, LATE_TRASH), *([yet] if yet else [])])]
 
 
 def _was_writing(kept: dict[str, Any]) -> bool:

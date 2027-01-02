@@ -26,7 +26,7 @@ from test_delete_blocks import HISTORY, SEE, _delete, _restores
 from test_delete_blocks_own_content import _own
 from test_delete_blocks_repeat import _edit
 from test_read_body import _put
-from test_revert_lands_late import _dear
+from test_revert_lands_late import _dear, late_words
 from test_write_body_lost_then_next import _held
 from test_write_first_request import _pause
 from test_write_killed_body import LANDS, _killed
@@ -76,8 +76,11 @@ def _calls(daemon: Daemon, clock: Clock, write_id: int, gone: list[str],
     those left, and its row says so. `between` runs after each, given its number. `unread`: the
     body is too large to be read after them too, and the answer says so; None: by some calls.
     `edited`: someone edited the body elsewhere, which the last answer tells. `may_go`: the block
-    a request of the delete may send to the trash yet, which each answer tells."""
+    whose trash was sent once, with no answer, be it that the daemon stopped there. Each answer
+    tells it, and each block whose trash was sent twice, its answer lost, once that one is back."""
     answers: list[dict] = []
+    sent = daemon.fake.deletes()
+    asked_twice = [b for b in dict.fromkeys(sent) if sent.count(b) > 1]
     left = gone
     while left:
         clock.now = 0
@@ -85,13 +88,16 @@ def _calls(daemon: Daemon, clock: Clock, write_id: int, gone: list[str],
         assert answer["ok"] is True and answer["restored"] > 0, answer
         assert unread is None or (answer["body_version"] is None) == unread, answer
         if edited and not answer["left"]:
-            told = answer.pop("warning")
-            assert told.startswith(f"the body is not as it was before write {write_id}: "), told
+            told, last, _ = answer.pop("warning").partition(
+                f"the body is not as it was before write {write_id}: ")
+            assert last, told
+            if told:
+                answer["warning"] = told.removesuffix("; ")
         said = [] if answer["body_version"] else [_not_read(write_id, bool(answer["left"]))]
-        if may_go is not None:
-            said.append(f"one more request of write {write_id} may land yet, and send block "
-                        f"{may_go} to the trash: read_body before the next write; if it went "
-                        "there, bring it back from the page history in Notion")
+        late = [b for b in dict.fromkeys([*asked_twice, *([may_go] if may_go else [])])
+                if b not in answer["left"]]
+        if late:
+            said.append(late_words(write_id, *late))
         assert answer.get("warning") == ("; ".join(said) or None), answer
         assert answer["left"] == left[answer["restored"]:], answer
         row = _row(daemon, answer["write_id"])
@@ -172,7 +178,7 @@ def test_a_delete_whose_revert_would_have_no_time_for_a_block_is_refused(
         fake._trash_block(lost)
 
     _calls(daemon, clock, answer["write_id"], [b for b in gone if b in fake._trashed_blocks],
-           unread=None)
+           unread=None, may_go=lost)
 
     assert daemon.read_ok()["markdown"] == before
 

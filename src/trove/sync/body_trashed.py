@@ -25,6 +25,9 @@ from trove.settings import bare, is_id
 AS_READ = "as_read"
 EDIT_TRASHED = "edit_trashed"
 EDIT_UNSURE = "edit_unsure"
+# In the row of a delete_blocks: its blocks a DELETE of which had no answer, and is not known to
+# have been carried out. It may land after the revert brought the block back.
+LATE_TRASH = "late_trash"
 
 _HISTORY = "the page history in Notion"
 # What the refusal says of a write that kept no block it sent to the trash.
@@ -67,8 +70,9 @@ def held_as_read(progress: Any) -> dict[str, Any] | None:
         and isinstance(held.get("own"), str) and held.get("inside", True) is True else None
 
 
-def _held(progress: Mapping[str, Any], key: str) -> list[str]:
-    """The blocks a row, `progress` in it, names under `key`, one of the two lists."""
+def blocks_in(progress: Mapping[str, Any], key: str) -> list[str]:
+    """The blocks a row, `progress` in it, names under `key`, one of the lists above; what of it is
+    no id, or no list, is none."""
     held = progress.get(key)
     return [block_id for block_id in held if is_id(block_id)] if isinstance(held, list) else []
 
@@ -138,7 +142,7 @@ class Gone:
 
 def _both(progress: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, Any]:
     """`progress`, each of the two lists in it with the blocks `more` names there too."""
-    named = {key: [*dict.fromkeys([*_held(progress, key), *_held(more, key)])]
+    named = {key: [*dict.fromkeys([*blocks_in(progress, key), *blocks_in(more, key)])]
              for key in (EDIT_TRASHED, EDIT_UNSURE)}
     return {**progress, **{key: blocks for key, blocks in named.items() if blocks}}
 
@@ -147,8 +151,8 @@ def told_in(progress: Any) -> dict[str | None, Fate]:
     """What a row, `progress` in it, tells of such blocks: one in both lists was edited."""
     if not isinstance(progress, dict):
         return {}
-    return {**dict.fromkeys(_held(progress, EDIT_UNSURE), Fate.NOT_KNOWN),
-            **dict.fromkeys(_held(progress, EDIT_TRASHED), Fate.EITHER)}
+    return {**dict.fromkeys(blocks_in(progress, EDIT_UNSURE), Fate.NOT_KNOWN),
+            **dict.fromkeys(blocks_in(progress, EDIT_TRASHED), Fate.EITHER)}
 
 
 def told_by_stopped(own: Mapping[str, Any], keeps: Mapping[str, Any]) -> dict[str, Any]:

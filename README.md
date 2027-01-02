@@ -3174,8 +3174,13 @@ block that may go to the trash yet: once it is there, `revert` brings it back. T
 `append_body` no `revert` takes out, for the journal does not know their ids: `read_body` before the
 next write, and where they came, `read_body` `with_ids`, then `delete_blocks` them. Where a part of
 the write landed, the `revert` takes that back, and its `warning` says that one more request of the
-write may land yet; of a `delete_blocks` it names the block, which then comes back from the page
-history in Notion. The `revert` of an `update_page`, a `trash_page` or a `restore_page` that
+write may land yet. A `delete_blocks` sends the request to trash a block a second time where the
+answer to the first was lost, and the one without an answer may land after the `revert`, even where
+the delete itself was answered `ok`: it takes the block the `revert` brought back to the trash
+again. The `warning` names each such block, and that one then comes back from the page history in
+Notion, not by `revert`. A `dry_run` of the `revert` has the same `warning`, and so has the refusal
+of each `revert` after, the write already reverted, in its text. `late_trash` in `after` of the
+`delete_blocks` holds the ids. The `revert` of an `update_page`, a `trash_page` or a `restore_page` that
 `trove-sync` was stopped in says so too where the page holds what it held before: look at the page
 before the next write.
 

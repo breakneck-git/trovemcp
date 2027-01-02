@@ -130,6 +130,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trash_page` as the way; so is that of the page the call did make, where the clock was ahead and
   no answer of Notion's had told of it before the call. The descriptions of both tools say to look
   at what an `ambiguous_retry` names before a new key is used.
+- The `revert` of a `delete_blocks` names in `warning` each block the delete may send to the trash
+  again after the `revert` brought it back: one a request to trash which had no answer, be the
+  delete itself answered `ok`, for the request was sent once more. Its row names them too,
+  `late_trash` in `after`. Before, the block went to the trash later with no word of it. That
+  `warning`, and that of an `append_body` whose request may land yet, is now in the answer of a
+  `dry_run` too, and in the refusal of a `revert` of a write already reverted.
 
 ## [0.5.0] - 2027-01-01
 

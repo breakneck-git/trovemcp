@@ -140,7 +140,7 @@ from trove.notion import (
 from trove.profiles import TRASH_LEVEL, trash_level
 from trove.settings import bare
 from trove.sync import body_read, write, write_area
-from trove.sync.body_trashed import AS_READ, Gone, as_read, parent_of
+from trove.sync.body_trashed import AS_READ, LATE_TRASH, Gone, as_read, parent_of
 from trove.sync.pages import edited_since
 from trove.sync.write_journal import (
     UNKNOWN,
@@ -1192,6 +1192,9 @@ class Came:
     looking: float = 0.0  # the seconds those blocks took to read
     # The blocks this call found in the trash by a request whose outcome was not known.
     gone: Gone = field(default_factory=Gone)
+    # The blocks of a delete_blocks of which its revert has said all: one it leaves where it
+    # stands, and those it leaves for the next call, which will (`body_revert.may_come_yet`).
+    told: list[str] = field(default_factory=list)
     # The reads a write takes again once it landed (`reading`): their price, and how many
     # times it they took.
     after: float = 0.0
@@ -2049,6 +2052,9 @@ class Writer:
         # A revert: the first block it trashes as read, where the trash of it a call before
         # sent may land as this one runs, and the version of the body without that block.
         self.may_go: tuple[dict[str, Any], str] | None = None
+        # delete_blocks: its blocks a trash of which may land yet, be they in the trash by now
+        # (`_may_land_late`).
+        self.late: list[str] = []
         # The blocks of the top level as read, by bare id (`take`), and those found in the trash
         # by a request with no outcome known, one of this call or of one before it. None: a call
         # that took no body to trash blocks of, a delete_blocks (they come back with any edit of
@@ -2137,7 +2143,7 @@ class Writer:
                     # What its revert is to look for (`body_revert.Reverts.known`).
                     **({"may_go": self.old[self.trashed]}
                        if self.mode == "delete" and self.lost is not None else {}),
-                    **self.kept()}
+                    **({LATE_TRASH: self.late} if self.late else {}), **self.kept()}
         out: dict[str, Any] = {"written": self.written, "of": self.of}
         if self.made is not None:
             out["made"] = self.made
@@ -2343,12 +2349,17 @@ class Writer:
         Notion refuses: gone by a request whose answer was lost, of this call or of one before,
         it is trashed all the same (`_gone_already`)."""
         self.takes_out = False
+        lost_answers = 0
 
         def send() -> None:
+            nonlocal lost_answers
             try:
                 taken = self._client.delete_block(block_id)
                 if self._unsure_of(block_id):
                     self._seen(block_id, taken, answered=True)
+            except WriteUncertain:
+                lost_answers += 1
+                raise
             except NotionHTTPError as exc:
                 if (exc.status == 404 or exc.status == 400 and _OF_THE_TRASH.search(
                         exc.message or "")) and self._gone_already(block_id):
@@ -2361,10 +2372,16 @@ class Writer:
                 raise
 
         def landed(lost: str) -> bool:
-            now = self._read_lost(block_id, lost, f"the trash of block {block_id}")
-            if now.get("in_trash"):
+            went = False
+            try:
+                now = self._read_lost(block_id, lost, f"the trash of block {block_id}")
+                went = bool(now.get("in_trash"))
+            finally:
+                # In the trash by the one request with no answer: none is on its way.
+                self._may_land_late(block_id, not went or lost_answers > 1)
+            if went:
                 self._seen(block_id, now)
-            return bool(now.get("in_trash"))
+            return went
 
         try:
             self._twice(block_id, send, landed)
@@ -2372,6 +2389,14 @@ class Writer:
             if not self._went_by_an_earlier(block_id, exc):
                 raise
         self.refused = None  # the refusal came of the trash landed before it
+
+    def _may_land_late(self, block_id: str, may: bool) -> None:
+        """Of a delete_blocks: whether a trash of the block with no answer may land yet. The row
+        says it at once, ahead of the next request, for a daemon stopped at that one."""
+        if self.mode != "delete" or may == (block_id in self.late):
+            return
+        self.late = [*self.late, block_id] if may else [b for b in self.late if b != block_id]
+        self._tell_row(self.unsent, block_id, {LATE_TRASH: self.late or None})
 
     def _of_an_earlier(self, block_id: str) -> bool:
         """Whether a trash of the block a call before sent may land as this one runs."""
@@ -2384,16 +2409,23 @@ class Writer:
     def _seen(self, block_id: str, now: dict[str, Any] | None, *,
               answered: bool = False) -> None:
         """The block in the trash (`Gone.seen`), and what that tells in the row at once: a daemon
-        stopped at the next request would lose it. A database busy or locked is logged, not
-        raised, as for `_keep_landed`: a body is not left half written for words."""
+        stopped at the next request would lose it."""
         if self.read is not None and self.gone.seen(
                 block_id, now, as_read(self.read[bare(block_id)]), self.page,
-                answered=answered) and self.row is not None:
-            try:
-                self.row.sending(**self.gone.kept({}))
-            except sqlite3.OperationalError:
-                log.exception("body write %s: what went to the trash with block %s could not be "
-                              "kept", self.row.id, block_id)
+                answered=answered):
+            self._tell_row(self.row, block_id, self.gone.kept({}))
+
+    def _tell_row(self, row: Journal | None, block_id: str, what: dict[str, Any]) -> None:
+        """`what` is known of the block, told in the row of the call under way. A database busy or
+        locked is logged, not raised, as for `_keep_landed`: a body is not left half written for
+        words."""
+        if row is None:
+            return
+        try:
+            row.sending(**what)
+        except sqlite3.OperationalError:
+            log.exception("body write %s: what came of the trash of block %s could not be kept",
+                          row.id, block_id)
 
     def _gone_already(self, block_id: str) -> bool:
         """Whether a block whose trash Notion refuses, for it is in the trash or not to be found,

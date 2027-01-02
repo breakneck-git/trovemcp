@@ -549,18 +549,18 @@ def test_an_edit_met_at_the_trash_after_the_lost_one_is_told_of_that(
     assert MAY_BE_GONE not in answer["error"], answer
 
 
-def test_a_dry_run_says_nothing_of_text_that_may_land_twice(
+def test_a_dry_run_says_what_its_revert_will_of_text_that_may_land_twice(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """It wrote none itself: the text of the revert before would be there once."""
+    """It writes none itself: it says what is to be there twice once the revert is made."""
     _written(daemon, fake, "replace_body")
     _lost_on_the_way(daemon, fake, monkeypatch, 1)
     _reverted(daemon, fake, monkeypatch, 1, "left")
 
     dry = daemon.revert(1, dry_run=True)
 
-    assert dry["ok"] is True and "warning" not in dry, dry
-    assert TWICE in daemon.revert(1)["warning"]
+    assert dry["ok"] is True and TWICE in dry["warning"], dry
+    assert daemon.revert(1)["warning"] == dry["warning"]
 
 
 @OPS

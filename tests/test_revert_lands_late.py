@@ -273,6 +273,15 @@ def test_the_way_by_hand_after_an_edit_and_a_lost_answer_goes_whenever_that_requ
     assert EDITED in daemon.read_ok()["markdown"]
 
 
+def late_words(write_id: int, *block_ids: str) -> str:
+    """What a revert of the delete says of the blocks it may send to the trash again, in full."""
+    one = len(block_ids) == 1
+    return (f"{'one more request' if one else 'more requests'} of write {write_id} may land yet, and send "
+            f"block{'' if one else 's'} {' and '.join(block_ids)} to the trash: read_body before "
+            f"the next write; if {'it' if one else 'one'} went there, bring it back from the page "
+            "history in Notion")
+
+
 def _delete_lost(daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, at: int,
                  order: tuple[int, ...] = (3, 2, 1)) -> tuple[int, list[str], str]:
     """A delete of the blocks `order` of four, which lost the answer to its `at`-th DELETE, that
@@ -314,7 +323,8 @@ def test_a_block_whose_trash_lands_during_the_revert_of_a_delete_is_brought_back
     answer = daemon.revert(write_id)
 
     assert (answer["ok"], answer.get("restored"), answer.get("left")) == (True, at + 1, []), answer
-    assert "warning" not in answer and daemon.read_ok()["markdown"] == before
+    assert answer["warning"] == late_words(write_id, gone[at]), answer
+    assert daemon.read_ok()["markdown"] == before
     row = _row(daemon, write_id)
     assert (row["state"], row["reverted_by"]) == (
         "done" if at == 2 else "failed", answer["write_id"])
@@ -539,7 +549,7 @@ def test_the_trash_sent_again_is_in_the_price_of_the_revert_of_a_delete(
     def least(delete: int) -> int:
         """With less, the other block is brought back, and that trash is not sent."""
         whole = next(n for n in range(3, 60) if "restore" in (
-            answer := dry(n, delete)) and "warning" not in answer)
+            answer := dry(n, delete)) and "stands in the body" not in answer.get("warning", ""))
         assert "may go to the trash yet" in dry(whole - 1, delete)["warning"]
         return whole
 
@@ -1669,7 +1679,8 @@ def test_blocks_that_would_come_back_past_one_a_page_was_put_in_wait_for_it_to_b
     answer = daemon.revert(write_id)
 
     assert (answer["ok"], answer.get("restored"), answer.get("left")) == (True, 3, []), answer
-    assert "warning" not in answer and daemon.read_ok()["markdown"] == before
+    assert answer["warning"] == late_words(write_id, gone[2]), answer
+    assert daemon.read_ok()["markdown"] == before
 
 
 @pytest.mark.parametrize("change", ["child_page", "child_database", "moved"])
@@ -1719,7 +1730,8 @@ def test_a_block_with_blocks_in_it_is_sent_to_the_trash_again_and_comes_back(
     answer = daemon.revert(first["write_id"])
 
     assert (answer["ok"], answer.get("restored")) == (True, 2), answer
-    assert "warning" not in answer and daemon.read_ok()["markdown"] == before
+    assert answer["warning"] == late_words(first["write_id"], gone[1]), answer
+    assert daemon.read_ok()["markdown"] == before
 
 
 @KINDS
@@ -1771,18 +1783,26 @@ def test_the_revert_of_a_delete_that_lost_an_answer_goes_on_with_each_call(
     """What tells whether the delete landed is read by each call while its last block stands:
     it leaves time to bring back a block at the least."""
     clock, write_id, before = _dear(daemon, fake, monkeypatch, toggles, went, each_read)
+    lost = json.loads(_row(daemon, write_id)["after_json"])["may_go"]
     if late:
-        fake._trash_block(json.loads(_row(daemon, write_id)["after_json"])["may_go"])
+        fake._trash_block(lost)
 
-    restored = 0
+    restored = compared = 0
     while restored <= went:
+        clock.now = 0
+        dry = daemon.revert(write_id, dry_run=True)
         clock.now = 0
         answer = daemon.revert(write_id)
         assert answer["ok"] is True and answer["restored"] > 0, answer
-        assert "warning" not in answer, answer
+        assert answer.get("warning") == (
+            None if lost in answer["left"] else late_words(write_id, lost)), answer
+        if (dry["restore"], dry.get("left", 0)) == (answer["restored"], len(answer["left"])):
+            assert dry.get("warning") == answer.get("warning"), dry
+            compared += 1
         restored += answer["restored"]
 
     assert restored == went + 1 and daemon.read_ok()["markdown"] == before
+    assert compared, "no dry run said how far its revert goes"
 
 
 @pytest.mark.parametrize("onwards", [False, True], ids=["the last first", "the first first"])
@@ -1990,7 +2010,7 @@ def test_the_blocks_in_a_block_sent_to_the_trash_again_are_priced_once_for_each_
         for holds in range(3, 60):
             priced(monkeypatch, holds)
             dry = daemon.revert(first["write_id"], dry_run=True)
-            if dry.get("restore") == 2 and "warning" not in dry:
+            if dry.get("restore") == 2 and "stands in the body" not in dry["warning"]:
                 return holds
         raise AssertionError("no revert goes through")
 

@@ -89,6 +89,8 @@ _TOLD_BY_BODY = frozenset({"append_body", "delete_blocks"})
 _OF_A_BODY = frozenset({"append_body", "replace_body", "delete_blocks", "update_block"})
 # Those a revert of which sends blocks to the trash for good.
 _TRASHES = frozenset({"append_body", "replace_body"})
+# Those a revert of which goes on from the one before it (`_or_not_as_before`).
+_BY_THE_BODY = _TRASHES | {"delete_blocks"}
 # The writes whose revert puts values back, and nothing else in its row tells whether it did:
 # the blocks of the other writes of a body are told by the reverts of those (`Reverts`), and what
 # goes to the trash or comes back is there or not.
@@ -557,10 +559,10 @@ class PageReverts:
             again = {"delete_blocks": "to trash the blocks again, delete_blocks them",
                      "attach_file": "to put the file there again, attach_file it",
                      }.get(row["op"], "revert that one to do it again")
-            raise Refused(
-                "invalid_value",
+            raise Refused("invalid_value", "; ".join([
                 f"write {write_id} is already reverted by write {row['reverted_by']}; {again}",
-            )
+                *(self._on_the_way(row, f"write {row['reverted_by']}")
+                  if done in _BY_THE_BODY else [])]))
 
     def _undo_move(self, journal: Journal, profile: Profile, row: sqlite3.Row, *,
                    dry_run: bool, arrived: float) -> dict:
@@ -586,27 +588,31 @@ class PageReverts:
                                                     REVERSE_LEVEL[u.reverse], u.page_id,
                                                     u.source))
 
+    def _on_the_way(self, row: sqlite3.Row, last: str, told: Container[str] = ()) -> list[str]:
+        """What is said of the requests that may land yet after a revert of the write of a body
+        `row`, or after its dry run, and by one asked for once the `last` has reverted it: one of
+        the write itself (`body_revert.may_come_yet`, whose `told` this is), and the text of a
+        revert before the last (`Reverts.text_may_land`)."""
+        own = body_revert.may_come_yet(row, told) if row["op"] in _TOLD_BY_BODY else None
+        by = self._reverts.text_may_land(row["id"])
+        text = None if by is None else (
+            f"write {by}, a revert of write {row['id']} before {last}, may have sent blocks that "
+            "Notion has not written yet: they would be in the body a second time; read_body "
+            "before the next write")
+        return [*filter(None, (own, text))]
+
     def _or_not_as_before(self, u: _Undo, answer: dict) -> dict:
         """`answer`, of a revert of a body, with a warning where the body may not stay as it left
-        it, a request of the write itself on its way yet (`body_revert.may_come_yet`) or the text
-        of a revert before it (`Reverts.text_may_land`), and where it
-        was carried out to its end and
+        it, a request on its way yet (`_on_the_way`), and where it was carried out to its end and
         the body it left is not the one before the write, by the version its row keeps: a list of
         blocks in a row may lack one, and nothing else in the row tell. The body is not looked at
         for that: where the call did not read it after, nothing is said."""
-        if not answer.get("ok") or u.dry_run:
+        if not answer.get("ok"):
             return answer
-        own = body_revert.may_come_yet(u.row) if u.row["op"] in _TOLD_BY_BODY else None
-        if own is not None:
-            answer = body_write.and_warned(answer, own)
-        late = self._reverts.text_may_land(u.row["id"])
-        if late is not None:
-            answer = body_write.and_warned(answer, (
-                f"write {late}, a revert of write {u.row['id']} before this one, may have sent "
-                "blocks that Notion has not written yet: they would be in the body a second time; "
-                "read_body before the next write"))
+        for said in self._on_the_way(u.row, "this one", u.since.told):
+            answer = body_write.and_warned(answer, said)
         now = answer.get("body_version")
-        if answer.get("left") or now is None:
+        if u.dry_run or answer.get("left") or now is None:
             return answer
         began = self._reverts.began(u.row)
         before = version_held(began["version_before"])
