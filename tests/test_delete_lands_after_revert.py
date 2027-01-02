@@ -473,3 +473,143 @@ def test_a_delete_whose_journal_keeps_nothing_to_the_end_names_the_block_in_its_
     assert answer["code"] == "outcome_unknown" and "internal error" in answer["error"], answer
     told = f"; once it is reverted, {late_words(answer['write_id'], ids[4])}"
     assert answer["error"].endswith(told) if lost else MAY not in answer["error"], answer
+
+
+# -- the refusals, and a request nobody knows the block of -------------------------------------
+
+
+def _back(fake: FakeNotion, *block_ids: str) -> None:
+    """A person brings the blocks back, each to the end of the page."""
+    for block_id in block_ids:
+        fake._route("PATCH", f"/v1/blocks/{block_id}", "", {"in_trash": False})
+
+
+def _refused(daemon: Daemon, write_id: int) -> str:
+    """The refusal of a revert, its dry run's too, which sends nothing."""
+    daemon.mark = len(daemon.fake.requests)
+    said = {daemon.revert(write_id, profile="wide", dry_run=dry_run)["error"]
+            for dry_run in (True, False)}
+    assert daemon.sent() == [] and len(said) == 1, said
+    return str(said.pop())
+
+
+def test_a_delete_all_of_which_stands_names_each_block_that_may_go(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The first went by its second request and was brought back by hand: its first may land."""
+    ids = _ids(fake)
+    fake.fail(DELETES, 503, 1, method="DELETE")
+    write_id = _lost(daemon, fake, [ids[4], ids[3]])
+    _back(fake, ids[4])
+
+    assert _refused(daemon, write_id).endswith(
+        f"nothing to revert; revert it again if block {ids[4]} goes to the trash; if block "
+        f"{ids[3]} goes there, bring it back from the page history in Notion: requests sent for "
+        "these had no answer")
+
+
+def test_a_delete_no_revert_brings_back_names_each_block_that_may_go(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    ids = _ids(fake)
+    write_id = _lost(daemon, fake, [ids[2], ids[3]], times=1)
+
+    said = _refused(daemon, write_id)
+    assert "did not stand at the end of their parent" in said, said
+    assert said.endswith(f"; {late_words(write_id, ids[3])}"), said
+
+
+def test_a_healthy_delete_no_revert_brings_back_names_none(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    write_id = _delete(daemon, [_ids(fake)[1]])["write_id"]
+
+    assert _refused(daemon, write_id).endswith(
+        "then bring back from the page history in Notion what is left of the delete")
+
+
+def test_a_delete_whose_last_block_is_left_standing_names_each_block_that_may_go(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """The last holds a page now: it is not sent to the trash again, and the first stood before."""
+    ids = _ids(fake)
+    fake.fail(DELETES, 503, 1, method="DELETE")
+    write_id = _lost(daemon, fake, [ids[3], ids[4]])
+    _puts(fake, ids[4], "child_page", "in it")()
+
+    said = _refused(daemon, write_id)
+    assert f"did not stand at the end of their parent ({ids[3]})" in said, said
+    assert said.endswith(f"; {late_words(write_id, ids[3], ids[4])}"), said
+
+
+def _one_of(write_id: int, *block_ids: str, each: str = "") -> str:
+    """What is said of the one request a stopped daemon had sent last, of a block not known."""
+    return late_words(write_id, "{}").replace("block {}", f"{each}one of blocks "
+                                              f"{', '.join(block_ids)}")
+
+
+def test_a_stopped_delete_names_each_block_its_last_request_may_have_been_for(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The second went, and a person brought it back; the third is on its way: by the row it may
+    be either."""
+    ids = _ids(fake)
+    d, write_id = _killed(started, short_dir, fake, "DELETE", DELETES, 3, False,
+                          op="delete_blocks", block_ids=[ids[4], ids[3], ids[2]])
+    _back(fake, ids[3])
+
+    assert _said(d, write_id) == [_one_of(write_id, ids[3], ids[2])] * 3
+
+
+def test_a_stopped_delete_names_a_block_late_beside_those_its_last_request_may_be_for(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = _ids(fake)
+    fake.fail(DELETES, 503, 1, method="DELETE")
+    d, write_id = _killed(started, short_dir, fake, "DELETE", DELETES, 3, False, op="delete_blocks",
+                          block_ids=[ids[4], ids[3], ids[2], ids[1]])
+    _back(fake, ids[3])
+    left = [b for b in ids[3:0:-1] if b in fake.block_ids(P1)]
+
+    told = _one_of(write_id, *left, each=f"block {ids[4]} and ").replace(
+        "one more request", "more requests").replace("if it went", "if one went")
+    assert _said(d, write_id) == [told] * 3
+
+
+def test_a_delete_that_broke_at_its_first_request_names_that_block_alone(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No request went for the one after it, and none is on its way once the first is there."""
+    ids = _ids(fake)
+
+    def broke(_block_id: str) -> dict:
+        raise ValueError("not of Notion")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(daemon.client, "delete_block", broke)
+        write_id = _delete(daemon, [ids[4], ids[3]])["write_id"]
+    assert _row(daemon, write_id)["state"] == "unknown"
+
+    assert _refused(daemon, write_id).endswith(
+        f"nothing to revert; revert it again if block {ids[4]} goes to the trash: the answer to "
+        "that was lost")
+    fake._trash_block(ids[4])
+    assert _said(daemon, write_id) == ["", "", ""]
+
+
+def test_a_delete_stopped_with_nothing_sent_and_closed_by_an_older_version_names_no_block(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """That one read the body though the row says that no request went: a person had deleted one of
+    the blocks, which it took for a part of the delete."""
+    ids = _ids(fake)
+    write_id = _delete(daemon, [ids[4], ids[3]])["write_id"]
+    _back(fake, ids[3])
+    _alter(daemon, write_id, lambda after: after.update(
+        trashed_ids=[ids[4]], left=[ids[3]], unsent=True))
+    with daemon.conn:
+        daemon.conn.execute(
+            "UPDATE writes SET state = 'failed', reason = 'daemon_stopped', version_after = ? "
+            "WHERE id = ?", (daemon.read_ok()["body_version"], write_id))
+
+    assert _said(daemon, write_id) == ["", "", ""]

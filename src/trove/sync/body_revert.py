@@ -211,15 +211,18 @@ def _not_in(live: list[dict[str, Any]], block_ids: list[str]) -> list[str]:
     return [b for b in block_ids if found_block(live, b, None) is None]
 
 
-def not_at_the_end(write_id: int | None, trashed: list[str]) -> Refused:
-    """The blocks `trashed` by a delete_blocks are not brought back (`body_write.revertible`),
-    refused before any of them is read in the trash."""
+def not_at_the_end(row: sqlite3.Row, trashed: list[str]) -> Refused:
+    """The blocks `trashed` by the delete_blocks `row` are not brought back
+    (`body_write.revertible`), refused before any of them is read in the trash. Brought back by
+    hand, one may go there again, and so may one that stands (`may_come_yet`)."""
+    yet = may_come_yet(row)
     return Refused(
         "invalid_value",
-        f"write {write_id} trashed blocks that did not stand at the end of "
+        f"write {row['id']} trashed blocks that did not stand at the end of "
         f"their parent ({', '.join(trashed)}): Notion brings a block out of "
         "the trash to the end of its parent, not where it stood; they stay in "
-        f"the trash: {_seen_first(trashed, ())}{DELETE_FROM_HISTORY}")
+        f"the trash: {_seen_first(trashed, ())}{DELETE_FROM_HISTORY}"
+        + (f"; {yet}" if yet else ""))
 # Of the writes a refusal names to revert: the one made by the revert of the one named before it.
 ITS_LAST = "the write its last answer names in 'write_id'"
 
@@ -417,7 +420,9 @@ def _undelete_open(
                     yet=yet and yet._replace(landed=None))
     if going and (body_read.own_content(going) or not whole):
         if not revertible(rest, siblings):
-            raise not_at_the_end(journal.reverts, rest)
+            row = None if journal.reverts is None else row_of(conn, journal.reverts)
+            assert row is not None
+            raise not_at_the_end(row, rest)
         return alone()
     # Of those in the body, only the block that goes to the trash again.
     writer.old = [b for b in trashed if b in [*away, *(block["id"] for block in going)]]
@@ -1256,6 +1261,30 @@ _NOT_ANSWERED = (STOPPED, "outcome_unknown")
 _FROM_TRASH = "bring it back from the page history in Notion"
 
 
+class MayGo(NamedTuple):
+    """The blocks of a delete_blocks that may go to the trash yet, by a DELETE of it on its way:
+    `each` by one of its own; and one of `last` by one more, nothing telling which."""
+
+    each: list[str]
+    last: list[str]
+
+
+def _may_go(row: sqlite3.Row) -> MayGo:
+    """Those of the delete_blocks `row`, the one rule for all that is said of them: those its row
+    names (`LATE_TRASH`), and the one still to look for (`may_go`), which the row of an older
+    version names alone. Else the last request sent may be of a block left, for they go one by one.
+    Where its daemon stopped, of any of them: a person may have brought back those before it. Where
+    it broke, no block known to have gone, of the first."""
+    progress = after_of(row)
+    yet, left = progress.get("may_go"), progress.get("left") or []
+    each = [*dict.fromkeys([*blocks_in(progress, LATE_TRASH), *([yet] if yet else [])])]
+    if says_unsent(row):
+        left = []
+    elif row["reason"] != STOPPED:
+        left = [] if progress.get("trashed_ids") else left[:1]
+    return MayGo(each, [b for b in left if b not in each])
+
+
 def may_come_yet(row: sqlite3.Row, told: Container[str] = ()) -> str | None:
     """What a revert of the write `row`, an append_body or a delete_blocks, says of a request of
     that write that may land after it; None: none can. The row tells it, and so the revert, its
@@ -1264,59 +1293,53 @@ def may_come_yet(row: sqlite3.Row, told: Container[str] = ()) -> str | None:
     Of an append_body: its outcome was not known, which its row says once it is closed too
     (`Reverts.known`), unless all of it landed, for it is `done` then. Of a delete_blocks the
     blocks are named, whatever came of the rest of it, for one that comes back keeps its id, and
-    any DELETE of it on its way takes it to the trash again (`_late_trash`); but for those the
+    any DELETE of it on its way takes it to the trash again (`_may_go`); but for those the
     answer has `told` of otherwise."""
     if row["op"] == "append_body":
-        return None if says_unsent(row) or row["reason"] not in _NOT_ANSWERED else (
+        return None if row["reason"] not in _NOT_ANSWERED else (
             f"one more request of write {row['id']} may land yet, and put blocks of it in the "
             "body: read_body before the next write")
-    return trash_may_land(row["id"], [b for b in _late_trash(row) if b not in told])
+    return trash_may_land(row["id"], *([b for b in blocks if b not in told]
+                                       for blocks in _may_go(row)))
 
 
-def trash_may_land(write_id: int | None, late: list[str]) -> str | None:
+def _any_of(blocks: list[str]) -> str:
+    return f"{'block' if len(blocks) == 1 else 'one of blocks'} {', '.join(blocks)}"
+
+
+def trash_may_land(write_id: int | None, each: list[str], last: Sequence[str] = ()) -> str | None:
     """What is said of the blocks a DELETE of which, by the delete_blocks `write_id`, may land
-    after its revert brought them back (`late`); None: there are none."""
-    if not late:
+    after its revert brought them back (`MayGo`); None: there are none."""
+    if len(last) == 1:
+        each, last = [*each, *last], ()
+    named = [*([f"block{'' if len(each) == 1 else 's'} {' and '.join(each)}"] if each else []),
+             *([_any_of([*last])] if last else [])]
+    if not named:
         return None
-    requests, them, it = ("one more request", "block", "it") if len(late) == 1 else (
-        "more requests", "blocks", "one")
-    return (f"{requests} of write {write_id} may land yet, and send {them} {' and '.join(late)} "
+    requests, it = ("one more request", "it") if len(each) + bool(last) == 1 \
+        else ("more requests", "one")
+    return (f"{requests} of write {write_id} may land yet, and send {' and '.join(named)} "
             f"to the trash: read_body before the next write; if {it} went there, {_FROM_TRASH}")
 
 
-def _late_trash(row: sqlite3.Row) -> list[str]:
-    """The blocks of the delete_blocks `row` a DELETE of which may land yet: those its row names
-    (`LATE_TRASH`), the one still to look for (`may_go`), which the row of an older version names
-    alone, and where its daemon stopped the first left: its requests go one by one."""
-    progress = after_of(row)
-    left = progress.get("left")
-    yet = progress.get("may_go") or (
-        left[0] if left and row["reason"] == STOPPED and not says_unsent(row) else None)
-    return [*dict.fromkeys([*blocks_in(progress, LATE_TRASH), *([yet] if yet else [])])]
-
-
-def _once_there(progress: Mapping[str, Any]) -> str:
-    """What the refusal of a revert of a delete_blocks, all its blocks standing (`progress`, what
-    its row keeps), says of the one that may go to the trash yet: which it is, and what brings it
-    back from there: a revert again, or, where it would come back to another place than it stood
-    in (`revertible`), the page history alone. The row names it where an answer was lost
-    (`may_go`). Where the daemon stopped it does not: the first of those left, or one after it,
-    those before it brought back by hand."""
-    yet = progress.get("may_go")
-    may = (progress.get("left") or []) if yet is None else [yet]
+def _once_there(row: sqlite3.Row) -> str:
+    """What the refusal of a revert of the delete_blocks `row`, all its blocks standing, says of
+    those that may go to the trash yet (`_may_go`): which they are, and what brings each back from
+    there: a revert again, or, where it would come back to another place than it stood in
+    (`revertible`), the page history alone."""
+    each, last = _may_go(row)
+    may = [*each, *last]
     if not may:
         return ""
-    again = [b for b in may if revertible([b], progress["siblings"])]
+    again = [b for b in may if revertible([b], after_of(row)["siblings"])]
     rest = [b for b in may if b not in again]
-
-    def one_of(blocks: list[str]) -> str:
-        return f"{'block' if len(blocks) == 1 else 'one of blocks'} {', '.join(blocks)}"
-
-    ways = [*([f"revert it again if {one_of(again)} goes to the trash"] if again else []),
-            *([f"if {one_of(rest)} goes {'there' if again else 'to the trash'}, {_FROM_TRASH}"]
+    ways = [*([f"revert it again if {_any_of(again)} goes to the trash"] if again else []),
+            *([f"if {_any_of(rest)} goes {'there' if again else 'to the trash'}, {_FROM_TRASH}"]
               if rest else [])]
-    asked = "that" if len(may) == 1 else "the last request sent for these"
-    return f"; {'; '.join(ways)}: the answer to {asked} was lost"
+    lost = ("the answer to that was lost" if len(may) == 1 else
+            "requests sent for these had no answer" if each else
+            "the answer to the last request sent for these was lost")
+    return f"; {'; '.join(ways)}: {lost}"
 
 
 def _was_writing(kept: dict[str, Any]) -> bool:
@@ -1537,7 +1560,7 @@ class Reverts:
                          else self._known_append)(row, page_id, progress, since)
         if fields is None:
             then = ("; its blocks may come yet: read_body before the next write; where they came: "
-                    f"{_APPEND_BY_HAND}" if row["op"] == "append_body" else _once_there(progress))
+                    f"{_APPEND_BY_HAND}" if row["op"] == "append_body" else _once_there(row))
             raise Refused("invalid_value", f"write {row['id']} did not land so far, or was undone "
                           f"since: nothing of it stands; nothing to revert{then}")
 

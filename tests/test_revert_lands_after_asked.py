@@ -435,6 +435,25 @@ def test_a_revert_after_two_stopped_says_whether_the_text_of_the_first_may_land(
     assert daemon.read_ok()["markdown"].count("new 0") == 2
 
 
+def test_reverts_of_an_update_block_that_were_stopped_are_not_said_to_have_sent_blocks(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their rows read as those of reverts that wrote a body: a text longer than the one found."""
+    blocks = [block("paragraph", "a long text"), block("paragraph", "another")]
+    _put(fake, P1, blocks)
+    done = daemon.call(op="update_block", profile="wide", page_id=P1, block_id=blocks[0]["id"],
+                       markdown="x", expected_body_version=daemon.read_ok()["body_version"])
+    assert done["ok"] is True, done
+    for _ in range(2):
+        late = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 1)
+        assert late[0] == "PATCH"
+    answer = daemon.revert(1)
+    assert answer["ok"] is True and "warning" not in answer, answer
+
+    assert daemon.revert(1)["error"].endswith(
+        f"already reverted by write {answer['write_id']}; revert that one to do it again")
+
+
 @OPS
 def test_a_block_trashed_on_the_page_it_was_moved_to_is_told(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str

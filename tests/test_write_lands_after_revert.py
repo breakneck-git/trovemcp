@@ -346,9 +346,10 @@ def test_the_revert_of_an_append_stopped_at_its_second_request_says_so(
     assert all(MORE.format(write_id) in said for said in _warned_all_along(d, write_id))
 
 
-def test_the_revert_of_a_delete_stopped_after_its_first_request_names_the_block_that_may_go(
+def test_the_revert_of_a_delete_stopped_after_its_first_request_names_those_that_may_go(
     started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
 ) -> None:
+    """The second, or the third, the second gone and brought back by hand: the row is the same."""
     ids = [b["id"] for b in _five(fake)]
     before = started[-1].read_ok()["markdown"]
     d, write_id = _killed(started, short_dir, fake, "DELETE", r"^/v1/blocks/", 2, False,
@@ -358,8 +359,8 @@ def test_the_revert_of_a_delete_stopped_after_its_first_request_names_the_block_
 
     assert d.read_ok()["markdown"] == before
     for warning in said:
-        assert MORE.format(write_id) in warning and f"block {ids[3]}" in warning, warning
-        assert ids[2] not in warning and "page history" in warning, warning
+        assert MORE.format(write_id) in warning and "page history" in warning, warning
+        assert f"send one of blocks {ids[3]}, {ids[2]} to the trash" in warning, warning
 
 
 def test_the_revert_of_a_write_that_left_nothing_on_its_way_says_nothing(

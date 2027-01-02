@@ -676,7 +676,7 @@ class PageReverts:
             again = body_revert.goes_again(u.progress, trashed)
             yet = body_revert.Yet(u.progress["may_go"], u.settle if again else None)
         if (yet is None or yet.landed is None) and not body_write.revertible(trashed, siblings):
-            raise body_revert.not_at_the_end(write_id, trashed)
+            raise body_revert.not_at_the_end(u.row, trashed)
         began, was_read = body_write.Came.now(self._client), u.since.found is not None
         _admit_restore(write_id, u.progress.get("own"), u.admit)
         # Else it is of what the call spent before that read.

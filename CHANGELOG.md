@@ -131,11 +131,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no answer of Notion's had told of it before the call. The descriptions of both tools say to look
   at what an `ambiguous_retry` names before a new key is used.
 - The `revert` of a `delete_blocks` names in `warning` each block the delete may send to the trash
-  again after the `revert` brought it back: one a request to trash which had no answer, be the
-  delete itself answered `ok`, for the request was sent once more. Its row names them too,
-  `late_trash` in `after`. Before, the block went to the trash later with no word of it. That
-  `warning`, and that of an `append_body` whose request may land yet, is now in the answer of a
-  `dry_run` too, and in the refusal of a `revert` of a write already reverted.
+  again after the `revert` brought it back. The request to trash such a block had no answer, and
+  the delete sent it once more: the delete may be answered `ok`, and the first request land long
+  after. `late_trash` in `after` of the delete names these blocks. Where `trove-sync` was stopped,
+  the `warning` names each block left, for nothing tells which one the last request was for.
+  Before, the block went to the trash later with no word of it. That `warning`, and that of an
+  `append_body` whose request may land yet, is now in the answer of a `dry_run` too, and in the
+  refusal of a `revert` of a write already reverted.
 - An `append_body` or a `delete_blocks` in which `trove-sync` was stopped as it read the body, before
   any request to change it went, is closed as `failed` by its `revert`, which says that the write did
   not land. Before, each `revert` said that it may have landed, and the journal kept it as `unknown`.
@@ -143,7 +145,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that may go to the trash yet whether `revert` brings it back from there, or the page history in
   Notion alone, as it is with a block that others stood after. Where `trove-sync` was stopped it
   names each block that may be the one. Before, it said to `revert` again in every case, and named
-  the first block even where that one had gone to the trash and been brought back by hand.
+  the first block even where that one had gone to the trash and been brought back by hand. The
+  refusal of a `revert` of blocks that did not stand at the end of their parent names the blocks
+  that may go to the trash yet too.
 - The refusal of a `revert` of a write whose outcome is not known says that once the write is undone
   by hand there is nothing more to revert, and that a `revert` again is refused all the same.
 - Where the journal can no longer be written before a call ends, its answer, an `internal error`,

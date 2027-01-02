@@ -3174,7 +3174,7 @@ its `revert` reads the body, the `revert` is refused `invalid_value`, "did not l
 undone since", nothing is sent, and `list_writes` goes on giving the write as `unknown`, however much
 time went by: Notion names none after which a request no longer lands. Only a write that was stopped
 before any request of it went is closed as `failed`. For a `delete_blocks` the refusal names the
-block that may go to the trash yet, or, where `trove-sync` was stopped, each that may be the one.
+blocks that may go to the trash yet, or, where `trove-sync` was stopped, each that may be the one.
 It says what brings each back once it is there: `revert`, or, for a block that others stood after,
 the page history in Notion. The blocks of an
 `append_body` no `revert` takes out, for the journal does not know their ids: `read_body` before the
@@ -3184,9 +3184,11 @@ the write landed, the `revert` takes that back, and its `warning` says that one 
 write may land yet. A `delete_blocks` sends the request to trash a block a second time where the
 answer to the first was lost, and the one without an answer may land after the `revert`, even where
 the delete itself was answered `ok`: it takes the block the `revert` brought back to the trash
-again. The `warning` names each such block, and that one then comes back from the page history in
-Notion, not by `revert`. A `dry_run` of the `revert` has the same `warning`, and so has the refusal
-of each `revert` after, the write already reverted, in its text. `late_trash` in `after` of the
+again. The `warning` names each such block, or, where `trove-sync` was stopped, each that may be the
+one, and a block that went there so comes back from the page history in Notion, not by `revert`. A
+`dry_run` of the `revert` has the same `warning`. In its text, so has the refusal of each `revert`
+after, the write already reverted, and that of a `revert` of blocks that did not stand at the end of
+their parent. `late_trash` in `after` of the
 `delete_blocks` holds the ids; where the journal could not be written, the answer of the delete, an
 `internal error`, names the blocks instead, and no `revert` does. The `revert` of an `update_page`, a `trash_page` or a `restore_page` that
 `trove-sync` was stopped in says so too where the page holds what it held before: look at the page

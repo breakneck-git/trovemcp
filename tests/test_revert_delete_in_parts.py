@@ -985,7 +985,8 @@ def test_a_block_whose_trash_lands_between_the_calls_is_not_brought_back_past_th
         assert answer.get("code") == "invalid_value", answer
         assert all(b in answer["error"] for b in [late, *first["left"]]), answer
         assert not any(b in answer["error"] for b in gone[1:1 + first["restored"]]), answer
-        assert answer["error"].endswith(HISTORY), answer
+        # Brought back so, it may go again: two requests to trash it had no answer.
+        assert answer["error"].endswith(f"{HISTORY}; {late_words(write_id, late)}"), answer
     assert len(daemon.sent()) == sent and fake.block_ids(PAGE) == stood
 
 
