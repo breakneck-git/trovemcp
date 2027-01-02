@@ -24,6 +24,7 @@ from test_write_stopped import _restart, _row, _stopped_after_patch, started  # 
 from trove import db
 
 SO_FAR = "did not land so far, or was undone since"
+HISTORY = "bring it back from the page history in Notion"
 MORE = "one more request of write {} may land yet"
 
 
@@ -133,12 +134,86 @@ def test_a_delete_stopped_at_its_first_request_is_reverted_once_it_lands(
     d.mark = len(fake.requests)
 
     said = _nothing_so_far(d, write_id)
-    assert f"if block {ids[4]} goes to the trash" in said and ids[3] not in said, said
+    assert said.endswith(
+        f"; revert it again if block {ids[4]} goes to the trash; if block {ids[3]} goes there, "
+        f"{HISTORY}: the answer to the last request sent for these was lost"), said
 
     fake._trash_block(ids[4])
     _undone(d, write_id)
 
     assert d.read_ok()["markdown"] == before and fake.block_ids(P1) == ids
+
+
+def test_the_block_on_its_way_is_named_past_one_someone_brought_back(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    """The first went and was brought back by hand, the second is on its way: by the row it may be
+    either. What is said of each is what comes of it once it is there."""
+    blocks = _five(fake)
+    ids = [b["id"] for b in blocks]
+    d, write_id = _killed(started, short_dir, fake, "DELETE", r"^/v1/blocks/", 2, False,
+                          op="delete_blocks", block_ids=[ids[4], ids[3]])
+    fake.put_children(P1, blocks)
+    d.mark = len(fake.requests)
+
+    said = _nothing_so_far(d, write_id)
+    assert f"if block {ids[3]} goes there, {HISTORY}" in said, said
+
+    fake._trash_block(ids[3])
+    answer = d.revert(write_id, profile="wide")
+    assert "did not stand at the end of their parent" in answer["error"], answer
+
+
+def test_the_block_whose_answer_was_lost_is_named_alone(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its row tells which it is: no request went for those after it."""
+    ids = [b["id"] for b in _five(fake)]
+    fake.fail(r"^/v1/blocks/[^/]+$", 503, 9, method="DELETE")
+    write_id = _delete(daemon, [ids[4], ids[3], ids[2]])["write_id"]
+    fake.clear_failures()
+    daemon.mark = len(fake.requests)
+
+    assert _nothing_so_far(daemon, write_id).endswith(
+        f"nothing to revert; revert it again if block {ids[4]} goes to the trash: the answer to "
+        "that was lost")
+
+
+def test_several_blocks_no_revert_brings_back_are_named_together(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion  # noqa: F811
+) -> None:
+    ids = [b["id"] for b in _five(fake)]
+    d, write_id = _killed(started, short_dir, fake, "DELETE", r"^/v1/blocks/", 1, False,
+                          op="delete_blocks", block_ids=ids[:2])
+    d.mark = len(fake.requests)
+
+    assert f"; if one of blocks {ids[0]}, {ids[1]} goes to the trash, {HISTORY}: the answer" \
+        in _nothing_so_far(d, write_id)
+
+
+@pytest.mark.parametrize("how", ["lost", "stopped"])
+def test_a_block_no_revert_brings_back_is_not_said_to_be_one_for_it(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, how: str  # noqa: F811
+) -> None:
+    """It stands among others: Notion brings a block out of the trash to the end."""
+    ids = [b["id"] for b in _five(fake)]
+    if how == "lost":
+        d = started[-1]
+        fake.fail(r"^/v1/blocks/[^/]+$", 503, 9, method="DELETE")
+        write_id = _delete(d, [ids[1]])["write_id"]
+        fake.clear_failures()
+    else:
+        d, write_id = _killed(started, short_dir, fake, "DELETE", r"^/v1/blocks/", 1, False,
+                              op="delete_blocks", block_ids=[ids[1]])
+    d.mark = len(fake.requests)
+
+    said = _nothing_so_far(d, write_id)
+    assert said.endswith(f"nothing to revert; if block {ids[1]} goes to the trash, {HISTORY}: the "
+                         "answer to that was lost"), said
+
+    fake._trash_block(ids[1])
+    answer = d.revert(write_id, profile="wide")
+    assert "did not stand at the end of their parent" in answer["error"], answer
 
 
 def test_a_delete_all_of_which_was_found_in_the_trash_and_brought_back_by_hand_is_not_closed(
@@ -176,6 +251,60 @@ def test_a_delete_stopped_before_any_request_went_is_closed(
         "nothing to revert" in answer["error"], answer
     row = _row(d, write_id)
     assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
+
+
+@pytest.mark.parametrize("op", ["append_body", "delete_blocks"])
+def test_a_write_stopped_as_it_read_the_body_is_closed(
+    started: list[Daemon], short_dir: Path, fake: FakeNotion, op: str  # noqa: F811
+) -> None:
+    """No request of it went, whatever came of the body since: there is nothing to look for."""
+    ids = [b["id"] for b in _five(fake)]
+    asked = {"markdown": "x\n"} if op == "append_body" else {"block_ids": ids[3:]}
+    d, write_id = _killed(started, short_dir, fake, "GET", APPENDS, 1, False, op=op, **asked)
+    _lands(fake, "someone else's")
+    d.mark = len(fake.requests)
+
+    answer = d.revert(write_id, profile="wide")
+
+    assert answer["code"] == "invalid_value" and _sent(d) == [], answer
+    assert f"write {write_id} did not land" in answer["error"], answer
+    assert "nothing to revert" in answer["error"] and "by hand" not in answer["error"], answer
+    row = _row(d, write_id)
+    assert (row["state"], row["reason"]) == ("failed", "not_landed"), row
+
+
+def test_the_refusal_says_that_it_stays_once_the_blocks_were_taken_out_by_hand(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Beside a block of someone's no body tells a revert that it is done: the first says so."""
+    write_id = _lost_append(daemon, fake)
+    came = _lands(fake, "x", "a person's")
+    first = daemon.revert(write_id, profile="wide")["error"]
+    assert "then there is nothing more to revert, and a revert again is refused all the same" \
+        in first, first
+
+    fake._trash_block(came[0]["id"])
+
+    assert daemon.read_ok()["markdown"] == "kept\n\na person's\n"
+    assert daemon.revert(write_id, profile="wide")["error"] == first
+
+
+def test_a_delete_of_an_older_version_is_not_told_as_an_append(
+    daemon: Daemon, fake: FakeNotion
+) -> None:
+    """Its row does not say where its blocks stood: it wrote none to take out by hand."""
+    ids = [b["id"] for b in _five(fake)]
+    fake.fail(r"^/v1/blocks/[^/]+$", 503, 9, method="DELETE")
+    write_id = _delete(daemon, ids[3:])["write_id"]
+    fake.clear_failures()
+    with daemon.conn:
+        daemon.conn.execute("UPDATE writes SET after_json = json_remove(after_json, '$.siblings') "
+                            "WHERE id = ?", (write_id,))
+
+    said = daemon.revert(write_id, profile="wide")["error"]
+
+    assert "look at the page first and write what it should hold; then there is nothing more to " \
+        "revert" in said and "delete_blocks" not in said, said
 
 
 # -- a part of it landed, and the last request is on its way ------------------------------

@@ -2907,10 +2907,14 @@ known: Notion lists none of them once the block is in the trash. It says so too 
 cannot be read, and of one a version before this one sent there. A refusal says the same in its
 text, as that of the `revert` after `trove-sync` stopped with some of the blocks trashed and others
 not, and so does each call after, the one refused because the write is already reverted among
-them. Two cases of a `replace_body` say less. Where `trove-sync` stopped as it trashed the blocks
-before the write, the `revert` is refused and names the blocks whose answers were lost before that;
-of the one it stopped at it says only that an edit may have gone to the trash. And of a block a
-version before this one sent there, which the row does not name, the first `revert` alone tells.
+them. Some cases say less. Where `trove-sync` stopped as a `replace_body` trashed the blocks before
+the write, the `revert` is refused. It names the blocks found in the trash before that, where there
+is such a thing to say of them; of the one it stopped at it says only that an edit may have gone to
+the trash. It says only that, too, after a `revert` of an `append_body` or a `replace_body` in which
+`trove-sync` stopped, where the journal does not tell which block that one was at. Of a block a
+version before this one sent there, which the row does not name, the first `revert` alone tells. And
+where the journal could not be written from then until the call ended, the answer of that call
+alone, an `internal error`, names the block.
 
 The `revert` of a `delete_blocks` goes in parts too. A call brings back as many blocks as it has
 time for, from the first, and names the rest in `left`: call `revert` on the same `write_id`
@@ -3170,9 +3174,12 @@ its `revert` reads the body, the `revert` is refused `invalid_value`, "did not l
 undone since", nothing is sent, and `list_writes` goes on giving the write as `unknown`, however much
 time went by: Notion names none after which a request no longer lands. Only a write that was stopped
 before any request of it went is closed as `failed`. For a `delete_blocks` the refusal names the
-block that may go to the trash yet: once it is there, `revert` brings it back. The blocks of an
+block that may go to the trash yet, or, where `trove-sync` was stopped, each that may be the one.
+It says what brings each back once it is there: `revert`, or, for a block that others stood after,
+the page history in Notion. The blocks of an
 `append_body` no `revert` takes out, for the journal does not know their ids: `read_body` before the
-next write, and where they came, `read_body` `with_ids`, then `delete_blocks` them. Where a part of
+next write, and where they came, `read_body` `with_ids`, then `delete_blocks` them. Nothing is left to
+revert then, and a `revert` again is refused all the same. Where a part of
 the write landed, the `revert` takes that back, and its `warning` says that one more request of the
 write may land yet. A `delete_blocks` sends the request to trash a block a second time where the
 answer to the first was lost, and the one without an answer may land after the `revert`, even where
@@ -3180,7 +3187,8 @@ the delete itself was answered `ok`: it takes the block the `revert` brought bac
 again. The `warning` names each such block, and that one then comes back from the page history in
 Notion, not by `revert`. A `dry_run` of the `revert` has the same `warning`, and so has the refusal
 of each `revert` after, the write already reverted, in its text. `late_trash` in `after` of the
-`delete_blocks` holds the ids. The `revert` of an `update_page`, a `trash_page` or a `restore_page` that
+`delete_blocks` holds the ids; where the journal could not be written, the answer of the delete, an
+`internal error`, names the blocks instead, and no `revert` does. The `revert` of an `update_page`, a `trash_page` or a `restore_page` that
 `trove-sync` was stopped in says so too where the page holds what it held before: look at the page
 before the next write.
 

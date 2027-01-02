@@ -448,3 +448,28 @@ def test_a_write_that_left_nothing_on_its_way_says_nothing_in_any_of_the_three(
     fake.clear_failures()
     assert part["code"] == "partial_write", part
     assert _said(daemon, part["write_id"]) == ["", "", ""]
+
+
+@pytest.mark.parametrize("lost", [0, 1])
+def test_a_delete_whose_journal_keeps_nothing_to_the_end_names_the_block_in_its_answer(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, lost: int
+) -> None:
+    """No row names it after: of what its revert could say, this answer alone tells."""
+    ids = _ids(fake)
+    real, sent = daemon.client.delete_block, list[str]()
+
+    def send(asked: str) -> dict:
+        sent.append(asked)
+        daemon.conn.execute("PRAGMA query_only = 1")
+        return real(asked)
+
+    monkeypatch.setattr(daemon.client, "delete_block", send)
+    fake.fail(DELETES, 503, lost, method="DELETE")
+    answer = _delete(daemon, [ids[4], ids[3]])
+    fake.clear_failures()
+    daemon.conn.execute("PRAGMA query_only = 0")
+
+    assert sent == [*[ids[4]] * (1 + lost), ids[3]]
+    assert answer["code"] == "outcome_unknown" and "internal error" in answer["error"], answer
+    told = f"; once it is reverted, {late_words(answer['write_id'], ids[4])}"
+    assert answer["error"].endswith(told) if lost else MAY not in answer["error"], answer

@@ -293,6 +293,7 @@ def delete_blocks(
     writer = Writer(client, 0)
     writer.unsent = journal
     writer.mode = "delete"
+    writer.late = since.late
     writer.until = since.at + write_protocol.CALL_SECONDS_MAX
     return guarded(conn, journal, page_id, writer, partial(
         _delete_open, conn, client, journal, page_id, block_ids, expected, writer,
@@ -822,9 +823,12 @@ def _write(
     blocks = made.blocks
     with nullcontext() if replace else or_else(partial(_fewer, blocks)):
         of = sized(blocks, "replace_body" if replace else "append_body")
-    journal.open("pending")
     writer = Writer(client, of)
-    if not replace:
+    if replace:
+        journal.open("pending")
+    else:
+        journal.open_unsent()
+        writer.unsent = journal
         writer.made = []
     writer.gone = since.gone
     return gone_told(guarded(conn, journal, page_id, writer, partial(
@@ -1195,6 +1199,8 @@ class Came:
     # The blocks of a delete_blocks of which its revert has said all: one it leaves where it
     # stands, and those it leaves for the next call, which will (`body_revert.may_come_yet`).
     told: list[str] = field(default_factory=list)
+    # The blocks of a delete_blocks a trash of which may land yet (`Writer.late`).
+    late: list[str] = field(default_factory=list)
     # The reads a write takes again once it landed (`reading`): their price, and how many
     # times it they took.
     after: float = 0.0
@@ -2040,7 +2046,7 @@ class Writer:
         self.written = 0
         self.trashed = 0
         self.sent = False
-        # The row of a delete_blocks or a revert opened saying no request went
+        # The row of a call opened saying no request went, as any but of a replace_body is
         # (`Journal.open_unsent`): told before the first goes.
         self.unsent: Journal | None = None
         # What ended a request that landed all the same (`_twice`): the next is
@@ -2395,7 +2401,10 @@ class Writer:
         says it at once, ahead of the next request, for a daemon stopped at that one."""
         if self.mode != "delete" or may == (block_id in self.late):
             return
-        self.late = [*self.late, block_id] if may else [b for b in self.late if b != block_id]
+        if may:
+            self.late.append(block_id)
+        else:
+            self.late.remove(block_id)
         self._tell_row(self.unsent, block_id, {LATE_TRASH: self.late or None})
 
     def _of_an_earlier(self, block_id: str) -> bool:
@@ -2418,7 +2427,8 @@ class Writer:
     def _tell_row(self, row: Journal | None, block_id: str, what: dict[str, Any]) -> None:
         """`what` is known of the block, told in the row of the call under way. A database busy or
         locked is logged, not raised, as for `_keep_landed`: a body is not left half written for
-        words."""
+        words. The row has them once it is closed, and where it cannot be, the answer
+        (`writes._untold`)."""
         if row is None:
             return
         try:

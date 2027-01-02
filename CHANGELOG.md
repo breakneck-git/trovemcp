@@ -136,6 +136,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `late_trash` in `after`. Before, the block went to the trash later with no word of it. That
   `warning`, and that of an `append_body` whose request may land yet, is now in the answer of a
   `dry_run` too, and in the refusal of a `revert` of a write already reverted.
+- An `append_body` or a `delete_blocks` in which `trove-sync` was stopped as it read the body, before
+  any request to change it went, is closed as `failed` by its `revert`, which says that the write did
+  not land. Before, each `revert` said that it may have landed, and the journal kept it as `unknown`.
+- The refusal of a `revert` of a `delete_blocks` nothing of which landed so far says of each block
+  that may go to the trash yet whether `revert` brings it back from there, or the page history in
+  Notion alone, as it is with a block that others stood after. Where `trove-sync` was stopped it
+  names each block that may be the one. Before, it said to `revert` again in every case, and named
+  the first block even where that one had gone to the trash and been brought back by hand.
+- The refusal of a `revert` of a write whose outcome is not known says that once the write is undone
+  by hand there is nothing more to revert, and that a `revert` again is refused all the same.
+- Where the journal can no longer be written before a call ends, its answer, an `internal error`,
+  names the blocks that went to the trash with an edit, and those a `delete_blocks` may send there
+  again once it is reverted. Before, no answer named them.
+- A `revert` no longer says that an edit went to the trash with a block that an earlier `revert`, in
+  which `trove-sync` was stopped, had not come to: someone had edited that block and deleted it.
 
 ## [0.5.0] - 2027-01-01
 

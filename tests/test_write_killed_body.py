@@ -177,6 +177,7 @@ def test_an_append_killed_as_its_second_request_landed_names_the_blocks_known(
         assert answer["code"] == "invalid_value", answer
         assert "100 of 101 blocks" in answer["error"], answer
         assert "one more request of it may have landed" in answer["error"], answer
+        assert "then there is nothing more to revert" in answer["error"], answer
         assert ("delete_blocks those nobody edited since, themselves or a block inside them, of "
                 "the blocks the write wrote") in answer["error"], answer
         assert made[0] in answer["error"] and made[-1] in answer["error"], answer
@@ -293,7 +294,8 @@ def test_a_delete_killed_before_its_first_request_landed_has_nothing_to_revert_s
     answer = d.revert(write_id, profile="wide")
 
     assert answer["code"] == "invalid_value" and "did not land so far" in answer["error"], answer
-    assert ids[3] in answer["error"] and ids[4] not in answer["error"], answer
+    assert f"if block {ids[3]} goes there, bring it back from the page history" \
+        in answer["error"], answer
     row = _row(d, write_id)
     assert (row["state"], row["reason"]) == ("unknown", "daemon_stopped"), row
 

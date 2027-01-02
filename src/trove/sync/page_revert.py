@@ -494,6 +494,7 @@ class PageReverts:
                 "invalid_value",
                 f"write {write_id} is unknown: it may or may not have landed; look at the "
                 f"{target_name(row['target_kind'])} first and write what it should hold"
+                + body_revert.REFUSED_STILL
                 + (f"; {MAY_HAVE_GONE}" if done == "replace_body" else ""),
             )
         if past_keep(row):

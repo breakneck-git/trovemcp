@@ -786,6 +786,88 @@ def test_a_journal_that_cannot_keep_what_went_with_a_block_does_not_end_the_call
     _names(daemon.revert(1), told)
 
 
+@EVERY_OP
+def test_a_journal_that_keeps_nothing_to_the_end_leaves_the_words_to_the_answer(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """No row tells of the block after it: the one answer that can, be it that of an error, does."""
+    _before, call = _to_trash(daemon, fake, op, 3, True)
+    real, first = fake._route, list[str]()
+
+    def route(method: str, path: str, query: Any, body: Any) -> Any:
+        if method == "DELETE" and not first:
+            first.append(path.rsplit("/", 1)[1])
+            _by_someone(fake, "changed", first[0])
+            real(method, path, query, body)
+            daemon.conn.execute("PRAGMA query_only = 1")
+            raise _Rejected(502, "bad_gateway", "no answer")
+        return real(method, path, query, body)
+
+    monkeypatch.setattr(fake, "_route", route)
+    answer = call()
+    daemon.conn.execute("PRAGMA query_only = 0")
+
+    assert answer["code"] == "outcome_unknown" and "internal error" in answer["error"], answer
+    _names(answer, {first[0]: EDITED})
+
+
+@EVERY_OP
+def test_a_block_whose_lost_trash_took_no_edit_is_not_told_of_in_the_row(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """There is nothing to say of it: the row goes on as if no answer had been lost."""
+    _before, call = _to_trash(daemon, fake, op, 3, False)
+    real, rows, lost = fake._route, list[str | None](), list[str]()
+
+    def route(method: str, path: str, query: Any, body: Any) -> Any:
+        if method == "DELETE":
+            rows.append(daemon.writes()[-1]["after_json"])
+            if len(rows) == 1:
+                lost.append(path)
+                real(method, path, query, body)
+                raise _Rejected(502, "bad_gateway", "no answer")
+        return real(method, path, query, body)
+
+    monkeypatch.setattr(fake, "_route", route)
+    assert call()["ok"] is True
+
+    assert len(rows) == 3 and len({*rows[1:]}) == 1, rows
+    assert rows[1] == rows[0] if op == "the replace" else "edit_" not in str(rows[1]), rows
+
+
+@pytest.mark.parametrize("moment", ["before its trash", "after it", "it cannot be read"])
+def test_a_block_a_stopped_revert_did_not_come_to_is_not_told_as_gone_by_it(
+    daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """A revert that only trashes, in several calls, its row naming the last block of the first
+    call alone: someone edited that one and trashed it. The daemon stopped at the trash of the
+    block before it, which stands, or is in the trash by now, or is not to be read: then it may
+    have gone on."""
+    _put(fake, P1, [block("paragraph", f"old {n}") for n in range(3)])
+    fake.fail(r"/blocks/[^/]+$", 400, 1, method="DELETE", code="validation_error")
+    part = daemon.call(op="replace_body", profile="editor", page_id=P1,
+                       markdown=_markdown("new", 4, False),
+                       expected_body_version=daemon.read_ok()["body_version"])
+    fake.clear_failures()
+    assert part["code"] == "partial_write", part
+    with monkeypatch.context() as in_parts:
+        in_parts.setattr(write_protocol, "trashes_max", lambda: 2)
+        late = _stopped_on_the_way(daemon, fake, monkeypatch, 1, 1)
+    first, last = fake.block_ids(P1)[3:5]
+    assert late[0] == "DELETE" and late[1].endswith(first)
+    _by_someone(fake, "changed", last)
+    fake._trash_block(last)
+    if moment == "after it":
+        fake._route(*late)
+    if moment == "it cannot be read":
+        fake.fail(f"^/v1/blocks/{first}$", 404, 9, method="GET", code="object_not_found")
+
+    answer = daemon.revert(1)
+
+    assert answer["ok"] is False, answer
+    _names(answer, {} if moment == "before its trash" else {last: EDITED})
+
+
 @pytest.mark.parametrize("edit", ["none", "changed"])
 def test_how_the_last_block_of_a_call_that_leaves_more_was_read_tells_an_edit_of_it(
     daemon: Daemon, fake: FakeNotion, monkeypatch: pytest.MonkeyPatch, edit: str

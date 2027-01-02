@@ -81,6 +81,7 @@ def test_a_page_written_and_not_read_since_is_not_said_not_to_have_landed(
     row = daemon.writes()[-1]
     said = _said_unknown(daemon, answer, row)
     assert f"write {row['id']} is unknown: it may or may not have landed; look at the page" in said
+    assert "a revert again is refused all the same" in said, said
 
 
 def test_a_page_read_since_whose_long_list_is_not_is_said_to_have_landed(

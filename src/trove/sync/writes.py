@@ -144,6 +144,7 @@ from trove.settings import (
 from trove.sync import (
     attach,
     body_read,
+    body_revert,
     body_write,
     comments,
     outside,
@@ -394,6 +395,16 @@ def _unanswered(call: Call, journal: _Journal, exc: Exception, *, sent: bool) ->
                    f"{_in_words(exc)}; {_nothing_written(journal, call.args)}", journal.id)
 
 
+def _untold(answer: dict, since: body_write.Came) -> dict:
+    """`answer`, of a call whose row could not be ended, with what the row was to tell the calls
+    after: the blocks that went to the trash with an edit, and those a trash of a delete_blocks
+    may take there again once it is reverted. No other answer has it."""
+    late = body_revert.trash_may_land(answer.get("write_id"), since.late)
+    for said in (since.gone.words(), late and f"once it is reverted, {late}"):
+        answer = body_write.gone_told(answer, said)
+    return answer
+
+
 def _unended(journal: _Journal, exc: BaseException, *, sent: bool) -> None:
     """A bug of ours once a request was sent, or a stop: no row is left pending, which
     would hold the page's body back from the sync (`bodies.Worker._written`). `sent`:
@@ -557,6 +568,7 @@ class WriteService:
             arrived=arrived,
         )
         sent = self._client.writes_sent()
+        since: body_write.Came | None = None
         try:
             loaded = self._profiles.load()
             journal.note(profiles_sha=loaded.sha)
@@ -580,8 +592,9 @@ class WriteService:
         except Exception as exc:  # noqa: BLE001 - logged and answered there
             if call.op in READ_OPS:
                 return _read_failed(exc)
-            return _unanswered(call, journal, exc,
-                               sent=self._client.writes_sent() != sent)
+            answer = _unanswered(call, journal, exc,
+                                 sent=self._client.writes_sent() != sent)
+            return answer if since is None else _untold(answer, since)
 
     @contextmanager
     def _in_turn(self, call: Call) -> Iterator[str | None]:
